@@ -5,7 +5,6 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfoType
 import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingResult
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.util.TextRange
-import com.intellij.platform.lsp.common.configureServerSession
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
 import com.intellij.testFramework.common.timeoutRunBlocking
@@ -17,6 +16,7 @@ import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import org.eclipse.lsp4j.DocumentHighlight
 import org.eclipse.lsp4j.DocumentHighlightKind
 import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.ProgressParams
 import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -38,7 +38,6 @@ internal class LspDocumentHighlightsTest {
 
   private val codeInsightFixture by codeInsightFixture(projectFixture, tempDirFixture)
 
-  @Suppress("unused")
   private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
     configureServerCapabilities = {
       documentHighlightProvider = Either.forLeft(true)
@@ -67,7 +66,7 @@ internal class LspDocumentHighlightsTest {
     @Test
     fun `given caret on symbol when highlight usages triggered then all occurrences are highlighted`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar foo baz foo").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 0) }) {
@@ -91,7 +90,7 @@ internal class LspDocumentHighlightsTest {
     @Test
     fun `given caret on symbol with no usages when highlight usages triggered then no highlights are added`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 0) }) {
@@ -117,7 +116,7 @@ internal class LspDocumentHighlightsTest {
         x = 2
       """.trimIndent()
         val virtualFile = codeInsightFixture.configureByText("test.txt", text).virtualFile
-        val serverSession = configureServerSession(project, virtualFile)
+        val serverSession = fakeLspIntegration.serverSession(virtualFile)
         val fileUri = serverSession.fileUri(virtualFile)
 
         serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 4) }) {
@@ -147,7 +146,7 @@ internal class LspDocumentHighlightsTest {
     @Test
     fun `given caret on symbol with text kind when highlight usages triggered then treated as read`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar foo").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 0) }) {
@@ -173,7 +172,7 @@ internal class LspDocumentHighlightsTest {
     @Test
     fun `given caret on symbol with no kind specified when highlight usages triggered then treated as read`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar foo").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 0) }) {
@@ -198,6 +197,66 @@ internal class LspDocumentHighlightsTest {
   }
 
   @Nested
+  inner class PartialResults {
+    @Test
+    fun `partial result chunks become the usage highlights when the final response is empty`() = timeoutRunBlocking {
+      val virtualFile = codeInsightFixture.configureByText("stream.txt", "foo bar foo baz foo").virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+      val fileUri = serverSession.fileUri(virtualFile)
+
+      serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 0) }) { params ->
+        val token = checkNotNull(params.partialResultToken) { "the client sent no partialResultToken" }
+        serverSession.sendNotification(serverSession.PROGRESS) {
+          ProgressParams(token, Either.forRight(listOf(
+            DocumentHighlight(Range(Position(0, 0), Position(0, 3)), DocumentHighlightKind.Write))))
+        }
+        serverSession.sendNotification(serverSession.PROGRESS) {
+          ProgressParams(token, Either.forRight(listOf(
+            DocumentHighlight(Range(Position(0, 8), Position(0, 11)), DocumentHighlightKind.Read),
+            DocumentHighlight(Range(Position(0, 16), Position(0, 19)), DocumentHighlightKind.Read))))
+        }
+        // A server that streams the results returns an empty final response
+        emptyList()
+      }
+
+      val result = triggerHighlightUsages()
+
+      serverSession.awaitExpected()
+      val ranges = result.toHighlightedRanges()
+      assertEquals(3, ranges.size, "Expected the highlights of both chunks")
+      assertEquals(TextRange(0, 3), ranges[0].range)
+      assertTrue(ranges[0].isWrite, "The kind of a streamed highlight should survive")
+      assertEquals(TextRange(8, 11), ranges[1].range)
+      assertEquals(TextRange(16, 19), ranges[2].range)
+    }
+
+    @Test
+    fun `a highlight in a chunk and in the final response becomes one highlighter`() = timeoutRunBlocking {
+      val virtualFile = codeInsightFixture.configureByText("dedup.txt", "foo bar foo").virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+      val fileUri = serverSession.fileUri(virtualFile)
+      val repeated = DocumentHighlight(Range(Position(0, 0), Position(0, 3)), DocumentHighlightKind.Read)
+
+      serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 0) }) { params ->
+        val token = checkNotNull(params.partialResultToken) { "the client sent no partialResultToken" }
+        serverSession.sendNotification(serverSession.PROGRESS) {
+          ProgressParams(token, Either.forRight(listOf(repeated)))
+        }
+        // A misbehaving server repeats the streamed highlight in the final response
+        listOf(repeated, DocumentHighlight(Range(Position(0, 8), Position(0, 11)), DocumentHighlightKind.Read))
+      }
+
+      val result = triggerHighlightUsages()
+
+      serverSession.awaitExpected()
+      val ranges = result.toHighlightedRanges()
+      assertEquals(2, ranges.size, "The repeated highlight should appear once")
+      assertEquals(TextRange(0, 3), ranges[0].range)
+      assertEquals(TextRange(8, 11), ranges[1].range)
+    }
+  }
+
+  @Nested
   inner class MultilineHighlighting {
     @Test
     fun `given caret on symbol in multiline document when highlight usages triggered then correct ranges are highlighted`() =
@@ -209,7 +268,7 @@ internal class LspDocumentHighlightsTest {
         }
       """.trimIndent()
         val virtualFile = codeInsightFixture.configureByText("test.txt", text).virtualFile
-        val serverSession = configureServerSession(project, virtualFile)
+        val serverSession = fakeLspIntegration.serverSession(virtualFile)
         val fileUri = serverSession.fileUri(virtualFile)
 
         serverSession.expectRequest(serverSession.DOCUMENT_HIGHLIGHT, { it.textDocument.uri == fileUri && it.position == Position(0, 9) }) {

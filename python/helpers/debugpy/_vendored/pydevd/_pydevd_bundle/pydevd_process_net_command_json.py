@@ -5,6 +5,7 @@ import os
 import platform
 import sys
 from functools import partial
+from inspect import CO_OPTIMIZED
 
 import pydevd_file_utils
 from _pydev_bundle import pydev_log
@@ -35,6 +36,8 @@ from _pydevd_bundle._debug_adapter.pydevd_schema import (
     BreakpointEventBody,
     InitializedEvent,
 )
+from _pydevd_bundle.custom import pydevd_ipython_console
+from _pydevd_bundle.custom import pydevd_utils as custom_pydevd_utils
 from _pydevd_bundle.custom.pydevd_tables import TableCommandType
 from _pydevd_bundle.pydevd_api import PyDevdAPI
 from _pydevd_bundle.pydevd_breakpoints import get_exception_class, FunctionBreakpoint
@@ -218,6 +221,26 @@ def _parse_break_on_system_exit(args):
             )
 
     return (codes, ranges)
+
+
+def _frame_locals_are_globals(py_db, frame_id):
+    """
+    Whether the suspended frame binds its names in its globals, as a module body does.
+
+    The Globals scope of such a frame repeats its Locals scope.
+    """
+    suspended_frames_manager = py_db.suspended_frames_manager
+    thread_id = suspended_frames_manager.get_thread_id_for_variable_reference(frame_id)
+    if thread_id is None:
+        return False
+    frame = suspended_frames_manager.find_frame(thread_id, frame_id)
+    if frame is None:
+        return False
+    # A function frame always has a namespace of its own. Its f_locals is not read here, because on
+    # Python 3.12 and older that read copies the fast locals of the frame from the reader thread.
+    if frame.f_code.co_flags & CO_OPTIMIZED:
+        return False
+    return frame.f_locals is frame.f_globals
 
 
 class IDMap(object):
@@ -911,11 +934,14 @@ class PyDevJsonCommandProcessor(object):
         for bp in arguments.breakpoints:
             hit_condition = self._get_hit_condition_expression(bp.get("hitCondition"))
             condition = bp.get("condition")
+            breakpoint_id = self._next_breakpoint_id()
 
-            function_breakpoints.append(FunctionBreakpoint(bp["name"], condition, expression, suspend_policy, hit_condition, is_logpoint))
+            function_breakpoints.append(
+                FunctionBreakpoint(breakpoint_id, bp["name"], condition, expression, suspend_policy, hit_condition, is_logpoint)
+            )
 
             # Note: always succeeds.
-            breakpoints_set.append(pydevd_schema.Breakpoint(verified=True, id=self._next_breakpoint_id()).to_dict())
+            breakpoints_set.append(pydevd_schema.Breakpoint(verified=True, id=breakpoint_id).to_dict())
 
         self.api.set_function_breakpoints(py_db, function_breakpoints)
 
@@ -1223,8 +1249,9 @@ class PyDevJsonCommandProcessor(object):
         try:
             scopes = [
                 Scope("Locals", ScopeRequest(int(variables_reference), "locals"), False, presentationHint="locals"),
-                Scope("Globals", ScopeRequest(int(variables_reference), "globals"), False),
             ]
+            if not _frame_locals_are_globals(py_db, int(variables_reference)):
+                scopes.append(Scope("Globals", ScopeRequest(int(variables_reference), "globals"), False))
         except (ValueError, TypeError):
             pydev_log.info("Failed to create scopes for frame id: %s", frame_id)
             scopes = []
@@ -1447,6 +1474,15 @@ class PyDevJsonCommandProcessor(object):
         if args.justMyCode is not None:
             self.api.set_use_libraries_filter(py_db, args.justMyCode)
             self._update_exception_breakpoints_ignore_libraries(py_db)
+
+        ipython_console = args.kwargs.get("ipythonConsole")
+        if ipython_console is not None:
+            pydevd_ipython_console.set_enabled(ipython_console)
+
+        # The Variables Loading Policy of the IDE, changed during the session.
+        values_policy = args.kwargs.get("valuesPolicy")
+        if values_policy is not None and not custom_pydevd_utils.set_values_policy(values_policy):
+            pydev_log.info("Unknown valuesPolicy debugger property: %s", values_policy)
 
         # TODO: Support other common settings. Note that not all of these might be relevant to python.
         # AllowOutOfProcessSymbols: 0 or 1

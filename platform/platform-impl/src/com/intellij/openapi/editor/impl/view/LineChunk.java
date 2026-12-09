@@ -2,32 +2,51 @@
 package com.intellij.openapi.editor.impl.view;
 
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.impl.EditorImpl;
 import com.intellij.openapi.editor.impl.FontFallbackIterator;
-import com.intellij.openapi.editor.impl.FontInfo;
-import com.intellij.util.BitUtil;
+import com.intellij.openapi.editor.markup.FontFamilies;
+import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.util.text.CharArrayUtil;
+import com.intellij.util.ui.JdkConstants.FontStyle;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.awt.Color;
 import java.awt.Font;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 class LineChunk {
   private static final Logger LOG = Logger.getInstance(LineChunk.class);
 
-  private List<LineFragment> fragments; // in logical order
+  /**
+   * The fragments in logical order, or null when the chunk is not laid out. The array never changes.
+   */
+  private LineFragment @Nullable [] fragments;
   private final int startOffset;
   private final int endOffset;
+
+  /**
+   * The class of the chunk text, or null before the first layout. The text of a chunk never changes, so the class stays.
+   */
+  private @Nullable TextClass textClass;
+
+  /**
+   * The largest ascent of the fonts of the font families in this chunk, see {@link TextFonts#ascent()}, or -1 before the first layout.
+   */
+  private short fontFamiliesAscent = -1;
+
+  /**
+   * The largest descent of the fonts of the font families in this chunk, see {@link TextFonts#descent()}, or -1 before the first layout.
+   */
+  private short fontFamiliesDescent = -1;
 
   LineChunk(int startOffset, int endOffset) {
     this(startOffset, endOffset, null);
   }
 
-  LineChunk(int startOffset, int endOffset, @Nullable List<LineFragment> fragments) {
+  LineChunk(int startOffset, int endOffset, LineFragment @Nullable [] fragments) {
     this.startOffset = startOffset;
     this.endOffset = endOffset;
     this.fragments = fragments;
@@ -41,43 +60,57 @@ class LineChunk {
     return endOffset;
   }
 
-  int fragmentCount() {
-    return fragments.size();
-  }
-
-  LineFragment getFragment(int index) {
-    return fragments.get(index);
-  }
-
   void clearFragments() {
     fragments = null;
+  }
+
+  /**
+   * Says that the chunk holds its fragments, so {@link #ensureLayout} returns them without a new layout.
+   */
+  boolean isLaidOut() {
+    return fragments != null;
+  }
+
+  /**
+   * Returns the largest descent of the fonts of the font families in this chunk.
+   * With {@code descent} false, it returns the largest ascent.
+   * It is -1 before the first layout of the chunk. The editor fonts count as 0.
+   * The value stays after {@link #clearFragments()}, and each layout writes it again.
+   */
+  int getFontFamiliesMetric(boolean descent) {
+    return descent ? fontFamiliesDescent : fontFamiliesAscent;
   }
 
   boolean isReal() {
     return true;
   }
 
-  void addFragments(
-    char[] chars,
-    byte level,
-    @NotNull FontFallbackIterator ffi,
-    @NotNull EditorView view
+  /**
+   * Lays the chunk out when it has no fragments, and returns its fragments in logical order.
+   * The layout reads the document text and the text layout values of {@code viewSnapshot}.
+   * The snapshot must have metrics and a font resolver, see {@link EditorView#getSnapshotForTextLayout}.
+   * The array never changes, so the caller can keep reading it after the cache drops the layout of the chunk.
+   * The caller must not write to it.
+   */
+  LineFragment @NotNull [] ensureLayout(
+    @NotNull EditorView view,
+    @NotNull EditorViewSnapshot viewSnapshot,
+    int line,
+    byte level
   ) {
-    fragments = new ArrayList<>();
-    addFragments(chars, getStartOffset(), getEndOffset(), level, false, null, ffi, view);
-  }
-
-  void ensureLayout(@NotNull EditorView view, int line, byte level) {
     if (isReal()) {
       view.getTextLayoutCache().onChunkAccess(this);
     }
-    if (fragments != null) {
-      return;
+    LineFragment[] known = fragments;
+    if (known != null) {
+      return known;
     }
     assert isReal();
-    fragments = new ArrayList<>();
+    view.getTextLayoutCache().checkLayoutInputs(viewSnapshot.textLayoutInputs());
+    List<LineFragment> newFragments = new ArrayList<>();
     EditorImpl editor = view.getEditor();
-    int lineStartOffset = view.getDocument().getLineStartOffset(line);
+    DocumentText document = viewSnapshot.document();
+    int lineStartOffset = document.lineStartOffset(line);
     int start = lineStartOffset + getStartOffset();
     int end = lineStartOffset + getEndOffset();
     if (LOG.isDebugEnabled()) {
@@ -85,65 +118,110 @@ class LineChunk {
     }
     IterationState it = new IterationState(
       editor,
+      document,
+      viewSnapshot.highlighter(),
       start,
       end,
       null,
       false,
       true,
       false,
-      false
+      false,
+      IterationState.Appearance.ofFonts(editor),
+      null
     );
-    FontFallbackIterator ffi = new FontFallbackIterator()
-      .setPreferredFonts(editor.getColorsScheme().getFontPreferences())
-      .setFontRenderContext(view.getFontRenderContext());
-    boolean specialCharsEnabled = editor.getSettings().isShowingSpecialChars();
-    char[] chars = CharArrayUtil.fromSequence(view.getDocument().getImmutableCharSequence(), start, end);
-    int currentFontType = 0;
+    EditorFontResolver fontResolver = viewSnapshot.fontResolver();
+    FontFallbackIterator ffi = new FontFallbackIterator(
+      fontResolver.editorFonts(),
+      fontResolver.fontRenderContext(),
+      Font.PLAIN
+    );
+    Font specialCharacterFont = fontResolver.specialCharacterFont();
+    TabFragment tabFragment = viewSnapshot.tabFragment();
+    char[] chars = CharArrayUtil.fromSequence(document.chars(), start, end);
+    TextClass textClass = this.textClass;
+    if (textClass == null) {
+      textClass = TextClass.of(chars);
+      this.textClass = textClass;
+    }
+    boolean printableAsciiText = level == 0 && switch (textClass) {
+      case PRINTABLE_ASCII, PRINTABLE_ASCII_WITH_TABS -> true;
+      case OTHER -> false;
+    };
+    @FontStyle int currentFontType = Font.PLAIN;
     Color currentColor = null;
+    TextFonts currentFonts = fontResolver.editorFonts();
+    FontFamilies lastFontFamilies = null;
+    TextFonts lastFonts = currentFonts;
+    TextFonts.PrintableAsciiLayout currentAsciiLayout = printableAsciiText ? currentFonts.printableAsciiLayout(currentFontType) : null;
+    int maxAscent = 0;
+    int maxDescent = 0;
     int currentStart = start;
     while (!it.atEnd()) {
-      int fontType = it.getMergedAttributes().getFontType();
-      Color color = it.getMergedAttributes().getForegroundColor();
-      //noinspection MagicConstant
-      if (fontType != currentFontType || !color.equals(currentColor)) {
+      TextAttributes attributes = it.getMergedAttributes();
+      @FontStyle int fontType = attributes.getFontType();
+      Color color = attributes.getForegroundColor();
+      FontFamilies fontFamilies = attributes.getFontFamilies();
+      if (fontFamilies != lastFontFamilies) {
+        lastFonts = fontsOf(fontFamilies, fontResolver, editor, start, end);
+        lastFontFamilies = fontFamilies;
+        maxAscent = Math.max(maxAscent, lastFonts.ascent());
+        maxDescent = Math.max(maxDescent, lastFonts.descent());
+      }
+      if (fontType != currentFontType || !color.equals(currentColor) || lastFonts != currentFonts) {
         int tokenStart = it.getStartOffset();
         if (tokenStart > currentStart) {
           addFragments(
+            newFragments,
             chars,
             currentStart - start,
             tokenStart - start,
             level,
-            specialCharsEnabled,
-            view.getTabFragment(),
+            textClass,
+            currentAsciiLayout,
+            specialCharacterFont,
+            tabFragment,
             ffi,
-            view
+            viewSnapshot
           );
         }
         currentStart = tokenStart;
         currentColor = color;
-        //noinspection MagicConstant
-        ffi.setFontStyle(currentFontType = fontType);
+        currentFontType = fontType;
+        currentFonts = lastFonts;
+        currentAsciiLayout = printableAsciiText ? currentFonts.printableAsciiLayout(currentFontType) : null;
+        ffi.setFontStyle(currentFontType);
+        ffi.setFontLookup(currentFonts);
       }
       it.advance();
     }
     if (end > currentStart) {
       addFragments(
+        newFragments,
         chars,
         currentStart - start,
         end - start,
         level,
-        specialCharsEnabled,
-        view.getTabFragment(),
+        textClass,
+        currentAsciiLayout,
+        specialCharacterFont,
+        tabFragment,
         ffi,
-        view
+        viewSnapshot
       );
     }
-    view.getSizeManager().textLayoutPerformed(start, end);
-    assert !fragments.isEmpty();
+    LineFragment[] laidOut = newFragments.toArray(new LineFragment[0]);
+    assert laidOut.length > 0;
+    fragments = laidOut;
+    fontFamiliesAscent = toMetric(maxAscent);
+    fontFamiliesDescent = toMetric(maxDescent);
+    view.getSizeManager().textLayoutPerformed(line, start, end);
+    return laidOut;
   }
 
   @NotNull LineChunk subChunk(
     @NotNull EditorView view,
+    @NotNull EditorViewSnapshot viewSnapshot,
     int line,
     int targetStartOffset,
     int targetEndOffset,
@@ -157,155 +235,118 @@ class LineChunk {
     int end = Math.min(getEndOffset(), targetEndOffset);
     if (quickEvaluationListener != null && fragments == null) {
       quickEvaluationListener.run();
-      int startColumn = view.offsetToLogicalColumn(line, start);
-      int endColumn = view.offsetToLogicalColumn(line, end);
-      var approximationFragment = new ApproximationFragment(end - start, endColumn - startColumn, view.getMaxCharWidth());
-      return new SyntheticLineChunk(start, end, Collections.singletonList(approximationFragment));
+      int startColumn = viewSnapshot.offsetToLogicalColumn(line, start);
+      int endColumn = viewSnapshot.offsetToLogicalColumn(line, end);
+      var approximationFragment = new ApproximationFragment(end - start, endColumn - startColumn, viewSnapshot.maxCharWidth());
+      return new SyntheticLineChunk(start, end, new LineFragment[]{approximationFragment});
     }
     if (start == getStartOffset() && end == getEndOffset()) {
       return this;
     }
-    ensureLayout(view, line, level);
-    LineChunk chunk0 = new SyntheticLineChunk(start, end, new ArrayList<>());
-    int offset = getStartOffset();
-    for (LineFragment fragment : fragments) {
-      if (end <= offset) {
-        break;
-      }
-      int endOffset = offset + fragment.getLength();
-      if (start < endOffset) {
-        int subStart = Math.max(start, offset) - offset;
-        int subEnd = Math.min(end, endOffset) - offset;
-        LineFragment subFragment = fragment.subFragment(subStart, subEnd);
-        chunk0.fragments.add(subFragment);
-      }
-      offset = endOffset;
+    LineFragment[] laidOut = ensureLayout(view, viewSnapshot, line, level);
+    int firstIndex = 0;
+    int firstOffset = getStartOffset();
+    while (firstOffset + laidOut[firstIndex].getLength() <= start) {
+      firstOffset += laidOut[firstIndex].getLength();
+      firstIndex++;
     }
-    return chunk0;
+    int endIndex = firstIndex;
+    int endIndexOffset = firstOffset;
+    while (endIndex < laidOut.length && endIndexOffset < end) {
+      endIndexOffset += laidOut[endIndex].getLength();
+      endIndex++;
+    }
+    LineFragment[] subFragments = new LineFragment[endIndex - firstIndex];
+    int offset = firstOffset;
+    for (int i = firstIndex; i < endIndex; i++) {
+      LineFragment fragment = laidOut[i];
+      int fragmentEnd = offset + fragment.getLength();
+      int subStart = Math.max(start, offset) - offset;
+      int subEnd = Math.min(end, fragmentEnd) - offset;
+      subFragments[i - firstIndex] = fragment.subFragment(subStart, subEnd);
+      offset = fragmentEnd;
+    }
+    return new SyntheticLineChunk(start, end, subFragments);
   }
 
-  private void addFragments(
-    char[] text,
+  /**
+   * Returns the font metric in pixels as a short. A metric above {@link Short#MAX_VALUE} becomes that value.
+   */
+  private static short toMetric(int pixels) {
+    return (short)Math.min(pixels, Short.MAX_VALUE);
+  }
+
+  /**
+   * Adds the fragments of the chunk chars from {@code start} to {@code end}, which have one style.
+   * With {@code asciiLayout}, the chunk text is printable ASCII, maybe with tabs, and the chars get the font and the widths of the layout.
+   * Otherwise, {@code ffi} finds the fonts of the chars.
+   */
+  private static void addFragments(
+    List<LineFragment> fragments,
+    char[] chars,
     int start,
     int end,
     byte level,
-    boolean showSpecialChars,
-    @Nullable TabFragment tabFragment,
-    @NotNull FontFallbackIterator ffi,
-    @NotNull EditorView view
-  ) {
-    assert start < end;
-    boolean isRtl = BitUtil.isSet(level, 1);
-    int last = start;
-    for (int i = start; i < end; i++) {
-      char c = text[i];
-      LineFragment specialFragment = null;
-      if (c == '\t') {
-        assert level == 0;
-        specialFragment = tabFragment;
-      } else if (showSpecialChars) {
-        // only BMP special chars are supported currently, so there's no need to check for surrogate pairs
-        specialFragment = SpecialCharacterFragment.create(view, c, text, i);
-      }
-      if (specialFragment != null) {
-        addFragmentsNoTabs(text, last, i, isRtl, ffi, view);
-        fragments.add(specialFragment);
-        last = i + 1;
-      }
-    }
-    addFragmentsNoTabs(text, last, end, isRtl, ffi, view);
-    assert fragmentCount() > 0;
-  }
-
-  private void addFragmentsNoTabs(
-    char[] text,
-    int start,
-    int end,
-    boolean isRtl,
+    TextClass textClass,
+    TextFonts.@Nullable PrintableAsciiLayout asciiLayout,
+    @Nullable Font specialCharacterFont,
+    TabFragment tabFragment,
     FontFallbackIterator ffi,
-    EditorView view
+    EditorViewSnapshot viewSnapshot
   ) {
-    if (start >= end) {
-      return;
+    if (asciiLayout != null) {
+      boolean hasTabs = switch (textClass) {
+        case PRINTABLE_ASCII_WITH_TABS -> true;
+        case PRINTABLE_ASCII, OTHER -> false;
+      };
+      LineFragmentBuilder.addPrintableAsciiFragments(fragments, chars, start, end, hasTabs, tabFragment, asciiLayout, viewSnapshot);
     }
-    for (ffi.start(text, start, end); !ffi.atEnd(); ffi.advance()) {
-      int start0 = ffi.getStart();
-      int end0 = ffi.getEnd();
-      FontInfo fontInfo = ffi.getFontInfo();
-      if (start0 < end0) {
-        assert fontInfo != null;
-        createTextFragments(text, start0, end0, isRtl, fontInfo, view);
-      }
+    else {
+      LineFragmentBuilder.addFragments(fragments, chars, start, end, level, specialCharacterFont, tabFragment, ffi, viewSnapshot);
     }
   }
 
-  private void createTextFragments(
-    char[] lineChars,
+  /**
+   * The class of the text of a chunk. The layout of a chunk with printable ASCII text, maybe with tabs, needs no font fallback.
+   */
+  private enum TextClass {
+    PRINTABLE_ASCII,
+    PRINTABLE_ASCII_WITH_TABS,
+    OTHER;
+
+    static @NotNull TextClass of(char @NotNull [] chars) {
+      boolean hasTabs = false;
+      for (char c : chars) {
+        if (c == '\t') {
+          hasTabs = true;
+        }
+        else if (!TextFonts.isPrintableAscii(c)) {
+          return OTHER;
+        }
+      }
+      return hasTabs ? PRINTABLE_ASCII_WITH_TABS : PRINTABLE_ASCII;
+    }
+  }
+
+  /**
+   * Returns the fonts of the font families. An unresolved value gets the editor fonts, and the editor resolves it later.
+   * The chunk from {@code start} to {@code end} is the text that the editor lays out again then.
+   */
+  private static TextFonts fontsOf(
+    @Nullable FontFamilies fontFamilies,
+    EditorFontResolver fontResolver,
+    EditorImpl editor,
     int start,
-    int end,
-    boolean isRtl,
-    FontInfo fontInfo,
-    EditorView view
+    int end
   ) {
-    boolean needsLayout = isRtl || fontInfo.getFont().hasLayoutAttributes();
-    boolean nonLatinText = false;
-    if (!needsLayout) {
-      if (containsSurrogatePairs(lineChars, start, end - 1) || // no need to check last character for high surrogate
-          Font.textRequiresLayout(lineChars, start, end)) {
-        needsLayout = true;
-        nonLatinText = true;
-      }
+    if (fontFamilies == null) {
+      return fontResolver.editorFonts();
     }
-    if (!needsLayout) {
-      LineFragment fragment = new SimpleTextFragment(lineChars, start, end, fontInfo, view);
-      fragments.add(fragment);
-      return;
+    TextFonts fonts = fontResolver.resolvedFonts(fontFamilies);
+    if (fonts == null) {
+      editor.recordUnresolvedFontFamilies(fontFamilies, start, end);
+      return fontResolver.editorFonts();
     }
-    int lastOffset = start;
-    if (nonLatinText || containsNonLatinText(lineChars, start, end)) {
-      // Split text by scripts. JDK does this as well inside 'Font.layoutGlyphVector',
-      // but doing it here effectively disables brace matching logic in 'layoutGlyphVector',
-      // which breaks ligatures in some cases (see JBR-10).
-      Character.UnicodeScript lastScript = Character.UnicodeScript.COMMON;
-      for (int i = start; i < end; i++) {
-        int c = Character.codePointAt(lineChars, i, end);
-        if (Character.isSupplementaryCodePoint(c)) {
-          //noinspection AssignmentToForLoopParameter
-          i++;
-        }
-        Character.UnicodeScript script = Character.UnicodeScript.of(c);
-        if (script != Character.UnicodeScript.COMMON &&
-            script != Character.UnicodeScript.INHERITED &&
-            script != Character.UnicodeScript.UNKNOWN) {
-          if (lastScript != script && lastScript != Character.UnicodeScript.COMMON) {
-            LineFragment fragment = new ComplexTextFragment(lineChars, lastOffset, i, isRtl, fontInfo, view);
-            fragments.add(fragment);
-            lastOffset = i;
-          }
-          lastScript = script;
-        }
-      }
-    }
-    LineFragment fragment = new ComplexTextFragment(lineChars, lastOffset, end, isRtl, fontInfo, view);
-    fragments.add(fragment);
-  }
-
-  private static boolean containsSurrogatePairs(char[] chars, int start, int end) {
-    for (int i = start; i < end; i++) {
-      if (Character.isHighSurrogate(chars[i]) &&
-          Character.isLowSurrogate(chars[i + 1])) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean containsNonLatinText(char[] chars, int start, int end) {
-    for (int i = start; i < end; i++) {
-      if (chars[i] >= 0x2ea /* first non-Latin code point */) {
-        return true;
-      }
-    }
-    return false;
+    return fonts;
   }
 }

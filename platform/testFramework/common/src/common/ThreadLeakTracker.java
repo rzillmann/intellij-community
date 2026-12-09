@@ -5,6 +5,7 @@ import com.intellij.diagnostic.CoroutineDumperKt;
 import com.intellij.diagnostic.JVMResponsivenessMonitor;
 import com.intellij.diagnostic.PerformanceWatcher;
 import com.intellij.execution.process.ProcessIOExecutorService;
+import com.intellij.ide.RegionUrlMapper;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
@@ -14,7 +15,7 @@ import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.ShutDownTracker;
 import com.intellij.psi.stubs.StubIndex;
-import com.intellij.psi.stubs.StubIndexImpl;
+import com.intellij.psi.stubs.StubIndexEx;
 import com.intellij.util.FlushingDaemon;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.indexing.FileBasedIndex;
@@ -23,6 +24,7 @@ import com.intellij.util.ui.EDT;
 import com.intellij.util.ui.UIUtil;
 import org.jetbrains.annotations.ApiStatus.Internal;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jetbrains.io.NettyUtil;
@@ -39,6 +41,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.concurrent.locks.LockSupport;
 import java.util.prefs.Preferences;
 
@@ -74,13 +77,17 @@ public final class ThreadLeakTracker {
 
   // The name of the single-file Rider backend host.
   // The value must match the AssemblyName in the project of the backend host.
-  private static final String RIDER_BACKEND_HOST_NAME = "RiderStub";
+  private static final String RIDER_BACKEND_HOST_NAME = "Rider.BackendHost";
 
   // contains prefixes of the thread names which are known to be long-running (and thus exempted from the leaking threads' detection)
   private static final Set<String> wellKnownOffenders;
 
   static {
     @SuppressWarnings("deprecation") List<String> offenders = List.of(
+      // The app service AirIdeConnectionManager of Air holds one connection until the application ends, and the first test
+      // that reaches it starts the pump thread of that connection. The name is AIR_IDE_APP_PUMP_THREAD_NAME of
+      // AirIdeConnectionImpl.kt. The pump of each other air-ide connection has another name, so its leak still counts.
+      "air-ide connection of the application",
       "ApplicationImpl pooled thread ", // com.intellij.util.concurrency.AppScheduledExecutorService.POOLED_THREAD_PREFIX
       "AWT-EventQueue-",
       "AWT-Shutdown",
@@ -140,7 +147,9 @@ public final class ThreadLeakTracker {
       "process reaper", // Thread[#46,process reaper(pid7496),10,InnocuousThreadGroup] (since JDK-8279488 part of InnocuousThreadGroup)
       "qtp", // used in tests for mocking via WireMock in integration testing
       "rd throttler", // daemon thread created by com.jetbrains.rd.util.AdditionalApiKt.getTimer
+      "Reference Cleaner", // org.jetbrains.skia.impl.Cleaner: one daemon for each JVM, started on the first use of Skia
       "Reference Handler",
+      RegionUrlMapper.LOADER_THREAD_PREFIX,
       "Rider.Backend", // ignore process + io threads because backend follows application lifecycle and can be started during the test
       "Rider.LightweightBackend", // same as Rider.Backend, but for the lightweight backend process
       "RMI GC Daemon",
@@ -148,6 +157,7 @@ public final class ThreadLeakTracker {
       "Save classpath indexes for file loader",
       "Shared Index Hash Index Flushing Queue",
       "Signal Dispatcher",
+      "StatisticsFileEventLogger", // com.intellij.internal.statistic.eventLog.StatisticsFileEventLogger.logExecutor
       "SystemPropertyWatcher", //started by sun.awt.UNIXToolkit.initSystemPropertyWatcher
       "tc-okhttp-stream", // Dockers "com.github.dockerjava.okhttp.UnixDomainSocket.recv"
       "testcontainers",
@@ -192,25 +202,64 @@ public final class ThreadLeakTracker {
     Map<String, Thread> all = getThreads();
     Map<String, Thread> after = new HashMap<>(all);
     after.keySet().removeAll(threadsBefore.keySet());
+    removeCoroutinesRunningBefore(after, threadsBefore.keySet());
     Map<Thread, StackTraceElement[]> stackTraces = ContainerUtil.map2Map(
       after.values(),
       thread -> new Pair<>(thread, thread.getStackTrace())
     );
+    boolean screencastStarted = ContainerUtil.exists(stackTraces.values(), ThreadLeakTracker::isScreencastTokenWatcher);
     for (Thread thread : after.values()) {
-      waitForThread(thread, stackTraces, all, after);
+      waitForThread(thread, stackTraces, all, after, screencastStarted);
     }
+  }
+
+  /**
+   * Removes from {@code after} the threads that run a coroutine which already ran at the start, on the same or on another thread.
+   * In the coroutine debug mode, a thread that runs a coroutine has the name "thread name @coroutine name#coroutine id".
+   * When the coroutine resumes on another thread, the thread name changes, but the coroutine suffix stays.
+   * For example, a test fixture coroutine sets up a project on one thread and waits for its teardown on another thread.
+   */
+  private static void removeCoroutinesRunningBefore(Map<String, Thread> after, Set<String> threadNamesBefore) {
+    Set<String> coroutinesBefore = new HashSet<>();
+    for (String name : threadNamesBefore) {
+      String coroutine = getCoroutineSuffix(name);
+      if (coroutine != null) {
+        coroutinesBefore.add(coroutine);
+      }
+    }
+    if (!coroutinesBefore.isEmpty()) {
+      after.keySet().removeIf(name -> coroutinesBefore.contains(getCoroutineSuffix(name)));
+    }
+  }
+
+  /**
+   * Returns the suffix " @coroutine name#coroutine id" that the coroutine debug mode adds to the thread name, or null.
+   */
+  private static @Nullable String getCoroutineSuffix(String threadName) {
+    int separator = threadName.lastIndexOf(" @");
+    int idStart = threadName.lastIndexOf('#') + 1;
+    if (separator < 0 || idStart <= separator || idStart == threadName.length()) {
+      return null;
+    }
+    for (int i = idStart; i < threadName.length(); i++) {
+      if (!Character.isDigit(threadName.charAt(i))) {
+        return null;
+      }
+    }
+    return threadName.substring(separator);
   }
 
   private static void waitForThread(Thread thread,
                                     @Unmodifiable Map<Thread, StackTraceElement[]> stackTraces,
                                     Map<String, Thread> all,
-                                    Map<String, Thread> after) {
+                                    Map<String, Thread> after,
+                                    boolean screencastStarted) {
     if (!shouldWaitForThread(thread)) {
       return;
     }
     long start = System.currentTimeMillis();
     StackTraceElement[] traceBeforeWait = thread.getStackTrace();
-    if (shouldIgnore(thread, traceBeforeWait)) {
+    if (shouldIgnore(thread, traceBeforeWait, screencastStarted)) {
       return;
     }
     int WAIT_SEC = 10;
@@ -228,13 +277,13 @@ public final class ThreadLeakTracker {
       }
       // after some time, the submitted task can finish and the thread can become idle
       stackTrace = thread.getStackTrace();
-      if (shouldIgnore(thread, stackTrace)) break;
+      if (shouldIgnore(thread, stackTrace, screencastStarted)) break;
       // avoid busy-waiting, otherwise other threads might yield priority to this one (see sleepIfNeededToGivePriorityToAnotherThread)
       LockSupport.parkNanos(10_000_000);
     }
 
     // check once more because the thread name may be set via race
-    if (shouldIgnore(thread, stackTrace)) {
+    if (shouldIgnore(thread, stackTrace, screencastStarted)) {
       return;
     }
 
@@ -268,17 +317,22 @@ public final class ThreadLeakTracker {
       return;
     }
     FileBasedIndex fileBasedIndex = app.getServiceIfCreated(FileBasedIndex.class);
-    if (fileBasedIndex instanceof FileBasedIndexEx) {
-      ((FileBasedIndexEx)fileBasedIndex).waitUntilIndicesAreInitialized();
+    if (fileBasedIndex instanceof FileBasedIndexEx fileBasedIndexEx) {
+      fileBasedIndexEx.waitUntilIndicesAreInitialized();
     }
     StubIndex stubIndex = app.getServiceIfCreated(StubIndex.class);
-    if (stubIndex instanceof StubIndexImpl) {
-      ((StubIndexImpl)stubIndex).waitUntilStubIndexedInitialized();
+    if (stubIndex instanceof StubIndexEx stubIndexEx) {
+      stubIndexEx.waitUntilStubIndexedInitialized();
     }
   }
 
+  /**
+   * A worker thread of the JUnit executor of a parallel run. Such a thread runs the tests, so it is no leak of a test.
+   */
+  private static final Pattern JUNIT_WORKER_THREAD_NAME = Pattern.compile("junit-\\d+-worker-\\d+");
+
   private static boolean shouldWaitForThread(Thread thread) {
-    if (thread == Thread.currentThread()) {
+    if (thread == Thread.currentThread() || JUNIT_WORKER_THREAD_NAME.matcher(thread.getName()).matches()) {
       return false;
     }
     ThreadGroup group = thread.getThreadGroup();
@@ -288,7 +342,7 @@ public final class ThreadLeakTracker {
     return true;
   }
 
-  private static boolean shouldIgnore(Thread thread, StackTraceElement[] stackTrace) {
+  private static boolean shouldIgnore(Thread thread, StackTraceElement[] stackTrace, boolean screencastStarted) {
     if (!thread.isAlive()) return true;
     if (stackTrace.length == 0) return true;
     if (isWellKnownOffender(thread.getName())) return true;
@@ -308,7 +362,46 @@ public final class ThreadLeakTracker {
            || isJfrPeriodicTasks(stackTrace)
            || isIjentMediatorThread(stackTrace)
            || windowsCompletionPortLeakForDocker(stackTrace)
-           || isSwingAccessibilityThread(stackTrace);
+           || isSwingAccessibilityThread(stackTrace)
+           || isWaylandScreencastThread(thread, stackTrace, screencastStarted);
+  }
+
+  /**
+   * On Wayland, the first {@link java.awt.Robot} screen capture starts the screencast threads of the JDK.
+   * They live until the JVM exits.
+   * The watch service threads of the token storage have no owner frame.
+   * Thus they are ignored only when the same leak check finds the "ScreencastWatcher" thread.
+   *
+   * @param screencastStarted true when the threads of the leak check include the "ScreencastWatcher" thread
+   */
+  private static boolean isWaylandScreencastThread(Thread thread, StackTraceElement[] stackTrace, boolean screencastStarted) {
+    if (isScreencastTokenWatcher(stackTrace)) return true;
+    // "auto-close screencast session" (alive) WAITING
+    // at java.base/java.lang.Object.wait(Object.java:351)
+    // at java.base/java.util.TimerThread.mainLoop(Timer.java:543)
+    if (thread.getName().equals("auto-close screencast session")) {
+      return ContainerUtil.exists(stackTrace, element -> element.getClassName().equals("java.util.TimerThread"));
+    }
+    if (!screencastStarted) return false;
+    // "FileSystemWatchService" (alive) RUNNABLE
+    // at java.base/sun.nio.fs.LinuxWatchService.poll(Native Method)
+    // at java.base/sun.nio.fs.LinuxWatchService$Poller.run(LinuxWatchService.java:307)
+    //
+    // "MRFS-drain-local" (alive) WAITING
+    // at java.base/sun.nio.fs.AbstractWatchService.take(AbstractWatchService.java:118)
+    // at com.intellij.platform.core.nio.fs.MultiRoutingWatchServiceDelegate.lambda$startDrainThread$0(MultiRoutingWatchServiceDelegate.java:67)
+    return ContainerUtil.exists(stackTrace, element ->
+      element.getClassName().equals("sun.nio.fs.LinuxWatchService$Poller") ||
+      element.getClassName().equals("com.intellij.platform.core.nio.fs.MultiRoutingWatchServiceDelegate") &&
+      element.getMethodName().contains("startDrainThread")
+    );
+  }
+
+  private static boolean isScreencastTokenWatcher(StackTraceElement[] stackTrace) {
+    // "ScreencastWatcher" (alive) WAITING
+    // at com.intellij.platform.core.nio.fs.MultiRoutingWatchServiceDelegate.take(MultiRoutingWatchServiceDelegate.java:126)
+    // at java.desktop/sun.awt.screencast.TokenStorage$WatcherThread.run(TokenStorage.java:204)
+    return ContainerUtil.exists(stackTrace, element -> element.getClassName().equals("sun.awt.screencast.TokenStorage$WatcherThread"));
   }
 
   private static boolean windowsCompletionPortLeakForDocker(StackTraceElement[] trace) {

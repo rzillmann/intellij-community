@@ -1,22 +1,30 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.markdown.frontend.editor.livepreview
 
+import com.intellij.codeInsight.documentation.render.DocRenderItemUpdater
 import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.ui.UISettings
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.editor.Caret
 import com.intellij.openapi.editor.CustomFoldRegion
-import com.intellij.openapi.editor.CustomFoldRegionRenderer
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorCustomElementRenderer
 import com.intellij.openapi.editor.FoldRegion
 import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.InlayProperties
+import com.intellij.openapi.editor.VisualPosition
+import com.intellij.openapi.editor.actionSystem.EditorActionHandler
+import com.intellij.openapi.editor.actionSystem.EditorWriteActionHandler
 import com.intellij.openapi.editor.colors.CodeInsightColors
 import com.intellij.openapi.editor.colors.EditorFontType
 import com.intellij.openapi.editor.event.EditorMouseEvent
@@ -25,18 +33,26 @@ import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.editor.impl.EditorCssFontResolver
 import com.intellij.openapi.editor.impl.EditorImpl
+import com.intellij.openapi.editor.markup.CustomHighlighterOrder
+import com.intellij.openapi.editor.markup.CustomHighlighterRenderer
+import com.intellij.openapi.editor.markup.HighlighterLayer
+import com.intellij.openapi.editor.markup.HighlighterTargetArea
+import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.AppUIUtil
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.components.JBHtmlPane
 import com.intellij.ui.components.JBHtmlPaneConfiguration
 import com.intellij.ui.components.JBHtmlPaneStyleConfiguration
+import com.intellij.util.text.CharArrayUtil
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.NamedColorUtil
+import com.intellij.util.ui.StyleSheetUtil
 import com.intellij.util.ui.UIUtil
 import org.intellij.plugins.markdown.editor.livepreview.MarkdownLivePreviewSpec
 import org.intellij.plugins.markdown.editor.livepreview.toTextRange
@@ -44,16 +60,22 @@ import org.intellij.plugins.markdown.highlighting.MarkdownHighlighterColors
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.Font
+import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Point
+import java.awt.Rectangle
 import java.awt.event.InputEvent
 import java.awt.event.MouseEvent
 import java.awt.geom.Rectangle2D
+import java.util.concurrent.ConcurrentHashMap
 import javax.swing.SwingUtilities
 import javax.swing.text.AttributeSet
 import javax.swing.text.Element
 import javax.swing.text.html.HTML
 import javax.swing.text.html.HTMLDocument
+import javax.swing.text.html.StyleSheet
+
+private val LOG = logger<MarkdownLivePreviewHeadingRenderer>()
 
 /** [JBHtmlPane] represents a `<wbr>` with this character. */
 private const val ZERO_WIDTH_SPACE = '\u200B'
@@ -68,11 +90,14 @@ private const val SOURCE_RANGE_ATTRIBUTE = "md-src-pos"
 /**
  * Paints each heading line as HTML in a custom fold. The HTML heading element supplies its font size, scaled as in the JCEF preview.
  * While a heading shows its source, a block inlay below it takes the height difference to prevent UI jumps.
+ * On a sticky line, a revealed heading paints as a folded one.
+ * A sticky line shows the heading on one line, without soft wraps.
  * A plain click on a painted heading moves the caret to the source character under the mouse.
  * The Go-to Declaration mouse shortcut, such as Ctrl+Click, also runs Go to Declaration there.
  */
 internal class MarkdownLivePreviewHeadingRenderer(private val editor: EditorEx) : MarkdownLivePreviewElementRenderer {
-  private val spacers = ArrayList<Inlay<HeadingSpacer>>()
+  private var revealedHeadings = emptyList<RevealedHeading>()
+  private val styleSheets = ConcurrentHashMap<String, StyleSheet>()
 
   init {
     editor.addEditorMouseListener(object : EditorMouseListener {
@@ -86,34 +111,42 @@ internal class MarkdownLivePreviewHeadingRenderer(private val editor: EditorEx) 
   override fun documentChanged() = Unit
 
   override fun reconcile(presentation: MarkdownLivePreviewPresentation?) {
-    val wanted = HashMap<Int, Int>()
+    val wanted = HashSet<RevealedHeadingKey>()
+    val outdated = ArrayList<CustomFoldRegion>()
     for (element in presentation?.elements.orEmpty()) {
       val fold = element.folds.singleOrNull() as? HeadingFold ?: continue
       val range = fold.range
       val region = editor.foldingModel.getFoldRegion(range.startOffset, range.endOffset)
       if (region is CustomFoldRegion) {
-        if ((region.renderer as? HeadingPainter)?.needsLayout() == true) region.update()
+        if ((region.renderer as? HeadingPainter)?.needsUpdate() == true) outdated += region
         continue
       }
+      val painter = fold.painter()
       val sourceLines = editor.offsetToVisualLine(range.endOffset, true) - editor.offsetToVisualLine(range.startOffset, false) + 1
-      val height = fold.painter().height() - sourceLines * editor.lineHeight
-      if (height > 0) wanted[range.endOffset] = height
+      wanted += RevealedHeadingKey(range, painter, maxOf(0, painter.height() - sourceLines * editor.lineHeight))
     }
-    spacers.removeIf { spacer ->
-      val keep = spacer.isValid && wanted[spacer.offset] == spacer.renderer.height
-      if (keep) wanted.remove(spacer.offset) else Disposer.dispose(spacer)
-      !keep
+    if (outdated.isNotEmpty()) DocRenderItemUpdater.getInstance().updateFoldRegions(outdated, true)
+    val kept = ArrayList<RevealedHeading>()
+    val obsolete = ArrayList<RevealedHeading>()
+    for (heading in revealedHeadings) {
+      val key = heading.key()
+      if (key != null && wanted.remove(key)) kept += heading else obsolete += heading
     }
+    val changeCount = obsolete.size + wanted.size
+    if (changeCount == 0) return
+
     // The spacer takes the place of the painted heading, so it sits closer to the line than other inlays, such as an image.
     val properties = InlayProperties().relatesToPrecedingText(true).priority(Int.MAX_VALUE)
-    for ((offset, height) in wanted) {
-      editor.inlayModel.addBlockElement(offset, properties, HeadingSpacer(height))?.let(spacers::add)
+    editor.inlayModel.execute(changeCount > INLAY_BATCH_THRESHOLD) {
+      obsolete.forEach(Disposer::dispose)
+      wanted.mapTo(kept) { RevealedHeading(it, properties) }
+      revealedHeadings = kept
     }
   }
 
   override fun dispose() {
-    spacers.forEach(Disposer::dispose)
-    spacers.clear()
+    revealedHeadings.forEach(Disposer::dispose)
+    revealedHeadings = emptyList()
   }
 
   private fun moveCaretToClickedSource(event: EditorMouseEvent) {
@@ -157,11 +190,14 @@ internal class MarkdownLivePreviewHeadingRenderer(private val editor: EditorEx) 
 
     override fun create(editor: EditorEx): FoldRegion? {
       val foldingModel = editor.foldingModel
-      // The folding model refuses a custom fold that shares a boundary with a larger fold, such as the section fold that
-      // starts at a heading. An expanded fold hides nothing, so the heading replaces it.
+
       for (region in foldingModel.getRegionsOverlappingWith(range.startOffset, range.endOffset)) {
-        if (region !is CustomFoldRegion && region.isExpanded && !range.contains(region.textRange) &&
-            (region.startOffset == range.startOffset || region.endOffset == range.endOffset)) {
+        val surrounds = region.startOffset < range.startOffset && region.endOffset > range.endOffset
+        // The folding model refuses a custom fold that shares its end with a larger fold. It also refuses a custom fold that
+        // crosses a fold, such as the fold of a nested quote.
+        val sharesStart = region.startOffset == range.startOffset
+        if (region !is CustomFoldRegion && region.isExpanded && !range.contains(region.textRange) && !surrounds && !sharesStart) {
+          LOG.warn("The heading fold at $range removes the expanded fold $region")
           foldingModel.removeFoldRegion(region)
         }
       }
@@ -172,7 +208,7 @@ internal class MarkdownLivePreviewHeadingRenderer(private val editor: EditorEx) 
     /** The painter for the current look. A reveal and a refold in one presentation reuse it. */
     fun painter(): HeadingPainter {
       val look = look()
-      return painter?.takeIf { it.look == look } ?: HeadingPainter(editor, look).also { painter = it }
+      return painter?.takeIf { it.look == look } ?: HeadingPainter(editor, look, styleSheets).also { painter = it }
     }
 
     /** The look of the JCEF preview: bold, the default foreground, and the info foreground for h6. */
@@ -184,10 +220,48 @@ internal class MarkdownLivePreviewHeadingRenderer(private val editor: EditorEx) 
         foreground = if (heading.level == 6) NamedColorUtil.getInactiveTextColor() else scheme.defaultForeground,
         linkColor = scheme.getAttributes(CodeInsightColors.HYPERLINK_ATTRIBUTES)?.foregroundColor ?: scheme.defaultForeground,
         highlightBackground = scheme.getAttributes(MarkdownHighlighterColors.HIGHLIGHT)?.backgroundColor,
+        indent = getQuoteIndent(),
       )
+    }
+
+    /** The width of the quote markers before a quoted heading, as on a quoted text line. A top-level heading has none. */
+    private fun getQuoteIndent(): Int {
+      val text = editor.document.charsSequence
+      val start = range.startOffset
+      val lastMarker = StringUtil.lastIndexOf(text, '>', start, CharArrayUtil.shiftForward(text, start, range.endOffset, " \t>"))
+      if (lastMarker < start) return 0
+      val markerEnd = if (text.getOrNull(lastMarker + 1)?.let { it in " \t" } == true) lastMarker + 2 else lastMarker + 1
+      return getQuotePrefixWidth(editor, start, markerEnd)
+    }
+  }
+
+  private inner class RevealedHeading(wanted: RevealedHeadingKey, properties: InlayProperties) : Disposable {
+    private val painter = wanted.painter
+    private val highlighter = editor.markupModel.addRangeHighlighter(
+      wanted.range.startOffset, wanted.range.endOffset, HighlighterLayer.ADDITIONAL_SYNTAX, null, HighlighterTargetArea.EXACT_RANGE,
+    )
+    private val spacer = if (wanted.spacerHeight > 0) {
+      editor.inlayModel.addBlockElement(wanted.range.endOffset, properties, HeadingSpacer(wanted.spacerHeight))
+    } else null
+
+    init {
+      highlighter.customRenderer = painter
+    }
+
+    fun key(): RevealedHeadingKey? {
+      if (!highlighter.isValid) return null
+      if (spacer != null && (!spacer.isValid || spacer.offset != highlighter.endOffset)) return null
+      return RevealedHeadingKey(highlighter.textRange, painter, spacer?.renderer?.height ?: 0)
+    }
+
+    override fun dispose() {
+      highlighter.dispose()
+      if (spacer != null) Disposer.dispose(spacer)
     }
   }
 }
+
+private data class RevealedHeadingKey(val range: TextRange, val painter: HeadingPainter, val spacerHeight: Int)
 
 /** Everything a heading pane depends on. Equal looks paint the same pixels, so the reconciler keeps their regions. */
 private data class HeadingLook(
@@ -196,27 +270,62 @@ private data class HeadingLook(
   val foreground: Color,
   val linkColor: Color,
   val highlightBackground: Color?,
+  val indent: Int,
 )
 
-/** Paints one heading with its own [JBHtmlPane]. The layout is cached for the current wrap width. */
-private class HeadingPainter(private val editor: EditorEx, val look: HeadingLook) : CustomFoldRegionRenderer {
-  private val pane = createPane()
-  private var laidOut = false
+/**
+ * Paints one heading with its own [JBHtmlPane]. The layout is cached for the current wrap width.
+ * [DocRenderItemUpdater] creates the pane on the EDT. Until then, the fold takes one line and paints nothing.
+ */
+private class HeadingPainter(
+  private val editor: EditorEx,
+  val look: HeadingLook,
+  private val styleSheets: ConcurrentHashMap<String, StyleSheet>,
+) : DocRenderItemUpdater.Renderer, CustomHighlighterRenderer {
+  private var pane: JBHtmlPane? = null
   private var layoutWidth: Int? = null
+  private var isWrapped = false
 
-  fun needsLayout(): Boolean = !laidOut || layoutWidth != wrapWidth(editor)
+  fun needsUpdate(): Boolean = pane == null || layoutWidth != wrapWidth(editor)
 
   fun height(): Int = maxOf(editor.lineHeight, layout().height)
 
-  override fun calcWidthInPixels(region: CustomFoldRegion): Int = layout().width
+  override fun invalidate(recreateContent: Boolean) {
+    if (recreateContent) pane()
+  }
 
-  override fun calcHeightInPixels(region: CustomFoldRegion): Int = height()
+  override fun calcWidthInPixels(region: CustomFoldRegion): Int = look.indent + if (pane == null) 0 else layout().width
+
+  override fun calcHeightInPixels(region: CustomFoldRegion): Int = if (pane == null) editor.lineHeight else height()
 
   override fun paint(region: CustomFoldRegion, g: Graphics2D, targetRegion: Rectangle2D, textAttributes: TextAttributes) {
+    if (pane != null) paintPane(g, targetRegion)
+  }
+
+  override fun paint(editor: Editor, highlighter: RangeHighlighter, g: Graphics) {
+    if (editor !is EditorImpl || !editor.isStickyLinePainting || !highlighter.isValid) return
+    val line = editor.visualPositionToXY(
+      VisualPosition(editor.offsetToVisualLine(highlighter.startOffset, false), 0)
+    )
+    val visibleArea = editor.scrollingModel.visibleArea
+    g.color = editor.backgroundColor
+    g.fillRect(line.x + look.indent, line.y, visibleArea.x + visibleArea.width - line.x - look.indent, editor.lineHeight)
+    paintPane(g as Graphics2D, Rectangle(line.x, line.y, visibleArea.width, editor.lineHeight))
+  }
+
+  override fun getOrder(): CustomHighlighterOrder = CustomHighlighterOrder.AFTER_TEXT
+
+  private fun paintPane(g: Graphics2D, targetRegion: Rectangle2D) {
+    val pane = pane()
+    val isStickyLine = (editor as? EditorImpl)?.isStickyLinePainting == true
+    val wrapWidth = layoutWidth
+    val isWrapped = isWrapped
+    if (isStickyLine && isWrapped) layout(null)
+    val regionHeight = if (isStickyLine) editor.lineHeight else targetRegion.height.toInt()
     val graphics = g.create() as Graphics2D
     try {
-      graphics.translate(targetRegion.x, targetRegion.y + paneY(targetRegion.height.toInt()))
-      if (pane.height > editor.lineHeight && (editor as? EditorImpl)?.isStickyLinePainting == true) {
+      graphics.translate(targetRegion.x + look.indent, targetRegion.y + paneY(regionHeight))
+      if (isStickyLine && pane.height > editor.lineHeight) {
         // A sticky line shows exactly one line, so the size of the header needs to be adjusted to fit
         val scale = editor.lineHeight.toDouble() / pane.height
         graphics.scale(scale, scale)
@@ -226,6 +335,7 @@ private class HeadingPainter(private val editor: EditorEx, val look: HeadingLook
     }
     finally {
       graphics.dispose()
+      if (isStickyLine && isWrapped) layout(wrapWidth)
     }
   }
 
@@ -234,8 +344,9 @@ private class HeadingPainter(private val editor: EditorEx, val look: HeadingLook
    * Returns null when the point has no source range, and the platform then handles the click.
    */
   fun sourceOffsetAt(region: CustomFoldRegion, point: Point): Int? {
+    val pane = pane()
     val document = pane.document as? HTMLDocument ?: return null
-    val position = pane.viewToModel2D(Point(point.x, point.y - paneY(region.heightInPixels)))
+    val position = pane.viewToModel2D(Point(point.x - look.indent, point.y - paneY(region.heightInPixels)))
     if (position < 0) return null
     // A point after the last character of a run lands on the next element, so it falls back to the run before it.
     val element = document.getCharacterElement(position).takeIf { it.sourceKey() != null }
@@ -253,18 +364,27 @@ private class HeadingPainter(private val editor: EditorEx, val look: HeadingLook
   }
 
   private fun layout(): Dimension {
-    if (needsLayout()) {
-      val width = wrapWidth(editor)
-      pane.setSize(width ?: 10_000_000, 10_000_000)
-      val preferred = pane.preferredSize
-      pane.setSize(width ?: preferred.width.coerceAtLeast(1), preferred.height)
-      layoutWidth = width
-      laidOut = true
-    }
+    val pane = pane()
+    if (needsUpdate()) layout(wrapWidth(editor))
     return pane.size
   }
 
-  private fun paneY(regionHeight: Int): Int = ((regionHeight - pane.height) / 2).coerceAtLeast(0)
+  private fun layout(width: Int?) {
+    val pane = pane()
+    val paneWidth = width?.let { (it - look.indent).coerceAtLeast(1) }
+    pane.setSize(paneWidth ?: 10_000_000, 10_000_000)
+    val preferred = pane.preferredSize
+    pane.setSize(paneWidth ?: preferred.width.coerceAtLeast(1), preferred.height)
+    layoutWidth = width
+    isWrapped = paneWidth != null && preferred.width > paneWidth
+  }
+
+  private fun paneY(regionHeight: Int): Int = ((regionHeight - pane().height) / 2).coerceAtLeast(0)
+
+  private fun pane(): JBHtmlPane = pane ?: createPane().also {
+    pane = it
+    layout(wrapWidth(editor))
+  }
 
   private fun createPane(): JBHtmlPane {
     val weight = if (look.font.isBold) "bold" else "normal"
@@ -273,6 +393,7 @@ private class HeadingPainter(private val editor: EditorEx, val look: HeadingLook
               "font-weight: $weight; font-style: $style } " +
               // The heading sizes of the JCEF preview style sheet, relative to the body font.
               "h1 { font-size: 2.2em } h2 { font-size: 1.8em } h3 { font-size: 1.3em } h4, h5, h6 { font-size: 1em } " +
+              "h1, h2, h3, h4, h5, h6 { margin: 0 } " +
               "a { color: #${ColorUtil.toHex(look.linkColor)}; text-decoration: underline } " +
               ".user-del { text-decoration: line-through }" +
               (look.highlightBackground?.let { " font.user-mark { background-color: #${ColorUtil.toHex(it)} }" } ?: "")
@@ -285,7 +406,7 @@ private class HeadingPainter(private val editor: EditorEx, val look: HeadingLook
       },
       JBHtmlPaneConfiguration.builder()
         .fontResolver(EditorCssFontResolver.getInstance(editor))
-        .customStyleSheet(css)
+        .customStyleSheetProvider { styleSheets.computeIfAbsent(css) { StyleSheetUtil.loadStyleSheet(it) } }
         .build(),
     ).apply {
       border = JBUI.Borders.empty()
@@ -341,4 +462,14 @@ private fun AttributeSet.sourceRange(): IntRange? {
 private class HeadingSpacer(val height: Int) : EditorCustomElementRenderer {
   override fun calcWidthInPixels(inlay: Inlay<*>): Int = 0
   override fun calcHeightInPixels(inlay: Inlay<*>): Int = height
+}
+
+internal class MarkdownLivePreviewHeadingBackspaceHandler(private val original: EditorActionHandler) : EditorWriteActionHandler.ForEachCaret() {
+  override fun executeWriteAction(editor: Editor, caret: Caret, dataContext: DataContext?) {
+    original.execute(editor, caret, dataContext)
+    val offset = caret.offset
+    val region = editor.foldingModel.getCollapsedRegionAtOffset(offset - 1) as? CustomFoldRegion ?: return
+    if (region.endOffset != offset || region.renderer !is HeadingPainter) return
+    editor.foldingModel.runBatchFoldingOperation({ editor.foldingModel.removeFoldRegion(region) }, false, false)
+  }
 }

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -25,31 +26,12 @@ jvm_library(
     visibility = ["//visibility:public"],
     deps = ["//java/compiler/instrumentation-util"],
 )
-
-jvm_library(
-    name = "java-compiler-instrumentationUtil-java8_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.java.compiler.instrumentationUtil.java8",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":java-compiler-instrumentationUtil-java8",
-        "//java/compiler/instrumentation-util:instrumentation-util_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.compiler.instrumentationUtil.java8` end
 
 ### auto-generated section `iml intellij.java.compiler.instrumentationUtil.java8` start
-exports_files(
-    [
-        "intellij.java.compiler.instrumentationUtil.java8.iml",
-        "resources/intellij.java.compiler.instrumentationUtil.java8.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.compiler.instrumentationUtil.java8",
+    descriptors = ["resources/intellij.java.compiler.instrumentationUtil.java8.xml"],
+    target = "java-compiler-instrumentationUtil-java8",
 )
 ### auto-generated section `iml intellij.java.compiler.instrumentationUtil.java8` end

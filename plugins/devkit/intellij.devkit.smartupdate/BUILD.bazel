@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -28,6 +29,8 @@ jvm_library(
         "//platform/projectModel-api:projectModel",
         "//platform/smart-update",
         "//plugins/devkit/devkit-core:core",
+        "//plugins/devkit/intellij.devkit.ide:ide",
+        "//plugins/devkit/updateFromSources",
         "//platform/editor-ui-api:editor-ui",
         "//platform/ide-core",
         "//platform/core-api:core",
@@ -35,37 +38,12 @@ jvm_library(
         "//platform/util:util-ui",
     ],
 )
-
-jvm_library(
-    name = "smartupdate_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.devkit.smartupdate",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":smartupdate",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/smart-update:smart-update_test_lib",
-        "//plugins/devkit/devkit-core:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.devkit.smartupdate` end
 
 ### auto-generated section `iml intellij.devkit.smartupdate` start
-exports_files(
-    [
-        "intellij.devkit.smartupdate.iml",
-        "resources/intellij.devkit.smartupdate.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.devkit.smartupdate",
+    descriptors = ["resources/intellij.devkit.smartupdate.xml"],
+    target = "smartupdate",
 )
 ### auto-generated section `iml intellij.devkit.smartupdate` end

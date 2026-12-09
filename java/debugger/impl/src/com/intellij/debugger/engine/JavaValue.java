@@ -15,6 +15,7 @@ import com.intellij.debugger.impl.DebuggerContextImpl;
 import com.intellij.debugger.impl.DebuggerUtilsAsync;
 import com.intellij.debugger.impl.DebuggerUtilsEx;
 import com.intellij.debugger.jdi.MethodBytecodeUtil;
+import com.intellij.debugger.jdi.StackFrameProxyImpl;
 import com.intellij.debugger.memory.agent.MemoryAgent;
 import com.intellij.debugger.memory.agent.MemoryAgentPathsToClosestGCRootsProvider;
 import com.intellij.debugger.settings.DebuggerSettings;
@@ -103,6 +104,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
+
 public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XValueTextProvider,
                                                       PinToTopParentValue, PinToTopMemberValue {
   private static final Logger LOG = Logger.getInstance(JavaValue.class);
@@ -142,7 +145,7 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
         return JavaValueUtilsKt.getJavaValueXDescriptor(this);
       });
     myPinToTopDataFuture = myValueDescriptor.getInitFuture()
-      .thenApply(_ -> new XPinToTopData(canBePinned(), getTag(), null, null, null));
+      .thenCompose(_ -> JavaValueUtilsKt.getJavaValuePinToTopData(this));
   }
 
   @Override
@@ -362,10 +365,21 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
 
   @Override
   public void computeChildren(final @NotNull XCompositeNode node) {
-    computeChildren(-1, node);
+    computeChildren(-1, 0, node);
   }
 
-  private void computeChildren(int remainingElements, final @NotNull XCompositeNode node) {
+  /**
+   * Computes the children like {@link #computeChildren(XCompositeNode)}, but from the element {@code startIndex} when an
+   * {@link ArrayRenderer} builds them (an array, or a collection shown as its {@code toArray()}): one page, then
+   * {@link XCompositeNode#tooManyChildren}. A start at or past the end gives no children. Any other value computes its
+   * children from the first.
+   */
+  @ApiStatus.Internal
+  public void computeChildrenFrom(int startIndex, @NotNull XCompositeNode node) {
+    computeChildren(-1, Math.max(0, startIndex), node);
+  }
+
+  private void computeChildren(int remainingElements, int startIndex, final @NotNull XCompositeNode node) {
     myValueDescriptor.getInitFuture().thenRun(() -> {
       scheduleCommand(myEvaluationContext, node, new SuspendContextCommandImpl(myEvaluationContext.getSuspendContext()) {
         @Override
@@ -377,7 +391,7 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
         public void contextAction(@NotNull SuspendContextImpl suspendContext) {
           myValueDescriptor.getChildrenRenderer(myEvaluationContext.getDebugProcess())
             .thenAccept(r -> {
-              r.buildChildren(myValueDescriptor.getValue(), new MyChildrenBuilder(remainingElements, node), myEvaluationContext);
+              r.buildChildren(myValueDescriptor.getValue(), new MyChildrenBuilder(remainingElements, startIndex, node), myEvaluationContext);
             });
         }
       });
@@ -386,10 +400,12 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
 
   private class MyChildrenBuilder implements ChildrenBuilder {
     private final int remainingElements;
+    private final int startIndex;
     private final @NotNull XCompositeNode node;
 
-    MyChildrenBuilder(int remainingElements, @NotNull XCompositeNode node) {
+    MyChildrenBuilder(int remainingElements, int startIndex, @NotNull XCompositeNode node) {
       this.remainingElements = remainingElements;
+      this.startIndex = startIndex;
       this.node = node;
     }
 
@@ -410,7 +426,7 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
 
     @Override
     public void initChildrenArrayRenderer(ArrayRenderer renderer, int arrayLength) {
-      renderer.START_INDEX = 0;
+      renderer.START_INDEX = startIndex;
       if (remainingElements >= 0) {
         renderer.START_INDEX = Math.max(0, arrayLength - remainingElements);
       }
@@ -457,7 +473,7 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
 
     @Override
     public void tooManyChildren(int remaining) {
-      node.tooManyChildren(remaining, () -> computeChildren(remaining, node));
+      node.tooManyChildren(remaining, () -> computeChildren(remaining, 0, node));
     }
 
     @Override
@@ -546,6 +562,24 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
     return myEvaluationContext.getDebugProcess().getDebuggerContext();
   }
 
+  /**
+   * The context of the frame this value was computed in: the session's when it is that frame, else a context of the
+   * value's own frame, like {@link JavaStackFrame#getFrameDebuggerContext}. So the expression of a value of another frame
+   * (a caller frame, a frame of another thread) is built and converted for that frame and its language.
+   */
+  private @NotNull DebuggerContextImpl getFrameDebuggerContext() {
+    DebuggerManagerThreadImpl.assertIsManagerThread();
+    DebuggerContextImpl context = getDebuggerContext();
+    StackFrameProxyImpl frameProxy = myEvaluationContext.getFrameProxy();
+    if (frameProxy == null || !context.isInitialised() || frameProxy.equals(context.getFrameProxy())) {
+      return context;
+    }
+    DebuggerContextImpl frameContext = DebuggerContextImpl.createDebuggerContext(
+      myEvaluationContext.getDebugProcess().getSession(), myEvaluationContext.getSuspendContext(), frameProxy.threadProxy(), frameProxy);
+    frameContext.initCaches();
+    return frameContext;
+  }
+
   public Project getProject() {
     return myValueDescriptor.getProject();
   }
@@ -604,6 +638,7 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
       return Promises.resolvedPromise(evaluationExpression);
     }
     else {
+      // like the base XValue, resolve null when the value has no expression (e.g. Kotlin `<set-?>`)
       final AsyncPromise<XExpression> result = new AsyncPromise<>();
       myEvaluationContext.getManagerThread().schedule(new SuspendContextCommandImpl(myEvaluationContext.getSuspendContext()) {
         @Override
@@ -614,15 +649,19 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
         @Override
         public void contextAction(@NotNull SuspendContextImpl suspendContext) {
           try {
-            getDescriptor().getTreeEvaluation(JavaValue.this, getDebuggerContext())
+            DebuggerContextImpl frameContext = getFrameDebuggerContext();
+            getDescriptor().getTreeEvaluation(JavaValue.this, frameContext)
               .whenComplete((psiExpression, ex) -> {
                 if (ex != null) {
-                  result.setError(ex);
+                  result.setResult(null);
                 }
                 else if (psiExpression != null) {
                   ReadAction.nonBlocking(() -> {
-                    SourcePosition sourcePosition = getDebuggerContext().getSourcePosition();
-                    Language language = (sourcePosition != null) ? sourcePosition.getFile().getLanguage() : psiExpression.getLanguage();
+                    SourcePosition sourcePosition = frameContext.getSourcePosition();
+                    DebuggerTreeNodeExpression.WatchRoot watchRoot = psiExpression.getUserData(DebuggerTreeNodeExpression.WATCH_ROOT_KEY);
+                    // A tree evaluation built on a watch is converted to the language of the watch.
+                    Language language = watchRoot != null ? watchRoot.language()
+                                        : (sourcePosition != null) ? sourcePosition.getFile().getLanguage() : psiExpression.getLanguage();
                     TextWithImports convertedTextWithImports = TextWithImportsImpl.convertToLanguage(psiExpression, language);
                     XExpression res = TextWithImportsImpl.toXExpression(convertedTextWithImports);
                     // add runtime imports if any
@@ -638,13 +677,19 @@ public class JavaValue extends XNamedValue implements NodeDescriptorProvider, XV
                   }).executeSynchronously();
                 }
                 else {
-                  result.setError("Null");
+                  result.setResult(null);
                 }
               });
           }
           catch (EvaluateException e) {
             LOG.info(e);
-            result.setError(e);
+            result.setResult(null);
+          }
+          catch (Throwable t) {
+            // getTreeEvaluation may throw other exceptions; resolve so the promise does not stay pending
+            result.setResult(null);
+            rethrowControlFlowException(t);
+            throw t;
           }
         }
 

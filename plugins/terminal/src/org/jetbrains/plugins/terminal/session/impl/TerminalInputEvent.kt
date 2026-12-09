@@ -3,9 +3,9 @@ package org.jetbrains.plugins.terminal.session.impl
 
 import kotlinx.serialization.Serializable
 import org.jetbrains.annotations.ApiStatus
-import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.impl.dto.CursorShapeDto
 import org.jetbrains.plugins.terminal.session.impl.dto.TerminalColorSchemeDto
+import org.jetbrains.plugins.terminal.session.impl.dto.TerminalGridGeometryDto
 import java.util.concurrent.atomic.AtomicInteger
 
 @ApiStatus.Internal
@@ -39,7 +39,7 @@ sealed class TerminalInputEventBase : TerminalInputEvent {
 
 @ApiStatus.Internal
 @Serializable
-data class TerminalResizeEvent(val newSize: TerminalGridSize) : TerminalInputEventBase()
+data class TerminalResizeEvent(val newGeometry: TerminalGridGeometryDto) : TerminalInputEventBase()
 
 @ApiStatus.Internal
 @Serializable
@@ -61,10 +61,6 @@ data class TerminalWriteBytesEvent(val bytes: ByteArray) : TerminalInputEventBas
     return "TerminalWriteBytesEvent(bytes=${bytes.contentToString()})"
   }
 }
-
-@ApiStatus.Internal
-@Serializable
-class TerminalCloseEvent : TerminalInputEventBase()
 
 @ApiStatus.Internal
 @Serializable

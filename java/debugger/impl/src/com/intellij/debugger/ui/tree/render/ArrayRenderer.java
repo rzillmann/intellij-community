@@ -43,6 +43,7 @@ import com.intellij.psi.PsiExpression;
 import com.intellij.psi.util.TypeConversionUtil;
 import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.util.IncorrectOperationException;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.xdebugger.XExpression;
 import com.intellij.xdebugger.frame.XCompositeNode;
@@ -201,6 +202,10 @@ public class ArrayRenderer extends NodeRendererImpl {
           if (!myForced) {
             builder.initChildrenArrayRenderer(this, arrayLength);
           }
+          if (START_INDEX >= arrayLength) {
+            builder.addChildren(Collections.emptyList(), true);
+            return;
+          }
 
           if (ENTRIES_LIMIT <= 0) {
             ENTRIES_LIMIT = 1;
@@ -210,6 +215,9 @@ public class ArrayRenderer extends NodeRendererImpl {
           AtomicBoolean hiddenNulls = new AtomicBoolean();
 
           addChunk(array, START_INDEX, Math.min(arrayLength - 1, END_INDEX), arrayLength, builder, evaluationContext, added, hiddenNulls);
+        }
+        else {
+          builder.addChildren(Collections.emptyList(), true);
         }
       });
   }
@@ -369,15 +377,18 @@ public class ArrayRenderer extends NodeRendererImpl {
       if (arrayLength > 0) {
         builder.initChildrenArrayRenderer(this, arrayLength);
 
+        var componentTypeName = ((ArrayType)array.type()).componentTypeName();
+        var preparedContext = ContextUtil.prepareContext(evaluationContext);
         CachedEvaluator cachedEvaluator = new CachedEvaluator() {
           @Override
           protected String getClassName() {
-            return ((ArrayType)array.type()).componentTypeName();
+            return componentTypeName;
           }
 
           @Override
+          @RequiresReadLock
           protected PsiElement overrideContext(PsiElement context) {
-            return ContextUtil.getContextElement(evaluationContext);
+            return preparedContext.getContextElement();
           }
         };
         cachedEvaluator.setReferenceExpression(TextWithImportsImpl.fromXExpression(myExpression));

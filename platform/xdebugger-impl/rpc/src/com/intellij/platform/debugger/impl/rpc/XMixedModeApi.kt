@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.rpc
 
+import com.intellij.ide.rpc.awaitWithOptionalLocalFallback
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.platform.rpc.lite.LiteRemoteApiProviderService
 import fleet.rpc.RemoteApi
 import fleet.rpc.Rpc
@@ -16,8 +18,7 @@ interface XMixedModeApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XMixedModeApi {
-      // TODO: IJPL-252054
-      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XMixedModeApi>())
+      return LiteRemoteApiProviderService.awaitWithOptionalLocalFallback(remoteApiDescriptor<XMixedModeApi>()) { serviceOrNull<XMixedModeApi>() }
     }
   }
 }

@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.tools.model.updater
 
 import com.charleskorn.kaml.Yaml
@@ -78,10 +78,6 @@ internal fun updateProjectModel(preferences: GeneratorPreferences) {
             convertJpsToBazel(monorepoRoot)
         }
 
-        if (preferences.updateFleetProjectModel == true) {
-            updateFleetProjectModel(monorepoRoot)
-        }
-
         if (preferences.applyPatronusDenyList == true) {
             applyPatronusDenyList(monorepoRoot)
         }
@@ -138,19 +134,6 @@ private fun convertJpsToBazel(monorepoRoot: Path) {
 
     if (exitCode != 0) {
         exitWithErrorMessage("The JPS-to-Bazel converter has failed", exitCode)
-    }
-}
-
-private fun updateFleetProjectModel(monorepoRoot: Path) {
-    println("Updating Fleet project model...")
-    val exitCode = ProcessBuilder("fleet/build/generateProjectModel.cmd", "dump")
-        .directory(monorepoRoot.toFile())
-        .inheritIO()
-        .start()
-        .waitFor()
-
-    if (exitCode != 0) {
-        exitWithErrorMessage("The fleet project model generator has failed", exitCode)
     }
 }
 
@@ -300,9 +283,7 @@ private fun regenerateAnchorsXml(dotIdea: Path, libraries: List<JpsLibrary>) {
 internal fun renderAnchorsXml(libraries: List<JpsLibrary>): String {
     val anchorModule = "kotlin.util.compiler-classpath"
 
-    // Some non-kotlinc libraries might require anchors as well
-    val hardcodedLibraries = listOf("kotlin-script-runtime")
-    val libraryNames = libraries.map { it.name } + hardcodedLibraries
+    val libraryNames = libraries.map { it.name }
     return xml("project", "version" to "4") {
         xml("component", "name" to "KotlinIdeAnchorService") {
             xml("option", "name" to "moduleNameToAnchorName") {
@@ -332,7 +313,7 @@ internal fun renderCompilerDependenciesIml(
             for ((libraryName) in libraries) {
                 val moduleName = moduleLibraries[libraryName]
                 if (moduleName != null) {
-                    xml("orderEntry", "type" to "module", "module-name" to moduleName)
+                    xml("orderEntry", "type" to "module", "module-name" to moduleName, "scope" to "RUNTIME")
                 }
                 else {
                     xml("orderEntry", "type" to "library", "scope" to "PROVIDED", "name" to libraryName, "level" to "project")

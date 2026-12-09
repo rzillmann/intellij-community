@@ -1,16 +1,29 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.siyeh.ig.bugs;
 
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class InstanceofIncompatibleInterfaceInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class InstanceofIncompatibleInterfaceInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new InstanceofIncompatibleInterfaceInspection());
 
+  // The language server checks the expensive case, and the IDE skips it. LSP-2483 tracks the difference.
+  @AnalysisHostTest(hosts = AnalysisHostTest.Host.IDE)
+  @Test
   public void testTooExpensiveToCheck() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              import java.util.HashMap;
              import java.util.List;
              class X {
@@ -20,8 +33,9 @@ public class InstanceofIncompatibleInterfaceInspectionTest extends LightJavaInsp
              }""");
   }
 
+  @Test
   public void testSimple() {
-    doTest("""
+    inspectionFixture.get().doTest("""
            class Alfa {}
            interface Bravo {}
            class Charlie {
@@ -32,8 +46,9 @@ public class InstanceofIncompatibleInterfaceInspectionTest extends LightJavaInsp
            """);
   }
 
+  @Test
   public void testNoWarnOnAssertion() {
-    doTest("""
+    inspectionFixture.get().doTest("""
       interface Cat {}
       class Dog {
         Dog() {
@@ -45,8 +60,9 @@ public class InstanceofIncompatibleInterfaceInspectionTest extends LightJavaInsp
       """);
   }
 
+  @Test
   public void testClasses() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class Foo { }
              interface Bar { }
              final class Main213 {
@@ -62,8 +78,9 @@ public class InstanceofIncompatibleInterfaceInspectionTest extends LightJavaInsp
              }""");
   }
 
+  @Test
   public void testNoWarningOnUncompilableCode() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              final class Foo { }
              interface Bar { }
              final class Main213 {
@@ -77,10 +94,5 @@ public class InstanceofIncompatibleInterfaceInspectionTest extends LightJavaInsp
                      }
                  }
              }""");
-  }
-
-  @Override
-  protected LocalInspectionTool getInspection() {
-    return new InstanceofIncompatibleInterfaceInspection();
   }
 }

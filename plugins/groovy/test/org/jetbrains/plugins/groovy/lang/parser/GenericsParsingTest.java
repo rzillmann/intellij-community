@@ -1,59 +1,47 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.groovy.lang.parser;
 
-public class GenericsParsingTest extends GroovyParsingTestCase {
-  public void testErr1() { doTest(); }
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import org.jetbrains.plugins.groovy.util.TestUtils;
+import org.junit.jupiter.api.Test;
 
-  public void testErr2() { doTest(); }
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static org.jetbrains.plugins.groovy.lang.parser.GroovyParsingFixtureKt.groovyParsingFixture;
 
-  public void testErr3() { doTest(); }
+@TestApplication
+public class GenericsParsingTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture();
+  private final TestFixture<GroovyParsingFixture> parsing =
+    groovyParsingFixture(projectFixture, TestUtils.getAbsoluteTestDataPath() + "parsing/groovy/" + "generics");
 
-  public void testErr4() { doTest(); }
-
-  public void testGenmethod1() { doTest(); }
-
-  public void testGenmethod2() { doTest(); }
-
-  public void testGenmethod3() { doTest(); }
-
-  public void testGenmethod4() { doTest(); }
-
-  public void testGenmethod5() { doTest(); }
-
-  public void testTypeargs1() { doTest(); }
-
-  public void testTypeparam1() { doTest(); }
-
-  public void testTypeparam2() { doTest(); }
-
-  public void testTypeparam3() { doTest(); }
-
-  public void testNewLineAfterAngle() { doTest(); }
-
-  public void testNewLineAfterComma() { doTest(); }
-
-  public void testNewLineBeforeAngle() { doTest(); }
-
-  public void testNewLineBeforeComma() { doTest(); }
-
-  public void testNewLineBeforeExtendsInTypeParameterBounds() { doTest(); }
-
-  public void testNewLineAfterExtendsInTypeParameterBounds() { doTest(); }
-
-  public void testNewLineBeforeAmpInTypeParameterBounds() { doTest(); }
-
-  public void testNewLineAfterAmpInTypeParameterBounds() { doTest(); }
-
-  public void testTopLevelMethodWithoutModifiers() { doTest(); }
-
-  public void testClassLevelMethodWithoutModifiers() { doTest(); }
-
-  public void testClassLevelMethodWithoutModifiers2() { doTest(); }
-
-  @Override
-  public final String getTestDataPath() {
-    return basePath;
+  private void doTest() {
+    parsing.get().doTest();
   }
 
-  private final String basePath = super.getTestDataPath() + "generics";
+  @Test public void testErr1() { doTest(); }
+  @Test public void testErr2() { doTest(); }
+  @Test public void testErr3() { doTest(); }
+  @Test public void testErr4() { doTest(); }
+  @Test public void testGenmethod1() { doTest(); }
+  @Test public void testGenmethod2() { doTest(); }
+  @Test public void testGenmethod3() { doTest(); }
+  @Test public void testGenmethod4() { doTest(); }
+  @Test public void testGenmethod5() { doTest(); }
+  @Test public void testTypeargs1() { doTest(); }
+  @Test public void testTypeparam1() { doTest(); }
+  @Test public void testTypeparam2() { doTest(); }
+  @Test public void testTypeparam3() { doTest(); }
+  @Test public void testNewLineAfterAngle() { doTest(); }
+  @Test public void testNewLineAfterComma() { doTest(); }
+  @Test public void testNewLineBeforeAngle() { doTest(); }
+  @Test public void testNewLineBeforeComma() { doTest(); }
+  @Test public void testNewLineBeforeExtendsInTypeParameterBounds() { doTest(); }
+  @Test public void testNewLineAfterExtendsInTypeParameterBounds() { doTest(); }
+  @Test public void testNewLineBeforeAmpInTypeParameterBounds() { doTest(); }
+  @Test public void testNewLineAfterAmpInTypeParameterBounds() { doTest(); }
+  @Test public void testTopLevelMethodWithoutModifiers() { doTest(); }
+  @Test public void testClassLevelMethodWithoutModifiers() { doTest(); }
+  @Test public void testClassLevelMethodWithoutModifiers2() { doTest(); }
 }

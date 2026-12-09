@@ -15,32 +15,41 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import org.jetbrains.annotations.ApiStatus
 
-/** Holds the live-preview state of an editor. Live preview is off until [setLivePreviewEnabledness] turns it on. */
-private val LIVE_PREVIEW_KEY: Key<MutableStateFlow<Boolean>> = Key.create("markdown.live.preview")
+/**
+ * Holds the live-preview configuration of an editor.
+ * Live preview is off while it is null, until [setLivePreviewEnabledness] turns it on.
+ */
+private val LIVE_PREVIEW_KEY: Key<MutableStateFlow<MarkdownLivePreviewConfiguration?>> = Key.create("markdown.live.preview")
 
-private fun Editor.livePreviewState(): MutableStateFlow<Boolean> {
-  return (this as UserDataHolderEx).getOrCreateUserData(LIVE_PREVIEW_KEY) { MutableStateFlow(false) }
+private fun Editor.livePreviewState(): MutableStateFlow<MarkdownLivePreviewConfiguration?> {
+  return (this as UserDataHolderEx).getOrCreateUserData(LIVE_PREVIEW_KEY) { MutableStateFlow(null) }
 }
 
+/**
+ * Turns Markdown live preview on or off for this editor.
+ * While it is on, live preview renders the elements that [configuration] does not prohibit.
+ */
 @ApiStatus.Experimental
-fun Editor.enableLivePreview() {
-  setLivePreviewEnabledness(true)
-}
-
-/** Turns Markdown live preview on or off for this editor. */
-@ApiStatus.Experimental
-fun Editor.setLivePreviewEnabledness(enabled: Boolean) {
-  livePreviewState().value = enabled
+@JvmOverloads
+fun Editor.setLivePreviewEnabledness(
+  enabled: Boolean,
+  configuration: MarkdownLivePreviewConfiguration = MarkdownLivePreviewConfiguration.DEFAULT_LIVE_PREVIEW_CONFIGURATION,
+) {
+  livePreviewState().value = if (enabled) configuration else null
 }
 
 @ApiStatus.Experimental
 fun Editor.isLivePreviewEnabled(): Boolean {
-  return getUserData(LIVE_PREVIEW_KEY)?.value == true
+  return livePreviewConfiguration() != null
 }
 
-/** Emits the live-preview state of this editor each time [setLivePreviewEnabledness] changes it. */
+internal fun Editor.livePreviewConfiguration(): MarkdownLivePreviewConfiguration? {
+  return getUserData(LIVE_PREVIEW_KEY)?.value
+}
+
+/** Emits the live-preview configuration of this editor each time it changes. Null means that live preview is off. */
 @ApiStatus.Internal
-fun Editor.livePreviewEnablednessFlow(): StateFlow<Boolean> {
+fun Editor.livePreviewConfigurationFlow(): StateFlow<MarkdownLivePreviewConfiguration?> {
   return livePreviewState()
 }
 
@@ -111,7 +120,7 @@ sealed interface MarkdownLivePreviewSpec {
   ) : MarkdownLivePreviewSpec
 
   /**
-   * Replaces a blockquote marker with [placeholderText] until a caret touches [range].
+   * Hides the glyph of a blockquote marker until a caret touches [range]. The marker keeps its width.
    * The [range] covers the run of markers on the marker line. Only spaces and tabs separate the markers of a run.
    * Thus one touch reveals all markers of the run.
    * While the marker is concealed, it paints a vertical rule over [ruleRange].
@@ -119,18 +128,31 @@ sealed interface MarkdownLivePreviewSpec {
   @Serializable
   data class BlockQuote(
     override val range: MarkdownLivePreviewRange,
-    /** The `>` character that the placeholder replaces. */
+    /** The `>` character with the hidden glyph. */
     val markerRange: MarkdownLivePreviewRange,
     /** Starts at the marker. Ends at the start of the next marker line of the blockquote, or at the end of the marker line. */
     val ruleRange: MarkdownLivePreviewRange,
-    /** Keeps each quote level two spaces wide. A space or a tab after the marker stays source text and gives the second space. */
-    val placeholderText: String,
     /** The rule takes the title color of this alert type. A regular blockquote has no alert type. */
     val alertType: AlertType? = null,
   ) : MarkdownLivePreviewSpec
 
   @Serializable
   enum class AlertType { NOTE, TIP, IMPORTANT, WARNING, CAUTION }
+
+  /** Replaces the `[!NOTE]` title of an alert with the icon and the label of its [type] until a caret touches [range]. */
+  @Serializable
+  data class AlertTitle(
+    override val range: MarkdownLivePreviewRange,
+    val type: AlertType,
+  ) : MarkdownLivePreviewSpec
+
+  /**
+   * Adds space around an alert. The [range] starts at the first marker of the alert and ends after its last marker.
+   * The space goes after each marker of the alert, above its first line, and below its last line.
+   * An alert with more than one line also gets space below its title line.
+   */
+  @Serializable
+  data class AlertPadding(override val range: MarkdownLivePreviewRange) : MarkdownLivePreviewSpec
 
   /** Conceals a full logical line and paints it as a horizontal rule. */
   @Serializable
@@ -161,16 +183,79 @@ sealed interface MarkdownLivePreviewSpec {
     val height: Int,
   )
 
+  /** Tells why the editor shows a placeholder instead of [Image]. */
+  @Serializable
+  enum class ImageFailure { NOT_FOUND, OUTSIDE_PROJECT, UNREADABLE, TOO_LARGE, UNTRUSTED }
+
   /**
-   * Replaces the source of a local image with [placeholderText] and paints the image below its line.
+   * Replaces the source of an image with [placeholderText] and paints the image below its line.
+   * An image with a [failure] has no [source]. The editor paints a placeholder that shows the reason of [failure].
    */
   @Serializable
   data class Image(
     override val range: MarkdownLivePreviewRange,
     val destination: String,
     val placeholderText: String,
+    val isBrowserOwned: Boolean,
     val source: ImageSource? = null,
+    val failure: ImageFailure? = null,
   ) : MarkdownLivePreviewSpec
+
+  /** Renders an object under the code fence, if the [language] is supported */
+  @Serializable
+  data class CodeFence(
+    override val range: MarkdownLivePreviewRange,
+    val language: String,
+    val source: String,
+  ) : MarkdownLivePreviewSpec
+
+  /**
+   * Lays out the code of a closed code fence like a block of the HTML preview.
+   * The editor hides the glyphs of [openingMarker] while no caret touches the fence. The marker keeps its width, so the language is the header of the code.
+   * The editor pads each code line on the left by the width of [openingMarker], so the code starts under the language.
+   * A caret in the fence changes no padding.
+   * [openingMarker] ends at the language, or at the end of the marker for a fence without a language.
+   * Each offset of [codeStarts] is the start of the code on one line. The offsets leave out the line prefixes of a list or a blockquote.
+   */
+  @Serializable
+  data class CodeFenceLayout(
+    override val range: MarkdownLivePreviewRange,
+    val openingMarker: MarkdownLivePreviewRange,
+    val codeStarts: List<Int>,
+  ) : MarkdownLivePreviewSpec
+
+  /** Shows [codeRanges] in the code font. The ranges leave out the line prefixes of a list or a blockquote. */
+  @Serializable
+  data class CodeFont(
+    override val range: MarkdownLivePreviewRange,
+    val codeRanges: List<MarkdownLivePreviewRange>,
+  ) : MarkdownLivePreviewSpec
+
+  /**
+   * Shows a table as a picture. The frontend shows the source with gray borders while a caret touches the table lines.
+   * The [range] equals [separatorFold]. The frontend reads only the [rows].
+   */
+  @Serializable
+  data class Table(
+    override val range: MarkdownLivePreviewRange,
+    /** Starts at the line break after the header row. Ends at the end of the separator row. */
+    val separatorFold: MarkdownLivePreviewRange,
+    /** The header row, the separator row and the body rows, in document order. */
+    val rows: List<TableRow>,
+  ) : MarkdownLivePreviewSpec
+
+  /** One row of a [Table]. */
+  @Serializable
+  data class TableRow(
+    /** Starts at the first border and ends after the last border. */
+    val range: MarkdownLivePreviewRange,
+    /** The offsets of the `|` borders, in document order. A row has at least two borders. */
+    val borders: List<Int>,
+    val kind: TableRowKind,
+  )
+
+  @Serializable
+  enum class TableRowKind { HEADER, SEPARATOR, BODY }
 
   /** Replaces a list marker with a depth-aware bullet placeholder until a caret touches the marker. */
   @Serializable
@@ -184,6 +269,17 @@ sealed interface MarkdownLivePreviewSpec {
   data class TaskCheckbox(
     override val range: MarkdownLivePreviewRange,
     val checked: Boolean,
+  ) : MarkdownLivePreviewSpec
+
+  /**
+   * Widens the indent of one logical line of a list item. The [range] is empty and sits at the line start.
+   * [depth] is the nesting depth of the list item that holds the first non-blank character of the line, at least 1.
+   * The frontend adds the top-level list indent, and one indent unit per level above the first.
+   */
+  @Serializable
+  data class ListIndent(
+    override val range: MarkdownLivePreviewRange,
+    val depth: Int,
   ) : MarkdownLivePreviewSpec
 }
 

@@ -15,7 +15,6 @@ import com.intellij.python.sdk.backend.evolution.interpreterRefOf
 import com.intellij.python.sdk.backend.evolution.PyEvoEnvironmentProvider
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
-import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.python.community.common.tools.ToolId
 import com.intellij.python.hatch.HatchPyTool
 import com.intellij.python.hatch.HatchService
@@ -61,7 +60,7 @@ internal class HatchEvoEnvironmentProvider : PyEvoEnvironmentProvider {
   override val stepDescription: String get() = PySdkBundle.message("evolution.node.step.hatch")
 
   override suspend fun loadSections(context: EvoToolContext, discovered: List<DiscoveredVenv>): EvoLoadResultDto {
-    val hatchService = context.pyProject.pyProject.residesOnModule.getHatchService(context.fileSystem).getOrNull()
+    val hatchService = context.pyProject.pyProject.baseDir.getHatchService(context.fileSystem).getOrNull()
                        ?: return evoWarning(PyHatchBundle.message("evolution.hatch.executable.is.not.found"))
     val environments = hatchService.listEnvironments().takeIf { it.isNotEmpty() } ?: return EvoLoadResultDto.Ok(emptyList())
     val leaves = environments.map { env ->
@@ -102,23 +101,28 @@ internal class HatchEvoEnvironmentProvider : PyEvoEnvironmentProvider {
    */
   override suspend fun createSdkForNewEnv(context: EvoToolContext, ref: EvoRowAction.CreateEnv): PyResult<PythonInterpreter> {
     val envName = ref.folder ?: ref.token
-    val hatchService = context.pyProject.pyProject.residesOnModule.getHatchService(context.fileSystem).getOr { return it }
+    val hatchService = context.pyProject.pyProject.baseDir.getHatchService(context.fileSystem).getOr { return it }
     val hatchEnv = hatchService.findVirtualEnvironments().getOr { return it }
                      .firstOrNull { it.hatchEnvironment.name == envName }?.hatchEnvironment
                    ?: return PyResult.localizedError(PySdkBundle.message("evolution.error.env.not.found", envName))
     val basePython = if (ref.folder != null) {
       // The picker put a base interpreter path in the token; an unparseable one is a broken round-trip, not user input.
-      ref.token.toNioPathOrNull()
-      ?: return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", ref.token))
+      // The token can be a path in the form of the Eel machine, such as `/home/user/...` on WSL: parse it on that machine.
+      context.fileSystem.parsePath(ref.token).getOr {
+        return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", ref.token))
+      }
     }
     else {
       // No base was picked for this row, so the best of the ones the widget itself offers stands in. Asked through the
       // context rather than of the interpreter scan directly: the core decides where that list comes from, and where uv
       // is installed it is uv's — so the fallback is one of the interpreters the user was being shown.
-      context.systemPythonOptions().firstOrNull { !it.installable }?.token?.toNioPathOrNull()
-      ?: return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", ""))
+      val token = context.systemPythonOptions().firstOrNull { !it.installable }?.token
+                  ?: return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", ""))
+      context.fileSystem.parsePath(token).getOr {
+        return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", token))
+      }
     }
-    val venv = hatchService.createVirtualEnvironment(PathHolder.Eel(basePython), envName).getOr { return it }
+    val venv = hatchService.createVirtualEnvironment(basePython, envName).getOr { return it }
     // The listing predates this environment.
     forgetEnvironments()
     return HatchVirtualEnvironment(hatchEnv, venv).createSdk(context.workspace.moduleOrProject, hatchService.getWorkingDirectoryPath(), context.fileSystem, null)
@@ -150,7 +154,7 @@ internal class HatchEvoEnvironmentProvider : PyEvoEnvironmentProvider {
    * was already gone, which is exactly the state the create step wants.
    */
   override suspend fun recreateEnv(context: EvoToolContext, ref: PyInterpreterRef, spec: EvoRecreateSpec): PyResult<PythonInterpreter> {
-    val hatchService = context.pyProject.pyProject.residesOnModule.getHatchService(context.fileSystem).getOr { return it }
+    val hatchService = context.pyProject.pyProject.baseDir.getHatchService(context.fileSystem).getOr { return it }
     val env = envFor(context, ref.envRef.value)
               ?: return PyResult.localizedError(PySdkBundle.message("evolution.error.env.not.found", ref.envRef))
     val envName = env.hatchEnvironment.name
@@ -159,9 +163,11 @@ internal class HatchEvoEnvironmentProvider : PyEvoEnvironmentProvider {
         return PyResult.localizedError(PySdkBundle.message("evolution.error.hatch.env.active", envName))
       HatchEnv.RemoveResult.Removed, HatchEnv.RemoveResult.NotExists, HatchEnv.RemoveResult.NotDefinedInConfig -> Unit
     }
-    val basePython = spec.baseToken.toNioPathOrNull()
-                     ?: return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", spec.baseToken))
-    val venv = hatchService.createVirtualEnvironment(PathHolder.Eel(basePython), envName).getOr { return it }
+    // The token can be a path in the form of the Eel machine, such as `/home/user/...` on WSL: parse it on that machine.
+    val basePython = context.fileSystem.parsePath(spec.baseToken).getOr {
+      return PyResult.localizedError(PySdkBundle.message("evolution.error.base.python.not.found", spec.baseToken))
+    }
+    val venv = hatchService.createVirtualEnvironment(basePython, envName).getOr { return it }
     forgetEnvironments()
     if (spec.syncPackages) hatchService.syncDependencies(envName).getOr { return it }
     return HatchVirtualEnvironment(env.hatchEnvironment, venv)
@@ -173,7 +179,7 @@ internal class HatchEvoEnvironmentProvider : PyEvoEnvironmentProvider {
     envFor(context.pyProject.pyProject, context.fileSystem, envName)
 
   private suspend fun envFor(pyProject: PyProject, fileSystem: FileSystem<PathHolder.Eel>, envName: String): HatchVirtualEnvironment<PathHolder.Eel>? {
-    val hatchService = pyProject.residesOnModule.getHatchService(fileSystem).getOrNull() ?: return null
+    val hatchService = pyProject.baseDir.getHatchService(fileSystem).getOrNull() ?: return null
     return hatchService.listEnvironments().firstOrNull { it.hatchEnvironment.name == envName }
   }
 

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -10,12 +11,12 @@ fleet_wasmjs_module(
     visibility = ["//visibility:public"],
     deps = [
         "@community//fleet/util/core:wasmjs_module_lib",
-        "@kmp_deps//:org_jetbrains_annotations",
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_io_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@kmp_deps_wasmjs//:org_jetbrains_annotations",
+        "@kmp_deps_wasmjs//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_io_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -63,36 +64,12 @@ jvm_library(
         "//libraries/io",
     ],
 )
-
-jvm_library(
-    name = "lsp.protocol_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_lsp.protocol",
-    module_name = "fleet.lsp.protocol",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":lsp.protocol",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//fleet/util/core:core_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/io:io_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.lsp.protocol` end
 
 ### auto-generated section `iml fleet.lsp.protocol` start
-exports_files(
-    [
-        "fleet.lsp.protocol.iml",
-        "resources/fleet.lsp.protocol.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.lsp.protocol",
+    descriptors = ["resources/fleet.lsp.protocol.xml"],
+    target = "lsp.protocol",
 )
 ### auto-generated section `iml fleet.lsp.protocol` end

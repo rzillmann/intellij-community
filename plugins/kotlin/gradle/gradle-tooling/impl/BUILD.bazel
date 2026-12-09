@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -62,6 +63,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//plugins/kotlin/gradle/gradle-tooling:kotlin-gradle-tooling"],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
@@ -70,7 +72,6 @@ jvm_library(
         "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core",
         "//libraries/kotlin/gradle-plugin-idea-proto:libraries-kotlin-gradle-plugin-idea-proto",
         "//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea",
-        "//plugins/kotlin/gradle/gradle-tooling:kotlin-gradle-tooling",
         "//plugins/kotlin/base/project-model",
         "//plugins/gradle/tooling-extension-api:toolingExtension",
         "//plugins/gradle/tooling-extension-impl:toolingExtension-impl",
@@ -80,64 +81,17 @@ jvm_library(
         ":libraries_jspecify_provided",
     ],
 )
-
-jvm_library(
-    name = "impl_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_impl",
-    module_name = "intellij.kotlin.gradle.tooling.impl",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":impl",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/kotlin/reflect:reflect_test_lib",
-        "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core_test_lib",
-        "//libraries/kotlin/gradle-plugin-idea-proto:libraries-kotlin-gradle-plugin-idea-proto_test_lib",
-        "//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea_test_lib",
-        "//plugins/kotlin/gradle/gradle-tooling:kotlin-gradle-tooling_test_lib",
-        "//plugins/kotlin/base/project-model:project-model_test_lib",
-        "//plugins/gradle/tooling-extension-api:toolingExtension_test_lib",
-        "//plugins/gradle/tooling-extension-impl:toolingExtension-impl_test_lib",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit_test_lib",
-        "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
-        "//platform/extensions",
-        "//platform/extensions:extensions_test_lib",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/jspecify",
-        "//libraries/jspecify:jspecify_test_lib",
-        "//libraries/gradle:gradle_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.kotlin.gradle.tooling.impl` end
 
 ### auto-generated section `iml intellij.kotlin.gradle.tooling.impl` start
-exports_files(
-    [
-        "intellij.kotlin.gradle.tooling.impl.iml",
-        "resources/intellij.kotlin.gradle.tooling.impl.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.gradle.tooling.impl",
+    descriptors = ["resources/intellij.kotlin.gradle.tooling.impl.xml"],
+    target = "impl",
 )
 ### auto-generated section `iml intellij.kotlin.gradle.tooling.impl` end
 
 ### auto-generated section `build intellij.kotlin.gradle.tooling.impl.tests` start
-jvm_library(
-    name = "kotlin-gradle-tooling-impl-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.kotlin.gradle.tooling.impl.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "kotlin-gradle-tooling-impl-tests_test_lib",
     testonly = True,
@@ -149,56 +103,24 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//plugins/kotlin/gradle/gradle-tooling/impl",
-        "//plugins/kotlin/gradle/gradle-tooling/impl:impl_test_lib",
-    ],
+    associates = ["//plugins/kotlin/gradle/gradle-tooling/impl"],
     visibility = ["//visibility:public"],
-    runtime_deps = [":kotlin-gradle-tooling-impl-tests"],
     deps = [
         # do not sort,
-        "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlin/reflect",
-        "//libraries/kotlin/reflect:reflect_test_lib",
         "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core",
-        "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core_test_lib",
-        "//libraries/kotlin/gradle-plugin-idea-proto:libraries-kotlin-gradle-plugin-idea-proto",
-        "//libraries/kotlin/gradle-plugin-idea-proto:libraries-kotlin-gradle-plugin-idea-proto_test_lib",
-        "//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea",
-        "//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea_test_lib",
-        "//plugins/kotlin/gradle/gradle-tooling:kotlin-gradle-tooling",
-        "//plugins/kotlin/gradle/gradle-tooling:kotlin-gradle-tooling_test_lib",
-        "//plugins/kotlin/base/project-model",
-        "//plugins/kotlin/base/project-model:project-model_test_lib",
-        "//plugins/gradle/tooling-extension-api:toolingExtension",
-        "//plugins/gradle/tooling-extension-api:toolingExtension_test_lib",
-        "//plugins/gradle/tooling-extension-impl:toolingExtension-impl",
-        "//plugins/gradle/tooling-extension-impl:toolingExtension-impl_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit_test_lib",
+        "//libraries/junit6",
         "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
         "//platform/extensions",
-        "//platform/extensions:extensions_test_lib",
-        "//libraries/opentelemetry",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
         "//libraries/jspecify",
-        "//libraries/jspecify:jspecify_test_lib",
-        "//libraries/gradle",
-        "//libraries/gradle:gradle_test_lib",
     ],
 )
 ### auto-generated section `build intellij.kotlin.gradle.tooling.impl.tests` end
 
 ### auto-generated section `iml intellij.kotlin.gradle.tooling.impl.tests` start
-exports_files(
-    [
-        "intellij.kotlin.gradle.tooling.impl.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.gradle.tooling.impl.tests",
+    resources = False,
+    target = "kotlin-gradle-tooling-impl-tests_test_lib",
 )
 ### auto-generated section `iml intellij.kotlin.gradle.tooling.impl.tests` end

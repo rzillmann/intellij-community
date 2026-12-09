@@ -51,7 +51,7 @@ internal class LspTypedActionHandler(originalHandler: TypedActionHandler?) : Typ
 
 internal class LspOnTypeFormattingEnterHandler : EnterHandlerDelegate {
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   override fun postProcessEnter(file: PsiFile, editor: Editor, dataContext: DataContext): EnterHandlerDelegate.Result {
     val virtualFile = file.originalFile.virtualFile ?: return EnterHandlerDelegate.Result.Continue
     if (!shouldPerformOnTypeFormatting(editor)) return EnterHandlerDelegate.Result.Continue
@@ -67,7 +67,7 @@ private fun shouldPerformOnTypeFormatting(editor: Editor): Boolean {
   return isOnTypeFormattingAllowed(editor)
 }
 
-@RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+@RequiresWriteLock
 private fun performOnTypeFormatting(editor: Editor, virtualFile: VirtualFile, charTyped: Char) {
   val project = editor.project ?: return
   if (virtualFile is VirtualFileWindow) return
@@ -107,7 +107,9 @@ private fun isOnTypeFormattingAllowed(editor: Editor): Boolean {
 }
 
 private fun isClientApplicable(client: LspClientImpl, virtualFile: VirtualFile, char: Char): Boolean {
-  if (client.descriptor.lspCustomization.onTypeFormattingCustomizer !is LspOnTypeFormattingSupport) return false
+  val customizer = client.descriptor.lspCustomization.onTypeFormattingCustomizer
+  if (customizer !is LspOnTypeFormattingSupport) return false
+  if (!customizer.shouldAskServerForOnTypeFormatting(virtualFile)) return false
   val triggerCharacters = client.getOnTypeFormattingTriggerCharacters(virtualFile) ?: return false
   return char.toString() in triggerCharacters
 }
@@ -121,7 +123,8 @@ private fun createParams(client: LspClientImpl, virtualFile: VirtualFile, editor
 
   val indentOptions = CodeStyle.getIndentOptions(project, virtualFile)
   val formattingOptions = FormattingOptions().apply {
-    tabSize = indentOptions.TAB_SIZE
+    // a server indents by `tabSize` spaces, so it gets the indent size, as in the formatting of a file
+    tabSize = indentOptions.INDENT_SIZE
     isInsertSpaces = !indentOptions.USE_TAB_CHARACTER
   }
 

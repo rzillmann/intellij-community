@@ -24,6 +24,8 @@ import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
+import com.intellij.python.pyproject.PyDependencyGroup
+import com.intellij.python.sdk.backend.isReadOnly
 import com.intellij.ui.JBColor
 import com.intellij.ui.SideBorder
 import com.intellij.ui.components.JBComboBoxLabel
@@ -34,11 +36,11 @@ import com.intellij.ui.dsl.builder.TopGap
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
 import com.jetbrains.python.PyBundle.message
+import com.jetbrains.python.packaging.isPackageManagementEnabled
 import com.jetbrains.python.packaging.common.PythonPackageDetails
+import com.jetbrains.python.packaging.management.PyWorkspaceMember
 import com.jetbrains.python.packaging.management.toInstallRequest
 import com.jetbrains.python.packaging.toolwindow.PyPackagingToolWindowService
-import com.intellij.python.pyproject.PyDependencyGroup
-import com.jetbrains.python.packaging.management.PyWorkspaceMember
 import com.jetbrains.python.packaging.toolwindow.model.DependencyGroupNode
 import com.jetbrains.python.packaging.toolwindow.model.DisplayablePackage
 import com.jetbrains.python.packaging.toolwindow.model.InstallablePackage
@@ -50,9 +52,6 @@ import com.jetbrains.python.packaging.toolwindow.model.UndeclaredPackagesGroup
 import com.jetbrains.python.packaging.toolwindow.model.WorkspaceMember
 import com.jetbrains.python.packaging.toolwindow.ui.PyPackagesUiComponents
 import com.jetbrains.python.packaging.utils.PyPackageCoroutine
-import com.jetbrains.python.packaging.PyPackageUtil
-import com.intellij.python.sdk.backend.getSdkAPI
-import com.jetbrains.python.sdk.isReadOnly
 import com.jetbrains.python.ui.PyEmbeddedBrowserProvider
 import com.jetbrains.python.ui.PyHtmlPanel
 import kotlinx.coroutines.Dispatchers
@@ -145,7 +144,7 @@ internal class PyPackageDescriptionController(
       PyPackageCoroutine.launch(project, Dispatchers.Default) {
         val render = PyPackageDetailsHtmlRender(project, service.currentInterpreter)
         val html = render.getHtml(packageDetails)
-            panel.setHtml(html)
+        panel.setHtml(html)
       }
     }
   }
@@ -229,14 +228,16 @@ internal class PyPackageDescriptionController(
             is UndeclaredPackagesGroup,
             is ModuleDependencyDisplayablePackage,
             is LoadingNode,
-            null -> false
+            null,
+              -> false
           }
         }
       ))
 
       installActionButton.action = installAction
       installActionButton.options = emptyArray()
-      cell(installActionButton).visibleIf(selectedPackage.transform { it is InstallablePackage }.and(isManagement).and(progressEnabledProperty.not()))
+      cell(installActionButton).visibleIf(selectedPackage.transform { it is InstallablePackage }.and(isManagement)
+                                            .and(progressEnabledProperty.not()))
         .enabledIf(sharedInstallingProperty.not())
         .gap(RightGap.SMALL)
 
@@ -264,14 +265,6 @@ internal class PyPackageDescriptionController(
 
   val wrappedComponent: JComponent = UiDataProvider.wrapComponent(component, UiDataProvider {})
 
-  /**
-   * Doc-only view: just the package description HTML, without the header row that hosts the
-   * name label, version dropdown, and install/delete buttons. Used by the in-tool-window
-   * documentation pane (horizontal anchor) which renders the doc full-height instead of behind a
-   * narrow toolbar (PY-89838 follow-up).
-   */
-  val docComponent: JComponent = htmlPanel.component
-
   fun setPackage(pyPackage: DisplayablePackage) {
     val newKey = pyPackage.name
     selectedPackage.set(pyPackage)
@@ -280,8 +273,7 @@ internal class PyPackageDescriptionController(
       currentPackageKey = newKey
     }
     val interpreter = service.currentInterpreter
-    @Suppress("DEPRECATION")
-    isManagement.set(interpreter != null && !interpreter.isReadOnly && PyPackageUtil.packageManagementEnabled(interpreter.getSdkAPI(), true, false))
+    isManagement.set(interpreter != null && !interpreter.isReadOnly && interpreter.isPackageManagementEnabled())
   }
 
   fun setPackageDetails(packageDetails: PythonPackageDetails) {
@@ -293,10 +285,11 @@ internal class PyPackageDescriptionController(
 
   private fun updatePackageVersion(newVersion: String) {
     val details = selectedPackageDetails.get() ?: return
-    val newVersionSpec = details.toPackageSpecification(newVersion) ?: return
-    val pyPackagingToolWindowService = PyPackagingToolWindowService.getInstance(project)
-    val ctx = installContextFor(selectedPackage.get())
     PyPackageCoroutine.launch(project, Dispatchers.IO) {
+      val newVersionSpec = details.toPackageSpecification(newVersion) ?: return@launch
+      val pyPackagingToolWindowService = PyPackagingToolWindowService.getInstance(project)
+      val ctx = installContextFor(selectedPackage.get())
+
       pyPackagingToolWindowService.installPackage(
         newVersionSpec.toInstallRequest(),
         workspaceMember = ctx.workspaceMember,
@@ -324,7 +317,8 @@ internal class PyPackageDescriptionController(
     is UndeclaredPackagesGroup,
     is ModuleDependencyDisplayablePackage,
     is LoadingNode,
-    null -> InstallContext.NONE
+    null,
+      -> InstallContext.NONE
   }
 
   private fun suggestInstallPackage(selectedValue: String) {
@@ -341,7 +335,12 @@ internal class PyPackageDescriptionController(
 
   private fun calculateVersionText() = (selectedPackage.get() as? InstalledPackage)?.currentVersion?.presentableText ?: latestText
 
-  private fun wrapAction(@Nls text: String, @Nls progressText: String, installKey: (() -> String?)? = null, actionPerformed: suspend () -> Unit): Action = object : AbstractAction(text) {
+  private fun wrapAction(
+    @Nls text: String,
+    @Nls progressText: String,
+    installKey: (() -> String?)? = null,
+    actionPerformed: suspend () -> Unit,
+  ): Action = object : AbstractAction(text) {
     override fun actionPerformed(e: ActionEvent) {
       wrapInvokeOp(progressText, installKey?.invoke(), actionPerformed)
     }

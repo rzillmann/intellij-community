@@ -1,7 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins
 
+import com.intellij.configurationStore.BatchUpdateListener
 import com.intellij.configurationStore.saveProjectsAndApp
+import com.intellij.diagnostic.PerformanceWatcher
 import com.intellij.diagnostic.dumpCoroutines
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.SaveAndSyncHandler
@@ -20,12 +22,16 @@ import com.intellij.lang.Language
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.impl.ActionManagerImpl
+import com.intellij.openapi.application.AccessToken
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.backgroundWriteAction
 import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.application.impl.ApplicationImpl
+import com.intellij.openapi.components.ComponentManager
 import com.intellij.openapi.components.ComponentManagerEx
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.trace
@@ -35,11 +41,26 @@ import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.extensions.impl.ExtensionPointDeferredListenersNotification
 import com.intellij.openapi.extensions.impl.ExtensionsAreaImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.fileTypes.impl.FileTypeManagerImpl
+import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.openapi.workspace.Workspace
+import com.intellij.openapi.workspace.WorkspaceManager
+import com.intellij.openapi.workspace.impl.ProjectWorkspaceManagerImpl
+import com.intellij.platform.diagnostic.telemetry.IJTracer
+import com.intellij.platform.diagnostic.telemetry.PlatformMetrics
+import com.intellij.platform.diagnostic.telemetry.Scope
+import com.intellij.platform.diagnostic.telemetry.TelemetryManager
+import com.intellij.platform.diagnostic.telemetry.helpers.use
+import com.intellij.platform.diagnostic.telemetry.helpers.useWithScope
+import com.intellij.platform.ide.progress.TaskCancellation
+import com.intellij.platform.ide.progress.withModalProgress
 import com.intellij.platform.util.progress.SequentialProgressReporter
 import com.intellij.platform.util.progress.reportSequentialProgress
 import com.intellij.platform.util.progress.withProgressText
@@ -54,10 +75,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -65,95 +89,165 @@ import kotlinx.coroutines.withContext
 import java.util.function.Predicate
 import kotlin.time.Duration.Companion.seconds
 
-private val LOG = Logger.getInstance(DynamicPluginsSupportImpl::class.java)
-private const val REPORT_ISSUES_COUNT_PROPERTY = "dynamic.plugins.report.issues.count"
-private const val DISREGARD_ISSUES_PROPERTY = "ide.plugins.disregard.dynamic.plugin.reconfiguration.issues"
-
 internal class DynamicPluginsSupportImpl(
   val classloaderUnloadAwaitStrategy: AwaitClassloaderUnloadStrategy
 ) : DynamicPluginsSupport {
-  private val rwLock = Mutex() // TODO replace with a proper suspending RW lock?
+  private val rwLock: Mutex = Mutex() // TODO replace with a proper suspending RW lock?
 
   override suspend fun validateDynamicReconfigurationPossible(targetState: PluginSet): DynamicPluginsReconfigurationResult.Invalid? {
-    return rwLock.withLock {
-      withContext(Dispatchers.Default) {
-        if (LOG.isDebugEnabled) {
-          LOG.debug("validating dynamic reconfiguration to $targetState")
-          PluginInitializationDiagnosticUtils.logExclusionTree(LOG, targetState)
-        }
-        reportSequentialProgress { reporter ->
-          val target = targetState.resolvedPluginSet
-          val current = getCurrentlyLoadedPluginSet()
-          val sequence = buildTransitionSequence(current, target).also { LOG.debug { it.getExplanationLogMessage() } }
-          val validationConfig = getDynamicPluginsValidationConfig()
-          val issues = validateTransitionSequenceCanBePerformedDynamically(sequence, validationConfig, reporter)
-          if (issues.isEmpty()) {
-            return@reportSequentialProgress null
+    return tracer.spanBuilder("validateDynamicReconfigurationPossible").useWithScope { span ->
+      rwLock.withLock {
+        span.addEvent("acquired lock")
+        withContext(Dispatchers.Default) {
+          reportSequentialProgress { reporter ->
+            context(reporter) {
+              validateDynamicReconfigurationPossibleImpl(targetState)
+            }
           }
-          LOG.debug { buildExplanationMessage(issues, validationConfig) }
-          if (validationConfig.disregardDynamicPluginReconfigurationIssues) null else DynamicPluginsReconfigurationResult.Invalid(issues.first())
         }
       }
     }
   }
 
-  override suspend fun performDynamicReconfiguration(targetState: PluginSet): DynamicPluginsReconfigurationResult {
-    return rwLock.withLock {
-      withContext(Dispatchers.Default) {
-        reportSequentialProgress { reporter ->
-          val current = getCurrentlyLoadedPluginSet()
-          val target = targetState.resolvedPluginSet
-          LOG.info("performing dynamic reconfiguration to $targetState")
-          PluginInitializationDiagnosticUtils.logExclusionTree(LOG, targetState)
-          val sequence = buildTransitionSequence(current, target).also {
-            LOG.info(it.getExplanationLogMessage())
-          }
-
-          val validationConfig = getDynamicPluginsValidationConfig()
-          val issues = validateTransitionSequenceCanBePerformedDynamically(sequence, validationConfig, reporter)
-          if (issues.isNotEmpty()) {
-            LOG.warn(buildExplanationMessage(issues, validationConfig))
-            if (!validationConfig.disregardDynamicPluginReconfigurationIssues) {
-              return@withContext DynamicPluginsReconfigurationResult.Invalid(issues.first())
+  override suspend fun performDynamicReconfiguration(
+    targetState: PluginSet,
+    criticalSectionModalProgressConfig: ModalProgressConfig?,
+  ): DynamicPluginsReconfigurationResult {
+    return tracer.spanBuilder("performDynamicReconfiguration").useWithScope { span ->
+      rwLock.withLock {
+        span.addEvent("acquired lock")
+        withContext(Dispatchers.Default) {
+          reportSequentialProgress { reporter ->
+            context(reporter) {
+              performDynamicReconfigurationImpl(targetState, criticalSectionModalProgressConfig)
             }
           }
-
-          saveAllSettings() // TODO should be converted to pre-reconfiguration listener
-
-          val unloadSteps = sequence.transitionSequence.takeWhile { it.action == RuntimeModuleGroupAction.UNLOAD }
-          val loadSteps = sequence.transitionSequence.drop(unloadSteps.size).takeWhile { it.action == RuntimeModuleGroupAction.LOAD }
-          check(unloadSteps.size + loadSteps.size == sequence.transitionSequence.size) { "All loading actions are expected to come after all unloading actions" }
-
-          val pluginsToLoad =
-            loadSteps.asSequence().flatMap { it.runtimeModuleGroup.sortedDescriptors }.filterIsInstance<PluginMainDescriptor>()
-              .associateBy { it.pluginId }
-          val (successfullyUnloaded, classloadersToUnload) = unloadGroups(
-            groupsToUnload = unloadSteps.map { it.runtimeModuleGroup },
-            pluginsToBeLoadedLater = pluginsToLoad,
-            reporter = reporter,
-          )
-          if (!successfullyUnloaded) {
-            // broken state, require restart
-            InstalledPluginsState.getInstance().isRestartRequired = true
-            return@withContext DynamicPluginsReconfigurationResult.Incomplete()
-          }
-
-          loadGroups(
-            targetPluginSet = targetState,
-            groups = loadSteps.map { it.runtimeModuleGroup },
-            reusedGroups = sequence.exactRuntimeModuleGroupAlignment.values.toList(),
-            reporter = reporter,
-          )
-          val trulyCollected = classloaderUnloadAwaitStrategy.awaitClassloadersUnloadedPostReconfiguration(classloadersToUnload)
-          if (!trulyCollected) {
-            InstalledPluginsState.getInstance().isRestartRequired = true
-            return@withContext DynamicPluginsReconfigurationResult.Incomplete()
-          }
-
-          return@withContext DynamicPluginsReconfigurationResult.Success()
         }
       }
     }
+  }
+
+  context(reporter: SequentialProgressReporter)
+  private suspend fun validateDynamicReconfigurationPossibleImpl(targetState: PluginSet): DynamicPluginsReconfigurationResult.Invalid? {
+    if (LOG.isDebugEnabled) {
+      LOG.debug("validating dynamic reconfiguration to $targetState")
+      PluginInitializationDiagnosticUtils.logExclusionTree(LOG, targetState)
+    }
+    val target = targetState.resolvedPluginSet
+    val current = getCurrentlyLoadedPluginSet()
+    val sequence = buildTransitionSequence(current, target).also { LOG.debug { it.getExplanationLogMessage() } }
+    val validationConfig = getDynamicPluginsValidationConfig()
+    val issues = validateTransitionSequenceCanBePerformedDynamically(sequence, validationConfig)
+    if (issues.isEmpty()) {
+      return null
+    }
+    LOG.debug { buildExplanationMessage(issues, validationConfig) }
+    return if (validationConfig.disregardDynamicPluginReconfigurationIssues) null
+    else DynamicPluginsReconfigurationResult.Invalid(issues.first())
+  }
+
+  context(reporter: SequentialProgressReporter)
+  private suspend fun performDynamicReconfigurationImpl(
+    targetState: PluginSet,
+    criticalSectionModalProgressConfig: ModalProgressConfig?,
+  ): DynamicPluginsReconfigurationResult {
+    val current = getCurrentlyLoadedPluginSet()
+    val target = targetState.resolvedPluginSet
+    LOG.info("performing dynamic reconfiguration to $targetState")
+    PluginInitializationDiagnosticUtils.logExclusionTree(LOG, targetState)
+    val sequence = buildTransitionSequence(current, target).also {
+      LOG.info(it.getExplanationLogMessage())
+    }
+
+    val validationConfig = getDynamicPluginsValidationConfig()
+    val issues = validateTransitionSequenceCanBePerformedDynamically(sequence, validationConfig)
+    if (issues.isNotEmpty()) {
+      LOG.warn(buildExplanationMessage(issues, validationConfig))
+      if (!validationConfig.disregardDynamicPluginReconfigurationIssues) {
+        return DynamicPluginsReconfigurationResult.Invalid(issues.first())
+      }
+    }
+
+    tracer.spanBuilder("saveAllSettings").useWithScope {
+      saveAllSettings() // TODO should be converted to pre-reconfiguration listener
+    }
+
+    val unloadSteps = sequence.transitionSequence.takeWhile { it.action == RuntimeModuleGroupAction.UNLOAD }
+    val loadSteps = sequence.transitionSequence.drop(unloadSteps.size).takeWhile { it.action == RuntimeModuleGroupAction.LOAD }
+    check(unloadSteps.size + loadSteps.size == sequence.transitionSequence.size) { "All loading actions are expected to come after all unloading actions" }
+
+    currentCoroutineContext().ensureActive()
+
+    return withContext(NonCancellable) {
+      val responsiveness = PerformanceWatcher.takeSnapshot()
+      val criticalSectionResult = if (criticalSectionModalProgressConfig != null) {
+        tracer.spanBuilder(DynamicPlugins.CRITICAL_SECTION_MODAL_PROGRESS_SPAN).useWithScope {
+          withModalProgress(criticalSectionModalProgressConfig.owner,
+                            criticalSectionModalProgressConfig.title,
+                            TaskCancellation.nonCancellable()) {
+            reportSequentialProgress { criticalSectionReporter ->
+              context(criticalSectionReporter) {
+                doUnloadAndLoad(loadSteps, unloadSteps, targetState, sequence)
+              }
+            }
+          }
+        }
+      }
+      else {
+        doUnloadAndLoad(loadSteps, unloadSteps, targetState, sequence)
+      }
+
+      tracer.spanBuilder("postLoadNotifications").useWithScope {
+        criticalSectionResult.deferredPostLoadNotification.invoke()
+      }
+      responsiveness.logResponsivenessSinceCreation("Dynamic plugin reconfiguration")
+      criticalSectionResult.result
+    }
+  }
+
+  private class CriticalSectionResult(
+    val result: DynamicPluginsReconfigurationResult,
+    val deferredPostLoadNotification: suspend () -> Unit,
+  )
+
+  context(reporter: SequentialProgressReporter)
+  private suspend fun doUnloadAndLoad(
+    loadSteps: List<TransitionStep>,
+    unloadSteps: List<TransitionStep>,
+    targetState: PluginSet,
+    sequence: TransitionSequence,
+  ): CriticalSectionResult {
+    val pluginsToLoad = loadSteps.asSequence()
+      .flatMap { it.runtimeModuleGroup.sortedDescriptors }
+      .filterIsInstance<PluginMainDescriptor>()
+      .associateBy { it.pluginId }
+
+    val (successfullyUnloaded, classloadersToUnload) = tracer.spanBuilder("unloadGroups").useWithScope {
+      unloadGroups(
+        groupsToUnload = unloadSteps.map { it.runtimeModuleGroup },
+        pluginsToBeLoadedLater = pluginsToLoad,
+      )
+    }
+    if (!successfullyUnloaded) {
+      // broken state, require restart
+      InstalledPluginsState.getInstance().isRestartRequired = true
+      return CriticalSectionResult(DynamicPluginsReconfigurationResult.Incomplete()) {}
+    }
+
+    val deferredLoadListeners = tracer.spanBuilder("loadGroups").useWithScope {
+      loadGroups(
+        targetPluginSet = targetState,
+        groups = loadSteps.map { it.runtimeModuleGroup },
+        reusedGroups = sequence.exactRuntimeModuleGroupAlignment.values.toList(),
+      )
+    }
+
+    val trulyCollected = classloaderUnloadAwaitStrategy.awaitClassloadersUnloadedPostReconfiguration(classloadersToUnload)
+    if (!trulyCollected) {
+      InstalledPluginsState.getInstance().isRestartRequired = true
+      return CriticalSectionResult(DynamicPluginsReconfigurationResult.Incomplete()) { deferredLoadListeners?.run() }
+    }
+    return CriticalSectionResult(DynamicPluginsReconfigurationResult.Success()) { deferredLoadListeners?.run() }
   }
 
   private fun buildExplanationMessage(
@@ -188,36 +282,38 @@ internal class DynamicPluginsSupportImpl(
     }
   }
 
+  context(reporter: SequentialProgressReporter)
   private suspend fun validateTransitionSequenceCanBePerformedDynamically(
     sequence: TransitionSequence,
     validationConfig: DynamicPluginsValidationConfig,
-    reporter: SequentialProgressReporter,
   ): List<DynamicReconfigurationIsNotPossibleReason> {
-    if (validationConfig.skipDynamicPluginReconfigurationValidation) {
-      return emptyList()
-    }
+    return tracer.spanBuilder("validateTransitionSequenceCanBePerformedDynamically").useWithScope {
+      if (validationConfig.skipDynamicPluginReconfigurationValidation) {
+        return@useWithScope emptyList()
+      }
 
-    return reporter.indeterminateStep(IdeBundle.message("progress.text.validating.dynamic.reconfiguration")) {
-      val issuesToReport = if (validationConfig.disregardDynamicPluginReconfigurationIssues) {
-        Int.MAX_VALUE // the issues do not stop the reconfiguration, so collect all of them
-      }
-      else {
-        SystemProperties.getIntProperty(REPORT_ISSUES_COUNT_PROPERTY, 1).coerceAtLeast(1)
-      }
-      val issues = LinkedHashMap<String, DynamicReconfigurationIsNotPossibleReason>()
-      val reporter = IssueReporter { reason: DynamicReconfigurationIsNotPossibleReason ->
-        issues.putIfAbsent(reason.logMessage, reason) // deduplicate messages
-        if (issues.size >= issuesToReport) {
-          throw DynamicPluginsValidators.AbortDynamicPluginIssuesComputation()
+      reporter.indeterminateStep(IdeBundle.message("progress.text.validating.dynamic.reconfiguration")) {
+        val issuesToReport = if (validationConfig.disregardDynamicPluginReconfigurationIssues) {
+          Int.MAX_VALUE // the issues do not stop the reconfiguration, so collect all of them
         }
-      }
-      try {
-        context(validationConfig) {
-          reporter.computeValidationIssues(sequence)
+        else {
+          SystemProperties.getIntProperty(REPORT_ISSUES_COUNT_PROPERTY, 1).coerceAtLeast(1)
         }
+        val issues = LinkedHashMap<String, DynamicReconfigurationIsNotPossibleReason>()
+        val reporter = IssueReporter { reason: DynamicReconfigurationIsNotPossibleReason ->
+          issues.putIfAbsent(reason.logMessage, reason) // deduplicate messages
+          if (issues.size >= issuesToReport) {
+            throw DynamicPluginsValidators.AbortDynamicPluginIssuesComputation()
+          }
+        }
+        try {
+          context(validationConfig) {
+            reporter.computeValidationIssues(sequence)
+          }
+        }
+        catch (_: DynamicPluginsValidators.AbortDynamicPluginIssuesComputation) { }
+        return@indeterminateStep issues.values.toList()
       }
-      catch (_: DynamicPluginsValidators.AbortDynamicPluginIssuesComputation) { }
-      return@indeterminateStep issues.values.toList()
     }
   }
 
@@ -244,10 +340,10 @@ internal class DynamicPluginsSupportImpl(
     }
   }
 
+  context(reporter: SequentialProgressReporter)
   private suspend fun unloadGroups(
     groupsToUnload: List<RuntimeModuleGroup>,
     pluginsToBeLoadedLater: Map<PluginId, PluginMainDescriptor>,
-    reporter: SequentialProgressReporter,
   ): Pair<Boolean, WeakList<PluginClassLoader>> {
     val classloadersToUnload = WeakList<PluginClassLoader>()
     if (groupsToUnload.isEmpty()) {
@@ -323,18 +419,20 @@ internal class DynamicPluginsSupportImpl(
   /**
    * Applies new state, must be called even if there is nothing to load after unload
    */
+  context(reporter: SequentialProgressReporter)
   private suspend fun loadGroups(
     targetPluginSet: PluginSet,
     groups: List<RuntimeModuleGroup>,
     reusedGroups: List<RuntimeModuleGroup>,
-    reporter: SequentialProgressReporter,
-  ) {
+  ): DeferredLoadListeners? {
     if (groups.isEmpty()) {
       application.runWriteAction {
         PluginManagerCore.setPluginSet(targetPluginSet)
       }
-      return
+      return null
     }
+    val deferredLoadListeners =
+      if (Registry.`is`("ide.plugins.defer.listener.notifications.on.load", true)) DeferredLoadListeners() else null
     reporter.indeterminateStep(IdeBundle.message("progress.text.loading.n.modules", groups.size)) {
       val affectedPlugins = groups.asSequence().flatMap { it.sortedDescriptors }.filterIsInstance<PluginMainDescriptor>()
       withContext(Dispatchers.EDT) {
@@ -343,8 +441,59 @@ internal class DynamicPluginsSupportImpl(
           runSafe { application.messageBus.syncPublisher(DynamicPluginListener.TOPIC).beforePluginLoaded(plugin) }
         }
       }
+      var fileTypeEvents: AccessToken? = null
+      var projectsWithDeferredRoots = emptyArray<Project>()
+      val notifyListenersPostLoad: suspend () -> Unit = suspend {
+        try {
+          withContext(Dispatchers.EDT) {
+            for (plugin in affectedPlugins) {
+              runSafe { application.messageBus.syncPublisher(DynamicPluginListener.TOPIC).pluginLoaded(plugin) }
+              DynamicPluginsUsagesCollector.logDescriptorLoad(plugin)
+            }
+          }
+        }
+        finally {
+          try {
+            fileTypeEvents?.let { token ->
+              backgroundWriteAction {
+                tracer.spanBuilder("fileTypeNotifications").use {
+                  token.finish()
+                }
+              }
+            }
+          }
+          finally {
+            try {
+              withContext(Dispatchers.EDT) {
+                runSafe { application.messageBus.syncPublisher(DynamicPluginListener.TOPIC).pluginsLoaded() }
+              }
+            }
+            finally {
+              if (projectsWithDeferredRoots.isNotEmpty()) {
+                backgroundWriteAction {
+                  tracer.spanBuilder("rootsChangeNotifications").use {
+                    for (project in projectsWithDeferredRoots) {
+                      if (!project.isDisposed) {
+                        project.messageBus.syncPublisher(BatchUpdateListener.TOPIC).onBatchUpdateFinished()
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      var exception: Throwable? = null
       try {
         attachClassLoaders(targetPluginSet, groups, reusedGroups)
+
+        if (Registry.`is`("ide.plugins.warmup.classloaders.on.load", false)) {
+          tracer.spanBuilder(DynamicPlugins.WARMUP_CLASSLOADERS_SPAN).useWithScope {
+            warmupClassLoaders(groups)
+          }
+        }
+
         val listenerCallbacks = mutableListOf<ExtensionPointDeferredListenersNotification>()
         application.runWriteAction {
           val descriptors = groups.flatMap { it.sortedDescriptors }
@@ -355,27 +504,53 @@ internal class DynamicPluginsSupportImpl(
 
           if (System.getProperty("revert.IJPL233642", "false") != "true") {
             listenerCallbacks.sortBy {
-              // put all registryKey EP listeners before anything else FIXME IJPL-233642
-              if (it.ep.name == "com.intellij.registryKey") -1 else 0
+              when (it.ep.name) {
+                // put all registryKey EP listeners before anything else FIXME IJPL-233642
+                "com.intellij.registryKey" -> -1
+                // a startup activity runs in its own coroutine, so the other extensions of the batch must be registered first
+                "com.intellij.postStartupActivity", "com.intellij.backgroundPostStartupActivity" -> 1
+                else -> 0
+              }
             }
           }
-          application.service<TransferredWriteActionService>().runOnEdtWithTransferredWriteActionAndWait {
+          val runListeners = {
+            projectsWithDeferredRoots = ProjectManager.getInstance().openProjects
+            for (project in projectsWithDeferredRoots) {
+              project.messageBus.syncPublisher(BatchUpdateListener.TOPIC).onBatchUpdateStarted()
+            }
+            fileTypeEvents = (application.getServiceIfCreated(FileTypeManager::class.java) as? FileTypeManagerImpl)?.deferFileTypesChanged()
             listenerCallbacks.forEach {
-              it.notify.run()
+              runSafe { it.notify.run() }
+            }
+          }
+          if (deferredLoadListeners != null) {
+            deferredLoadListeners.add {
+              edtWriteAction {
+                runListeners()
+              }
+            }
+          }
+          else {
+            application.service<TransferredWriteActionService>().runOnEdtWithTransferredWriteActionAndWait {
+              runListeners()
             }
           }
         }
       }
+      catch (e: Throwable) {
+        exception = e
+        throw e
+      }
       finally {
-        withContext(Dispatchers.EDT) {
-          for (plugin in affectedPlugins) {
-            runSafe { application.messageBus.syncPublisher(DynamicPluginListener.TOPIC).pluginLoaded(plugin) }
-            DynamicPluginsUsagesCollector.logDescriptorLoad(plugin)
-          }
-          runSafe { application.messageBus.syncPublisher(DynamicPluginListener.TOPIC).pluginsLoaded() }
+        if (deferredLoadListeners != null && exception == null) {
+          deferredLoadListeners.add(notifyListenersPostLoad)
+        }
+        else {
+          notifyListenersPostLoad()
         }
       }
     }
+    return deferredLoadListeners
   }
 
   private fun attachClassLoaders(pluginSet: PluginSet, groups: List<RuntimeModuleGroup>, reusedGroups: List<RuntimeModuleGroup>) {
@@ -411,35 +586,38 @@ internal class DynamicPluginsSupportImpl(
   }
 
   private fun buildTransitionSequence(current: ResolvedPluginSet, target: ResolvedPluginSet): TransitionSequence {
-    val currentGraph = current.runtimeModuleGroupGraph
-    val targetGraph = target.runtimeModuleGroupGraph
-    val exactAlignment = BidirectionalMap<RuntimeModuleGroup, RuntimeModuleGroup>() // current <-> target
-    val steps = ArrayList<TransitionStep>()
-    for (currentGroup in currentGraph.sortedGroups) {
-      val representativeModule = currentGroup.representativeModule
-      if (target.isResolved(representativeModule)) {
-        val targetGroup = target.runtimeModuleGroupGraph.getRuntimeModuleGroup(representativeModule)
-        if (validateRuntimeModuleGroupsAlignExactly(currentGraph, currentGroup, targetGraph, targetGroup, exactAlignment)) {
-          LOG.trace { "Exact alignment found for group: ${targetGroup}" }
-          exactAlignment[currentGroup] = targetGroup
+    tracer.spanBuilder("buildTransitionSequence").use {
+      val currentGraph = current.runtimeModuleGroupGraph
+      val targetGraph = target.runtimeModuleGroupGraph
+      val exactAlignment = BidirectionalMap<RuntimeModuleGroup, RuntimeModuleGroup>() // current <-> target
+      val steps = ArrayList<TransitionStep>()
+      for (currentGroup in currentGraph.sortedGroups) {
+        val representativeModule = currentGroup.representativeModule
+        if (target.isResolved(representativeModule)) {
+          val targetGroup = target.runtimeModuleGroupGraph.getRuntimeModuleGroup(representativeModule)
+          if (validateRuntimeModuleGroupsAlignExactly(currentGraph, currentGroup, targetGraph, targetGroup, exactAlignment)) {
+            LOG.trace { "Exact alignment found for group: ${targetGroup}" }
+            exactAlignment[currentGroup] = targetGroup
+            continue
+          }
+        }
+        else {
+          LOG.debug { "Alignment failed for ${currentGroup}: ${representativeModule.shortLogDescription} is not resolved in new module graph" }
+        }
+        // exact alignment failed
+        LOG.debug { "Exact alignment failed for group: ${currentGroup}, scheduling unload" }
+        steps.add(TransitionStep(currentGroup, RuntimeModuleGroupAction.UNLOAD))
+      }
+      steps.reverse()
+      for (targetGroup in targetGraph.sortedGroups) {
+        if (exactAlignment.containsValue(targetGroup)) {
           continue
         }
-      } else {
-        LOG.debug { "Alignment failed for ${currentGroup}: ${representativeModule.shortLogDescription} is not resolved in new module graph" }
+        LOG.trace { "Group ${targetGroup} wasn't aligned, scheduling load" }
+        steps.add(TransitionStep(targetGroup, RuntimeModuleGroupAction.LOAD))
       }
-      // exact alignment failed
-      LOG.debug { "Exact alignment failed for group: ${currentGroup}, scheduling unload" }
-      steps.add(TransitionStep(currentGroup, RuntimeModuleGroupAction.UNLOAD))
+      return TransitionSequence(current, exactAlignment, steps)
     }
-    steps.reverse()
-    for (targetGroup in targetGraph.sortedGroups) {
-      if (exactAlignment.containsValue(targetGroup)) {
-        continue
-      }
-      LOG.trace { "Group ${targetGroup} wasn't aligned, scheduling load" }
-      steps.add(TransitionStep(targetGroup, RuntimeModuleGroupAction.LOAD))
-    }
-    return TransitionSequence(current, exactAlignment, steps)
   }
 
   private fun TransitionSequence.getExplanationLogMessage(): String {
@@ -574,6 +752,7 @@ internal class DynamicPluginsSupportImpl(
     if (ProjectManagerEx.getInstanceEx().isDefaultProjectInitialized) {
       openedProjects.add(ProjectManagerEx.getInstanceEx().defaultProject)
     }
+    val workspaces = liveWorkspacesOrEmpty()
 
     val appExtensionArea = app.extensionArea
     val priorityUnloadListeners = mutableListOf<Runnable>()
@@ -607,6 +786,14 @@ internal class DynamicPluginsSupportImpl(
     app.unloadServices(module, module.appContainerDescriptor.services)
     appMessageBus.unsubscribeLazyListeners(module, module.appContainerDescriptor.listeners)
 
+    for (workspace in workspaces) {
+      val container = workspace.getComponentManagerImpl()
+      val containerDescriptor = module.workspaceContainerDescriptor
+      container.unloadServices(module, containerDescriptor.services)
+      (container.messageBus as MessageBusEx).unsubscribeLazyListeners(module, containerDescriptor.listeners)
+      createDisposeTreePredicate(module)?.let { Disposer.disposeChildren(workspace, it) }
+    }
+
     for (project in openedProjects) {
       (project as ComponentManagerEx).unloadServices(module, module.projectContainerDescriptor.services)
       (project.messageBus as MessageBusEx).unsubscribeLazyListeners(module, module.projectContainerDescriptor.listeners)
@@ -620,9 +807,9 @@ internal class DynamicPluginsSupportImpl(
       createDisposeTreePredicate(module)?.let { Disposer.disposeChildren(project, it) }
     }
 
-    appMessageBus.disconnectPluginConnections(Predicate { aClass ->
+    appMessageBus.disconnectPluginConnections { aClass ->
       (aClass.classLoader as? PluginClassLoader)?.pluginDescriptor === module
-    })
+    }
 
     createDisposeTreePredicate(module)?.let { Disposer.disposeChildren(ApplicationManager.getApplication(), it) }
 
@@ -652,7 +839,8 @@ internal class DynamicPluginsSupportImpl(
           .unregisterExtensions(epName, pluginDescriptor, priorityUnloadListeners, unloadListeners)
         if (!isProjectLevelEp) {
           for (module in ModuleManager.getInstance(project).modules) {
-            (module.extensionArea as ExtensionsAreaImpl)
+            val container = module.getMutableComponentContainerIfCreated() ?: continue
+            (container.extensionArea as ExtensionsAreaImpl)
               .unregisterExtensions(epName, pluginDescriptor, priorityUnloadListeners, unloadListeners)
           }
         }
@@ -676,7 +864,8 @@ internal class DynamicPluginsSupportImpl(
     pluginDescriptor.moduleContainerDescriptor.extensionPoints.takeIf { it.isNotEmpty() }?.let { extensionPoints ->
       for (project in projects) {
         for (module in ModuleManager.getInstance(project).modules) {
-          processor(extensionPoints, module.extensionArea as ExtensionsAreaImpl)
+          val container = module.getMutableComponentContainerIfCreated() ?: continue
+          processor(extensionPoints, container.extensionArea as ExtensionsAreaImpl)
         }
       }
     }
@@ -689,16 +878,27 @@ internal class DynamicPluginsSupportImpl(
   ) {
     app.registerComponents(descriptors = descriptors, app = app, listenerCallbacks = listenerCallbacks)
 
+    for (workspace in liveWorkspacesOrEmpty()) {
+      workspace.getComponentManagerImpl().registerComponents(descriptors = descriptors, app = app, listenerCallbacks = listenerCallbacks)
+    }
+
     val openedProjects = ProjectUtil.getOpenProjects().toMutableList()
     @Suppress("TestOnlyProblems")
     if (ProjectManagerEx.getInstanceEx().isDefaultProjectInitialized) {
       openedProjects.add(ProjectManagerEx.getInstanceEx().defaultProject)
     }
 
+    // a module creates its container on demand, so create it only if the descriptors declare module-level elements
+    val hasModuleLevelElements = descriptors.any { !it.moduleContainerDescriptor.isEmpty }
     for (openProject in openedProjects) {
       openProject.getComponentManagerImpl().registerComponents(descriptors = descriptors, app = app, listenerCallbacks = listenerCallbacks)
 
       for (module in ModuleManager.getInstance(openProject).modules) {
+        // A created container can own a module-level extension point, and the descriptors can have an extension for it.
+        // After IJPL-179174 removes module-level extension points, skip this loop when hasModuleLevelElements is false.
+        if (!hasModuleLevelElements && module.getMutableComponentContainerIfCreated() == null) {
+          continue
+        }
         module.getComponentManagerImpl().registerComponents(descriptors = descriptors, app = app, listenerCallbacks = listenerCallbacks)
       }
     }
@@ -724,4 +924,43 @@ internal class DynamicPluginsSupportImpl(
       return null
     }
   }
+  companion object {
+    private val LOG: Logger = Logger.getInstance(DynamicPluginsSupportImpl::class.java)
+    private const val REPORT_ISSUES_COUNT_PROPERTY: String = "dynamic.plugins.report.issues.count"
+    private const val DISREGARD_ISSUES_PROPERTY: String = "ide.plugins.disregard.dynamic.plugin.reconfiguration.issues"
+
+    private val tracer: IJTracer by lazy { TelemetryManager.getInstance().getTracer(Scope("dynamicPluginsSupport", PlatformMetrics)) }
+
+    /** Gives the live workspaces. It does not create the manager: without the manager, no workspace exists. */
+    private fun liveWorkspacesOrEmpty(): List<Workspace> {
+      val manager = serviceIfCreated<WorkspaceManager>() as? ProjectWorkspaceManagerImpl
+      return manager?.liveWorkspaces() ?: emptyList()
+    }
+  }
+
+  private class DeferredLoadListeners {
+    private val deferred: MutableList<suspend () -> Unit> = ArrayList()
+
+    fun add(callback: suspend () -> Unit) {
+      deferred.add(callback)
+    }
+
+    suspend fun run() {
+      for (func in deferred) {
+        try {
+          func()
+        }
+        catch (e: Throwable) {
+          currentCoroutineContext().ensureActive()
+          if (e !is CancellationException) {
+            LOG.error(e)
+          }
+        }
+      }
+    }
+  }
+}
+
+private fun Module.getMutableComponentContainerIfCreated(): ComponentManager? {
+  return (this as ComponentManagerEx).getMutableComponentContainerIfCreated()
 }

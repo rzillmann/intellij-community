@@ -2,15 +2,16 @@
 package com.jetbrains.python.packaging.management.ui
 
 import com.intellij.openapi.fileEditor.FileDocumentManager
-import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
-import com.intellij.python.sdk.backend.pythonInterpreterAsync
+import com.intellij.python.pyproject.PyDependencyGroup
+import com.intellij.python.requirements.pyRequirement
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.util.concurrency.annotations.RequiresBlockingContext
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.jetbrains.python.PyBundle
+import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.errorProcessing.emit
 import com.jetbrains.python.getOrNull
@@ -18,14 +19,12 @@ import com.jetbrains.python.onFailure
 import com.jetbrains.python.packaging.PyRequirement
 import com.jetbrains.python.packaging.common.PythonPackage
 import com.jetbrains.python.packaging.common.PythonRepositoryPackageSpecification
-import com.intellij.python.pyproject.PyDependencyGroup
 import com.jetbrains.python.packaging.management.PyWorkspaceMember
 import com.jetbrains.python.packaging.management.PythonPackageInstallRequest
 import com.jetbrains.python.packaging.management.PythonPackageManager
 import com.jetbrains.python.packaging.management.findPackageSpecification
-import com.intellij.python.requirements.pyRequirement
+import com.jetbrains.python.project.PyProject
 import com.jetbrains.python.statistics.PyPackagesUsageCollector
-import com.jetbrains.python.errorProcessing.ErrorSink
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 
@@ -64,22 +63,22 @@ class PythonPackageManagerUI private constructor(
   }
 
   @ApiStatus.Internal
-  suspend fun installWithConfirmation(packages: List<String>, module: Module? = null): List<PythonPackage>? {
+  suspend fun installWithConfirmation(packages: List<String>, pyProject: PyProject? = null): List<PythonPackage>? {
     val requirements = packages.map { pyRequirement(it) }
-    return installPyRequirementsWithConfirmation(requirements, module)
+    return installPyRequirementsWithConfirmation(requirements, pyProject)
   }
 
   @ApiStatus.Internal
   suspend fun installPyRequirementsWithConfirmation(
     packages: List<PyRequirement>,
-    module: Module? = null,
+    pyProject: PyProject? = null,
   ): List<PythonPackage>? {
     val confirmed = PyPackageManagerUiConfirmationHelpers.getConfirmedPackages(packages, project)
     if (confirmed.isEmpty())
       return null
 
     PyPackagesUsageCollector.installAllEvent.log(confirmed.size)
-    return installPyRequirementsBackground(confirmed, module = module)
+    return installPyRequirementsBackground(confirmed, pyProject = pyProject)
   }
 
   /**
@@ -89,11 +88,11 @@ class PythonPackageManagerUI private constructor(
   internal suspend fun installPackagesRequestBackground(
     installRequest: PythonPackageInstallRequest,
     options: List<String> = emptyList(),
-    module: Module? = null,
+    pyProject: PyProject? = null,
     dependencyGroup: PyDependencyGroup? = null,
   ): List<PythonPackage>? {
     return executeCommand(getProgressTitle(installRequest)) {
-      manager.installPackage(installRequest, options, module, dependencyGroup)
+      manager.installPackage(installRequest, options, pyProject, dependencyGroup)
     }
   }
 
@@ -174,7 +173,7 @@ class PythonPackageManagerUI private constructor(
    *
    * @return list of all installed packages after installation, or null if the operation failed
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @RequiresBlockingContext
   @ApiStatus.Experimental
   fun installPackagesWithModalProgressBlocking(vararg packages: String): List<PythonPackage>? {
@@ -195,26 +194,12 @@ class PythonPackageManagerUI private constructor(
 
   companion object {
     @ApiStatus.Internal
-    fun forPythonInterpreter(project: Project, interpreter: PythonInterpreter, sink: ErrorSink = ErrorSink()): PythonPackageManagerUI =
-      PythonPackageManagerUI(PythonPackageManager.forPythonInterpreter(project, interpreter), sink)
+    fun forPythonInterpreter(interpreter: PythonInterpreter, sink: ErrorSink = ErrorSink()): PythonPackageManagerUI =
+      PythonPackageManagerUI(PythonPackageManager.forPythonInterpreter(interpreter), sink)
 
     @ApiStatus.Experimental
     fun forPackageManager(
       packageManager: PythonPackageManager,
     ): PythonPackageManagerUI = PythonPackageManagerUI(packageManager, ErrorSink())
-
-    /**
-     * Installs [packages] into the interpreter of [sdk], with a modal progress. For a Java caller on the EDT that holds
-     * only an [Sdk]. The interpreter is detected inside the progress.
-     */
-    @JvmStatic
-    @ApiStatus.Internal
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-    fun installPackagesWithModalProgressBlocking(project: Project, sdk: Sdk, vararg packages: String): List<PythonPackage>? {
-      val interpreter = runWithModalProgressBlocking(project, PyBundle.message("python.packaging.installing.packages")) {
-        sdk.pythonInterpreterAsync()
-      }
-      return forPythonInterpreter(project, interpreter).installPackagesWithModalProgressBlocking(*packages)
-    }
   }
 }

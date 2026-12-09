@@ -1,24 +1,19 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.configuration;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Sets;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.highlighter.ArchiveFileType;
 import com.intellij.openapi.actionSystem.AnActionEvent;
-import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.fileChooser.FileChooserDescriptor;
 import com.intellij.openapi.fileTypes.FileTypeRegistry;
 import com.intellij.openapi.project.DumbAwareAction;
-import com.intellij.openapi.projectRoots.SdkAdditionalData;
-import com.intellij.openapi.projectRoots.SdkModificator;
 import com.intellij.openapi.projectRoots.ui.SdkPathEditor;
 import com.intellij.openapi.roots.OrderRootType;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.vfs.JarFileSystem;
-import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.ListUtil;
 import com.intellij.ui.ToolbarDecorator;
@@ -26,24 +21,19 @@ import com.intellij.ui.components.JBList;
 import com.intellij.ui.dsl.listCellRenderer.BuilderKt;
 import com.intellij.util.ArrayUtil;
 import com.jetbrains.python.PyBundle;
-import com.jetbrains.python.codeInsight.typing.PyBundledStubs;
-import com.jetbrains.python.codeInsight.typing.PyTypeShed;
-import com.jetbrains.python.sdk.PythonSdkAdditionalData;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
-import javax.swing.DefaultListModel;
 import javax.swing.JList;
 import javax.swing.ListCellRenderer;
 import java.awt.Component;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 
 @ApiStatus.Internal
@@ -56,32 +46,35 @@ class PythonPathEditor extends SdkPathEditor {
                    @NotNull OrderRootType orderRootType,
                    @NotNull FileChooserDescriptor descriptor) {
     super(displayName, orderRootType, descriptor);
-    myPathListModel = new PathListModel(orderRootType, getListModel());
+    myPathListModel = new PathListModel();
   }
 
-  @Override
-  public void reset(@Nullable SdkModificator modificator) {
-    if (modificator != null) {
-      List<VirtualFile> list = ImmutableList.copyOf(modificator.getRoots(getOrderRootType()));
-      resetPath(myPathListModel.reset(list, modificator));
-    }
-    else {
-      setEnabled(false);
-    }
+  /**
+   * Sets the paths of {@code sys.path} that are source roots of the module instead of roots of the interpreter, see
+   * {@code PythonInterpreterDetails.sourceRoots}. The list shows them, so the user can remove one, which excludes it.
+   * Call it before {@link #reset(Collection, Set, Set)}.
+   */
+  void setModuleSourceRoots(@NotNull Collection<VirtualFile> roots) {
+    myPathListModel.setModuleSourceRoots(roots);
   }
 
-  @Override
-  public void apply(SdkModificator sdkModificator) {
-    sdkModificator.removeRoots(getOrderRootType());
-    // add all items
-    for (int i = 0; i < myPathListModel.getRowCount(); i++) {
-      VirtualFile path = myPathListModel.getValueAt(i);
-      if (!myPathListModel.isExcluded(path)) {
-        sdkModificator.addRoot(path, getOrderRootType());
-      }
-    }
-    setModified(false);
-    myPathListModel.apply(sdkModificator);
+  /**
+   * Shows the class roots of an interpreter, see {@code PythonInterpreter.classRoots}, with the paths that the user
+   * added and excluded, see {@code PythonInterpreterDetails.facts}. The editor writes nothing: read the result with
+   * {@link #getAddedPaths()} and {@link #getExcludedPaths()}.
+   */
+  void reset(@NotNull Collection<VirtualFile> classRoots, @NotNull Set<VirtualFile> added, @NotNull Set<VirtualFile> excluded) {
+    resetPath(myPathListModel.reset(classRoots, added, excluded));
+  }
+
+  /** The paths that the user added in this editor, see {@code PythonInterpreterDetails.writeAddedPaths}. */
+  @NotNull Set<VirtualFile> getAddedPaths() {
+    return myPathListModel.myAdded;
+  }
+
+  /** The paths that the user excluded in this editor, see {@code PythonInterpreterDetails.writeExcludedPaths}. */
+  @NotNull Set<VirtualFile> getExcludedPaths() {
+    return myPathListModel.myExcluded;
   }
 
   @Override
@@ -143,24 +136,9 @@ class PythonPathEditor extends SdkPathEditor {
 
   private static class PathListModel {
     private final Set<VirtualFile> myFoundFiles = new HashSet<>();
-    private final List<VirtualFile> myFilteredOut = new ArrayList<>();
-    private final DefaultListModel<VirtualFile> myListModel;
-    private final OrderRootType myOrderRootType;
     private Set<VirtualFile> myAdded = new HashSet<>();
     private Set<VirtualFile> myExcluded = new HashSet<>();
-
-    PathListModel(OrderRootType orderRootType, DefaultListModel<VirtualFile> listModel) {
-      myOrderRootType = orderRootType;
-      myListModel = listModel;
-    }
-
-    private int getRowCount() {
-      return myListModel.getSize();
-    }
-
-    private VirtualFile getValueAt(int row) {
-      return myListModel.get(row);
-    }
+    private final Set<VirtualFile> myModuleSourceRoots = new LinkedHashSet<>();
 
     public boolean add(@NotNull List<VirtualFile> files) {
       for (VirtualFile file : files) {
@@ -197,26 +175,6 @@ class PythonPathEditor extends SdkPathEditor {
       return ArrayUtil.toIntArray(toRemove);
     }
 
-    public void apply(@NotNull SdkModificator sdkModificator) {
-      sdkModificator.setSdkAdditionalData(collectSdkAdditionalData(sdkModificator));
-      addFilteredOutRoots(sdkModificator);
-    }
-
-    private void addFilteredOutRoots(SdkModificator sdkModificator) {
-      for (VirtualFile file : myFilteredOut) {
-        sdkModificator.addRoot(file, myOrderRootType);
-      }
-    }
-
-    private @NotNull SdkAdditionalData collectSdkAdditionalData(@NotNull SdkModificator sdkModificator) {
-      PythonSdkAdditionalData data = (PythonSdkAdditionalData)sdkModificator.getSdkAdditionalData();
-      // We can't have sdk without additional data in python
-      Objects.requireNonNull(data);
-      data.setAddedPathsFromVirtualFiles(myAdded);
-      data.setExcludedPathsFromVirtualFiles(myExcluded);
-      return data;
-    }
-
     public void setAdded(Set<VirtualFile> added) {
       myAdded = Sets.newHashSet(added);
     }
@@ -232,62 +190,52 @@ class PythonPathEditor extends SdkPathEditor {
       if (myExcluded.contains(file)) {
         return PyBundle.message("sdk.paths.dialog.removed.by.user.suffix");
       }
+      if (myModuleSourceRoots.contains(file)) {
+        return PyBundle.message("sdk.paths.dialog.module.source.root.suffix");
+      }
       return "";
     }
 
-    public @NotNull List<VirtualFile> reset(@NotNull List<VirtualFile> list, @NotNull SdkModificator modificator) {
-      myFilteredOut.clear();
-      List<VirtualFile> result = filterOutStubs(list, myFilteredOut);
+    void setModuleSourceRoots(@NotNull Collection<VirtualFile> roots) {
+      myModuleSourceRoots.clear();
+      myModuleSourceRoots.addAll(roots);
+    }
+
+    /**
+     * The rows for {@code classRoots}, without the stubs. The class roots hold the added paths, so the list shows the
+     * other roots first, then the excluded paths, then the added ones.
+     */
+    public @NotNull List<VirtualFile> reset(@NotNull Collection<VirtualFile> classRoots,
+                                            @NotNull Set<VirtualFile> added,
+                                            @NotNull Set<VirtualFile> excluded) {
+      List<VirtualFile> measured = new ArrayList<>();
+      for (VirtualFile root : classRoots) {
+        if (!added.contains(root)) measured.add(root);
+      }
+      List<VirtualFile> result = filterOutStubs(measured);
 
       myFoundFiles.clear();
-      myFoundFiles.addAll(list);
+      myFoundFiles.addAll(measured);
+      // A path of sys.path that is a source root of the module is no root of the interpreter, so the list adds it.
+      for (VirtualFile root : myModuleSourceRoots) {
+        if (myFoundFiles.add(root)) result.add(root);
+      }
 
-      if (modificator.getSdkAdditionalData() instanceof PythonSdkAdditionalData data) {
-        setAdded(data.getAddedPathFiles());
-        setExcluded(data.getExcludedPathFiles());
-        result.addAll(myExcluded);
-        result.addAll(myAdded);
-      }
-      else if (modificator.getSdkAdditionalData() == null) {
-        myAdded.clear();
-        myExcluded.clear();
-      }
+      setAdded(added);
+      setExcluded(excluded);
+      result.addAll(myExcluded);
+      result.addAll(myAdded);
       return result;
     }
 
-    public boolean isExcluded(VirtualFile path) {
-      return myExcluded.contains(path);
-    }
-
-    private static @NotNull List<VirtualFile> filterOutStubs(@NotNull List<VirtualFile> list, @NotNull List<VirtualFile> filteredOut) {
+    private static @NotNull List<VirtualFile> filterOutStubs(@NotNull List<VirtualFile> list) {
       List<VirtualFile> result = new ArrayList<>();
-      filteredOut.clear();
       for (VirtualFile file : list) {
-        if (!isStubPath(file)) {
+        if (!PyStubPathDetector.Companion.isStubPath(file)) {
           result.add(file);
         }
-        else {
-          filteredOut.add(file);
-        }
       }
       return result;
-    }
-
-    private static boolean isStubPath(@NotNull VirtualFile file) {
-      final String path = PythonSdkUtil.getSkeletonsRootPath(PathManager.getSystemPath());
-      final VirtualFile skeletonRoot = StandardFileSystems.local().findFileByPath(path);
-      if (skeletonRoot != null && file.getPath().startsWith(skeletonRoot.getPath())) {
-        return true;
-      }
-      else if (PyTypeShed.INSTANCE.isInside(file)) {
-        return true;
-      }
-      else if (PyBundledStubs.INSTANCE.isInside(file)) {
-        return true;
-      }
-      else {
-        return false;
-      }
     }
   }
 }

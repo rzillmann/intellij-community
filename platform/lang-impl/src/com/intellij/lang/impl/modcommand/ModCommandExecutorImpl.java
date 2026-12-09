@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.lang.impl.modcommand;
 
 import com.intellij.analysis.AnalysisBundle;
@@ -23,6 +23,7 @@ import com.intellij.codeInspection.ui.OptPaneUtils;
 import com.intellij.diff.comparison.ComparisonManager;
 import com.intellij.diff.comparison.ComparisonPolicy;
 import com.intellij.diff.fragments.DiffFragment;
+import com.intellij.featureStatistics.FeatureUsageTracker;
 import com.intellij.ide.BrowserUtil;
 import com.intellij.ide.DataManager;
 import com.intellij.lang.LangBundle;
@@ -48,6 +49,7 @@ import com.intellij.modcommand.ModRegisterTabOut;
 import com.intellij.modcommand.ModShowConflicts;
 import com.intellij.modcommand.ModStartRename;
 import com.intellij.modcommand.ModStartTemplate;
+import com.intellij.modcommand.ModTriggerFeatureUsed;
 import com.intellij.modcommand.ModUpdateFileText;
 import com.intellij.modcommand.ModUpdateFileText.Fragment;
 import com.intellij.modcommand.ModUpdateReferences;
@@ -87,6 +89,7 @@ import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.TextRange;
+import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.WindowManager;
 import com.intellij.psi.PsiDocumentManager;
@@ -115,7 +118,6 @@ import com.intellij.refactoring.ui.ConflictsDialog;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
-import com.intellij.util.containers.MultiMap;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
@@ -217,6 +219,10 @@ public class ModCommandExecutorImpl extends ModCommandBatchExecutorImpl {
     }
     if (command instanceof ModLaunchEditorAction action) {
       return executeLaunchEditorAction(project, action, editor);
+    }
+    if (command instanceof ModTriggerFeatureUsed(String id)) {
+      FeatureUsageTracker.getInstance().triggerFeatureUsed(id);
+      return true;
     }
     throw new IllegalArgumentException("Unknown command: " + command);
   }
@@ -414,13 +420,11 @@ public class ModCommandExecutorImpl extends ModCommandBatchExecutorImpl {
 
   private boolean executeShowConflicts(@NotNull ActionContext context, @NotNull ModShowConflicts conflicts, @Nullable Editor editor,
                                        @NotNull ModCommand tail) {
-    MultiMap<PsiElement, String> conflictData = new MultiMap<>(new LinkedHashMap<>());
-    conflicts.conflicts().forEach((e, c) -> conflictData.put(e, c.messages()));
-    if (conflictData.isEmpty()) return true;
+    if (conflicts.isEmpty()) return true;
     ActionContextPointer pointer = new ActionContextPointer(context);
     Project project = context.project();
     var conflictsDialog =
-      new ConflictsDialog(project, conflictData, () -> {
+      new ConflictsDialog(project, conflicts.conflictsByPlace(), () -> {
         ActionContext restored = pointer.restoreAndCheck(editor);
         if (restored != null) {
           doExecuteInteractively(restored, tail, ModCommand.nop(), editor);
@@ -507,9 +511,11 @@ public class ModCommandExecutorImpl extends ModCommandBatchExecutorImpl {
         throw new ErrorInTestException(message.messageText());
       }
     }
+    // The hint shows HTML, and the message is plain text.
+    String html = StringUtil.escapeXmlEntities(message.messageText());
     switch (message.kind()) {
-      case INFORMATION -> HintManager.getInstance().showInformationHint(editor, message.messageText());
-      case ERROR -> HintManager.getInstance().showErrorHint(editor, message.messageText());
+      case INFORMATION -> HintManager.getInstance().showInformationHint(editor, html);
+      case ERROR -> HintManager.getInstance().showErrorHint(editor, html);
     }
     return true;
   }
@@ -657,10 +663,30 @@ public class ModCommandExecutorImpl extends ModCommandBatchExecutorImpl {
   protected @Unmodifiable @NotNull List<@NotNull Fragment> calculateRanges(@NotNull ModUpdateFileText upd) {
     List<@NotNull Fragment> ranges = upd.updatedRanges();
     if (!ranges.isEmpty()) return ranges;
-    String oldText = upd.oldText();
-    String newText = upd.newText();
-    List<DiffFragment> fragments = ComparisonManager.getInstance().compareChars(oldText, newText, ComparisonPolicy.DEFAULT,
-                                                                                DumbProgressIndicator.INSTANCE);
+    return calculateFragments(upd.oldText(), upd.newText());
+  }
+
+  /**
+   * Computes the fragments of a {@link ModUpdateFileText} command from the old and the new text.
+   * <p>
+   * Without the {@link ComparisonManager} service, the result is one fragment between the common prefix and the common suffix.
+   *
+   * @param oldText the text before the update
+   * @param newText the text after the update
+   * @return the changed fragments, sorted in ascending order
+   */
+  public static @Unmodifiable @NotNull List<@NotNull Fragment> calculateFragments(@NotNull String oldText, @NotNull String newText) {
+    // Do not use ComparisonManager.getInstance(), as it's NotNull, but we expect that the service could be absent in headless environments.
+    @SuppressWarnings("SimplifiableServiceRetrieving")
+    ComparisonManager comparisonManager = ApplicationManager.getApplication().getService(ComparisonManager.class);
+    if (comparisonManager == null) {
+      if (oldText.equals(newText)) return List.of();
+      int prefix = StringUtil.commonPrefixLength(oldText, newText);
+      int suffix = Math.min(StringUtil.commonSuffixLength(oldText, newText), Math.min(oldText.length(), newText.length()) - prefix);
+      return List.of(new Fragment(prefix, oldText.length() - prefix - suffix, newText.length() - prefix - suffix));
+    }
+    List<DiffFragment> fragments = comparisonManager.compareChars(oldText, newText, ComparisonPolicy.DEFAULT,
+                                                                  DumbProgressIndicator.INSTANCE);
     return ContainerUtil.map(fragments, fr -> new Fragment(fr.getStartOffset2(), fr.getEndOffset1() - fr.getStartOffset1(),
                                                            fr.getEndOffset2() - fr.getStartOffset2()));
   }

@@ -47,7 +47,7 @@
 set -euo pipefail
 
 JFLEX_VERSION="1.9.1"
-JFLEX_URL="https://cache-redirector.jetbrains.com/intellij-dependencies/org/jetbrains/intellij/deps/jflex/jflex/$JFLEX_VERSION/jflex-$JFLEX_VERSION.jar"
+JFLEX_URL="https://cache-redirector.jetbrains.com/maven/ultimate-public/org/jetbrains/intellij/deps/jflex/jflex/$JFLEX_VERSION/jflex-$JFLEX_VERSION.jar"
 
 GRAMMAR_KIT_VERSION="2023.3.1"
 GRAMMAR_KIT_URL="https://github.com/JetBrains/Grammar-Kit/releases/download/$GRAMMAR_KIT_VERSION/grammar-kit-$GRAMMAR_KIT_VERSION.zip"
@@ -173,7 +173,7 @@ find_platform_runfiles() {
   [ -e "$bazel_bin" ] || return 1
   bazel_bin="$(cd "$bazel_bin" && pwd)"
   local marker
-  marker=$("$FD" -H -t d --max-depth 4 '\.runfiles$' "$bazel_bin" 2>/dev/null | while read -r d; do
+  marker=$("$FD" -H -t d --max-depth 6 '\.runfiles$' "$bazel_bin" 2>/dev/null | while read -r d; do
     if [ -f "$d/community+/platform/util/util.jar" ]; then echo "$d"; break; fi
   done)
   [ -n "$marker" ] || return 1

@@ -112,9 +112,9 @@ internal class IjPluginPackagerTest {
         "--content_module",
         "module.with.package.and.library:input/module-with-package-and-library.jar,input/library.jar",
         "--non_classpath_data",
-        "LICENSE.txt:input/LICENSE.txt",
+        "LICENSE.txt:0644:input/LICENSE.txt",
         "--non_classpath_data",
-        "docs:input/additional-data",
+        "docs:0644:input/additional-data",
       ),
       baseDir = tempDirectory,
     )
@@ -247,6 +247,443 @@ internal class IjPluginPackagerTest {
         file("ContentModuleDependency.class", "content module dependency")
       }
     })
+  }
+
+  @Test
+  fun renamesAndSkipsEntriesOfContentModuleLibraries(@TempDir tempDirectory: Path) {
+    createContentModuleWithConflictingLibraries(tempDirectory.resolve("input"))
+
+    val outputDirectory = tempDirectory.resolve("output")
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--content_module",
+        "content.module:input/content-module.jar,input/first.jar,input/second.jar,input/third.jar",
+        "--renamed_library_entry",
+        "content.module:META-INF/LICENSE:META-INF/LICENSE-second:input/second.jar",
+        // the group has two JARs, and only one of them contains the entry
+        "--skipped_library_entry",
+        "content.module:META-INF/NOTICE:input/second.jar,input/third.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    outputDirectory.resolve("lib/modules").assertMatches(directoryContent {
+      zip("content.module.jar") {
+        file("__index__")
+        dir("META-INF") {
+          file("LICENSE", "first license")
+          file("LICENSE-second", "second license")
+          file("NOTICE", "first notice")
+        }
+        file("content.module.xml", "<idea-plugin></idea-plugin>")
+        file("First.class", "first")
+        file("Second.class", "second")
+        file("Third.class", "third")
+      }
+    })
+  }
+
+  @Test
+  fun reportsErrorWithAttributeNameIfLibrariesOfContentModuleHaveTheSameEntry(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createContentModuleWithConflictingLibraries(inputDirectory)
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar",
+          "--content_module",
+          "content.module:input/content-module.jar,input/first.jar,input/second.jar,input/third.jar",
+          "--skipped_library_entry",
+          "content.module:META-INF/NOTICE:input/second.jar",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals(
+      "File META-INF/LICENSE was added twice to ${tempDirectory.resolve("output/lib/modules/content.module.jar")}: " +
+      "from ${inputDirectory.resolve("first.jar")} and from ${inputDirectory.resolve("second.jar")}. " +
+      "If it comes from 'packed_deps', rename or skip one entry with the 'packed_deps_entry_renaming' attribute of 'ij_plugin_module'.",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfRenamedEntryIsNotFound(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createContentModuleWithConflictingLibraries(inputDirectory)
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar",
+          "--content_module",
+          "content.module:input/content-module.jar,input/first.jar,input/second.jar,input/third.jar",
+          "--renamed_library_entry",
+          "content.module:META-INF/LICENSE:META-INF/LICENSE-second:input/second.jar",
+          "--skipped_library_entry",
+          "content.module:META-INF/NOTICE:input/second.jar",
+          "--skipped_library_entry",
+          "content.module:META-INF/MISSING:input/second.jar,input/third.jar",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals(
+      "'packed_deps_entry_renaming' of 'content.module' specifies entries that are not found in the JARs: " +
+      "'META-INF/MISSING' in ${inputDirectory.resolve("second.jar")}, ${inputDirectory.resolve("third.jar")}",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfLibraryEntryRuleSpecifiesUnknownModule(@TempDir tempDirectory: Path) {
+    createContentModuleWithConflictingLibraries(tempDirectory.resolve("input"))
+
+    val error = assertThrows(IllegalArgumentException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar",
+          "--skipped_library_entry",
+          "unknown.module:META-INF/NOTICE:input/second.jar",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals("--renamed_library_entry or --skipped_library_entry specifies an unknown module 'unknown.module'", error.message)
+  }
+
+  @Test
+  fun renamesEntryOfDescriptorModuleLibrary(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    directoryContent {
+      zip("library.jar") {
+        dir("META-INF") {
+          file("LICENSE", "library license")
+          file("NOTICE", "library notice")
+        }
+        file("Library.class", "library")
+      }
+    }.generate(inputDirectory)
+
+    val outputDirectory = tempDirectory.resolve("output")
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar,input/library.jar",
+        "--renamed_library_entry",
+        "descriptor:META-INF/LICENSE:META-INF/LICENSE-library:input/library.jar",
+        "--skipped_library_entry",
+        "descriptor:META-INF/NOTICE:input/library.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    outputDirectory.resolve("lib").assertMatches(directoryContent {
+      zip("descriptor.jar") {
+        file("__index__")
+        dir("META-INF") {
+          file("plugin.xml", """
+            <idea-plugin>
+              <id>my.plugin</id>
+            </idea-plugin>
+          """.trimIndent())
+        }
+      }
+      zip("library.jar") {
+        file("__index__")
+        dir("META-INF") {
+          file("LICENSE-library", "library license")
+        }
+        file("Library.class", "library")
+      }
+    })
+  }
+
+  @Test
+  fun skipsDirectoryOfContentModuleLibraries(@TempDir tempDirectory: Path) {
+    createContentModuleWithConflictingLibraries(tempDirectory.resolve("input"))
+
+    val outputDirectory = tempDirectory.resolve("output")
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--content_module",
+        "content.module:input/content-module.jar,input/first.jar,input/second.jar,input/third.jar",
+        // the group has two JARs, and only one of them contains the directory
+        "--skipped_library_entry",
+        "content.module:META-INF/:input/second.jar,input/third.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    outputDirectory.resolve("lib/modules").assertMatches(directoryContent {
+      zip("content.module.jar") {
+        file("__index__")
+        dir("META-INF") {
+          file("LICENSE", "first license")
+          file("NOTICE", "first notice")
+        }
+        file("content.module.xml", "<idea-plugin></idea-plugin>")
+        file("First.class", "first")
+        file("Second.class", "second")
+        file("Third.class", "third")
+      }
+    })
+  }
+
+  @Test
+  fun skipsDirectoryOfDescriptorModuleLibrary(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    createLibraryWithNativeFiles(inputDirectory)
+
+    val outputDirectory = tempDirectory.resolve("output")
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar,input/library.jar",
+        "--skipped_library_entry",
+        "descriptor:resources/native/:input/library.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    outputDirectory.resolve("lib").assertMatches(directoryContent {
+      zip("descriptor.jar") {
+        file("__index__")
+        dir("META-INF") {
+          file("plugin.xml", """
+            <idea-plugin>
+              <id>my.plugin</id>
+            </idea-plugin>
+          """.trimIndent())
+        }
+      }
+      zip("library.jar") {
+        file("__index__")
+        dir("resources") {
+          file("native-info.txt", "kept")
+        }
+        file("Library.class", "library")
+      }
+    })
+  }
+
+  @Test
+  fun reportsErrorIfSkippedDirectoryIsNotFound(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    createLibraryWithNativeFiles(inputDirectory)
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar,input/library.jar",
+          "--skipped_library_entry",
+          "descriptor:resources/missing/:input/library.jar",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals(
+      "'packed_deps_entry_renaming' of 'descriptor' specifies entries that are not found in the JARs: " +
+      "'resources/missing/' in ${inputDirectory.resolve("library.jar")}",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfEntryRuleIsUnderSkippedDirectory(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    createLibraryWithNativeFiles(inputDirectory)
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar,input/library.jar",
+          "--renamed_library_entry",
+          "descriptor:resources/native/linux/libfoo.so:libfoo.so:input/library.jar",
+          "--skipped_library_entry",
+          "descriptor:resources/native/:input/library.jar",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals(
+      "Two rules in 'packed_deps_entry_renaming' of 'descriptor' rename or skip " +
+      "'resources/native/linux/libfoo.so' and 'resources/native/' in ${inputDirectory.resolve("library.jar")}",
+      error.message,
+    )
+  }
+
+  private fun createLibraryWithNativeFiles(inputDirectory: Path) {
+    directoryContent {
+      zip("library.jar") {
+        dir("resources") {
+          dir("native") {
+            dir("linux") {
+              file("libfoo.so", "linux library")
+            }
+            file("foo.dll", "windows library")
+          }
+          file("native-info.txt", "kept")
+        }
+        file("Library.class", "library")
+      }
+    }.generate(inputDirectory)
+  }
+
+  private fun createContentModuleWithConflictingLibraries(inputDirectory: Path) {
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", "<idea-plugin><content><module name=\"content.module\"/></content></idea-plugin>")
+        }
+      }
+      zip("content-module.jar") {
+        file("content.module.xml", "<idea-plugin></idea-plugin>")
+      }
+      zip("first.jar") {
+        dir("META-INF") {
+          file("LICENSE", "first license")
+          file("NOTICE", "first notice")
+        }
+        file("First.class", "first")
+      }
+      zip("second.jar") {
+        dir("META-INF") {
+          file("LICENSE", "second license")
+          file("NOTICE", "second notice")
+        }
+        file("Second.class", "second")
+      }
+      zip("third.jar") {
+        file("Third.class", "third")
+      }
+    }.generate(inputDirectory)
+  }
+
+  @Test
+  fun skipsUnresolvedOptionalModulesIfOptionIsSpecified(@TempDir tempDirectory: Path) {
+    createDescriptorJarWithContentModules(tempDirectory.resolve("input"), requiredModuleLoadingRule = "required")
+
+    val outputDirectory = tempDirectory.resolve("output")
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--skip_unresolved_optional_modules",
+        "--content_module",
+        "required.module:input/required-module.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    val expectedPluginXml = """
+      <idea-plugin>
+        <content>
+          <module name="required.module" loading="required"><![CDATA[<idea-plugin />]]></module>
+        </content>
+      </idea-plugin>
+    """.trimIndent()
+    assertEquals(expectedPluginXml, readZipEntry(outputDirectory.resolve("lib/descriptor.jar"), "META-INF/plugin.xml"))
+    outputDirectory.resolve("lib/modules").assertMatches(directoryContent {
+      zip("required.module.jar") {
+        file("__index__")
+        file("required.module.xml", "<idea-plugin></idea-plugin>")
+      }
+    })
+  }
+
+  @Test
+  fun reportsErrorIfOptionalModuleIsUnresolved(@TempDir tempDirectory: Path) {
+    createDescriptorJarWithContentModules(tempDirectory.resolve("input"), requiredModuleLoadingRule = "required")
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar",
+          "--content_module",
+          "required.module:input/required-module.jar",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals("No 'content_module' argument is specified in 'ij_plugin' rule for 'optional.module' registered in plugin.xml", error.message)
+  }
+
+  @Test
+  fun reportsErrorIfRequiredModuleIsUnresolvedEvenIfSkipOptionIsSpecified(@TempDir tempDirectory: Path) {
+    createDescriptorJarWithContentModules(tempDirectory.resolve("input"), requiredModuleLoadingRule = "embedded")
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf(
+          "output",
+          "--descriptor_module",
+          "descriptor:input/descriptor.jar",
+          "--skip_unresolved_optional_modules",
+        ),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals("No 'content_module' argument is specified in 'ij_plugin' rule for 'required.module' registered in plugin.xml", error.message)
+  }
+
+  /**
+   * Creates a descriptor JAR with an optional, an on-demand and a required module, and a JAR of the required module.
+   * [requiredModuleLoadingRule] is the loading rule of the required module.
+   */
+  private fun createDescriptorJarWithContentModules(inputDirectory: Path, requiredModuleLoadingRule: String) {
+    val pluginXml = """
+      <idea-plugin>
+        <content>
+          <module name="optional.module"/>
+          <module name="required.module" loading="$requiredModuleLoadingRule"/>
+          <module name="on.demand.module" loading="on-demand"/>
+        </content>
+      </idea-plugin>
+    """.trimIndent()
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", pluginXml)
+        }
+      }
+      zip("required-module.jar") {
+        file("required.module.xml", "<idea-plugin></idea-plugin>")
+      }
+    }.generate(inputDirectory)
   }
 
   @Test
@@ -471,6 +908,48 @@ internal class IjPluginPackagerTest {
   }
 
   @Test
+  fun addsSuffixToLibraryJarWithNameOfPluginDescriptorJar(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    directoryContent {
+      dir("library") {
+        zip("descriptor-1.0.jar") {
+          file("Library.class", "library")
+        }
+      }
+    }.generate(inputDirectory)
+
+    val outputDirectory = tempDirectory.resolve("output")
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar,input/library/descriptor-1.0.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    outputDirectory.assertMatches(directoryContent {
+      dir("lib") {
+        zip("descriptor.jar") {
+          file("__index__")
+          dir("META-INF") {
+            file("plugin.xml", """
+              <idea-plugin>
+                <id>my.plugin</id>
+              </idea-plugin>
+            """.trimIndent())
+          }
+        }
+        zip("descriptor-lib.jar") {
+          file("__index__")
+          file("Library.class", "library")
+        }
+      }
+    })
+  }
+
+  @Test
   fun doesNotGeneratePackedModulesIfOptionIsNotSpecified(@TempDir tempDirectory: Path) {
     val inputDirectory = tempDirectory.resolve("input")
     directoryContent {
@@ -510,7 +989,7 @@ internal class IjPluginPackagerTest {
         "--descriptor_module",
         "descriptor:input/descriptor.jar",
         "--non_classpath_data",
-        "data:input/data",
+        "data:0644:input/data",
       ),
       baseDir = tempDirectory,
     )
@@ -537,7 +1016,7 @@ internal class IjPluginPackagerTest {
           "--descriptor_module",
           "descriptor:input/descriptor.jar",
           "--non_classpath_data",
-          "data:input/data",
+          "data:0644:input/data",
         ),
         baseDir = tempDirectory,
       )
@@ -564,15 +1043,107 @@ internal class IjPluginPackagerTest {
           "--descriptor_module",
           "descriptor:input/descriptor.jar",
           "--non_classpath_data",
-          "data.txt:input/data1.txt",
+          "data.txt:0644:input/data1.txt",
           "--non_classpath_data",
-          "data.txt:input/data2.txt",
+          "data.txt:0644:input/data2.txt",
         ),
         baseDir = tempDirectory,
       )
     }
 
     assertTrue(error.message?.contains("because the output file already exists") == true, error.message)
+  }
+
+  @Test
+  fun writesFileAttributesForNonDefaultModes(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    directoryContent {
+      file("launcher.sh", "launcher")
+      file("README.md", "readme")
+      dir("tools") {
+        file("tool", "tool")
+        dir("nested") {
+          file("helper", "helper")
+        }
+      }
+      file("secret.txt", "secret")
+    }.generate(inputDirectory)
+
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output/plugin",
+        "--file_attributes",
+        "output/file-attributes.txt",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--non_classpath_data",
+        "bin/launcher.sh:0755:input/launcher.sh",
+        "--non_classpath_data",
+        "README.md:0644:input/README.md",
+        "--non_classpath_data",
+        "bin/tools:0755:input/tools",
+        "--non_classpath_data",
+        "secret.txt:0600:input/secret.txt",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    assertEquals(
+      """
+        bin/launcher.sh:0755
+        bin/tools/nested/helper:0755
+        bin/tools/tool:0755
+        secret.txt:0600
+
+      """.trimIndent(),
+      Files.readString(tempDirectory.resolve("output/file-attributes.txt")),
+    )
+  }
+
+  @Test
+  fun writesEmptyFileAttributesIfAllFilesHaveDefaultMode(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    Files.writeString(inputDirectory.resolve("data.txt"), "data")
+
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output/plugin",
+        "--file_attributes",
+        "output/file-attributes.txt",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--non_classpath_data",
+        "data.txt:0644:input/data.txt",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    assertEquals("", Files.readString(tempDirectory.resolve("output/file-attributes.txt")))
+  }
+
+  @Test
+  fun reportsErrorIfNonClasspathDataModeIsInvalid(@TempDir tempDirectory: Path) {
+    val inputDirectory = tempDirectory.resolve("input")
+    createDescriptorJar(inputDirectory)
+    Files.writeString(inputDirectory.resolve("data.txt"), "data")
+
+    for (mode in listOf("4755", "0999", "rwx")) {
+      val error = assertThrows(IjPluginPackagingException::class.java) {
+        IjPluginPackager.packPlugin(
+          args = listOf(
+            "output",
+            "--descriptor_module",
+            "descriptor:input/descriptor.jar",
+            "--non_classpath_data",
+            "data.txt:$mode:input/data.txt",
+          ),
+          baseDir = tempDirectory,
+        )
+      }
+      assertEquals("Non-classpath data mode must be an octal value from 0000 to 0777: $mode", error.message)
+    }
   }
 
   @Test
@@ -634,6 +1205,421 @@ internal class IjPluginPackagerTest {
 
     assertEquals(3, exitCode)
     assertTrue(writer.toString().contains("--flagfile="), writer.toString())
+  }
+
+  @Test
+  fun inlinesXIncludesFromTheSameJar(@TempDir tempDirectory: Path) {
+    val pluginXml = """
+      <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <id>my.plugin</id>
+        <content>
+          <module name="my.module"/>
+          <module name="my.merged.module"/>
+        </content>
+        <xi:include href="/META-INF/actions.xml" xpointer="xpointer(/idea-plugin/*)"/>
+        <xi:include href="optional.xml"><xi:fallback/></xi:include>
+      </idea-plugin>
+    """.trimIndent()
+    val actionsXml = """
+      <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <actions>
+          <action id="first" class="First"/>
+          <xi:include href="nested/more-actions.xml"/>
+        </actions>
+      </idea-plugin>
+    """.trimIndent()
+    val moreActionsXml = """<idea-plugin><action id="second" class="Second"/></idea-plugin>"""
+    val moduleXml = """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="my.module.part.xml"/></idea-plugin>"""
+    val modulePartXml = """<idea-plugin><extensionPoints><extensionPoint name="ep" interface="Ep"/></extensionPoints></idea-plugin>"""
+    val mergedModuleXml = """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude" package="my.merged"><xi:include href="part.xml"/></idea-plugin>"""
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", pluginXml)
+          file("actions.xml", actionsXml)
+          dir("nested") {
+            file("more-actions.xml", moreActionsXml)
+          }
+        }
+      }
+      zip("my-module.jar") {
+        file("my.module.xml", moduleXml)
+        file("my.module.part.xml", modulePartXml)
+      }
+      zip("my-merged-module.jar") {
+        file("my.merged.module.xml", mergedModuleXml)
+        file("part.xml", """<idea-plugin><resource-bundle>messages.MyBundle</resource-bundle></idea-plugin>""")
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--content_module",
+        "my.module:input/my-module.jar",
+        "--content_module",
+        "my.merged.module:input/my-merged-module.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    val expectedPluginXml = """
+      <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <id>my.plugin</id>
+        <content>
+          <module name="my.module"><![CDATA[<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <extensionPoints>
+          <extensionPoint name="ep" interface="Ep" />
+        </extensionPoints>
+      </idea-plugin>]]></module>
+          <module name="my.merged.module"><![CDATA[<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude" package="my.merged">
+        <resource-bundle>messages.MyBundle</resource-bundle>
+      </idea-plugin>]]></module>
+        </content>
+        <actions>
+          <action id="first" class="First" />
+          <action id="second" class="Second" />
+        </actions>
+        <xi:include href="optional.xml">
+          <xi:fallback />
+        </xi:include>
+      </idea-plugin>
+    """.trimIndent()
+    val descriptorJar = tempDirectory.resolve("output/lib/descriptor.jar")
+    assertEquals(expectedPluginXml, readZipEntry(descriptorJar, "META-INF/plugin.xml"))
+    // the descriptor files of the content modules keep their xi:include elements
+    assertEquals(moduleXml, readZipEntry(tempDirectory.resolve("output/lib/modules/my.module.jar"), "my.module.xml"))
+    assertEquals(mergedModuleXml, readZipEntry(descriptorJar, "my.merged.module.xml"))
+  }
+
+  @Test
+  fun resolvesXIncludeInJarsMergedIntoMainJar(@TempDir tempDirectory: Path) {
+    val pluginXml = """
+      <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <id>my.plugin</id>
+        <content>
+          <module name="my.merged.module"/>
+        </content>
+        <xi:include href="/META-INF/merged-part.xml"/>
+      </idea-plugin>
+    """.trimIndent()
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", pluginXml)
+          file("descriptor-part.xml", """<idea-plugin><resource-bundle>messages.MyBundle</resource-bundle></idea-plugin>""")
+        }
+      }
+      zip("my-merged-module.jar") {
+        file(
+          "my.merged.module.xml",
+          """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude" package="my.merged"><xi:include href="/META-INF/descriptor-part.xml"/></idea-plugin>""",
+        )
+        dir("META-INF") {
+          file("merged-part.xml", """<idea-plugin><actions><action id="first" class="First"/></actions></idea-plugin>""")
+        }
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--content_module",
+        "my.merged.module:input/my-merged-module.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    val expectedPluginXml = """
+      <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <id>my.plugin</id>
+        <content>
+          <module name="my.merged.module"><![CDATA[<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude" package="my.merged">
+        <resource-bundle>messages.MyBundle</resource-bundle>
+      </idea-plugin>]]></module>
+        </content>
+        <actions>
+          <action id="first" class="First" />
+        </actions>
+      </idea-plugin>
+    """.trimIndent()
+    assertEquals(expectedPluginXml, readZipEntry(tempDirectory.resolve("output/lib/descriptor.jar"), "META-INF/plugin.xml"))
+  }
+
+  @Test
+  fun resolvesXIncludeInLibraryJarMergedIntoContentModuleJar(@TempDir tempDirectory: Path) {
+    val moduleXml = """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="/META-INF/library-part.xml"/></idea-plugin>"""
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", """<idea-plugin><id>my.plugin</id><content><module name="my.module"/></content></idea-plugin>""")
+        }
+      }
+      zip("my-module.jar") {
+        file("my.module.xml", moduleXml)
+      }
+      zip("library.jar") {
+        dir("META-INF") {
+          file("library-part.xml", """<idea-plugin><resource-bundle>messages.LibraryBundle</resource-bundle></idea-plugin>""")
+        }
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--content_module",
+        "my.module:input/my-module.jar,input/library.jar",
+      ),
+      baseDir = tempDirectory,
+    )
+
+    val expectedPluginXml = """
+      <idea-plugin>
+        <id>my.plugin</id>
+        <content>
+          <module name="my.module"><![CDATA[<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <resource-bundle>messages.LibraryBundle</resource-bundle>
+      </idea-plugin>]]></module>
+        </content>
+      </idea-plugin>
+    """.trimIndent()
+    assertEquals(expectedPluginXml, readZipEntry(tempDirectory.resolve("output/lib/descriptor.jar"), "META-INF/plugin.xml"))
+    assertEquals(moduleXml, readZipEntry(tempDirectory.resolve("output/lib/modules/my.module.jar"), "my.module.xml"))
+  }
+
+  @Test
+  fun reportsErrorIfXIncludeTargetIsNotFound(@TempDir tempDirectory: Path) {
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="missing.xml"/></idea-plugin>""")
+        }
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(args = listOf("output", "--descriptor_module", "descriptor:input/descriptor.jar"), baseDir = tempDirectory)
+    }
+
+    val descriptorJar = tempDirectory.resolve("input/descriptor.jar")
+    assertEquals(
+      "Cannot resolve xi:include of 'missing.xml' in META-INF/plugin.xml in $descriptorJar: 'META-INF/missing.xml' is not found in the JARs merged into the same output JAR",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfXIncludeTargetIsInAnotherJar(@TempDir tempDirectory: Path) {
+    val pluginXml = """<idea-plugin><content><module name="my.module"/></content></idea-plugin>"""
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", pluginXml)
+          file("shared.xml", "<idea-plugin/>")
+        }
+      }
+      zip("my-module.jar") {
+        file("my.module.xml", """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="/META-INF/shared.xml"/></idea-plugin>""")
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf("output", "--descriptor_module", "descriptor:input/descriptor.jar", "--content_module", "my.module:input/my-module.jar"),
+        baseDir = tempDirectory,
+      )
+    }
+
+    val moduleJar = tempDirectory.resolve("input/my-module.jar")
+    assertEquals(
+      "Cannot resolve xi:include of '/META-INF/shared.xml' in my.module.xml in $moduleJar: 'META-INF/shared.xml' is not found in the JARs merged into the same output JAR",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfXPointerIsNotSupported(@TempDir tempDirectory: Path) {
+    val pluginXml = """
+      <idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude">
+        <xi:include href="actions.xml" xpointer="xpointer(/idea-plugin/actions/*)"/>
+      </idea-plugin>
+    """.trimIndent()
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", pluginXml)
+          file("actions.xml", "<idea-plugin><actions/></idea-plugin>")
+        }
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(args = listOf("output", "--descriptor_module", "descriptor:input/descriptor.jar"), baseDir = tempDirectory)
+    }
+
+    val descriptorJar = tempDirectory.resolve("input/descriptor.jar")
+    assertEquals(
+      "Unsupported 'xpointer' attribute value 'xpointer(/idea-plugin/actions/*)' for xi:include element in META-INF/plugin.xml in $descriptorJar; " +
+      "only 'xpointer(/idea-plugin/*)' is supported",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfXIncludesAreCircular(@TempDir tempDirectory: Path) {
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="other.xml"/></idea-plugin>""")
+          file("other.xml", """<idea-plugin xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="/META-INF/plugin.xml"/></idea-plugin>""")
+        }
+      }
+    }.generate(tempDirectory.resolve("input"))
+
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      IjPluginPackager.packPlugin(args = listOf("output", "--descriptor_module", "descriptor:input/descriptor.jar"), baseDir = tempDirectory)
+    }
+
+    val descriptorJar = tempDirectory.resolve("input/descriptor.jar")
+    assertEquals(
+      "Circular xi:include of '/META-INF/plugin.xml' in META-INF/other.xml in $descriptorJar: " +
+      "META-INF/plugin.xml -> META-INF/other.xml -> META-INF/plugin.xml",
+      error.message,
+    )
+  }
+
+  @Test
+  fun replacesOsArchPlaceholderAndAddsVersionSuffixForTargetPlatform(@TempDir tempDirectory: Path) {
+    val pluginXml = """
+      <idea-plugin>
+        <id>my.plugin</id>
+        <dependencies>
+          <!-- OS/ARCH-DEPENDENCY-PLACEHOLDER -->
+          <plugin id="com.intellij.modules.platform"/>
+        </dependencies>
+      </idea-plugin>
+    """.trimIndent()
+
+    val patchedPluginXml = packPluginForTargetPlatform(tempDirectory, pluginXml, targetPlatform = "darwin_aarch64")
+
+    assertEquals(
+      """
+        <idea-plugin>
+          <id>my.plugin</id>
+          <version>1.2.3-mac-arm64</version>
+          <dependencies>
+            <plugin id="com.intellij.modules.os.mac" />
+            <plugin id="com.intellij.modules.arch.arm64" />
+            <plugin id="com.intellij.modules.platform" />
+          </dependencies>
+        </idea-plugin>
+      """.trimIndent(),
+      patchedPluginXml,
+    )
+  }
+
+  @Test
+  fun addsOsArchDependenciesToTheEndOfDependenciesWithoutPlaceholder(@TempDir tempDirectory: Path) {
+    val pluginXml = """
+      <idea-plugin>
+        <id>my.plugin</id>
+        <dependencies>
+          <plugin id="com.intellij.modules.platform"/>
+        </dependencies>
+      </idea-plugin>
+    """.trimIndent()
+
+    val patchedPluginXml = packPluginForTargetPlatform(tempDirectory, pluginXml, targetPlatform = "linux_x64")
+
+    assertEquals(
+      """
+        <idea-plugin>
+          <id>my.plugin</id>
+          <version>1.2.3-linux-x86_64</version>
+          <dependencies>
+            <plugin id="com.intellij.modules.platform" />
+            <plugin id="com.intellij.modules.os.linux" />
+            <plugin id="com.intellij.modules.arch.x86_64" />
+          </dependencies>
+        </idea-plugin>
+      """.trimIndent(),
+      patchedPluginXml,
+    )
+  }
+
+  @Test
+  fun createsDependenciesTagForTargetPlatform(@TempDir tempDirectory: Path) {
+    val patchedPluginXml = packPluginForTargetPlatform(tempDirectory, "<idea-plugin><id>my.plugin</id></idea-plugin>", targetPlatform = "windows_x64")
+
+    assertEquals(
+      """
+        <idea-plugin>
+          <id>my.plugin</id>
+          <version>1.2.3-windows-x86_64</version>
+          <dependencies>
+            <plugin id="com.intellij.modules.os.windows" />
+            <plugin id="com.intellij.modules.arch.x86_64" />
+          </dependencies>
+        </idea-plugin>
+      """.trimIndent(),
+      patchedPluginXml,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfTargetPlatformIsUnknown(@TempDir tempDirectory: Path) {
+    val error = assertThrows(IjPluginPackagingException::class.java) {
+      packPluginForTargetPlatform(tempDirectory, "<idea-plugin><id>my.plugin</id></idea-plugin>", targetPlatform = "linux_riscv64")
+    }
+
+    assertEquals(
+      "Unknown target platform 'linux_riscv64'; expected <os>_<arch> with os in [darwin, linux, windows] and arch in [x64, aarch64]",
+      error.message,
+    )
+  }
+
+  @Test
+  fun reportsErrorIfTargetPlatformIsSpecifiedWithoutPluginVersion(@TempDir tempDirectory: Path) {
+    createDescriptorJar(tempDirectory.resolve("input"))
+
+    val error = assertThrows(IllegalArgumentException::class.java) {
+      IjPluginPackager.packPlugin(
+        args = listOf("output", "--descriptor_module", "descriptor:input/descriptor.jar", "--target_platform", "linux_x64"),
+        baseDir = tempDirectory,
+      )
+    }
+
+    assertEquals("--target_platform requires --plugin_version", error.message)
+  }
+
+  private fun packPluginForTargetPlatform(tempDirectory: Path, pluginXml: String, targetPlatform: String): String? {
+    directoryContent {
+      zip("descriptor.jar") {
+        dir("META-INF") {
+          file("plugin.xml", pluginXml)
+        }
+      }
+    }.generate(tempDirectory.resolve("input"))
+    IjPluginPackager.packPlugin(
+      args = listOf(
+        "output",
+        "--descriptor_module",
+        "descriptor:input/descriptor.jar",
+        "--plugin_version",
+        "1.2.3",
+        "--target_platform",
+        targetPlatform,
+      ),
+      baseDir = tempDirectory,
+    )
+    return readZipEntry(tempDirectory.resolve("output/lib/descriptor.jar"), "META-INF/plugin.xml")
   }
 
   private fun createDescriptorJar(inputDirectory: Path) {

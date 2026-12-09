@@ -7,7 +7,9 @@ import com.intellij.openapi.ui.popup.Balloon;
 import com.intellij.openapi.ui.popup.JBPopupFactory;
 import com.intellij.openapi.util.InvalidDataException;
 import com.intellij.openapi.util.NlsSafe;
+import com.intellij.ui.ColoredListCellRenderer;
 import com.intellij.ui.JBColor;
+import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.ui.TitledSeparator;
 import com.intellij.ui.ToolbarDecorator;
 import com.intellij.ui.awt.RelativePoint;
@@ -19,6 +21,7 @@ import com.intellij.ui.components.fields.valueEditors.ValueEditor;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.PathUtil;
 import com.intellij.util.ui.JBUI;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -26,6 +29,7 @@ import org.jetbrains.jps.model.fileTypes.FileNameMatcherFactory;
 
 import javax.swing.DefaultListModel;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
@@ -39,7 +43,9 @@ import java.util.List;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
-final class IgnoredFilesAndFoldersPanel extends JPanel {
+@ApiStatus.Internal
+public final class IgnoredFilesAndFoldersPanel extends JPanel {
+  private static final SimpleTextAttributes SEARCH_MATCH_ATTRIBUTES = new SimpleTextAttributes(SimpleTextAttributes.STYLE_SEARCH_MATCH, null);
 
   private final DefaultListModel<String> myModel = new DefaultListModel<>();
   private final JBList<String> myPatternList;
@@ -47,6 +53,8 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
   private final @Nls String myInvalidMessage;
   private final boolean myLogInteractions;
   private final PatternEditField myEditField;
+  // The pattern that the list paints with the highlight of the Settings search, see highlightPattern.
+  private @Nullable @NlsSafe String myHighlightedPattern;
 
   IgnoredFilesAndFoldersPanel() {
     this(FileTypesBundle.message("filetype.ignore.text"), IgnoredFilesAndFoldersPanel::isValidFileNamePattern,
@@ -59,10 +67,10 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
    * @param invalidMessage the error for a pattern that {@code validator} rejects
    * @param logInteractions {@code true} to log the add, edit, and remove actions in {@link FileTypeConfigurableInteractions}
    */
-  IgnoredFilesAndFoldersPanel(@NotNull @Nls String hint,
-                              @NotNull Predicate<String> validator,
-                              @NotNull @Nls String invalidMessage,
-                              boolean logInteractions) {
+  public IgnoredFilesAndFoldersPanel(@NotNull @Nls String hint,
+                                     @NotNull Predicate<String> validator,
+                                     @NotNull @Nls String invalidMessage,
+                                     boolean logInteractions) {
     myValidator = validator;
     myInvalidMessage = invalidMessage;
     myLogInteractions = logInteractions;
@@ -71,6 +79,16 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
     myPatternList = new JBList<>();
     myPatternList.setModel(myModel);
     myPatternList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+    myPatternList.setCellRenderer(new ColoredListCellRenderer<>() {
+      @Override
+      protected void customizeCellRenderer(@NotNull JList<? extends String> list,
+                                           @NlsSafe String value,
+                                           int index,
+                                           boolean selected,
+                                           boolean hasFocus) {
+        append(value, value.equals(myHighlightedPattern) ? SEARCH_MATCH_ATTRIBUTES : SimpleTextAttributes.REGULAR_ATTRIBUTES);
+      }
+    });
     ToolbarDecorator decorator = ToolbarDecorator.createDecorator(myPatternList)
                                                  .setScrollPaneBorder(JBUI.Borders.empty())
                                                  .setPanelBorder(JBUI.Borders.customLine(JBColor.border(),1,1,0,1))
@@ -93,6 +111,16 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
     add(label, BorderLayout.SOUTH);
   }
 
+  /**
+   * Selects {@code pattern} and paints it with the highlight of the Settings search, until the user edits or removes it. A pattern that the
+   * list does not hold gets no selection.
+   */
+  public void highlightPattern(@NotNull @NlsSafe String pattern) {
+    myHighlightedPattern = pattern;
+    myPatternList.setSelectedValue(pattern, true);
+    myPatternList.repaint();
+  }
+
   private static boolean isValidFileNamePattern(@NotNull String value) {
     if (value.isBlank()) return false;
     String withoutWildcards = value.trim().replaceAll("\\*", "a").replaceAll("\\?", "a");
@@ -102,6 +130,7 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
   private void removePattern() {
     int index = myPatternList.getSelectedIndex();
     if (index >= 0) {
+      forgetHighlight(myModel.get(index));
       if (myLogInteractions) FileTypeConfigurableInteractions.ignorePatternRemoved.log();
       myModel.remove(index);
       if (!myModel.isEmpty()) {
@@ -113,12 +142,17 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
 
   private void editPattern() {
     if (myLogInteractions) FileTypeConfigurableInteractions.ignorePatternEdited.log();
+    forgetHighlight(myPatternList.getSelectedValue());
     myEditField.startEdit(myPatternList.getSelectedValue());
   }
 
   private void addPattern() {
     if (myLogInteractions) FileTypeConfigurableInteractions.ignorePatternAdded.log();
     myEditField.startEdit("");
+  }
+
+  private void forgetHighlight(@Nullable String pattern) {
+    if (pattern != null && pattern.equals(myHighlightedPattern)) myHighlightedPattern = null;
   }
 
   @NotNull String getValues() {
@@ -129,11 +163,11 @@ final class IgnoredFilesAndFoldersPanel extends JPanel {
     setPatterns(Arrays.asList(values.split(";")));
   }
 
-  @NotNull List<String> getPatterns() {
+  public @NotNull List<String> getPatterns() {
     return Collections.list(myModel.elements());
   }
 
-  void setPatterns(@NotNull List<String> patterns) {
+  public void setPatterns(@NotNull List<String> patterns) {
     fillList(patterns);
   }
 

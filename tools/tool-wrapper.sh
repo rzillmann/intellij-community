@@ -5,6 +5,10 @@
 
 set -eu
 
+# The step `polyglot_user_cache` of `polyglot-wrapper.sh` names the cache folder. Every caller starts this file by its
+# absolute path, so `BASH_SOURCE` holds the directory.
+. "${BASH_SOURCE[0]%/*}/polyglot-wrapper.sh"
+
 # Required environment variables (set by calling script):
 #   TOOL_NAME              - Tool name (e.g., "uv")
 #   TOOL_VERSION           - Tool version (e.g., "0.9.24")
@@ -53,31 +57,6 @@ detect_platform() {
       ;;
     *)
       die "Unsupported OS: $os"
-      ;;
-  esac
-}
-
-# Get cache directory for current platform
-get_cache_dir() {
-  case "$(uname -s)" in
-    Linux)
-      echo "${HOME}/.cache/JetBrains/monorepo-tools"
-      ;;
-    Darwin)
-      echo "${HOME}/Library/Caches/JetBrains/monorepo-tools"
-      ;;
-    MINGW*|MSYS*|CYGWIN*)
-      local localappdata="${LOCALAPPDATA:-}"
-      if [ -z "$localappdata" ]; then
-        die "LOCALAPPDATA not set; required to locate Windows cache directory"
-      fi
-      if command -v cygpath >/dev/null 2>&1; then
-        localappdata=$(cygpath -u "$localappdata")
-      fi
-      echo "${localappdata}/JetBrains/monorepo-tools"
-      ;;
-    *)
-      die "Unsupported OS for cache directory"
       ;;
   esac
 }
@@ -205,28 +184,37 @@ release_lock() {
   fi
 }
 
-# Get archive structure type: "nested:<dir_name>" if single top-level directory, "flat" if multiple entries
+# Get archive structure type: "nested:<dir_name>" if single top-level directory, "flat" otherwise.
+# A single top-level file, such as the one binary of an archive, is flat.
 get_archive_structure() {
   local archive="$1"
   local url="$2"
 
-  local top_level_entries
+  local entries
   case "$url" in
     *.tar.gz|*.tgz)
-      top_level_entries=$(tar -tzf "$archive" | cut -d'/' -f1 | sort -u | grep -v '^$')
+      entries=$(tar -tzf "$archive")
       ;;
     *.zip)
-      top_level_entries=$(unzip -Z1 "$archive" | cut -d'/' -f1 | sort -u | grep -v '^$')
+      entries=$(unzip -Z1 "$archive")
       ;;
     *)
       die "Unknown archive format from URL: $url"
       ;;
   esac
 
+  local top_level_entries
+  top_level_entries=$(echo "$entries" | cut -d'/' -f1 | sort -u | grep -v '^$')
+
   local entry_count
   entry_count=$(echo "$top_level_entries" | wc -l | tr -d ' ')
 
-  if [ "$entry_count" -eq 1 ]; then
+  local has_subpath=false
+  case "$entries" in
+    */*) has_subpath=true ;;
+  esac
+
+  if [ "$entry_count" -eq 1 ] && [ "$has_subpath" = true ]; then
     echo "nested:$top_level_entries"
   else
     echo "flat"
@@ -309,7 +297,7 @@ download_and_cache() {
     die "No URL defined for platform: $platform"
   fi
 
-  target_dir="$cache_dir/$TOOL_NAME/$TOOL_VERSION"
+  target_dir="$cache_dir/$TOOL_NAME/$TOOL_VERSION-$platform"
   flag_file="$target_dir/.complete"
 
   # Try to acquire lock
@@ -482,7 +470,7 @@ verify_all_platforms() {
 is_cached() {
   local cache_dir="$1"
   local platform="$2"
-  local target_dir="$cache_dir/$TOOL_NAME/$TOOL_VERSION"
+  local target_dir="$cache_dir/$TOOL_NAME/$TOOL_VERSION-$platform"
   local flag_file="$target_dir/.complete"
   local expected_checksum
 
@@ -529,7 +517,8 @@ main() {
   local binary_path
 
   platform=$(detect_platform)
-  cache_dir=$(get_cache_dir)
+  polyglot_user_cache "" || die "HOME (LOCALAPPDATA on Windows) is not set; required to locate the cache directory"
+  cache_dir="$user_cache"
 
   # Download if not cached
   if ! is_cached "$cache_dir" "$platform"; then
@@ -539,7 +528,7 @@ main() {
   # Get binary path and execute
   local platform_binary
   platform_binary=$(get_binary_for_platform "$platform")
-  binary_path="$cache_dir/$TOOL_NAME/$TOOL_VERSION/$platform_binary"
+  binary_path="$cache_dir/$TOOL_NAME/$TOOL_VERSION-$platform/$platform_binary"
 
   if [ ! -x "$binary_path" ]; then
     die "Binary not found or not executable: $binary_path"

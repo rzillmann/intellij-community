@@ -71,6 +71,11 @@ sealed interface PluginAdvertiserService {
       return getSuggestedCommercialIdeCode(thisProductCode) != null
     }
 
+    fun isAdvertisingProducts(): Boolean {
+      val thisProductCode = ApplicationInfoImpl.getShadowInstanceImpl().build.productCode
+      return !"JB".equals(thisProductCode, ignoreCase = true)
+    }
+
     @JvmStatic
     fun getSuggestedCommercialIdeCode(activeProductCode: String): String? {
       return when (activeProductCode) {
@@ -410,7 +415,7 @@ open class PluginAdvertiserServiceImpl(
    *   `notify`, which raises no balloon while an earlier balloon of the group is visible and none
    *   at all for a group the user set to no popup.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun notifyUser(
     bundledPlugins: List<String>,
     suggestionPlugins: List<PluginDownloader>,
@@ -425,7 +430,7 @@ open class PluginAdvertiserServiceImpl(
     }
 
     val promoteDisabledPlugins = if (PluginManagerCore.isDisabled(PluginManagerCore.ULTIMATE_PLUGIN_ID)) emptyList() else disabledDescriptors
-    val (notificationMessage, notificationActions) = if (suggestionPlugins.isNotEmpty() || promoteDisabledPlugins.isNotEmpty()) {
+    val [notificationMessage, notificationActions] = if (suggestionPlugins.isNotEmpty() || promoteDisabledPlugins.isNotEmpty()) {
       val action = if (promoteDisabledPlugins.isEmpty()) {
         NotificationAction.createSimpleExpiring(IdeBundle.message("plugins.advertiser.action.configure.plugins")) {
           FUSEventSource.NOTIFICATION.logConfigurePlugins(project)
@@ -621,7 +626,7 @@ open class PluginAdvertiserServiceImpl(
   private suspend fun rescanDependencies() {
     collectDependencyUnknownFeatures()
 
-    val dependencyUnknownFeatures = UnknownFeaturesCollector.getInstance(project).unknownFeatures
+    val dependencyUnknownFeatures = UnknownFeaturesCollector.getInstance(project).getUnknownFeaturesOfType(DEPENDENCY_SUPPORT_FEATURE)
     if (dependencyUnknownFeatures.isNotEmpty()) {
       run(
         customPlugins = computeDetached { RepositoryHelper.loadPluginsFromCustomRepositories(null) },

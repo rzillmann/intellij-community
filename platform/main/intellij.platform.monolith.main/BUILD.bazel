@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.monolith.main` start
@@ -17,32 +18,12 @@ jvm_library(
         "//platform/navbar/monolith",
     ],
 )
-
-jvm_library(
-    name = "monolith-main_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.monolith.main",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":monolith-main",
-        "//platform/main/intellij.platform.frontend.main:frontend-main_test_lib",
-        "//platform/main/intellij.platform.backend.main:backend-main_test_lib",
-        "//platform/monolith:monolith_test_lib",
-        "//platform/navbar/monolith:monolith_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.monolith.main` end
 
 ### auto-generated section `iml intellij.platform.monolith.main` start
-exports_files(
-    [
-        "intellij.platform.monolith.main.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.monolith.main",
+    resources = False,
+    target = "monolith-main",
 )
 ### auto-generated section `iml intellij.platform.monolith.main` end

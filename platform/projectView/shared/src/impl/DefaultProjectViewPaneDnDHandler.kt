@@ -1,17 +1,22 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.projectView.impl
 
+import com.intellij.ide.projectView.impl.BackendProjectViewFileTransfer
 import com.intellij.ide.projectView.impl.nodes.DropTargetNode
-import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.CustomizedDataContext
+import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.LangDataKeys
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
+import com.intellij.openapi.diagnostic.debug
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleUtilCore
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.platform.projectView.pane.BackendProjectViewNodeModel
 import com.intellij.platform.projectView.pane.BackendProjectViewPaneStateAccessor
 import com.intellij.platform.projectView.pane.ProjectViewDnDOptions
+import com.intellij.platform.projectView.pane.ProjectViewExternalFile
 import com.intellij.platform.projectView.pane.ProjectViewNodeUserObject
 import com.intellij.platform.projectView.pane.ProjectViewPaneDnDHandler
 import com.intellij.platform.projectView.pane.ProjectViewPaneModel
@@ -19,8 +24,11 @@ import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiDirectoryContainer
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.createSmartPointer
+import com.intellij.psi.util.PsiUtilCore
 import com.intellij.refactoring.RefactoringActionHandlerFactory
 import com.intellij.refactoring.copy.CopyHandler
 import com.intellij.refactoring.move.MoveHandler
@@ -30,7 +38,17 @@ import com.intellij.util.containers.nullize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.dnd.DnDConstants
+import java.nio.file.Path
 import javax.swing.tree.DefaultMutableTreeNode
+
+@RequiresReadLock
+private fun getProjectViewTargetDirectory(element: PsiElement): PsiDirectory? {
+  return when (element) {
+    is PsiDirectoryContainer -> element.directories.firstOrNull()
+    is PsiDirectory -> element
+    else -> element.containingFile?.containingDirectory
+  }
+}
 
 internal object NoOpDnDHandler : ProjectViewPaneDnDHandler {
   override suspend fun performInternalDnD(
@@ -66,6 +84,147 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
     }
   }
   
+  override suspend fun receiveExternalDrop(
+    files: List<ProjectViewExternalFile>,
+    targetID: Long,
+    options: ProjectViewDnDOptions,
+  ) {
+    val targetNode = state.getNodeById(targetID)
+    if (targetNode == null) {
+      LOG.debug { "External DnD: the target node $targetID is not found" }
+      return
+    }
+    val clientFiles = files.filterIsInstance<ProjectViewExternalFile.FromClient>().map { it.file }
+    if (clientFiles.isNotEmpty()) {
+      val transfer = BackendProjectViewFileTransfer.getInstanceOrNull()
+      val targetDirectory = readAction { createTarget(targetNode)?.psiElement?.let { getProjectViewTargetDirectory(it) }?.virtualFile }
+      if (transfer == null) {
+        LOG.debug { "External DnD: no file transfer service, the client files are ignored: $clientFiles" }
+      }
+      else if (targetDirectory == null) {
+        LOG.debug { "External DnD: no target directory for the node $targetID" }
+      }
+      else {
+        transfer.copyFromClient(clientFiles, targetDirectory, pane.project)
+      }
+    }
+    val localPaths = files.filterIsInstance<ProjectViewExternalFile.Local>().map { it.path }
+    if (localPaths.isNotEmpty()) {
+      dropLocalFiles(localPaths, targetNode, options)
+    }
+  }
+
+  override suspend fun sendDropToClient(sourceIDs: List<Long>) {
+    val transfer = BackendProjectViewFileTransfer.getInstanceOrNull()
+    if (transfer == null) {
+      LOG.debug { "Send to client: no file transfer service" }
+      return
+    }
+    val sourceNodes = sourceIDs.mapNotNull { state.getNodeById(it) }.nullize()
+    if (sourceNodes == null) {
+      LOG.debug { "Send to client: none of the source nodes $sourceIDs is found" }
+      return
+    }
+    val files = readAction { psi.extractPsiElements(sourceNodes).filterIsInstance<PsiFile>().mapNotNull { it.virtualFile } }
+    LOG.debug { "Send to client: the nodes $sourceIDs give the files $files" }
+    transfer.sendToClient(files, pane.project)
+  }
+
+  private suspend fun dropLocalFiles(
+    files: List<Path>,
+    targetNode: BackendProjectViewNodeModel<T>,
+    options: ProjectViewDnDOptions,
+  ) {
+    val virtualFiles = withContext(Dispatchers.IO) {
+      files.mapNotNull { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
+    }.nullize()
+    if (virtualFiles == null) {
+      LOG.debug { "External DnD: none of the dropped files is found: $files" }
+      return
+    }
+    val context = readAction ra@ {
+      val sources = virtualFiles.mapNotNull { PsiUtilCore.findFileSystemItem(pane.project, it)?.createSmartPointer() }.nullize()
+      if (sources == null) {
+        LOG.debug { "External DnD: no PSI for the dropped files $virtualFiles" }
+        return@ra null
+      }
+      val target = createTarget(targetNode)
+      if (target == null) {
+        LOG.debug { "External DnD: no target PSI for the node ${targetNode.id}" }
+        return@ra null
+      }
+      ExternalDnDContext(sources, target)
+    } ?: return
+    withContext(Dispatchers.EDT) {
+      val sourceElements = context.sourceElements.nullize()
+      if (sourceElements == null) {
+        LOG.debug { "External DnD: the dropped files became invalid" }
+        return@withContext
+      }
+      LOG.debug { "External DnD: ${options.action} of ${sourceElements.toList()} onto the node ${targetNode.id}" }
+      when (options.action.actionId) {
+        DnDConstants.ACTION_COPY -> copyLocalFiles(sourceElements, context.target)
+        DnDConstants.ACTION_COPY_OR_MOVE, DnDConstants.ACTION_MOVE -> moveLocalFiles(sourceElements, context.target)
+        else -> LOG.debug { "External DnD: the action ${options.action} is not supported" }
+      }
+    }
+  }
+
+  private fun copyLocalFiles(sourceElements: Array<PsiFileSystemItem>, target: Target<T>) {
+    val targetDirectory = target.psiElement?.let { getProjectViewTargetDirectory(it) }
+    if (targetDirectory == null) {
+      LOG.debug { "External DnD: no target directory for the node ${target.node.id}" }
+      return
+    }
+    CopyHandler.doCopy(sourceElements, targetDirectory)
+  }
+
+  private fun moveLocalFiles(sourceElements: Array<PsiFileSystemItem>, target: Target<T>) {
+    val userObject = target.node.userObject
+    if (userObject is DropTargetNode) {
+      userObject.dropExternalFiles(sourceElements, pane.getDataContext(listOf(target.node.id)))
+    }
+    else {
+      invokeMoveRefactoring(sourceElements.toList(), target, DataContext.EMPTY_CONTEXT)
+    }
+  }
+
+  private fun invokeMoveRefactoring(sourceElements: List<PsiElement?>, target: Target<T>, dataContext: DataContext) {
+    val project = pane.project
+    if (!project.isInitialized) {
+      LOG.debug { "Move: the project is not initialized" }
+      return
+    }
+    val targetElement = target.psiElement
+    if (targetElement?.isValid != true) {
+      LOG.debug { "Move: the target of the node ${target.node.id} is invalid" }
+      return
+    }
+    val validSourceElements = sourceElements.filter { it?.isValid == true }.nullize()
+    if (validSourceElements == null) {
+      LOG.debug { "Move: no valid source elements" }
+      return
+    }
+    PsiDocumentManager.getInstance(project).commitAllDocuments()
+    RefactoringActionHandlerFactory.getInstance().createMoveHandler().invoke(
+      project,
+      validSourceElements.toTypedArray(),
+      CustomizedDataContext.withSnapshot(dataContext) { sink ->
+        sink[LangDataKeys.TARGET_MODULE] = target.module
+        sink[LangDataKeys.TARGET_PSI_ELEMENT] = targetElement
+      }
+    )
+  }
+
+  private data class ExternalDnDContext<T : ProjectViewNodeUserObject>(
+    val sources: List<SmartPsiElementPointer<PsiFileSystemItem>>,
+    val target: Target<T>,
+  ) {
+    @get:RequiresReadLock
+    val sourceElements: Array<PsiFileSystemItem>
+      get() = sources.mapNotNull { it.dereference() }.filter { it.isValid }.toTypedArray()
+  }
+
   private fun createHandler(options: ProjectViewDnDOptions): DropHandler? {
     return when (options.action.actionId) {
       DnDConstants.ACTION_COPY -> CopyDropHandler()
@@ -76,8 +235,8 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
 
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   private fun createSource(node: BackendProjectViewNodeModel<T>): Source<T>? {
-    val psiElement = psi.extractPsiElements(listOf(node)).singleOrNull() ?: return null
-    return Source(node, psiElement.createSmartPointer())
+    val psiElements = psi.extractPsiElements(listOf(node)).nullize() ?: return null
+    return Source(node, psiElements.map { it.createSmartPointer() })
   }
 
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
@@ -92,10 +251,14 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
     val target: Target<T>,
   )
   
-  private data class Source<T : ProjectViewNodeUserObject>(val node: BackendProjectViewNodeModel<T>, val psi: SmartPsiElementPointer<PsiElement>) {
+  /** A dragged node and its PSI elements. A node can have several elements, for example a group of documents with the same name. */
+  private data class Source<T : ProjectViewNodeUserObject>(
+    val node: BackendProjectViewNodeModel<T>,
+    val psi: List<SmartPsiElementPointer<PsiElement>>,
+  ) {
     @get:RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
-    val psiElement: PsiElement?
-      get() = psi.dereference()
+    val psiElements: List<PsiElement>
+      get() = psi.mapNotNull { it.dereference() }
   }
 
   private data class Target<T : ProjectViewNodeUserObject>(val node: BackendProjectViewNodeModel<T>, val psi: SmartPsiElementPointer<PsiElement>, val module: Module?) {
@@ -103,6 +266,11 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
     val psiElement: PsiElement?
       get() = psi.dereference()
   }
+
+  /** The PSI elements of all [Source]s. */
+  @get:RequiresReadLock
+  private val List<Source<T>>.psiElements: Array<PsiElement>
+    get() = flatMap { it.psiElements }.toTypedArray()
 
   private val Target<T>.parentTarget: Target<T>?
     get() {
@@ -119,7 +287,7 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
       while (validTarget != null) {
         if (isValidTarget(sources, validTarget)) break
         if (!shouldDelegateToParent(sources, validTarget)) return null
-        validTarget = target.parentTarget
+        validTarget = validTarget.parentTarget
       }
       return validTarget
     }
@@ -146,7 +314,7 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
         targetElement is PsiDirectoryContainer ||
         targetElement is PsiDirectory ||
         targetFile?.containingDirectory != null
-      return isTargetAcceptable && CopyHandler.canCopy(sources.map2Array { it.psiElement })
+      return isTargetAcceptable && CopyHandler.canCopy(sources.psiElements)
     }
 
     override fun shouldDelegateToParent(sources: List<Source<T>>, target: Target<T>): Boolean {
@@ -166,19 +334,8 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
       target: Target<T>,
     ) {
       val targetElement = target.psiElement ?: return
-      val targetDirectory =
-        when (targetElement) {
-          is PsiDirectoryContainer -> {
-            targetElement.directories.firstOrNull()
-          }
-          is PsiDirectory -> {
-            targetElement
-          }
-          else -> {
-            targetElement.containingFile?.containingDirectory
-          }
-        } ?: return
-      CopyHandler.doCopy(sources.map2Array { it.psiElement }, targetDirectory)
+      val targetDirectory = getProjectViewTargetDirectory(targetElement) ?: return
+      CopyHandler.doCopy(sources.psiElements, targetDirectory)
     }
   }
   
@@ -189,20 +346,19 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
     ): Boolean {
       val userObject = target.node.userObject
       if (userObject is DropTargetNode && userObject.canDrop(sources.map2Array { it.node.toTreeNode() })) return true
-      val sourceElements = sources.map2Array { it.psiElement }
-      return MoveHandler.canMove(sourceElements, target.psiElement)
+      return MoveHandler.canMove(sources.psiElements, target.psiElement)
     }
 
     override fun shouldDelegateToParent(sources: List<Source<T>>, target: Target<T>): Boolean {
       val targetElement = target.psiElement ?: return false
-      return !MoveHandler.isValidTarget(targetElement, sources.mapNotNull { it.psiElement }.toTypedArray())
+      return !MoveHandler.isValidTarget(targetElement, sources.psiElements)
     }
 
     override fun isValidSource(
       source: Source<T>,
       target: Target<T>,
     ): Boolean {
-      return target.node.id != source.node.id && !MoveHandler.isMoveRedundant(source.psiElement, target.psiElement)
+      return target.node.id != source.node.id && source.psiElements.any { !MoveHandler.isMoveRedundant(it, target.psiElement) }
     }
 
     override fun drop(
@@ -215,21 +371,7 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
         userObject.drop(sources.map2Array { it.node.toTreeNode() }, dataContext)
       }
       else {
-        val project = dataContext.getData(CommonDataKeys.PROJECT) ?: return
-        if (!project.isInitialized) return
-        val targetElement = target.psiElement
-        if (targetElement?.isValid != true) return
-        val sourceElements = sources.map { it.psiElement }.filter { it?.isValid == true }.nullize() ?: return
-        val targetModule = target.module
-        PsiDocumentManager.getInstance(project).commitAllDocuments()
-        RefactoringActionHandlerFactory.getInstance().createMoveHandler().invoke(
-          project,
-          sourceElements.toTypedArray(),
-          CustomizedDataContext.withSnapshot(dataContext) { sink ->
-            sink[LangDataKeys.TARGET_MODULE] = targetModule
-            sink[LangDataKeys.TARGET_PSI_ELEMENT] = targetElement
-          }
-        )
+        invokeMoveRefactoring(sources.psiElements.asList(), target, dataContext)
       }
     }
   }
@@ -238,3 +380,5 @@ internal class DefaultProjectViewPaneDnDHandler<T : ProjectViewNodeUserObject>(
 private fun BackendProjectViewNodeModel<*>.toTreeNode(): DefaultMutableTreeNode {
   return DefaultMutableTreeNode(userObject)
 }
+
+private val LOG = logger<DefaultProjectViewPaneDnDHandler<*>>()

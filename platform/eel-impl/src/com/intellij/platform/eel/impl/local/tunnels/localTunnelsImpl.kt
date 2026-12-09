@@ -37,11 +37,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.VisibleForTesting
 import java.io.IOException
 import java.net.BindException
 import java.net.InetSocketAddress
@@ -162,10 +165,32 @@ private suspend fun deleteFileSilently(file: Path) {
   }
 }
 
-private suspend fun getConnectionToRemotePortImpl(args: GetConnectionToRemotePortArgs): Connection = withContext(Dispatchers.IO) {
-  val socketChannel = args.protocolPreference.protocolFamily?.let {
-    SocketChannel.open(it)
-  } ?: SocketChannel.open()
+private suspend fun getConnectionToRemotePortImpl(args: GetConnectionToRemotePortArgs): Connection {
+  // a call that throws, including a cancel, leaves no open channel.
+  // it also covers a ready result that `withContext` drops on a cancel.
+  var openedChannel: SocketChannel? = null
+  try {
+    return withContext(Dispatchers.IO) {
+      val socketChannel = args.protocolPreference.protocolFamily?.let {
+        SocketChannel.open(it)
+      } ?: SocketChannel.open()
+      openedChannel = socketChannel
+      connectSocketChannel(socketChannel, args)
+      SocketAdapter(socketChannel)
+    }
+  }
+  catch (e: Throwable) {
+    try {
+      openedChannel?.close()
+    }
+    catch (closeError: Throwable) {
+      e.addSuppressed(closeError)
+    }
+    throw e
+  }
+}
+
+private suspend fun connectSocketChannel(socketChannel: SocketChannel, args: GetConnectionToRemotePortArgs) {
   args.configureSocketBeforeConnection(ConfigurableClientSocketImpl(socketChannel.socket()))
   socketChannel.configureBlocking(false)
   try {
@@ -178,7 +203,7 @@ private suspend fun getConnectionToRemotePortImpl(args: GetConnectionToRemotePor
           do {
             // 100 was taken just as a beautiful number with no research.
             timeout = (pollUntil - System.nanoTime().nanoseconds).coerceAtMost(100.milliseconds)
-            ensureActive()
+            currentCoroutineContext().ensureActive()
           }
           while (timeout.isPositive() && selector.select(timeout.inWholeMilliseconds) == 0)
           selector.selectedKeys().clear()
@@ -194,7 +219,6 @@ private suspend fun getConnectionToRemotePortImpl(args: GetConnectionToRemotePor
     // TODO IMO Timeouts deserve a dedicated exception.
     throw EelConnectionError.ConnectionProblem("Timed out waiting ${args.timeout}")
   }
-  SocketAdapter(socketChannel)
 }
 
 @OptIn(DelicateCoroutinesApi::class)
@@ -211,7 +235,7 @@ private suspend fun getAcceptorForRemotePortImpl(args: GetAcceptorForRemotePort)
     }
   }
   args.configureServerSocket(ConfigurableServerSocketImpl(channel.socket()))
-  return ConnectionAcceptorImpl(channel)
+  return ConnectionAcceptorImpl(channel, ApplicationManager.getApplication().service<MyService>().scope + Dispatchers.IO)
 }
 
 private val EelIpPreference.protocolFamily: ProtocolFamily?
@@ -223,7 +247,8 @@ private val EelIpPreference.protocolFamily: ProtocolFamily?
 
 private val HostAddress.asInetSocketAddress: InetSocketAddress get() = InetSocketAddress(hostname, port.toInt())
 
-private class ConnectionAcceptorImpl(private val boundServerSocket: ServerSocketChannel) : ConnectionAcceptor {
+@VisibleForTesting
+class ConnectionAcceptorImpl(private val boundServerSocket: ServerSocketChannel, scope: CoroutineScope) : ConnectionAcceptor {
   private val _incomingConnections = Channel<Connection>()
   override val incomingConnections: ReceiveChannel<Connection> = _incomingConnections
   override val boundAddress: ResolvedSocketAddress = boundServerSocket.localAddress.asResolvedSocketAddress
@@ -234,11 +259,11 @@ private class ConnectionAcceptorImpl(private val boundServerSocket: ServerSocket
     assert(boundServerSocket.isOpen)
     boundServerSocket.configureBlocking(false)
     listenSocket =
-      ApplicationManager.getApplication().service<MyService>().scope.launch(Dispatchers.IO + CoroutineName("eel socket accept")) {
+      scope.launch(CoroutineName("eel socket accept")) {
         val selector = Selector.open()
-        boundServerSocket.register(selector, SelectionKey.OP_ACCEPT)
 
         try {
+          boundServerSocket.register(selector, SelectionKey.OP_ACCEPT)
           while (isActive) {
             while (selector.select(100) == 0) {  // 100 was taken just as a beautiful number with no research.
               ensureActive()
@@ -271,7 +296,9 @@ private class ConnectionAcceptorImpl(private val boundServerSocket: ServerSocket
   }
 
   private fun closeImpl(err: Throwable? = null) {
-    fileLogger().warn("Closing with exception", err)
+    if (err != null) {
+      fileLogger().warn("Closing with exception", err)
+    }
     listenSocket.cancel()
     boundServerSocket.close()
     _incomingConnections.close(err)

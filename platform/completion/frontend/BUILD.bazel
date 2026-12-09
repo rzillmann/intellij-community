@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,44 +23,20 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/platform-frontend:frontend"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/jetbrains/annotations",
         "//platform/completion/common",
-        "//platform/kernel/shared:kernel",
-        "//fleet/rhizomedb",
-    ],
-)
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.completion.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/completion/common:common_test_lib",
-        "//platform/kernel/shared:kernel_test_lib",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
+        "//platform/platform-frontend:frontend",
     ],
 )
 ### auto-generated section `build intellij.platform.completion.frontend` end
 
 ### auto-generated section `iml intellij.platform.completion.frontend` start
-exports_files(
-    [
-        "intellij.platform.completion.frontend.iml",
-        "resources/intellij.platform.completion.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.completion.frontend",
+    descriptors = ["resources/intellij.platform.completion.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.platform.completion.frontend` end

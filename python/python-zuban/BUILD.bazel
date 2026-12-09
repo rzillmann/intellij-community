@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -34,52 +35,21 @@ jvm_library(
         "//platform/projectModel-api:projectModel",
         "//platform/util",
         "//python/openapi:community",
-        "//python:python-community-impl",
+        "//python/python-packaging:packaging",
         "//python/python-lsp-core:lsp-core",
         "//python/python-lsp-core/common",
         "//python/python-pytools/backend",
         "//python/python-sdk/backend",
         "//python/python-zuban/common",
-    ],
-)
-
-jvm_library(
-    name = "zuban_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.python.zuban",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":zuban",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/lsp4j:lsp4j_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/lsp:lsp_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/util:util_test_lib",
-        "//python/openapi:community_test_lib",
-        "//python:python-community-impl_test_lib",
-        "//python/python-lsp-core:lsp-core_test_lib",
-        "//python/python-lsp-core/common:common_test_lib",
-        "//python/python-pytools/backend:backend_test_lib",
-        "//python/python-sdk/backend:backend_test_lib",
-        "//python/python-zuban/common:common_test_lib",
+        "//python/python-pyproject:pyproject",
     ],
 )
 ### auto-generated section `build intellij.python.zuban` end
 
 ### auto-generated section `iml intellij.python.zuban` start
-exports_files(
-    [
-        "intellij.python.zuban.iml",
-        "resources/intellij.python.zuban.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.zuban",
+    descriptors = ["resources/intellij.python.zuban.xml"],
+    target = "zuban",
 )
 ### auto-generated section `iml intellij.python.zuban` end

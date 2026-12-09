@@ -38,7 +38,7 @@
             class="com.intellij.codeInsight.daemon.impl.actions.GotoNextElementUnderCaretUsageAction"/>
     <action id="GotoPrevElementUnderCaretUsage"
             class="com.intellij.codeInsight.daemon.impl.actions.GotoPrevElementUnderCaretUsageAction"/>
-    <group id="ShowRecentFindUsagesGroup" class="com.intellij.find.impl.ShowRecentFindUsagesGroup" popup="true"/>
+    <group id="ShowRecentFindUsagesGroup" class="com.intellij.find.impl.ShowRecentFindUsagesGroup" popup="true" searchable="false"/>
     <action id="GotoDeclarationOnly" class="com.intellij.codeInsight.navigation.actions.GotoDeclarationOnlyAction"/>
     <action id="QuickImplementations" class="com.intellij.codeInsight.hint.actions.ShowImplementationsAction"/>
     <action id="QuickTypeDefinition" class="com.intellij.codeInsight.hint.actions.ShowTypeDefinitionAction"/>
@@ -230,13 +230,6 @@
     <action id="MembersPullUp" class="com.intellij.refactoring.actions.PullUpAction"/>
     <action id="MemberPushDown" class="com.intellij.refactoring.actions.PushDownAction"/>
     <action id="InvertBoolean" class="com.intellij.refactoring.actions.InvertBooleanAction"/>
-    <action id="NewScratchFile" class="com.intellij.ide.scratch.ScratchFileActions$NewFileAction">
-      <override-text place="EditorPopup"/>
-    </action>
-    <action id="NewScratchBuffer" class="com.intellij.ide.scratch.ScratchFileActions$NewBufferAction"/>
-    <action id="Scratch.ChangeLanguage" class="com.intellij.ide.scratch.ScratchFileActions$ChangeLanguageAction"/>
-    <action id="Scratch.ShowFilesPopup" class="com.intellij.ide.scratch.ScratchFileActions$ShowFilesPopupAction"/>
-    <action id="Scratch.ExportToScratch" class="com.intellij.ide.scratch.ScratchFileActions$ExportToScratchAction"/>
     <group id="NewWebDevelopment" class="com.intellij.ide.actions.NewWebDevelopmentGroup"/>
     <group id="NewMicroservices" class="com.intellij.ide.actions.NewMicroservicesGroup"/>
     <group id="NewFromTemplate" class="com.intellij.ide.fileTemplates.actions.CreateFromTemplateGroup"/>
@@ -263,15 +256,20 @@
     <action id="JumpToColorsAndFonts" class="com.intellij.application.options.colors.JumpToColorsAndFontsAction" icon="AllIcons.General.Settings"/>
     <action id="Arrangement.Rule.Add"
             use-shortcut-of="NewElement"
-            class="com.intellij.application.options.codeStyle.arrangement.action.AddArrangementRuleAction"/>
+            class="com.intellij.application.options.codeStyle.arrangement.action.AddArrangementRuleAction">
+      <override-text place="GoToAction"/>
+    </action>
     <action id="Arrangement.Rule.Section.Add"
             class="com.intellij.application.options.codeStyle.arrangement.action.AddArrangementSectionRuleAction"/>
     <action id="Arrangement.Rule.Remove"
             use-shortcut-of="$Delete"
-            class="com.intellij.application.options.codeStyle.arrangement.action.RemoveArrangementRuleAction"/>
+            class="com.intellij.application.options.codeStyle.arrangement.action.RemoveArrangementRuleAction">
+      <override-text place="GoToAction"/>
+    </action>
     <action id="Arrangement.Rule.Edit"
             class="com.intellij.application.options.codeStyle.arrangement.action.EditArrangementRuleAction">
       <keyboard-shortcut keymap="$default" first-keystroke="F2"/>
+      <override-text place="GoToAction"/>
     </action>
     <action id="Arrangement.Rule.Match.Condition.Move.Up"
             class="com.intellij.application.options.codeStyle.arrangement.action.MoveArrangementMatchingRuleUpAction">
@@ -308,7 +306,7 @@
     <action class="com.intellij.codeInsight.codeVision.ShowCodeVisionPopupAction" id="CodeVision.ShowMore" />
     <group id="QuickFixes" class="com.intellij.codeInspection.ui.actions.QuickFixesViewActionGroup"/>
     <group id="SuppressFixes" class="com.intellij.codeInspection.ui.actions.suppress.SuppressActionWrapper"/>
-    <action id="EditInspectionSettings" class="com.intellij.codeInspection.ui.actions.EditSettingsAction"/>
+    <action id="EditInspectionSettings" class="com.intellij.codeInspection.ui.actions.EditSettingsAction" icon="AllIcons.General.Settings"/>
     <action id="DisableInspection" class="com.intellij.codeInspection.ui.actions.KeyAwareInspectionViewAction$DisableInspection"/>
     <action id="RunInspectionOn" class="com.intellij.codeInspection.ui.actions.KeyAwareInspectionViewAction$RunInspectionOn"/>
     <action id="RenameFile" class="com.intellij.refactoring.actions.RenameFileAction"/>
@@ -317,15 +315,8 @@
     <action id="EditorSearchSession.ToggleRegex" class="com.intellij.find.editorHeaderActions.ToggleRegex"/>
     <action id="EditorSearchSession.PrevOccurrence" class="com.intellij.find.editorHeaderActions.PrevOccurrenceAction"/>
     <action id="EditorSearchSession.NextOccurrenceAction" class="com.intellij.find.editorHeaderActions.NextOccurrenceAction"/>
-    <action class="com.intellij.ide.hierarchy.actions.ActivateHierarchyToolWindowAction" id="ActivateHierarchyToolWindow"/>
-    <action id="SwitchFileBasedIndexStorageAction" internal="true"
-            class="com.intellij.util.indexing.impl.storage.SwitchFileBasedIndexStorageAction"/>
     <action id="ClickLink" class="com.intellij.codeInsight.navigation.actions.ClickLinkAction"
             use-shortcut-of="GotoDeclaration" />
-    <action id="ForceIndexRescanning" internal="true" class="com.intellij.util.indexing.ForceIndexRescanningAction" icon="AllIcons.Actions.Refresh"/>
-    <action id="ForceIndexRebuild" internal="true" class="com.intellij.util.indexing.ForceIndexRebuildAction" icon="AllIcons.Actions.Refresh"/>
-    <action id="ToggleFileBasedIndexes" internal="true" class="com.intellij.util.indexing.internal.ToggleFileBasedIndexesAction"/>
-    <action id="PauseScanningAndIndexing" internal="true" class="com.intellij.util.indexing.internal.PauseScanningAndIndexingAction"/>
     <action id="QuickDocCopy" class="com.intellij.codeInsight.documentation.actions.CopyQuickDocAction"
             icon="AllIcons.Actions.Copy" use-shortcut-of="$Copy"/>
     <action id="SearchEverywhere" class="com.intellij.ide.actions.SearchEverywhereAction" icon="AllIcons.Actions.Find"/>
@@ -344,7 +335,9 @@
     <action id="Print" class="com.intellij.codeEditor.printing.PrintAction" icon="AllIcons.General.Print"/>
     <action id="TogglePowerSave" class="com.intellij.ide.actions.TogglePowerSaveAction"/>
     <action id="ToggleFindInSelection" class="com.intellij.find.editorHeaderActions.ToggleFindInSelectionAction"/>
-    <action id="Find" class="com.intellij.openapi.editor.actions.IncrementalFindAction" icon="AllIcons.Actions.Find"/>
+    <action id="Find" class="com.intellij.openapi.editor.actions.IncrementalFindAction" icon="AllIcons.Actions.Find">
+      <override-text place="GoToAction"/>
+    </action>
     <action id="Replace" class="com.intellij.openapi.editor.actions.ReplaceAction" icon="AllIcons.Actions.Replace"/>
     <action id="FindNext" class="com.intellij.ide.actions.SearchAgainAction">
       <override-text place="MainMenu"/>
@@ -412,6 +405,10 @@
     <group id="OpenProjectWindows" class="com.intellij.openapi.wm.impl.ProjectWindowActionGroup" overrides="true" keep-content="true"/>
     <group id="CopyReferencePopupGroup" class="com.intellij.ide.actions.CopyReferencePopup" overrides="true" keep-content="true"/>
     <group id="IntroduceActionsGroup" class="com.intellij.ide.actions.PopupInMainMenuActionGroup" overrides="true" keep-content="true"/>
+    <group id="RefactoringMenu" class="com.intellij.refactoring.actions.RefactoringMenuGroup" overrides="true" keep-content="true"/>
+    <group id="CodeMenuRefactoringGroup" class="com.intellij.refactoring.actions.CodeMenuRefactoringGroup" searchable="false">
+      <add-to-group group-id="CodeMenu" anchor="after" relative-to-action="Generate"/>
+    </group>
     <action id="CodeCleanup" class="com.intellij.codeInspection.actions.CodeCleanupAction"/>
     <action id="SilentCodeCleanup" class="com.intellij.codeInspection.actions.SilentCodeCleanupAction" />
     <action id="NewFile" class="com.intellij.ide.actions.CreateFileAction" icon="AllIcons.FileTypes.Text">
@@ -498,6 +495,10 @@
       <reference ref="Arrangement.Rule.Group.Condition.Move.Up"/>
       <reference ref="Arrangement.Rule.Group.Condition.Move.Down"/>
     </group>
+    <action id="InjectionHalloweenParty" class="com.intellij.codeInsight.daemon.impl.InjectionHalloweenPartyAction"
+            internal="true">
+      <add-to-group group-id="Internal.Editor"/>
+    </action>
     <group id="Internal.Dump" internal="true" popup="true">
       <reference ref="DumpPluginDescriptorsAction"/>
     </group>
@@ -563,11 +564,5 @@
       <reference ref="CompareFileWithEditor"/>
     </group>
     <action id="WelcomeNewEmptyFile" class="com.intellij.ide.actions.WelcomeNewEmptyFileAction" icon="AllIcons.FileTypes.Text" use-shortcut-of="NewScratchFile"/>
-    <action id="WelcomeFileChangeLanguage" class="com.intellij.ide.actions.WelcomeChangeLanguageAction" use-shortcut-of="Scratch.ChangeLanguage">
-      <add-to-group group-id="EditorPopupMenu2" anchor="after" relative-to-action="Scratch.ChangeLanguage"/>
-    </action>
-    <action id="WelcomeSaveFileAction" class="com.intellij.ide.actions.WelcomeSaveFileAction">
-      <add-to-group group-id="SaveEditorsGroup" anchor="last"/>
-    </action>
   </actions>
 </idea-plugin>

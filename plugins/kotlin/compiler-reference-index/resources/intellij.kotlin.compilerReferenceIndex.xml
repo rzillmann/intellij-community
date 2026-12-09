@@ -11,11 +11,11 @@
     <module name="intellij.kotlin.base.util"/>
     <module name="intellij.kotlin.gradle.gradle"/>
     <module name="intellij.libraries.jetbrains.annotations"/>
-    <module name="intellij.libraries.kotlinc.analysis.api"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
-    <module name="intellij.libraries.kotlinc.kotlin.jps.common"/>
-    <module name="intellij.libraries.kotlinc.symbol.light.classes"/>
-    <module name="intellij.maven"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation"/>
+    <module name="intellij.libraries.kotlinc.kotlin.build.common"/>
+    <module name="intellij.kotlin.jps.util.runtime"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
@@ -40,8 +40,10 @@
     <codeUsageScopeOptimizer implementation="org.jetbrains.kotlin.idea.search.refIndex.KotlinScopeOptimizer"/>
 
     <projectService
-            serviceImplementation="org.jetbrains.kotlin.idea.search.refIndex.KotlinCompilerReferenceIndexService"
-            preload="notHeadless"/>
+            serviceImplementation="org.jetbrains.kotlin.idea.search.refIndex.KotlinCompilerReferenceIndexService"/>
+
+    <backgroundPostStartupActivity
+            implementation="org.jetbrains.kotlin.idea.search.refIndex.KotlinCompilerReferenceIndexService$KCRIStartupActivity"/>
 
     <advancedSetting
             id="kotlin.compiler.ref.index"
@@ -57,14 +59,14 @@
 
     <languageCompilerRefAdapter.directInheritorProvider
             implementation="org.jetbrains.kotlin.idea.search.refIndex.KotlinDirectInheritorProvider"/>
-
-    <postStartupActivity implementation="org.jetbrains.kotlin.idea.search.refIndex.bta.CriMavenStartupActivity"
-                         order="after org.jetbrains.idea.maven.project.MavenProjectsManagerProjectActivity"/>
   </extensions>
 
   <projectListeners>
-    <listener class="org.jetbrains.kotlin.idea.search.refIndex.bta.CriMavenImportListener"
-              topic="org.jetbrains.idea.maven.project.MavenImportListener"/>
+    <listener class="org.jetbrains.kotlin.idea.search.refIndex.KotlinCompilerReferenceIndexService$KCRIBuildManagerListener"
+              topic="com.intellij.compiler.server.BuildManagerListener"/>
+    <listener class="org.jetbrains.kotlin.idea.search.refIndex.KotlinCompilerReferenceIndexService$KCRIProjectDataImportListener"
+              topic="com.intellij.openapi.externalSystem.service.project.manage.ProjectDataImportListener"
+              activeInTestMode="false"/>
   </projectListeners>
 
   <extensionPoints>
@@ -72,9 +74,17 @@
             qualifiedName="org.jetbrains.kotlin.kotlinCompilerReferenceIndexStorageProvider"
             interface="org.jetbrains.kotlin.idea.search.refIndex.KotlinCompilerReferenceIndexStorageProvider"
             dynamic="true"/>
+    <extensionPoint
+            qualifiedName="org.jetbrains.kotlin.btaKotlinCompilerReferenceIndexApplicabilityProvider"
+            interface="org.jetbrains.kotlin.idea.search.refIndex.bta.BtaKotlinCompilerReferenceIndexApplicabilityProvider"
+            dynamic="true"/>
   </extensionPoints>
 
   <extensions defaultExtensionNs="org.jetbrains.kotlin">
+    <kotlinCompilerReferenceIndexStorageProvider
+            implementation="org.jetbrains.kotlin.idea.search.refIndex.jps.JpsBtaKotlinCompilerReferenceIndexStorageProvider"
+            id="JpsBtaKotlinCompilerReferenceIndexStorageProvider"
+            order="after BazelKotlinCompilerReferenceIndexStorageProvider, before BtaKotlinCompilerReferenceIndexStorageProvider"/>
     <kotlinCompilerReferenceIndexStorageProvider
             implementation="org.jetbrains.kotlin.idea.search.refIndex.bta.BtaKotlinCompilerReferenceIndexStorageProvider"
             id="BtaKotlinCompilerReferenceIndexStorageProvider"
@@ -83,6 +93,8 @@
             implementation="org.jetbrains.kotlin.idea.search.refIndex.jps.JpsKotlinCompilerReferenceIndexStorageProvider"
             id="JpsKotlinCompilerReferenceIndexStorageProvider"
             order="last"/>
+    <btaKotlinCompilerReferenceIndexApplicabilityProvider
+            implementation="org.jetbrains.kotlin.idea.search.refIndex.bta.GradleKotlinCompilerReferenceIndexApplicability"/>
   </extensions>
 
   <actions>

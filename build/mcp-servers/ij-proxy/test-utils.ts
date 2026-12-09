@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
+import type {Implementation} from '@modelcontextprotocol/sdk/types.js'
 import {BLOCKED_TOOL_NAMES, getReplacedToolNames} from './proxy-tools/registry'
 import type {ToolAnnotationsLike, ToolSpecLike} from './proxy-tools/types'
 
@@ -34,6 +35,7 @@ interface ToolCall {
 export interface FakeServerInstance {
   port: number
   requestHeaders: IncomingHttpHeaders[]
+  clientInfo: () => Implementation | undefined
   waitForToolCall: () => Promise<ToolCall>
   close: () => Promise<void>
 }
@@ -308,6 +310,7 @@ export async function startFakeMcpServer(
   return {
     port: boundPort,
     requestHeaders,
+    clientInfo: () => mcpServer.getClientVersion(),
     waitForToolCall(): Promise<ToolCall> {
       return new Promise((resolve) => {
         if (toolCallQueue.length > 0) {
@@ -386,33 +389,6 @@ export async function withProxy(
   } finally {
     if (proxyClient) await proxyClient.close()
     if (fakeServer) await fakeServer.close()
-    if (testDir) rmSync(testDir, {recursive: true, force: true})
-  }
-}
-
-export async function withStreamProxy(
-  options: {
-    proxyEnv?: Record<string, string>
-  } = {},
-  run: (context: {proxyClient: McpTestClient; testDir: string}) => Promise<void>
-): Promise<void> {
-  let proxyClient: McpTestClient | undefined
-  let testDir: string | undefined
-
-  try {
-    testDir = mkdtempSync(join(tmpdir(), 'ij-mcp-proxy-stream-'))
-    const proxy = startProxy(testDir, 64342, options.proxyEnv ?? {})
-    proxyClient = new McpTestClient(proxy)
-    debug('setup: sending initialize (stream)')
-    await proxyClient.send('initialize', {
-      protocolVersion: '2024-11-05',
-      clientInfo: {name: 'test-client', version: '1.0.0'},
-      capabilities: {}
-    })
-    debug('setup: initialize complete (stream)')
-    await run({proxyClient, testDir})
-  } finally {
-    if (proxyClient) await proxyClient.close()
     if (testDir) rmSync(testDir, {recursive: true, force: true})
   }
 }

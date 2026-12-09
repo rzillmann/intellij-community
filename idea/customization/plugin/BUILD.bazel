@@ -1,17 +1,19 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.idea.customization.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.idea.customization.base",
-        "intellij.idea.customization.backend",
-        "intellij.platform.ide.nonModalWelcomeScreen",
-        "intellij.platform.ide.nonModalWelcomeScreen.frontend",
-        "intellij.platform.ide.nonModalWelcomeScreen.backend",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.idea.customization.base": "//idea/customization/base",
+        "intellij.idea.customization.backend": "//idea/customization/backend",
+        "intellij.platform.ide.nonModalWelcomeScreen": "//platform/non-modal-welcome-screen",
+        "intellij.platform.ide.nonModalWelcomeScreen.frontend": "//platform/non-modal-welcome-screen/frontend",
+        "intellij.platform.ide.nonModalWelcomeScreen.backend": "//platform/non-modal-welcome-screen/backend",
+    },
     main_module = "intellij.idea.customization.plugin",
+    module_labels = {"intellij.idea.customization.plugin": "//idea/customization/plugin"},
 )
 ### auto-generated section `dev intellij.idea.customization.plugin` end
 
@@ -30,30 +32,40 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//idea/customization/base"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.idea.customization.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":plugin",
-        "//idea/customization/base:base_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.idea.customization.plugin` end
 
-### auto-generated section `iml intellij.idea.customization.plugin` start
-exports_files(
-    [
-        "intellij.idea.customization.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.idea.customization.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//idea/customization/base",
+        "//idea/customization/backend",
+        "//platform/non-modal-welcome-screen",
+        "//platform/non-modal-welcome-screen/frontend",
+        "//platform/non-modal-welcome-screen/backend",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            # do not sort,
+            "@@//ultimate/ultimate-resources/customization:idea-customization-ultimate",
+            "@@//ultimate/ultimate-resources/trial:idea-ultimate-customizationTrial",
+            "@@//platform/trialPromotion/common",
+            "@@//platform/trialPromotion/idesWithFreeTier",
+            "@@//platform/trialPromotion/idesWithFreeTier/jcef",
+            "@@//platform/trialPromotion/idesWithFreeTier/welcomeScreen",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.idea.customization.plugin` end
+
+### auto-generated section `iml intellij.idea.customization.plugin` start
+jps_module(
+    name = "intellij.idea.customization.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.idea.customization.plugin` end

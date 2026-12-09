@@ -22,6 +22,7 @@ import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHe
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil.hideNativeLinuxTitle
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil.isDecoratedMenu
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil.isFloatingMenuBarSupported
+import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil.isLinuxFrame
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.CustomWindowHeaderUtil.isMenuButtonInToolbar
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.MacToolbarFrameHeader
 import com.intellij.openapi.wm.impl.customFrameDecorations.header.MainFrameCustomHeader
@@ -47,6 +48,7 @@ import com.intellij.ui.ToolbarService
 import com.intellij.ui.components.panels.HorizontalLayout
 import com.intellij.ui.mac.MacMenuSettings
 import com.intellij.ui.mac.screenmenu.Menu
+import com.intellij.util.StartupUiGate
 import com.intellij.util.system.OS
 import com.intellij.util.ui.JBUI
 import com.jetbrains.WindowDecorations
@@ -106,6 +108,7 @@ internal class ProjectFrameCustomHeaderHelper(
     var toolbarInitJob: Job? = null
     if (toolbarHolder == null) {
       toolbarInitJob = coroutineScope.launch(rootTask() + ModalityState.any().asContextElement()) {
+        StartupUiGate.awaitEditorsShown()
         withContext(Dispatchers.UI) {
           toolbarCreator.getOrCreateToolbar().isVisible = isToolbarVisible(UISettings.shadowInstance, isInFullScreen) {
             computeMainActionGroups(projectFrameTypeId = rootPane.getProjectFrameTypeId())
@@ -233,7 +236,7 @@ internal class ProjectFrameCustomHeaderHelper(
         updateToolbarVisibility()
       }
     }
-    else if (OS.isGenericUnix()) {
+    else if (isLinuxFrame) {
       toolbarCreator.getToolbarIfCreated()?.isVisible = isToolbarVisible(uiSettings, isFullScreen) {
         blockingComputeMainActionGroups(CustomActionsSchema.getInstance(), projectFrameTypeId = rootPane.getProjectFrameTypeId())
       }
@@ -391,12 +394,12 @@ private fun installCustomHeader(
   val isDecoratedMenu = isDecoratedMenu(uiSettings)
   val isFloatingMenuBarSupported = isFloatingMenuBarSupported
   val hideNativeLinuxTitle = hideNativeLinuxTitle(uiSettings)
-  val ijpl43505fixEnabled = OS.isGenericUnix()
+  val ijpl43505fixEnabled = isLinuxFrame
 
   return if (!isDecoratedMenu && !isFloatingMenuBarSupported && (!ijpl43505fixEnabled || !hideNativeLinuxTitle)) {
     createMacAwareMenuBar(parentCs.childScope(), frame, rootPane, mainMenuActionGroup)
     val headerHelper = FrameHeaderHelper.Undecorated(isFloatingMenuBarSupported = false)
-    if (OS.isGenericUnix() && !isMenuButtonInToolbar(uiSettings)) {
+    if (isLinuxFrame && !isMenuButtonInToolbar(uiSettings)) {
       val menuBar = RootPaneUtil.createMenuBar(parentCs.childScope(), frame, mainMenuActionGroup).apply {
         isOpaque = true
       }
@@ -482,9 +485,13 @@ private fun createMacAwareMenuBar(
   }
 }
 
+/**
+ * Sets [menuBar] as the menu bar of [rootPane].
+ * Then moves [menuBar] to a layer above the frame title, the project tabs and the toolbar.
+ */
 private fun installMenuBar(rootPane: JRootPane, menuBar: JMenuBar) {
   rootPane.jMenuBar = menuBar
-  rootPane.layeredPane.add(menuBar, (JLayeredPane.DEFAULT_LAYER - 1) as Any)
+  rootPane.layeredPane.setLayer(menuBar, JLayeredPane.DEFAULT_LAYER - 1)
 }
 
 private sealed interface FrameHeaderHelper {

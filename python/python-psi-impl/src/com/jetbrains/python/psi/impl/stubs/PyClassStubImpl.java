@@ -4,18 +4,20 @@ package com.jetbrains.python.psi.impl.stubs;
 import com.google.common.collect.RangeSet;
 import com.intellij.openapi.util.Version;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.psi.stubs.IStubElementType;
+import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.stubs.StubElement;
 import com.intellij.psi.util.QualifiedName;
 import com.intellij.util.ObjectUtils;
 import com.jetbrains.python.psi.PyClass;
 import com.jetbrains.python.psi.stubs.PyClassStub;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
 
+@ApiStatus.Internal
 public class PyClassStubImpl extends PyVersionSpecificStubBase<PyClass> implements PyClassStub {
 
   private final @Nullable String myName;
@@ -45,7 +47,7 @@ public class PyClassStubImpl extends PyVersionSpecificStubBase<PyClass> implemen
                          @Nullable List<String> matchArgs,
                          @Nullable String docString,
                          @Nullable String deprecationMessage,
-                         @NotNull IStubElementType stubElementType,
+                         @NotNull IElementType stubElementType,
                          @NotNull RangeSet<Version> versions,
                          @Nullable PyCustomClassStub customStub) {
     super(parentStub, stubElementType, versions);

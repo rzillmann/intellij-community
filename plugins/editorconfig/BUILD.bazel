@@ -1,17 +1,19 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.editorconfig.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.editorconfig.common",
-        "intellij.editorconfig.frontend",
-        "intellij.editorconfig.backend",
-        "intellij.editorconfig.backend.spellchecking",
-        "intellij.libraries.ec4j.core",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.editorconfig.common": "//plugins/editorconfig/common",
+        "intellij.editorconfig.frontend": "//plugins/editorconfig/frontend",
+        "intellij.editorconfig.backend": "//plugins/editorconfig/backend",
+        "intellij.editorconfig.backend.spellchecking": "//plugins/editorconfig/backend.spellchecking",
+        "intellij.libraries.ec4j.core": "//libraries/ec4j/core",
+    },
     main_module = "intellij.editorconfig.plugin",
+    module_labels = {"intellij.editorconfig.plugin": "//plugins/editorconfig:editorconfig-plugin"},
 )
 ### auto-generated section `dev intellij.editorconfig.plugin` end
 
@@ -29,27 +31,35 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "editorconfig-plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.editorconfig.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":editorconfig-plugin"],
-)
 ### auto-generated section `build intellij.editorconfig.plugin` end
 
-### auto-generated section `iml intellij.editorconfig.plugin` start
-exports_files(
-    [
-        "intellij.editorconfig.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.editorconfig.plugin` start
+ij_plugin(
+    name = "editorconfig-plugin_plugin",
+    descriptor_module = ":editorconfig-plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/editorconfig/common",
+        "//plugins/editorconfig/frontend",
+        "//plugins/editorconfig/backend",
+        "//plugins/editorconfig/backend.spellchecking",
+        "//libraries/ec4j/core:core_plugin_module",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//remote-dev/cwm-guest/plugins/editorconfig.frontend.split",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.editorconfig.plugin` end
+
+### auto-generated section `iml intellij.editorconfig.plugin` start
+jps_module(
+    name = "intellij.editorconfig.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "editorconfig-plugin",
 )
 ### auto-generated section `iml intellij.editorconfig.plugin` end
 
@@ -70,32 +80,12 @@ jvm_library(
         "//plugins/editorconfig/backend",
     ],
 )
-
-jvm_library(
-    name = "editorconfig-plugin-main_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.editorconfig.plugin.main",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":editorconfig-plugin-main",
-        "//plugins/editorconfig:editorconfig-plugin_test_lib",
-        "//plugins/editorconfig/common:common_test_lib",
-        "//plugins/editorconfig/frontend:frontend_test_lib",
-        "//plugins/editorconfig/backend:backend_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.editorconfig.plugin.main` end
 
 ### auto-generated section `iml intellij.editorconfig.plugin.main` start
-exports_files(
-    [
-        "intellij.editorconfig.plugin.main.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.editorconfig.plugin.main",
+    resources = False,
+    target = "editorconfig-plugin-main",
 )
 ### auto-generated section `iml intellij.editorconfig.plugin.main` end

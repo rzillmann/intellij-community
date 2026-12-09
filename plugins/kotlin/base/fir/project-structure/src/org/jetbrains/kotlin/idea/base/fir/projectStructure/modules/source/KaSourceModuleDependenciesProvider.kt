@@ -10,11 +10,12 @@ import com.intellij.openapi.roots.TestModuleProperties
 import com.intellij.platform.workspace.jps.entities.DependencyScope
 import com.intellij.platform.workspace.jps.entities.InheritedSdkDependency
 import com.intellij.platform.workspace.jps.entities.LibraryDependency
+import com.intellij.platform.workspace.jps.entities.LibraryId
 import com.intellij.platform.workspace.jps.entities.ModuleDependency
 import com.intellij.platform.workspace.jps.entities.ModuleDependencyItem
 import com.intellij.platform.workspace.jps.entities.ModuleSourceDependency
 import com.intellij.platform.workspace.jps.entities.SdkDependency
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaLibraryModule
+import com.intellij.util.containers.ContainerUtil
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
 import org.jetbrains.kotlin.caches.project.cacheByClass
@@ -22,12 +23,8 @@ import org.jetbrains.kotlin.idea.base.facet.additionalVisibleModules
 import org.jetbrains.kotlin.idea.base.facet.implementedModules
 import org.jetbrains.kotlin.idea.base.facet.isHMPPEnabled
 import org.jetbrains.kotlin.idea.base.fir.projectStructure.KotlinExportedDependenciesCollector
-import org.jetbrains.kotlin.idea.base.fir.projectStructure.modules.library.KaLibraryModuleImpl
 import org.jetbrains.kotlin.idea.base.fir.projectStructure.provider.K2IDEProjectStructureProviderCache
 import org.jetbrains.kotlin.idea.base.projectStructure.KaSourceModuleKind
-import org.jetbrains.kotlin.idea.base.projectStructure.kmp.HmppSourceModuleDependencyFilter
-import org.jetbrains.kotlin.idea.base.projectStructure.kmp.NonHmppSourceModuleDependenciesFilter
-import org.jetbrains.kotlin.idea.base.projectStructure.kmp.SourceModuleDependenciesFilterCandidate
 import org.jetbrains.kotlin.idea.base.projectStructure.openapiModule
 import org.jetbrains.kotlin.idea.base.projectStructure.sourceModuleKind
 import org.jetbrains.kotlin.idea.base.projectStructure.toKaLibraryModule
@@ -35,8 +32,6 @@ import org.jetbrains.kotlin.idea.base.projectStructure.toKaLibraryModules
 import org.jetbrains.kotlin.idea.base.projectStructure.toKaSourceModule
 import org.jetbrains.kotlin.idea.base.projectStructure.toKaSourceModuleForProduction
 import org.jetbrains.kotlin.idea.base.projectStructure.toKaSourceModuleForTest
-import org.jetbrains.kotlin.library.isNativeStdlib
-import org.jetbrains.kotlin.utils.addIfNotNull
 import org.jetbrains.kotlin.utils.closure
 import com.intellij.openapi.module.Module as OpenapiModule
 
@@ -49,16 +44,18 @@ import com.intellij.openapi.module.Module as OpenapiModule
 @Service(Service.Level.PROJECT)
 internal class KaSourceModuleDependenciesProvider(private val project: Project) {
 
-    fun getDirectRegularDependencies(from: KaSourceModuleBase, extraDependencies: List<KaModule>): List<KaModule> {
-        return buildSet<KaModule> {
+    fun getDirectRegularDependencies(from: KaSourceModuleBase, extraDependencies: List<KaModule>): List<KaModule> =
+        buildSet {
+            val collector = RegularDependenciesCollector(from.kind, this, project)
             for (dependency in from.entity.dependencies) {
-                dependency.collectKaModules(from.kind, this)
+                collector.collect(dependency)
             }
-            removeIf { !from.canDependOn(it) }
+
+            val dependencyFilter = from.getDependencyFilter()
+            removeIf { !dependencyFilter.isSupportedDependency(it) }
             addAll(extraDependencies)
             remove(from)
         }.toList()
-    }
 
     fun getDirectDependsOnDependencies(from: KaSourceModuleBase): List<KaModule> {
         return from.module.implementedModules.mapNotNull { it.toKaSourceModule(from.kind) }
@@ -118,9 +115,9 @@ internal class KaSourceModuleDependenciesProvider(private val project: Project) 
                 projectStructureProviderCache.getCacheSdkAndLibrariesTracker()
             ) {
                 val result = linkedSetOf<KaModule>()
-                result.addIfNotNull(openapiModule.toKaSourceModuleForProduction())
+                ContainerUtil.addIfNotNull(result, openapiModule.toKaSourceModuleForProduction())
                 TestModuleProperties.getInstance(openapiModule).productionModule?.let {
-                    result.addIfNotNull(it.toKaSourceModuleForProduction())
+                    ContainerUtil.addIfNotNull(result, it.toKaSourceModuleForProduction())
                 }
                 result.addAll(result.closure { dependency ->
                     if (dependency is KaSourceModule) {
@@ -139,7 +136,7 @@ internal class KaSourceModuleDependenciesProvider(private val project: Project) 
                     val originalModuleHasTestRoot = openapiModule.toKaSourceModuleForTest() != null
                     if (originalModuleHasTestRoot) {
                         // we should consider `testFixture` as an additional visible module for test sources
-                        result.addIfNotNull(additionalVisibleModule.toKaSourceModuleForTest())
+                        ContainerUtil.addIfNotNull(result, additionalVisibleModule.toKaSourceModuleForTest())
                     }
                 }
                 result.ifEmpty { emptySet() }
@@ -147,18 +144,59 @@ internal class KaSourceModuleDependenciesProvider(private val project: Project) 
         }
     }
 
-    private fun ModuleDependencyItem.collectKaModules(kind: KaSourceModuleKind, to: MutableCollection<KaModule>) {
-        when (this) {
-            is ModuleDependency -> collectDependenciesWithExported(kind, to)
+    private fun KaSourceModuleBase.getDependencyFilter(): SourceModuleDependenciesFilter = when {
+        module.isHMPPEnabled -> HmppSourceModuleDependencyFilter(targetPlatform)
+        else -> NonHmppSourceModuleDependenciesFilter(targetPlatform)
+    }
+
+    companion object {
+        fun getInstance(project: Project): KaSourceModuleDependenciesProvider =
+            project.service<KaSourceModuleDependenciesProvider>()
+    }
+}
+
+/**
+ * Collects the direct regular dependencies of a source module of the given [kind] into [result].
+ *
+ * The exported closures of different dependencies can contain the same module or library many times. For example, when an aggregator module
+ * and all other modules depend on each other with exported dependencies, the exported closure of each dependency of the aggregator is the
+ * whole project (KT-88724). So the collector applies the contribution of equal dependency items only once.
+ */
+private class RegularDependenciesCollector(
+    private val kind: KaSourceModuleKind,
+    private val result: MutableSet<KaModule>,
+    private val project: Project,
+) {
+    private val exportedDependenciesCollector = KotlinExportedDependenciesCollector.getInstance(project)
+
+    /**
+     * The [ModuleDependency] items whose contribution is in [result]. For the constant [kind], the contribution of a [ModuleDependency]
+     * depends only on the item itself.
+     */
+    private val collectedModuleDependencies = hashSetOf<ModuleDependency>()
+
+    /**
+     * The libraries of the exported [LibraryDependency] items whose contribution is in [result]. The contribution of an exported
+     * [LibraryDependency] depends only on its library.
+     */
+    private val collectedExportedLibraries = hashSetOf<LibraryId>()
+
+    fun collect(dependency: ModuleDependencyItem) {
+        when (dependency) {
+            is ModuleDependency -> {
+                collectModuleWithoutExported(dependency)
+                collectExportedDependencies(dependency)
+            }
+
             is LibraryDependency -> {
-                when (scope) {
+                when (dependency.scope) {
                     DependencyScope.COMPILE, DependencyScope.PROVIDED -> {
-                        to += library.toKaLibraryModules(project)
+                        result += dependency.library.toKaLibraryModules(project)
                     }
 
                     DependencyScope.TEST -> {
                         if (kind == KaSourceModuleKind.TEST) {
-                            to += library.toKaLibraryModules(project)
+                            result += dependency.library.toKaLibraryModules(project)
                         }
                     }
 
@@ -167,26 +205,21 @@ internal class KaSourceModuleDependenciesProvider(private val project: Project) 
             }
 
             is SdkDependency -> {
-                val sdk = ProjectJdkTable.getInstance().findJdk(sdk.name, sdk.type) ?: return
-                to += sdk.toKaLibraryModule(project)
+                val sdk = ProjectJdkTable.getInstance().findJdk(dependency.sdk.name, dependency.sdk.type) ?: return
+                result += sdk.toKaLibraryModule(project)
             }
 
             InheritedSdkDependency -> {
                 val sdk = ProjectRootManager.getInstance(project).projectSdk ?: return
-                to += sdk.toKaLibraryModule(project)
+                result += sdk.toKaLibraryModule(project)
             }
 
             ModuleSourceDependency -> {}
         }
     }
 
-    private fun ModuleDependency.collectDependenciesWithExported(kind: KaSourceModuleKind, to: MutableCollection<KaModule>) {
-        collectKaModuleWithoutExported(kind, to)
-        collectExportedDependencies(kind, to)
-    }
-
-    private fun ModuleDependency.collectExportedDependencies(kind: KaSourceModuleKind, to: MutableCollection<KaModule>) {
-        val exportedDependenciesAvailable = when (scope) {
+    private fun collectExportedDependencies(dependency: ModuleDependency) {
+        val exportedDependenciesAvailable = when (dependency.scope) {
             DependencyScope.COMPILE,
             DependencyScope.PROVIDED -> true
 
@@ -197,14 +230,17 @@ internal class KaSourceModuleDependenciesProvider(private val project: Project) 
 
         if (!exportedDependenciesAvailable) return
 
-        for (dependency in KotlinExportedDependenciesCollector.getInstance(project).getExportedDependencies(this)) {
-            when (dependency) {
+        for (exportedDependency in exportedDependenciesCollector.getExportedDependencies(dependency)) {
+            when (exportedDependency) {
                 is LibraryDependency -> {
-                    to += dependency.library.toKaLibraryModules(project)
+                    val isUncollected = collectedExportedLibraries.add(exportedDependency.library)
+                    if (isUncollected) {
+                        result += exportedDependency.library.toKaLibraryModules(project)
+                    }
                 }
 
                 is ModuleDependency -> {
-                    dependency.collectKaModuleWithoutExported(kind, to)
+                    collectModuleWithoutExported(exportedDependency)
                 }
 
                 else -> {}
@@ -212,62 +248,36 @@ internal class KaSourceModuleDependenciesProvider(private val project: Project) 
         }
     }
 
-    private fun ModuleDependency.collectKaModuleWithoutExported(kind: KaSourceModuleKind, to: MutableCollection<KaModule>) {
-        when (scope) {
+    private fun collectModuleWithoutExported(dependency: ModuleDependency) {
+        val isUncollected = collectedModuleDependencies.add(dependency)
+        if (!isUncollected) return
+
+        val module = dependency.module
+        when (dependency.scope) {
             DependencyScope.COMPILE, DependencyScope.PROVIDED -> {
-                to.addIfNotNull(module.toKaSourceModule(project, KaSourceModuleKind.PRODUCTION))
+                ContainerUtil.addIfNotNull(result, module.toKaSourceModule(project, KaSourceModuleKind.PRODUCTION))
 
                 val dependsOnTest = when (kind) {
-                    KaSourceModuleKind.PRODUCTION -> productionOnTest
+                    KaSourceModuleKind.PRODUCTION -> dependency.productionOnTest
                     KaSourceModuleKind.TEST -> true
                 }
 
                 if (dependsOnTest) {
-                    to.addIfNotNull(module.toKaSourceModule(project, KaSourceModuleKind.TEST))
+                    ContainerUtil.addIfNotNull(result, module.toKaSourceModule(project, KaSourceModuleKind.TEST))
                 }
             }
 
             DependencyScope.TEST -> {
                 if (kind == KaSourceModuleKind.TEST) {
-                    to.addIfNotNull(module.toKaSourceModule(project, KaSourceModuleKind.PRODUCTION))
-                    to.addIfNotNull(module.toKaSourceModule(project, KaSourceModuleKind.TEST))
+                    ContainerUtil.addIfNotNull(result, module.toKaSourceModule(project, KaSourceModuleKind.PRODUCTION))
+                    ContainerUtil.addIfNotNull(result, module.toKaSourceModule(project, KaSourceModuleKind.TEST))
                 }
             }
 
             DependencyScope.RUNTIME -> {}
         }
     }
-
-    private fun KaSourceModuleBase.canDependOn(other: KaModule): Boolean {
-        val dependencyFilter = when {
-            module.isHMPPEnabled -> HmppSourceModuleDependencyFilter(targetPlatform)
-            else -> NonHmppSourceModuleDependenciesFilter(targetPlatform)
-        }
-        return dependencyFilter.isSupportedDependency(other.toDependencyCandidate())
-    }
-
-    private fun KaModule.toDependencyCandidate(): SourceModuleDependenciesFilterCandidate {
-        if (this is KaLibraryModuleImpl) {
-            if (resolvedKotlinLibraries.isNotEmpty()) { // this is a klib-based library
-                val isNativeStdlib = resolvedKotlinLibraries.any { kotlinLibrary ->
-                    kotlinLibrary.isNativeStdlib
-                }
-                return SourceModuleDependenciesFilterCandidate.KlibLibraryDependency(targetPlatform, isNativeStdlib)
-            }
-        }
-        if (this is KaLibraryModule) { //this is a non-klib-based library
-            return SourceModuleDependenciesFilterCandidate.NonKlibLibraryDependency(targetPlatform)
-        }
-        return SourceModuleDependenciesFilterCandidate.ModuleDependency(targetPlatform)
-    }
-
-
-    companion object {
-        fun getInstance(project: Project): KaSourceModuleDependenciesProvider =
-            project.service<KaSourceModuleDependenciesProvider>()
-    }
 }
-
 
 private class ProductionKeyForModulesWhoseInternalsAreVisible {
     class RegularSourceModule

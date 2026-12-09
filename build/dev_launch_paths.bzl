@@ -1,13 +1,13 @@
 """The absolute local paths that a dev launcher writes into its `java` argument file, as constants of `@dev_launch_paths`.
 
-`java` expands no variable, and a launch runs no code before the JVM. So the paths that the launcher of ADR 0014 read
+`java` expands no variable, and a launch runs no code before the JVM. So the paths that the launcher of decision 2026-11-09-a-dev-launch-starts-the-production-launcher-from-a-generation read
 from the environment at launch are constants at analysis: the workspace root, the output base and the home directory of
 the user. The repository reads no workspace file. `getenv` tracks `HOME`, and a moved checkout has another output base,
 which fetches the repository again.
 
-Only the argument file action, `RunEnvironmentInfo` and the `args` of a launcher read the constants. Each of these is
-local, so no remotely cached action key holds a local path. The extension is reproducible, so the lockfile holds no
-local path either.
+Only the argument file action, `RunEnvironmentInfo`, the `args` of a launcher and the sibling vmoptions file of an
+export read the constants. Each of these is local, so no remotely cached action key holds a local path. The extension
+is reproducible, so the lockfile holds no local path either.
 """
 
 def _dev_launch_paths_impl(repository_ctx):

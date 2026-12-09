@@ -5,7 +5,7 @@ import com.intellij.ide.ui.AntialiasingType;
 import com.intellij.ide.ui.UISettings;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.impl.EditorImpl;
-import com.intellij.openapi.util.registry.Registry;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.util.IconUtil;
 import com.intellij.util.ui.UIUtil;
 import org.jetbrains.annotations.ApiStatus;
@@ -22,14 +22,8 @@ public final class EditorUIUtil {
  * editors only.
  */
   public static void setupAntialiasing(final Graphics g) {
-
     Graphics2D g2d = (Graphics2D)g;
-
-    int lcdContrastValue = UIUtil.getLcdContrastValue();
-
-    g2d.setRenderingHint(RenderingHints.KEY_TEXT_LCD_CONTRAST, lcdContrastValue);
-    g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, AntialiasingType.getKeyForCurrentScope(true));
-
+    setupTextAntialiasing(g2d);
     UISettings.setupFractionalMetrics(g2d);
   }
 
@@ -39,12 +33,20 @@ public final class EditorUIUtil {
     boolean useEditorAntialiasing
   ) {
     if (useEditorAntialiasing) {
-      setupAntialiasing(g);
+      setupTextAntialiasing(g);
     }
     else {
       UISettings.setupAntialiasing(g);
     }
     g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, UISettings.getEditorFractionalMetricsHint());
+  }
+
+  /**
+   * Sets the LCD contrast and the text anti-aliasing of the editor.
+   */
+  private static void setupTextAntialiasing(Graphics2D g) {
+    g.setRenderingHint(RenderingHints.KEY_TEXT_LCD_CONTRAST, UIUtil.getLcdContrastValue());
+    g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, AntialiasingType.getKeyForCurrentScope(true));
   }
 
   public static void hideCursorInEditor(Editor editor) {
@@ -63,7 +65,7 @@ public final class EditorUIUtil {
   }
 
   private static float getEditorScaleFactor(@NotNull EditorImpl editor) {
-    if (Registry.is("editor.scale.gutter.icons")) {
+    if (EditorRegistry.current().isGutterIconScaled()) {
       float scale = editor.getScale();
       if (Math.abs(1f - scale) > 0.10f) {
         return scale;

@@ -7,14 +7,16 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.stubs.StubElement;
 import com.intellij.psi.util.QualifiedName;
 import com.intellij.util.ObjectUtils;
-import com.jetbrains.python.PyStubElementTypes;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.psi.PyTargetExpression;
 import com.jetbrains.python.psi.stubs.PyLiteralKind;
 import com.jetbrains.python.psi.stubs.PyTargetExpressionStub;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 
+@ApiStatus.Internal
 public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTargetExpression> implements PyTargetExpressionStub {
   private final String myName;
   private final InitializerType myInitializerType;
@@ -22,6 +24,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
   private final @Nullable PyLiteralKind myAssignedLiteralKind;
   private final @Nullable String myAssignedLiteralValue;
   private final boolean myQualified;
+  private final boolean myTypeAliasLikeReference;
   private final String myTypeComment;
   private final String myAnnotation;
   private final boolean myHasAssignedValue;
@@ -37,7 +40,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
                                     CustomTargetExpressionStub customStub,
                                     StubElement parent,
                                     @NotNull RangeSet<Version> versions) {
-    super(parent, PyStubElementTypes.TARGET_EXPRESSION, versions);
+    super(parent, PyElementTypes.TARGET_EXPRESSION, versions);
     myName = name;
     myTypeComment = typeComment;
     myAnnotation = annotation;
@@ -47,6 +50,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
     myAssignedLiteralValue = null;
     myInitializer = null;
     myQualified = false;
+    myTypeAliasLikeReference = false;
     myCustomStub = customStub;
     myDocString = docString;
   }
@@ -58,12 +62,13 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
                                     final @Nullable PyLiteralKind assignedLiteralKind,
                                     final @Nullable String assignedLiteralValue,
                                     final boolean qualified,
+                                    boolean typeAliasLikeReference,
                                     @Nullable String typeComment,
                                     @Nullable String annotation,
                                     boolean hasAssignedValue,
                                     final StubElement parentStub,
                                     @NotNull RangeSet<Version> versions) {
-    super(parentStub, PyStubElementTypes.TARGET_EXPRESSION, versions);
+    super(parentStub, PyElementTypes.TARGET_EXPRESSION, versions);
     myName = name;
     myTypeComment = typeComment;
     myAnnotation = annotation;
@@ -74,6 +79,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
     myAssignedLiteralKind = assignedLiteralKind;
     myAssignedLiteralValue = assignedLiteralValue;
     myQualified = qualified;
+    myTypeAliasLikeReference = typeAliasLikeReference;
     myCustomStub = null;
     myDocString = docString;
   }
@@ -106,6 +112,11 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
   @Override
   public boolean isQualified() {
     return myQualified;
+  }
+
+  @Override
+  public boolean isTypeAliasLikeReference() {
+    return myTypeAliasLikeReference;
   }
 
   @Override
@@ -142,6 +153,7 @@ public class PyTargetExpressionStubImpl extends PyVersionSpecificStubBase<PyTarg
            ", myAssignedLiteralKind=" + myAssignedLiteralKind +
            ", myAssignedLiteralValue=" + myAssignedLiteralValue +
            ", myQualified=" + myQualified +
+           ", myTypeAliasLikeReference=" + myTypeAliasLikeReference +
            ", myTypeComment='" + myTypeComment + '\'' +
            ", myAnnotation='" + myAnnotation + '\'' +
            ", myHasAssignedValue=" + myHasAssignedValue +

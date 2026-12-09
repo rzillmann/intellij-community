@@ -3,29 +3,27 @@ package com.intellij.openapi.editor.impl
 
 import com.intellij.openapi.editor.EditorCustomElementRenderer
 import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.ex.DocumentSnapshot
 import com.intellij.openapi.editor.ex.DocumentText
-import com.intellij.openapi.editor.ex.DocumentPatch
-import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.editor.impl.InlayKeys.ID_BEFORE_DISPOSAL
 import com.intellij.openapi.editor.impl.InlayKeys.OFFSET_BEFORE_DISPOSAL
 import com.intellij.openapi.editor.impl.InlayKeys.ORDER_BEFORE_DISPOSAL
 import com.intellij.openapi.editor.impl.marker.DefaultMarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerSpec
+import com.intellij.openapi.editor.impl.marker.MarkerTransformError
 import com.intellij.openapi.editor.impl.marker.MarkerTransformResult
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerReference
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
+import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.util.TextRangeScalarUtil
 import com.intellij.util.DocumentEventUtil
 import com.intellij.util.Processor
-import com.intellij.util.containers.ConcurrentLongObjectMap
-import com.intellij.util.containers.Java11Shim
-import it.unimi.dsi.fastutil.longs.LongList
-import it.unimi.dsi.fastutil.longs.LongLists
+import java.util.concurrent.ConcurrentHashMap
 
 /** Stores inline, after-line-end, and block inlays for one editor. */
 internal class SnapshotInlayStorage(
@@ -33,13 +31,14 @@ internal class SnapshotInlayStorage(
   private val editor: EditorImpl,
   val document: DocumentImpl,
 ) {
-  private val markersById: ConcurrentLongObjectMap<SnapshotInlayMarker<*>> = Java11Shim.createConcurrentLongObjectMap()
-  val rootStore: SnapshotMarkerRootStore = SnapshotMarkerRootStore(
-    document,
+  private val registeredMarkers: MutableSet<SnapshotMarkerReference<*>> = ConcurrentHashMap.newKeySet()
+  val rootStore: SnapshotMarkerRootStore<SnapshotInlayMarker<*>> = SnapshotMarkerRootStore(
+    document, SnapshotInlayMarker::class.java, retainStrong = true,
     onMarkersInvalidated = ::saveInvalidatedMarkers,
     onDocumentChanged = ::processInvalidatedMarkers,
   )
-  private var invalidatedMarkerIds: LongList = LongLists.EMPTY_LIST
+  private var invalidatedHandles: List<SnapshotMarkerReference<SnapshotInlayMarker<*>>> = emptyList()
+  /** Keeps queries on the pre-edit root until the document change callback clears this field. */
   private var querySnapshot: DocumentSnapshot? = null
 
   fun <R : EditorCustomElementRenderer> createInline(
@@ -48,24 +47,21 @@ internal class SnapshotInlayStorage(
     priority: Int,
     renderer: R,
   ): SnapshotInlineInlayMarker<R> {
-    val markerId = SnapshotMarkerEngineImpl.nextMarkerId()
-    val spec = MarkerSpec(
+    val specMask = MarkerSpec.create(
       isGreedyToLeft = false,
       isGreedyToRight = false,
       isStickingToRight = relatesToPrecedingText,
-      policy = InlineInlayMarkerPolicy,
     )
     val marker = SnapshotInlineInlayMarker(
       storage = this,
       editor = editor,
-      markerId = markerId,
-      spec = spec,
-      initialRange = TextRange(offset, offset),
+      specMask = specMask,
+      initialRange = TextRangeScalarUtil.toScalarRange(offset, offset),
       relatesToPrecedingText = relatesToPrecedingText,
       priority = priority,
       renderer = renderer,
     )
-    return register(marker, offset, spec)
+    return register(marker, offset, specMask, policy = InlineInlayMarkerPolicy)
   }
 
   fun <R : EditorCustomElementRenderer> createAfterLineEnd(
@@ -75,8 +71,7 @@ internal class SnapshotInlayStorage(
     priority: Int,
     renderer: R,
   ): SnapshotAfterLineEndInlayMarker<R> {
-    val markerId = SnapshotMarkerEngineImpl.nextMarkerId()
-    val spec = MarkerSpec(
+    val specMask = MarkerSpec.create(
       isGreedyToLeft = false,
       isGreedyToRight = false,
       isStickingToRight = relatesToPrecedingText,
@@ -84,17 +79,17 @@ internal class SnapshotInlayStorage(
     val marker = SnapshotAfterLineEndInlayMarker(
       storage = this,
       editor = editor,
-      markerId = markerId,
-      spec = spec,
-      initialRange = TextRange(offset, offset),
+      specMask = specMask,
+      initialRange = TextRangeScalarUtil.toScalarRange(offset, offset),
       relatesToPrecedingText = relatesToPrecedingText,
       softWrappable = softWrappable,
       priority = priority,
       renderer = renderer,
     )
-    return register(marker, offset, spec)
+    return register(marker, offset, specMask)
   }
 
+  /** Registers a point marker whose measure is the block inlay height. */
   fun <R : EditorCustomElementRenderer> createBlock(
     offset: Int,
     relatesToPrecedingText: Boolean,
@@ -103,8 +98,7 @@ internal class SnapshotInlayStorage(
     priority: Int,
     renderer: R,
   ): SnapshotBlockInlayMarker<R> {
-    val markerId = SnapshotMarkerEngineImpl.nextMarkerId()
-    val spec = MarkerSpec(
+    val specMask = MarkerSpec.create(
       isGreedyToLeft = false,
       isGreedyToRight = false,
       isStickingToRight = relatesToPrecedingText,
@@ -112,18 +106,21 @@ internal class SnapshotInlayStorage(
     val marker = SnapshotBlockInlayMarker(
       storage = this,
       editor = editor,
-      markerId = markerId,
-      spec = spec,
-      initialRange = TextRange(offset, offset),
+      specMask = specMask,
+      initialRange = TextRangeScalarUtil.toScalarRange(offset, offset),
       relatesToPrecedingText = relatesToPrecedingText,
       showAbove = showAbove,
       showWhenFolded = showWhenFolded,
       priority = priority,
       renderer = renderer,
     )
-    return register(marker, offset, spec, marker.heightInPixels)
+    return register(marker, offset, specMask, marker.heightInPixels)
   }
 
+  /**
+   * Captures the snapshot for queries during the change.
+   * For a deletion, preserves the order of inline inlays from both endpoints when their offsets merge.
+   */
   fun beforeDocumentChange(event: DocumentEvent) {
     querySnapshot = currentSnapshot()
     if (event.oldLength == 0 || event.newLength != 0) return
@@ -155,13 +152,15 @@ internal class SnapshotInlayStorage(
   fun hasBlock(): Boolean = has(0, document.textLength, BLOCK_FLAVOR)
 
   fun processBlock(startOffset: Int, endOffset: Int, processor: Processor<in BlockInlay<*>>): Boolean {
+    if (endOffset < startOffset) return true
     val root = rootStore.root(snapshotForQueries()) ?: return true
-    return root.processRangeMarkersOverlappingWith(startOffset, endOffset, BLOCK_FLAVOR) { entry ->
-      val marker = entry.markerReference?.get() as? BlockInlay<*> ?: return@processRangeMarkersOverlappingWith true
+    return root.processRangeMarkersOverlappingWith(startOffset, endOffset, BLOCK_FLAVOR) { entry, _ ->
+      val marker = entry.marker as? BlockInlay<*> ?: return@processRangeMarkersOverlappingWith true
       processor.process(marker)
     }
   }
 
+  /** Sums the block inlay heights at or before [offset] in the snapshot used for queries. */
   fun getBlockHeightUpToOffset(offset: Int): Int {
     return rootStore.root(snapshotForQueries())?.getPrefixAggregate(offset) ?: 0
   }
@@ -173,68 +172,90 @@ internal class SnapshotInlayStorage(
   fun dispose() {
     allInlays().forEach(Disposer::dispose)
     rootStore.dispose(document.snapshotMarkerStores)
-    markersById.clear()
+    registeredMarkers.clear()
   }
 
   fun currentSnapshot(): DocumentSnapshot = document.core.snapshot()
 
   fun afterDisposed(marker: SnapshotInlayMarker<*>) {
-    markersById.remove(marker.id, marker)
+    registeredMarkers.remove(marker.markerHandle)
   }
 
   fun updateBlockHeight(marker: SnapshotBlockInlayMarker<*>, heightInPixels: Int) {
-    rootStore.updateRoot(currentSnapshot()) { it.updateMeasure(marker.id, heightInPixels) }
+    rootStore.updateRoot(currentSnapshot()) { it.updateMeasure(marker.markerHandle, heightInPixels) }
   }
 
-  private fun <T : SnapshotInlayMarker<*>> register(marker: T, offset: Int, spec: MarkerSpec, measure: Int = 0): T {
-    check(markersById.putIfAbsent(marker.id, marker) == null) { "Inlay marker ${marker.id} is already registered" }
-    val markerReference = SnapshotMarkerEngineImpl.createMarkerReference(marker, retainStrong = true)
+  private fun <T : SnapshotInlayMarker<*>> register(
+    marker: T,
+    offset: Int,
+    specMask: Byte,
+    measure: Int = 0,
+    policy: MarkerPolicy = DefaultMarkerPolicy,
+  ): T {
+    check(registeredMarkers.add(marker.markerHandle)) { "Inlay marker ${marker.id} is already registered" }
     rootStore.updateRoot(currentSnapshot()) {
-      it.insert(marker.id, offset, offset, spec, marker.flavorFlags, markerReference, measure)
+      it.insert(marker.markerHandle, offset, offset, specMask, marker.flavorFlags, measure, policy)
     }
     return marker
   }
 
-  private fun saveInvalidatedMarkers(markerIds: LongList) {
-    invalidatedMarkerIds = markerIds
+  private fun saveInvalidatedMarkers(handles: List<SnapshotMarkerReference<SnapshotInlayMarker<*>>>) {
+    invalidatedHandles = handles
   }
 
+  /**
+   * Uses the new root for queries and removes the invalidated inlays from the registry.
+   * Defers notification for inline inlays invalidated by the insertion phase of a move.
+   */
   private fun processInvalidatedMarkers(event: DocumentEvent) {
     querySnapshot = null
-    val markerIds = invalidatedMarkerIds
-    invalidatedMarkerIds = LongLists.EMPTY_LIST
-    val size = markerIds.size
+    val handles = invalidatedHandles
+    invalidatedHandles = emptyList()
+    val size = handles.size
     for (index in 0 until size) {
-      val markerId = markerIds.getLong(index)
-      val marker = markersById.get(markerId) ?: continue
-      if (!markersById.remove(markerId, marker)) continue
+      val handle = handles[index]
+      if (!registeredMarkers.remove(handle)) continue
+      val marker = checkNotNull(handle.get())
       val delayNotification = marker is SnapshotInlineInlayMarker<*> && DocumentEventUtil.isMoveInsertion(event)
       model.snapshotInlayInvalidated(marker, delayNotification)
     }
   }
 
   private fun has(startOffset: Int, endOffset: Int, flavor: Int): Boolean {
+    if (endOffset < startOffset) return false
     val root = rootStore.root(snapshotForQueries()) ?: return false
     var found = false
-    root.processRangeMarkersOverlappingWith(startOffset, endOffset, flavor) {
+    root.processRangeMarkersOverlappingWith(startOffset, endOffset, flavor) { _, _ ->
       found = true
       false
     }
     return found
   }
 
+  /**
+   * Collects inlays from the query snapshot and sorts them before converting the results.
+   * Sorts by start offset first, then by [SnapshotInlayMarker.iterationOrder].
+   */
   private fun <T> collect(
     startOffset: Int,
     endOffset: Int,
     flavor: Int,
     convert: (SnapshotInlayMarker<*>) -> T?,
   ): List<T> {
-    val root = rootStore.root(snapshotForQueries()) ?: return emptyList()
+    if (endOffset < startOffset) return emptyList()
+    val snapshot = snapshotForQueries()
+    val root = rootStore.root(snapshot) ?: return emptyList()
     val markers = ArrayList<SnapshotInlayMarker<*>>()
-    root.processRangeMarkersOverlappingWith(startOffset, endOffset, flavor) { entry ->
-      val marker = entry.markerReference?.get() as? SnapshotInlayMarker<*>
+    val processor = PMarkerRoot.MarkerDeltaProcessor { entry, _ ->
+      val marker = entry.marker as? SnapshotInlayMarker<*>
       if (marker != null) markers.add(marker)
       true
+    }
+    if (flavor == 0 && startOffset == 0 && endOffset >= snapshot.text().length()) {
+      root.processAllRangeMarkers(processor)
+    }
+    else {
+      root.processRangeMarkersOverlappingWith(startOffset, endOffset, flavor, processor)
     }
     markers.sortWith(compareBy({ it.startOffset }, { it.iterationOrder }))
     return markers.mapNotNull(convert)
@@ -246,16 +267,17 @@ internal class SnapshotInlayStorage(
 internal abstract class SnapshotInlayMarker<R : EditorCustomElementRenderer>(
   private val storage: SnapshotInlayStorage,
   private val editor: EditorImpl,
-  markerId: Long,
-  spec: MarkerSpec,
-  initialRange: TextRange,
+  specMask: Byte,
+  initialRange: Long,
   private val relatesToPrecedingText: Boolean,
   private val renderer: R,
-) : SnapshotRangeMarkerImpl(storage.document, storage.rootStore, markerId, spec, initialRange), EditorInlay<R> {
+) : SnapshotRangeMarkerImpl(
+  storage.document, storage.rootStore, specMask, initialRange,
+), EditorInlay<R> {
   private var widthInPixels: Int = 0
 
   @Volatile
-  var iterationOrder: Long = markerId
+  var iterationOrder: Long = id
 
   override fun getEditorImpl(): EditorImpl = editor
 
@@ -275,6 +297,7 @@ internal abstract class SnapshotInlayMarker<R : EditorCustomElementRenderer>(
     storage.afterDisposed(this)
   }
 
+  /** Saves the inlay's offset and ID before removing its marker. Disposes its children before notifying listeners. */
   final override fun dispose() {
     EditorImpl.assertIsDispatchThread()
     if (!isValid()) return
@@ -288,6 +311,7 @@ internal abstract class SnapshotInlayMarker<R : EditorCustomElementRenderer>(
     editor.inlayModel.notifyRemoved(this)
   }
 
+  /** Lets a subtype capture additional state before the marker leaves the root. */
   protected open fun beforeInlayDispose() {
   }
 }
@@ -295,13 +319,13 @@ internal abstract class SnapshotInlayMarker<R : EditorCustomElementRenderer>(
 internal class SnapshotInlineInlayMarker<R : EditorCustomElementRenderer>(
   storage: SnapshotInlayStorage,
   editor: EditorImpl,
-  markerId: Long,
-  spec: MarkerSpec,
-  initialRange: TextRange,
+  specMask: Byte,
+  initialRange: Long,
   relatesToPrecedingText: Boolean,
   private val priority: Int,
   renderer: R,
-) : SnapshotInlayMarker<R>(storage, editor, markerId, spec, initialRange, relatesToPrecedingText, renderer), InlineInlay<R> {
+) : SnapshotInlayMarker<R>(storage, editor, specMask, initialRange, relatesToPrecedingText, renderer),
+    InlineInlay<R> {
   init {
     doUpdate()
   }
@@ -327,14 +351,13 @@ internal class SnapshotInlineInlayMarker<R : EditorCustomElementRenderer>(
 internal class SnapshotAfterLineEndInlayMarker<R : EditorCustomElementRenderer>(
   storage: SnapshotInlayStorage,
   editor: EditorImpl,
-  markerId: Long,
-  spec: MarkerSpec,
-  initialRange: TextRange,
+  specMask: Byte,
+  initialRange: Long,
   relatesToPrecedingText: Boolean,
   private val softWrappable: Boolean,
   private val priority: Int,
   renderer: R,
-) : SnapshotInlayMarker<R>(storage, editor, markerId, spec, initialRange, relatesToPrecedingText, renderer), AfterLineEndInlay<R> {
+) : SnapshotInlayMarker<R>(storage, editor, specMask, initialRange, relatesToPrecedingText, renderer), AfterLineEndInlay<R> {
   private val order: Int = nextOrder()
 
   init {
@@ -364,15 +387,14 @@ internal class SnapshotAfterLineEndInlayMarker<R : EditorCustomElementRenderer>(
 internal class SnapshotBlockInlayMarker<R : EditorCustomElementRenderer>(
   private val storage: SnapshotInlayStorage,
   editor: EditorImpl,
-  markerId: Long,
-  spec: MarkerSpec,
-  initialRange: TextRange,
+  specMask: Byte,
+  initialRange: Long,
   relatesToPrecedingText: Boolean,
   private val showAbove: Boolean,
   private val showWhenFolded: Boolean,
   private val priority: Int,
   renderer: R,
-) : SnapshotInlayMarker<R>(storage, editor, markerId, spec, initialRange, relatesToPrecedingText, renderer), BlockInlay<R> {
+) : SnapshotInlayMarker<R>(storage, editor, specMask, initialRange, relatesToPrecedingText, renderer), BlockInlay<R> {
   private var height: Int = 0
   private var gutterIconRenderer: GutterIconRenderer? = null
 
@@ -410,33 +432,34 @@ internal class SnapshotBlockInlayMarker<R : EditorCustomElementRenderer>(
 
 private object InlineInlayMarkerPolicy : MarkerPolicy {
   override fun transform(
-      entry: PMarkerRoot.MarkerEntry,
-      patch: DocumentPatch,
-      beforeText: DocumentText,
-      afterText: DocumentText,
+    entry: PMarkerRoot.MarkerEntry,
+    patch: DocumentPatch,
+    beforeText: DocumentText,
+    afterText: DocumentText,
   ): MarkerTransformResult {
     val transformed = DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
-    return if (transformed.errorReason != null) {
+    return if (!transformed.isValid) {
       transformed
     }
     else {
-      validateOffset(transformed.entry, afterText)
+      validateOffset(transformed, afterText)
     }
   }
 
   override fun afterRetarget(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    return validateOffset(entry, text)
+    return validateOffset(MarkerTransformResult(entry), text)
   }
 
-  private fun validateOffset(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    val offset = entry.nodeStart
-    if (offset <= 0 || offset >= text.length()) return MarkerTransformResult(entry)
-    val chars = text.cachedChars()
+  /** Invalidates an inline inlay when its offset splits a surrogate pair. */
+  private fun validateOffset(range: MarkerTransformResult, text: DocumentText): MarkerTransformResult {
+    val offset = range.startOffset
+    if (offset <= 0 || offset >= text.length()) return range
+    val chars = text.luckyChars()
     return if (Character.isHighSurrogate(chars[offset - 1]) && Character.isLowSurrogate(chars[offset])) {
-      MarkerTransformResult(entry, "The inline inlay reached a surrogate pair")
+      MarkerTransformResult(MarkerTransformError.INLINE_INLAY_INSIDE_SURROGATE_PAIR)
     }
     else {
-      MarkerTransformResult(entry)
+      range
     }
   }
 }

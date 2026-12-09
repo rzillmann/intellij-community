@@ -12,6 +12,7 @@ import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.ex.ActionManagerEx
@@ -30,8 +31,11 @@ import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.getOrLogException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.impl.ProjectFrameHelper
 import com.intellij.platform.diagnostic.telemetry.impl.rootTask
+import com.intellij.platform.diagnostic.telemetry.impl.span
 import com.intellij.platform.util.coroutines.flow.throttle
+import com.intellij.util.StartupUiGate
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CoroutineName
@@ -44,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
+import java.awt.Component
 import java.awt.Dialog
 import java.awt.Dimension
 import java.awt.KeyboardFocusManager
@@ -110,6 +115,11 @@ internal sealed class IdeMenuBarHelper(@JvmField val flavor: IdeMenuFlavor,
       context += rootTask() + CoroutineName("ide menu bar actions init")
     }
     val initJob = coroutineScope.launch(context) {
+      if (!StartupUiGate.isReady) {
+        span("ide menu bar actions init: startup UI gate waiting") {
+          StartupUiGate.awaitEditorsShown()
+        }
+      }
       val actions = expandMainActionGroup(isFirstUpdate = true)
       doUpdateVisibleActions(newVisibleActions = actions, forceRebuild = false)
     }
@@ -143,6 +153,9 @@ internal sealed class IdeMenuBarHelper(@JvmField val flavor: IdeMenuFlavor,
 
   private suspend fun expandMainActionGroup(isFirstUpdate: Boolean): List<ActionGroup> {
     val mainActionGroup = menuBar.getMainMenuActionGroup() ?: return emptyList()
+    if (isFirstUpdate) {
+      awaitFirstFillPermit()
+    }
     return expandMainActionGroup(
       mainActionGroup = mainActionGroup,
       menuBar = menuBar.component,
@@ -150,6 +163,19 @@ internal sealed class IdeMenuBarHelper(@JvmField val flavor: IdeMenuFlavor,
       presentationFactory = presentationFactory,
       isFirstUpdate = isFirstUpdate,
     )
+  }
+
+  /**
+   * The first fill of a welcome-experience frame runs after the frame content paints, see `FrameLoadingState.mainMenuFillPermit`.
+   * The entry actions of the welcome screen are on its left panel meanwhile.
+   */
+  private suspend fun awaitFirstFillPermit() {
+    val permit = ProjectFrameHelper.getFrameHelper(menuBar.frame)?.mainMenuFillPermit ?: return
+    if (!permit.isCompleted) {
+      span("ide menu bar actions init: frame content painted waiting") {
+        permit.join()
+      }
+    }
   }
 
   private fun canUpdate(): Boolean {
@@ -171,7 +197,7 @@ internal sealed class IdeMenuBarHelper(@JvmField val flavor: IdeMenuFlavor,
     return focusedWindow !is Dialog || !focusedWindow.isModal
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   final override fun updateMenuActions(forceRebuild: Boolean) {
     if (forceRebuild && LOG.isDebugEnabled) {
       LOG.debug(Throwable("Force rebuild menu bar"))
@@ -179,7 +205,7 @@ internal sealed class IdeMenuBarHelper(@JvmField val flavor: IdeMenuFlavor,
     check(updateRequests.tryEmit(forceRebuild))
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected abstract suspend fun doUpdateVisibleActions(newVisibleActions: List<ActionGroup>, forceRebuild: Boolean)
 }
 
@@ -193,7 +219,14 @@ private suspend fun expandMainActionGroup(mainActionGroup: ActionGroup,
   val dataManager = serviceAsync<DataManager>()
   return withContext(CoroutineName("expandMainActionGroup")) {
     val targetComponent = windowManager.getFocusedComponent(frame) ?: menuBar
-    val dataContext =  withContext(Dispatchers.EDT) { dataManager.getDataContext(targetComponent) }
+    // the data snapshot runs providers that rely on the read access of the write-intent lock,
+    // so the first fill waits here while a background write action runs
+    val dataContext = if (isFirstUpdate) {
+      span("ide menu bar actions init: EDT hop") { getDataContextOnEdt(dataManager, targetComponent) }
+    }
+    else {
+      getDataContextOnEdt(dataManager, targetComponent)
+    }
     Utils.expandActionGroupSuspend(
       group = mainActionGroup,
       presentationFactory = presentationFactory,
@@ -203,6 +236,10 @@ private suspend fun expandMainActionGroup(mainActionGroup: ActionGroup,
       fastTrack = isFirstUpdate,
     )
   }.filterIsInstance<ActionGroup>()
+}
+
+private suspend fun getDataContextOnEdt(dataManager: DataManager, component: Component): DataContext {
+  return withContext(Dispatchers.EDT) { dataManager.getDataContext(component) }
 }
 
 @ApiStatus.Internal

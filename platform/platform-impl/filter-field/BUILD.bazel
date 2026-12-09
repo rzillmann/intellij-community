@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -38,40 +39,12 @@ jvm_library(
         "//platform/util:util-ui",
     ],
 )
-
-jvm_library(
-    name = "filter-field_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.ide.filterField",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":filter-field",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/platform-resources-en:resources-en_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.ide.filterField` end
 
 ### auto-generated section `iml intellij.platform.ide.filterField` start
-exports_files(
-    [
-        "intellij.platform.ide.filterField.iml",
-        "resources/intellij.platform.ide.filterField.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.ide.filterField",
+    descriptors = ["resources/intellij.platform.ide.filterField.xml"],
+    target = "filter-field",
 )
 ### auto-generated section `iml intellij.platform.ide.filterField` end

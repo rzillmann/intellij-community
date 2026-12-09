@@ -1,18 +1,4 @@
-/*
- * Copyright 2000-2015 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.testframework.sm.runner;
 
 import com.intellij.execution.testframework.TestConsoleProperties;
@@ -20,17 +6,22 @@ import com.intellij.execution.testframework.sm.runner.events.TestFailedEvent;
 import com.intellij.execution.testframework.sm.runner.events.TestFinishedEvent;
 import com.intellij.execution.testframework.sm.runner.events.TestIgnoredEvent;
 import com.intellij.execution.testframework.sm.runner.events.TestStartedEvent;
+import com.intellij.execution.testframework.sm.runner.events.TestSuiteFinishedEvent;
 import com.intellij.execution.testframework.sm.runner.events.TestSuiteStartedEvent;
 import com.intellij.execution.testframework.sm.runner.events.TreeNodeEvent;
 import com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView;
 import com.intellij.execution.testframework.sm.runner.ui.SMTestRunnerResultsForm;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.testFramework.PlatformTestUtil;
+import jetbrains.buildServer.messages.serviceMessages.ServiceMessage;
+import jetbrains.buildServer.messages.serviceMessages.TestStarted;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.text.ParseException;
 
 import static com.intellij.testFramework.EdtTestUtil.runInEdtAndWait;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -108,6 +99,30 @@ public class GeneralIdBasedToSMTRunnerEventsConvertorTest extends BaseSMTRunnerT
   }
 
   @Test
+  public void testSuiteStartsAgainAfterItFinished() {
+    runInEdtAndWait(() -> {
+      TestSuiteStartedEvent suiteStarted = new TestSuiteStartedEvent("Suite", "1", TreeNodeEvent.ROOT_NODE_ID, null, null, null, null, true);
+      myEventsProcessor.onSuiteStarted(suiteStarted);
+      onTestStarted("testA", null, "A", "1", true);
+      onTestFinished("A", null);
+      myEventsProcessor.onSuiteFinished(new TestSuiteFinishedEvent("Suite", "1"));
+      SMTestProxy suite = myEventsProcessor.findProxyById("1");
+      assertFalse(suite.isInProgress());
+
+      myEventsProcessor.onSuiteStarted(suiteStarted);
+      assertTrue(suite.isInProgress());
+      onTestStarted("testB", null, "B", "1", true);
+      SMTestProxy testB = validateTest("B", "testB", null, true, suite);
+      onTestFinished("B", null);
+      myEventsProcessor.onSuiteFinished(new TestSuiteFinishedEvent("Suite", "1"));
+
+      assertTrue(testB.isPassed());
+      assertTrue(suite.isPassed());
+      assertEquals(2, suite.getChildren().size());
+    });
+  }
+
+  @Test
   public void testRunningSuiteWithMetainfo() {
     runInEdtAndWait(() -> {
       onSuiteStarted("Code", "any:info:string:that:can:help?navigation", "1", TreeNodeEvent.ROOT_NODE_ID);
@@ -153,6 +168,37 @@ public class GeneralIdBasedToSMTRunnerEventsConvertorTest extends BaseSMTRunnerT
   @Test
   public void testCheckMetaUpdateWithNull() {
     runInEdtAndWait(() -> checkMetainfo(null, null));
+  }
+
+  @Test
+  public void testOriginalIdOfStartedNode() throws Exception {
+    runInEdtAndWait(() -> {
+      myEventsProcessor.onTestStarted(testStarted("name='test' nodeId='run2/id' parentNodeId='0' origId='id'"));
+      SMTestProxy proxy = myEventsProcessor.findProxyById("run2/id");
+      assertEquals("run2/id", proxy.getUserData(SMTestProxy.NODE_ID));
+      assertEquals("id", proxy.getUserData(SMTestProxy.ORIGINAL_NODE_ID));
+
+      myEventsProcessor.onTestStarted(testStarted("name='plain' nodeId='plain' parentNodeId='0'"));
+      assertEquals("plain", myEventsProcessor.findProxyById("plain").getUserData(SMTestProxy.ORIGINAL_NODE_ID));
+    });
+  }
+
+  @Test
+  public void testOriginalIdOfNodeFromTree() throws Exception {
+    runInEdtAndWait(() -> {
+      myEventsProcessor.onSuiteTreeNodeAdded(false, "test", null, null, "run2/id", TreeNodeEvent.ROOT_NODE_ID);
+      myEventsProcessor.onBuildTreeEnded();
+      SMTestProxy proxy = myEventsProcessor.findProxyById("run2/id");
+      assertEquals("run2/id", proxy.getUserData(SMTestProxy.ORIGINAL_NODE_ID));
+
+      myEventsProcessor.onTestStarted(testStarted("name='test' nodeId='run2/id' parentNodeId='0' origId='id'"));
+      assertEquals(proxy, myEventsProcessor.findProxyById("run2/id"));
+      assertEquals("id", proxy.getUserData(SMTestProxy.ORIGINAL_NODE_ID));
+    });
+  }
+
+  private static @NotNull TestStartedEvent testStarted(@NotNull String attributes) throws ParseException {
+    return new TestStartedEvent((TestStarted)ServiceMessage.parse("##teamcity[testStarted " + attributes + "]"), null);
   }
 
   private void checkMetainfo(@Nullable String updatedSuiteMetainfo, @Nullable String updatedTestMetainfo) {

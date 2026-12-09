@@ -2,7 +2,9 @@
 package com.intellij.platform.eel.impl.base
 
 import com.intellij.platform.eel.EelExecApi
+import com.intellij.platform.eel.EelExecWindowsApi
 import com.intellij.platform.eel.EelProcess
+import com.intellij.platform.util.annotations.VisibleToClasses
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -15,6 +17,11 @@ import kotlin.coroutines.cancellation.CancellationException
  * Used by implementors to support [scope]
  */
 @ApiStatus.Internal
+@VisibleToClasses(
+  "com.intellij.platform.eel.impl.local.EelLocalExecPosixApi",
+  "com.intellij.platform.eel.impl.local.EelLocalExecWindowsApi",
+  "com.intellij.platform.ijent.impl.base.GrpcIjentExecApiDelegate",
+)
 fun EelExecApi.ExecuteProcessOptions.bindProcessToScopeIfSet(
   process: EelProcess,
   killExecutionScope: CoroutineScope? = null,
@@ -40,6 +47,12 @@ fun EelExecApi.ExecuteProcessOptions.bindProcessToScopeIfSet(
 
 @get:ApiStatus.Internal
 val EelExecApi.ExecuteProcessOptions.commandLineForDebug: String
-  get() = // Note: args aren't escaped, hence this command line can't be used. It is here for debug purposes only.
-    (listOf(exe) + args).joinToString(" ")
+  get() {
+    // Note: args aren't escaped, hence this command line can't be used. It is here for debug purposes only.
+    return when (this) {
+      is EelExecWindowsApi.ExecuteProcessWindowsOptions if this.commandLine.isNotEmpty() -> this.lpCommandLine
+      else -> (listOf(exe) + args).joinToString(" ")
+    }
+  }
+
 private val logger = Logger.getLogger("com.intellij.platform.eel.impl.ExecuteProcessOptionsExt")

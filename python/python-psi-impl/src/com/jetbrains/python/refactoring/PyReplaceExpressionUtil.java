@@ -33,10 +33,11 @@ import com.jetbrains.python.psi.PyTupleExpression;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.impl.PyBuiltinCache;
 import com.jetbrains.python.psi.impl.PyPsiUtils;
+import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyTypeChecker;
-import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser;
 import com.jetbrains.python.psi.types.TypeEvalContext;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -72,6 +73,7 @@ import static com.jetbrains.python.PyTokenTypes.XOR;
 /**
  * @author Dennis.Ushakov
  */
+@ApiStatus.Internal
 public final class PyReplaceExpressionUtil implements PyElementTypes {
   /**
    * This marker is added in cases where valid selection nevertheless breaks existing expression.

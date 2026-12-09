@@ -15,16 +15,16 @@ import org.jetbrains.annotations.ApiStatus
 @ApiStatus.NonExtendable
 interface InlineCompletionPartialAcceptHandler {
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
+  @RequiresWriteLock
   fun insertNextWord(
     editor: Editor,
     file: PsiFile,
     elements: List<InlineCompletionElement>
   ): List<InlineCompletionElement>
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
+  @RequiresWriteLock
   fun insertNextLine(
     editor: Editor,
     file: PsiFile,

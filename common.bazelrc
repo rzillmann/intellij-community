@@ -9,20 +9,16 @@
 # Limit the server memory usage as per:
 # https://youtrack.jetbrains.com/issue/IJI-3103#focus=Comments-27-12862178.0-0
 # https://youtrack.jetbrains.com/issue/MRI-4425/Check-Bazel-9.1.0-server-memory-consumption#focus=Comments-27-13796597.0-0
-startup --host_jvm_args=-Xmx12g
+# https://youtrack.jetbrains.com/issue/MRI-5904/Reduce-the-amout-of-RAM-used-by-Bazel-process
+startup --host_jvm_args=-Xmx10g
 
 # Disable implicit imports, remove when migrated to Bazel 9
 # see https://blog.bazel.build/2026/01/20/bazel-9.html
 common --incompatible_autoload_externally=
 
 # MRI-5334: rules_rs must not run `git` to fetch a crate. It downloads a GitHub archive, or it fails.
-# Do not use the `crate.from_cargo` hub fallback `allow_git = "true"` in the monorepo, this is non-hermetic.
+# Do not use the `crate.from_cargo` hub attribute `allow_git_cli = True` in the monorepo, this is non-hermetic.
 common --repo_env=RULES_RS_ALLOW_GIT=false
-
-# Cache repository rules like JPS project model reading, http_file downloading, toolbox POMs analysis etc
-# Also see MRI-3683
-# https://github.com/bazelbuild/bazel/discussions/27509
-startup --experimental_remote_repo_contents_cache
 
 # IJI-2767 Bazel: move bazel output root to a standard location
 startup:macos --output_user_root=~/Library/Caches/JetBrains/MonorepoBazel
@@ -64,13 +60,48 @@ common:windows --disk_cache=~/AppData/Local/Temp/JetBrains/monorepo-bazel-cache
 ### The option was removed due to https://github.com/bazelbuild/bazel/issues/26361
 ### One experimental option less and also it looks like it won't enabled by default in the future
 
-common --@rules_jvm//:default-javac-opts=@community//:default-javac-opts
 common --@rules_jvm//:default-kotlinc-opts=@community//:k25
+
+# The rules_jvm worker runs javac with its default compile policy. The default javac options of rules_java pass
+# -XDcompilePolicy=simple, and javac takes the last -XD value. The bta compile therefore restores the default, so
+# both backends write the same line tables for a synthesized constructor.
+common:bta --javacopt=-XDcompilePolicy=bytodo
 
 # rules_jvm / rules_kotlin compilation backend switch (see rules_jvm backend_config.bzl). Default = JPS / rules_jvm.
 # Use --config=bta to compile with the rules_kotlin (BTA) backend instead.
 common:jps --repo_env=IJ_JVM_USE_RULES_KOTLIN_BACKEND=0
-common:bta --repo_env=IJ_JVM_USE_RULES_KOTLIN_BACKEND=1 --extra_toolchains=@rules_jvm//:kotlin_toolchain
+common:bta --repo_env=IJ_JVM_USE_RULES_KOTLIN_BACKEND=1
+
+# The outputs of a --config=bta build have their own directories, bazel-out/jvm-fastbuild-bta for the modules and
+# bazel-out/local-fastbuild-bta for the other targets of the host platform. The two backends then share no directory of
+# the target configuration, so each backend keeps its own copy of every output.
+common:bta --platform_suffix=bta
+
+# The threading model assertions of the Kotlin output come from the tmh-assertions kotlin plugin of rules_jvm, on both
+# backends. The rules_jvm flag adds the plugin to every jvm_library. The flag stays out of
+# --experimental_propagate_custom_flag below: a tool of the build compiles without the plugin.
+common --@rules_jvm//:tmh_assertions_kotlin_plugin=true
+
+# The bytecode instrumentation of the Java output on the rules_kotlin backend. On the JPS backend the jvm-inc-builder
+# worker instruments the Java classes itself. On the rules_kotlin backend the javac plugin of rules_jvm does it inside
+# each compile. The Bazel flag --plugin puts the plugin on the annotation processor path of every Java compile. The
+# rules_jvm flag selects the Java toolchain that gives the plugin its two switches. The rules_jvm flag stays out of
+# --experimental_propagate_custom_flag below: a tool of the build compiles without the plugin.
+common:bta --@rules_jvm//:bytecode_instrumentation=true
+common:bta --plugin=@rules_jvm//instrumentation-javac-plugin:plugin
+
+# The Java toolchain of the bytecode instrumentation applies only when the flag above is true, so every config registers
+# it. A registration under one config would change the exec configuration and build a second copy of every tool.
+common --extra_toolchains=@rules_jvm//:bytecode_instrumentation_java_toolchain_definition
+
+# Every target that compiles through the rules_kotlin rules uses the rules_jvm toolchain (the
+# Build Tools API with the embeddable compiler), which MODULE.bazel registers. A standalone module
+# such as @jps_to_bazel takes the compiler plugin that matches this toolchain's compiler through its
+# flag below; the plugin it bundles for its own default toolchain (the rules_kotlin CLI distribution)
+# does not match this compiler. The toolchain adds no stdlib, so the same module takes the stdlib
+# the monorepo declares for its own modules through its stdlib flag.
+common --@jps_to_bazel//:serialization_plugin=@lib//:kotlin-serialization-plugin
+common --@jps_to_bazel//:kotlin_stdlib=@lib//:kotlin-stdlib
 
 # kup — Kotlin User Project (KQA-3473): render the internal diagnostic names and report all warnings even when errors are found.
 common:kup --@community//build/kotlinc-opts-override:x_render_internal_diagnostic_names=true
@@ -80,6 +111,14 @@ common:kup --@community//build/kotlinc-opts-override:x_report_all_warnings=true
 common --local_resources=memory=HOST_RAM*.77 --local_resources=cpu=HOST_CPUS*2
 common --jobs=HOST_CPUS*2 --worker_max_multiplex_instances=JvmCompile=HOST_CPUS*2
 common --worker_max_multiplex_instances=HavenCli=HOST_CPUS*2
+# The packager worker gets at most 8 requests at once, the default of Bazel 9.3.1. The count is fixed, because the `-Xmx`
+# in `ij-plugin-packager/BUILD.bazel` is measured at it, and a JVM flag cannot follow the host.
+# 8 does not slow the build: no packaging action waits for a slot, and none is on the critical path.
+# Raise it when the `queue_time` of the `IjPluginPackaging` spawns in the execution log goes above zero, and measure `-Xmx` again.
+# The data and the steps: docs/IntelliJ-Platform/4_man/Bazel-Build/Bazel-rule-for-building-plugins.md.
+common --worker_max_multiplex_instances=IjPluginPackaging=8
+# A local packaging is as fast as a download of its output, and the output is two times larger than its inputs.
+common --modify_execution_info=IjPluginPackaging=+no-remote-cache
 
 # Force all workers to quit after the build to prevent excessive memory usage when idle
 common --worker_quit_after_build
@@ -157,13 +196,16 @@ common --repo_env BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
 common --repo_env BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
 startup --noautodetect_server_javabase
 
-# Clear PATH environment variable to enable remote cache hits on Windows
+# Clear PATH environment variable to enable remote cache hits on Windows.
 #
-# rules_java uses use_default_shell_env=True leading to different PATH values in actions:
+# rules_java and exec actions (C/C++ [for tool], process_wrapper.exe, Cargo build scripts)
+# use use_default_shell_env=True, which builds PATH from LOCALAPPDATA and SYSTEMROOT:
 # C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32;C:\\Windows\\System32\\WindowsPowerShell\\v1.0
 # C:\\Users\\Ilia.Kirianovskii\\AppData\\Local\\Microsoft\\WindowsApps;C:\\WINDOWS;C:\\WINDOWS\\System32;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0
 # https://github.com/bazelbuild/bazel/blob/93cde47ab3236b3b7124b41824f843f3659064de/src/main/java/com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java#L162
 common:windows --action_env=PATH=C:\\do-not-use-PATH
+common:windows --host_action_env=PATH=C:\\do-not-use-PATH
+test:windows --test_env=PATH=C:\\Windows\\system32
 
 # Enable compact *.repo_mapping manifest
 build --incompatible_compact_repo_mapping_manifest
@@ -220,6 +262,9 @@ build --flag_alias=ide_build_number=@community//platform/build-scripts/bazel-rul
 build --flag_alias=ide_stability_level=@community//platform/build-scripts/bazel-rules/ij-ide-build-settings:ide_stability_level
 build --flag_alias=ij_plugin_version=@community//platform/build-scripts/bazel-rules/ij-ide-build-settings:ij_plugin_version
 build --flag_alias=ij_plugin_force_exact_build_compatibility=@community//platform/build-scripts/bazel-rules/ij-ide-build-settings:ij_plugin_force_exact_build_compatibility
+build --flag_alias=ide_build_date_in_seconds=@community//platform/build-scripts/bazel-rules/ij-ide-build-settings:ide_build_date_in_seconds
+build --flag_alias=ide_git_revision=@community//platform/build-scripts/bazel-rules/ij-ide-build-settings:ide_git_revision
+build --flag_alias=ide_plugin_repository_artifacts_url=@community//platform/build-scripts/bazel-rules/ij-ide-build-settings:ide_plugin_repository_artifacts_url
 
 # A workaround for https://github.com/bazelbuild/rules_kotlin/issues/1352
 common --repo_env=ANDROID_HOME=
@@ -246,8 +291,15 @@ common --experimental_propagate_custom_flag=@rules_kotlin//kotlin/settings:jvm_e
 common --experimental_propagate_custom_flag=@rules_kotlin//kotlin/settings:experimental_prune_transitive_deps
 common --experimental_propagate_custom_flag=@rules_jvm//:default-javac-opts
 common --experimental_propagate_custom_flag=@rules_jvm//:default-kotlinc-opts
+# The exported compiler plugins of a library resolve in the exec configuration, and its stdlib follows
+# the library into a tool build, so both flags of @jps_to_bazel need the propagation.
+common --experimental_propagate_custom_flag=@jps_to_bazel//:serialization_plugin
+common --experimental_propagate_custom_flag=@jps_to_bazel//:kotlin_stdlib
 common --experimental_propagate_custom_flag=@rules_python//python/config_settings:bootstrap_impl
 common --experimental_propagate_custom_flag=@rules_go//go/config:pure
+
+# All Go targets use no Cgo
+common --@rules_go//go/config:pure
 
 # Retry downloads up to 5 times.
 # Please note that this is not applicable to Coursier which requires its own configuration.
@@ -269,32 +321,39 @@ common --repo_env=COURSIER_OPTS=-Dcoursier.exception-retry-backoff-initial-delay
 # Scale HTTP timeouts by 2x
 common --http_timeout_scaling=2.0
 
-# bt — the quiet `bazel run --script_path` of the wrappers: `community/tools/bt.cmd`, and the Air UI-lane wrappers
-# `community/tools/vm.cmd` and `trace.cmd`. A wrapper's contract is a one-line digest on stdout, so Bazel's own
+# bt — the quiet build of the wrappers: `community/tools/bt.cmd`, and the Air UI-lane wrappers
+# `community/tools/vm.cmd` and `trace.cmd`. Their sh halves run `bazel build`, and their CMD halves `bazel run
+# --script_path`, which reads the `build` lines too. A wrapper's contract is a one-line digest on stdout, so Bazel's own
 # progress and result lines would be noise; they are suppressed rather than parsed around.
-run:bt --ui_event_filters=-info --noshow_progress --show_result=0
-
-# air-lane-macos, air-lane-linux — the build options of the Air UI-lane controller, one config per guest OS.
-# `host_bazel_argv` in community/tools/vm/crates/avl-vm/src/lane/bazel.rs owns them. Bazel keys its analysis cache on
-# build options, so community/tools/vm.cmd and trace.cmd pass the Linux config too. Without it, each wrapper call
-# discards the analysis that the last lane build made. The guest's architecture is not an option: on a Linux/x86_64
-# host `air-lane-linux` selects the x86_64 guest (`//build:air_lane_guest_linux_on_host_linux_x64` of the ultimate
-# root), and on another x86_64 host, such as Windows x64, the cross-built x86_64 guest
-# (`//build:air_lane_guest_linux_x64_cross`).
-build:air-lane-macos --build_runfile_links
-build:air-lane-linux --build_runfile_links
-build:air-lane-linux --define=air_lane_guest_os=linux
+build:bt --ui_event_filters=-info --noshow_progress --show_result=0
 
 common --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1
 
-# Keep a packed content-module jar in the local disk cache and out of the remote cache. A CI build starts with an empty
-# output base, so without a cache it packs every jar again. See ADR 0019 for the measurements.
-common --modify_execution_info=PackContentModuleJar=+no-remote-cache
+# Keep a packed jar or tree of the dev distribution in the local disk cache and out of the remote cache. These outputs
+# are large, and their download takes longer than a local pack. `build/openspec/specs/cache/spec.md` states the
+# policy, and decision 2026-11-19-ci-packs-use-the-remote-cache has the measurements.
+common --modify_execution_info=PackContentModuleJar=+no-remote-cache,PackDevPluginJar=+no-remote-cache,PackDevPluginRemainder=+no-remote-cache,DevPluginSourceTreeArchive=+no-remote-cache,DevPluginSourceTreeExtract=+no-remote-cache
 
-# The host platform of rules_rs proc-macros and Rust tools. Each root resolves the label in its own main repository:
-# community defines the platforms in `build/native/platforms`, and the ultimate root aliases them at the same path.
+# A CI build packs each jar in the sandbox, so a pack that reads an undeclared input fails there. A local build packs
+# without the sandbox, see decision 2026-11-19-ci-packs-use-the-remote-cache. The sandbox does not
+# change the cache key.
+common:ci --modify_execution_info=PackContentModuleJar=-no-sandbox,PackDevPluginJar=-no-sandbox
+
+# Host platforms overrides to ensure some default contraints are set when compiling for the host.
 common:linux --host_platform=//build/native/platforms:local_linux
+common:macos --host_platform=//build/native/platforms:local_macos
 common:windows --host_platform=//build/native/platforms:local_windows
+
+# One output directory name for the host platform of every operating system: `bazel-out/local-fastbuild` and
+# `bazel-out/local-opt-exec`. An action of the host configuration then has the same paths on macOS, Linux and Windows,
+# so its cache key differs only where its inputs or its command differ. The ultimate root names a host platform by its
+# alias, and an exec configuration names the platform itself, so each platform has both labels.
+common --experimental_override_platform_cpu_name=//build/native/platforms:local_linux=local
+common --experimental_override_platform_cpu_name=//build/native/platforms:local_macos=local
+common --experimental_override_platform_cpu_name=//build/native/platforms:local_windows=local
+common --experimental_override_platform_cpu_name=@community//build/native/platforms:local_linux=local
+common --experimental_override_platform_cpu_name=@community//build/native/platforms:local_macos=local
+common --experimental_override_platform_cpu_name=@community//build/native/platforms:local_windows=local
 
 # Rust warnings are errors. The flag applies to the target configuration only, and rules_rust caps the lints of
 # third-party crates.
@@ -303,7 +362,7 @@ build --@rules_rust//rust/settings:extra_rustc_flags=-Dwarnings
 # C/C++ warnings are errors. Each external dependency disables exactly the diagnostics it emits.
 build --copt=-Werror
 build --per_file_copt=external/[+]http_archive[+]dmg_hfsplus/@-Wno-alloc-size,-Wno-sometimes-uninitialized,-Wno-uninitialized,-Wno-unused-but-set-variable,-Wno-unused-variable
-build --per_file_copt=external/[+]http_archive[+]msix_packaging/@-Wno-c++20-compat,-Wno-c++98-compat,-Wno-c++98-compat-extra-semi,-Wno-c++98-compat-local-type-template-args,-Wno-c++98-compat-pedantic,-Wno-cast-align,-Wno-cast-qual,-Wno-char-subscripts,-Wno-conditional-uninitialized,-Wno-deprecated-declarations,-Wno-exit-time-destructors,-Wno-extra-semi,-Wno-extra-semi-stmt,-Wno-global-constructors,-Wno-ignored-qualifiers,-Wno-implicit-int-conversion,-Wno-inconsistent-missing-destructor-override,-Wno-language-extension-token,-Wno-macro-redefined,-Wno-memset-transposed-args,-Wno-misleading-indentation,-Wno-missing-braces,-Wno-missing-field-initializers,-Wno-missing-prototypes,-Wno-missing-variable-declarations,-Wno-newline-eof,-Wno-non-virtual-dtor,-Wno-nonportable-system-include-path,-Wno-old-style-cast,-Wno-padded,-Wno-pessimizing-move,-Wno-pre-c++14-compat,-Wno-reorder-ctor,-Wno-reserved-macro-identifier,-Wno-self-move,-Wno-shadow,-Wno-shadow-header,-Wno-shadow-uncaptured-local,-Wno-sign-compare,-Wno-sign-conversion,-Wno-suggest-destructor-override,-Wno-suggest-override,-Wno-switch-default,-Wno-switch-enum,-Wno-tautological-value-range-compare,-Wno-thread-safety-analysis,-Wno-undef,-Wno-unique-object-duplication,-Wno-unreachable-code,-Wno-unreachable-code-break,-Wno-unsafe-buffer-usage,-Wno-unsafe-buffer-usage-in-libc-call,-Wno-unused-but-set-variable,-Wno-unused-function,-Wno-unused-parameter,-Wno-unused-template,-Wno-unused-variable,-Wno-zero-as-null-pointer-constant
+build --per_file_copt=external/msix_packaging[+]/@-Wno-c++20-compat,-Wno-c++98-compat,-Wno-c++98-compat-extra-semi,-Wno-c++98-compat-local-type-template-args,-Wno-c++98-compat-pedantic,-Wno-cast-align,-Wno-cast-qual,-Wno-char-subscripts,-Wno-conditional-uninitialized,-Wno-deprecated-declarations,-Wno-exit-time-destructors,-Wno-extra-semi,-Wno-extra-semi-stmt,-Wno-global-constructors,-Wno-ignored-qualifiers,-Wno-implicit-int-conversion,-Wno-inconsistent-missing-destructor-override,-Wno-language-extension-token,-Wno-macro-redefined,-Wno-memset-transposed-args,-Wno-misleading-indentation,-Wno-missing-braces,-Wno-missing-field-initializers,-Wno-missing-prototypes,-Wno-missing-variable-declarations,-Wno-newline-eof,-Wno-non-virtual-dtor,-Wno-nonportable-system-include-path,-Wno-old-style-cast,-Wno-padded,-Wno-pessimizing-move,-Wno-pre-c++14-compat,-Wno-reorder-ctor,-Wno-reserved-macro-identifier,-Wno-self-move,-Wno-shadow,-Wno-shadow-header,-Wno-shadow-uncaptured-local,-Wno-sign-compare,-Wno-sign-conversion,-Wno-suggest-destructor-override,-Wno-suggest-override,-Wno-switch-default,-Wno-switch-enum,-Wno-tautological-value-range-compare,-Wno-thread-safety-analysis,-Wno-undef,-Wno-unique-object-duplication,-Wno-unreachable-code,-Wno-unreachable-code-break,-Wno-unsafe-buffer-usage,-Wno-unsafe-buffer-usage-in-libc-call,-Wno-unused-but-set-variable,-Wno-unused-function,-Wno-unused-parameter,-Wno-unused-template,-Wno-unused-variable,-Wno-zero-as-null-pointer-constant
 build --per_file_copt=external/jemalloc[+]/@-Wno-non-literal-null-conversion,-Wno-undef
 build --per_file_copt=external/libwebp[+]/@-Wno-bad-function-cast,-Wno-cast-align,-Wno-cast-qual,-Wno-conditional-uninitialized,-Wno-covered-switch-default,-Wno-disabled-macro-expansion,-Wno-double-promotion,-Wno-float-equal,-Wno-implicit-fallthrough,-Wno-implicit-int-conversion,-Wno-implicit-int-conversion-on-negation,-Wno-implicit-int-enum-cast,-Wno-implicit-int-float-conversion,-Wno-padded,-Wno-reserved-identifier,-Wno-sign-compare,-Wno-sign-conversion,-Wno-switch-default,-Wno-switch-enum,-Wno-undef,-Wno-unsafe-buffer-usage,-Wno-unused-macros
 build --per_file_copt=external/libx11[+]/@-Wno-constant-conversion,-Wno-logical-not-parentheses,-Wno-macro-redefined,-Wno-parentheses-equality,-Wno-unused-but-set-variable

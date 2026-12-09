@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,42 +23,27 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/vcs-impl"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//platform/vcs-impl",
         "//platform/core-api:core",
         "//platform/vcs-api:vcs",
         "//platform/execution",
-    ],
-)
-
-jvm_library(
-    name = "exec_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.vcs.impl.exec",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":exec",
-        "//platform/vcs-impl:vcs-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/vcs-api:vcs_test_lib",
-        "//platform/execution:execution_test_lib",
+        "//platform/execution-impl",
+        "//platform/platform-api:ide",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/util:util-ui",
+        "//platform/core-ui",
+        "//platform/projectModel-api:projectModel",
     ],
 )
 ### auto-generated section `build intellij.platform.vcs.impl.exec` end
 
 ### auto-generated section `iml intellij.platform.vcs.impl.exec` start
-exports_files(
-    [
-        "intellij.platform.vcs.impl.exec.iml",
-        "resources/intellij.platform.vcs.impl.exec.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.vcs.impl.exec",
+    descriptors = ["resources/intellij.platform.vcs.impl.exec.xml"],
+    target = "exec",
 )
 ### auto-generated section `iml intellij.platform.vcs.impl.exec` end

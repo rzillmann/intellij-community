@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -28,32 +29,12 @@ jvm_library(
         "//libraries/netty/buffer",
     ],
 )
-
-jvm_library(
-    name = "libraries-netty-codec-compression_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.netty.codec.compression",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-netty-codec-compression-netty-codec-compression"],
-    runtime_deps = [
-        # do not sort,
-        ":libraries-netty-codec-compression",
-        "//libraries/netty/buffer:buffer_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.libraries.netty.codec.compression` end
 
 ### auto-generated section `iml intellij.libraries.netty.codec.compression` start
-exports_files(
-    [
-        "intellij.libraries.netty.codec.compression.iml",
-        "resources/intellij.libraries.netty.codec.compression.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.netty.codec.compression",
+    descriptors = ["resources/intellij.libraries.netty.codec.compression.xml"],
+    target = "libraries-netty-codec-compression",
 )
 ### auto-generated section `iml intellij.libraries.netty.codec.compression` end

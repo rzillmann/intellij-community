@@ -1,0 +1,45 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+
+### auto-generated section `dev intellij.platform.coverage.plugin` start
+dist_plugin(
+    content_modules = {
+        "intellij.platform.coverage": "//plugins/coverage-common:coverage",
+        "intellij.platform.coverage.agent": "//plugins/coverage-common/intellij.platform.coverage.agent:coverage-agent",
+    },
+    descriptor = "resources/META-INF/plugin.xml",
+    jars = {
+        "lib/intellij.platform.coverage.agent.jar": ["intellij.platform.coverage.agent"],
+        "lib/intellij-coverage-agent.jar": ["@lib//:platform-coverage-agent-intellij-coverage"],
+        "lib/platform-coverage-plugin.jar": ["intellij.platform.coverage.plugin"],
+    },
+    main_module = "intellij.platform.coverage.plugin",
+    module_labels = {"intellij.platform.coverage.plugin": "//plugins/coverage-common/plugin"},
+)
+### auto-generated section `dev intellij.platform.coverage.plugin` end
+
+### auto-generated section `build intellij.platform.coverage.plugin` start
+jvm_library(
+    name = "plugin",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.platform.coverage.plugin",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/execution"],
+)
+### auto-generated section `build intellij.platform.coverage.plugin` end
+
+### auto-generated section `iml intellij.platform.coverage.plugin` start
+jps_module(
+    name = "intellij.platform.coverage.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    target = "plugin",
+)
+### auto-generated section `iml intellij.platform.coverage.plugin` end

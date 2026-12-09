@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.kotlin.idea.base.test.KotlinRoot
 import org.jetbrains.kotlin.idea.core.script.configurations.KotlinScriptService
-import org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionsModificationTracker
+import org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionProviderImpl
 import kotlin.script.experimental.intellij.ScriptDefinitionsProvider
 import org.jetbrains.kotlin.idea.test.KotlinLightCodeInsightFixtureTestCase
 import org.jetbrains.kotlin.idea.test.invalidateLibraryCache
@@ -40,7 +40,7 @@ import kotlin.script.experimental.api.with
 import kotlin.script.experimental.host.FileScriptSource
 import kotlin.script.experimental.host.createScriptDefinitionFromTemplate
 import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
-import kotlin.script.templates.standard.ScriptTemplateWithArgs
+import kotlin.script.experimental.templates.ScriptWithArgs
 
 /**
  * A file-level import annotation for a synthetic custom script definition. Used to prove that imported-script
@@ -110,7 +110,7 @@ class KotlinCustomImportScriptDefinitionCompletionTest : KotlinLightCodeInsightF
 
     private fun registerCustomImportScriptDefinition() {
         val definition = createScriptDefinitionFromTemplate(
-            KotlinType(ScriptTemplateWithArgs::class),
+            KotlinType(ScriptWithArgs::class),
             defaultJvmScriptingHostConfiguration,
             compilation = {
                 fileExtension("imports.kts")
@@ -133,7 +133,7 @@ class KotlinCustomImportScriptDefinitionCompletionTest : KotlinLightCodeInsightF
             },
             testRootDisposable,
         )
-        ScriptDefinitionsModificationTracker.getInstance(project).incModificationCount()
+        runBlocking { ScriptDefinitionProviderImpl.getInstance(project).awaitLoading() }
     }
 
     private fun resolveImportedScripts(context: ScriptConfigurationRefinementContext): ResultWithDiagnostics<ScriptCompilationConfiguration> {

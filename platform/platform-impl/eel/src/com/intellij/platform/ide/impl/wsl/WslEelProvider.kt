@@ -18,7 +18,9 @@ import com.intellij.platform.eel.EelMachine
 import com.intellij.platform.eel.EelOsFamily
 import com.intellij.platform.eel.EelPathBoundDescriptor
 import com.intellij.platform.util.annotations.paths.NioPath
+import com.intellij.platform.eel.nioFs.impl.EelMachineNioFsUriProvider
 import com.intellij.platform.eel.nioFs.impl.MultiRoutingFileSystemBackend
+import com.intellij.platform.eel.nioFs.impl.nioFsUri
 import com.intellij.platform.eel.provider.EelAlternativeRootProvider
 import com.intellij.platform.eel.provider.EelEnvironmentInitializer
 import com.intellij.platform.eel.provider.getEelDescriptor
@@ -26,7 +28,8 @@ import com.intellij.platform.eel.provider.utils.impl.getActualWslPath
 import com.intellij.platform.ijent.community.impl.ijentFailSafeFileSystemApi
 import com.intellij.platform.ijent.community.impl.nio.IjentNioFileSystemProvider
 import com.intellij.platform.ijent.community.impl.nio.fs.IjentEphemeralRootAwareFileSystemProvider
-import com.intellij.util.containers.ContainerUtil
+import com.intellij.util.containers.Java11Shim
+import java.util.concurrent.ConcurrentMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.job
 import org.jetbrains.annotations.ApiStatus
@@ -62,7 +65,7 @@ private val WSLDistribution.preferredRoot: String
 @ApiStatus.Internal
 @VisibleForTesting
 class EelWslMrfsBackend(private val coroutineScope: CoroutineScope) : MultiRoutingFileSystemBackend {
-  private val providersCache = ContainerUtil.createConcurrentWeakMap<String, FileSystem>()
+  private val providersCache: ConcurrentMap<String, FileSystem> = Java11Shim.INSTANCE.createConcurrentWeakMap()
 
   private val reportedNonExistentWslIds = AtomicReference<List<String>>(listOf())
 
@@ -86,11 +89,14 @@ class EelWslMrfsBackend(private val coroutineScope: CoroutineScope) : MultiRouti
     return providersCache.computeIfAbsent(wslRoot) {
       val ijentFsProvider = IjentNioFileSystemProvider.getInstance()
 
-      val descriptor = WslEelDescriptor(WSLDistribution(distributionId), wslRoot)
-      val ijentUri = URI("ijent", "wsl", "/$distributionId", null, null)
+      val distribution = WSLDistribution(distributionId)
+      val descriptor = WslEelDescriptor(distribution, wslRoot)
+      val ijentUri =
+        WslEelMachine(descriptor.distribution).nioFsUri
+        ?: getWslNioFsUri(distributionId)
       try {
         val ijentFs = ijentFailSafeFileSystemApi(coroutineScope, descriptor, checkIsIjentInitialized = {
-          WslIjentManager.getInstance().isIjentInitialized(descriptor)
+          WslIjentManager.getInstance().isIjentInitialized(distribution)
         })
         val fs = ijentFsProvider.newFileSystem(ijentUri, IjentNioFileSystemProvider.newFileSystemMap(ijentFs))
 
@@ -150,7 +156,7 @@ class EelWslMrfsBackend(private val coroutineScope: CoroutineScope) : MultiRouti
     val distributions = WslDistributionManager.getInstance().lastInstalledDistributions ?: return emptyList()
     return distributions
       // Enumerating file stores must not boot a distribution: `fileStores` of a lazily started IJent would start it.
-      .filter { WslIjentManager.getInstance().isIjentInitialized(WslEelDescriptor(it)) }
+      .filter { WslIjentManager.getInstance().isIjentInitialized(it) }
       // `roots` are Windows strings, while `compute` expects a sanitized path.
       .mapNotNull { compute(localFS, MultiRoutingFileSystem.sanitizeRoot(it.preferredRoot)) }
       .flatMap { it.fileStores }
@@ -193,39 +199,58 @@ class WslEelAlternativeRootProvider : EelAlternativeRootProvider {
     (descriptor as? WslEelDescriptor)?.distribution?.roots
 }
 
-private val WSL_UNC_SERVER_NAMES: List<String> = WSL_PREFIXES.map { "//$it/" }
-
-internal object WslPathParser {
-  // wsl root -> distribution id
-  internal fun parsePath(sanitizedPath: String): Pair<String, String>? {
-    @NioPath
-    val wslRoot: String
-    val distributionId: String
-
-    val serverNameEndIdx = WSL_UNC_SERVER_NAMES.firstOrNull { sanitizedPath.startsWith(it, ignoreCase = true) }?.length
-                           ?: return null
-
-    val shareNameEndIdx = sanitizedPath.indexOf('/', startIndex = serverNameEndIdx)
-
-    if (shareNameEndIdx == -1) {
-      wslRoot = "$sanitizedPath/"
-      distributionId = sanitizedPath.substring(serverNameEndIdx)
-    }
-    else {
-      wslRoot = sanitizedPath.take(shareNameEndIdx + 1)
-      distributionId = sanitizedPath.substring(serverNameEndIdx, shareNameEndIdx)
-    }
-
-    return wslRoot to distributionId
+internal class WslEelMachineNioFsUriProvider : EelMachineNioFsUriProvider {
+  override fun getNioFsUri(machine: EelMachine): URI? {
+    if (machine !is WslEelMachine) return null
+    return getWslNioFsUri(machine.distribution.id)
   }
 }
 
+private fun getWslNioFsUri(distributionId: String): URI =
+  URI("ijent", "wsl", "/$distributionId", null, null)
+
+/**
+ * Matches the start of a sanitized WSL UNC path: the server name (group 1) and the share name (group 2).
+ * The share name is the distribution ID.
+ *
+ * A separator is `/` or `\`, and it can occur more than one time, because Windows reads `\\wsl$\\Debian\\foo`
+ * and `\\wsl$/Debian/foo` as `\\wsl$\Debian\foo`.
+ */
+private val WSL_REGEX: Regex = Regex(
+  """^[\\/]{2,}(${WSL_PREFIXES.joinToString("|") { Regex.escape(it) }})[\\/]+([^\\/]+)""",
+  RegexOption.IGNORE_CASE,
+)
+
+internal object WslPathParser {
+  /**
+   * Finds the WSL root and the distribution ID in a WSL UNC path.
+   *
+   * The function accepts all server names from [WSL_PREFIXES] in all letter cases. As Windows does, it accepts `/` and `\`
+   * as separators and ignores repeated separators. Thus, `//wsl$//Debian//foo`, `\\wsl$/Debian/foo`
+   * and `//wsl$/Debian/foo` give the same result.
+   *
+   * @param sanitizedPath a path after [MultiRoutingFileSystem.sanitizeRoot]. On Windows, it has only `/` as a separator,
+   * but the function does not require this.
+   * @return the pair of the WSL root and the distribution ID, or `null` if [sanitizedPath] is not a WSL UNC path
+   * or has no share name.
+   * The WSL root has one `/` between its parts and a `/` at the end, for example `//wsl$/Debian/`.
+   * The server name and the distribution ID keep their letter case from [sanitizedPath].
+   */
+  internal fun parsePath(sanitizedPath: String): Pair<@NioPath String, String>? {
+    val (serverName, distributionId) = WSL_REGEX.find(sanitizedPath)?.destructured ?: return null
+    return "//$serverName/$distributionId/" to distributionId
+  }
+}
+
+@ApiStatus.Experimental
 class WslEelDescriptor internal constructor(override val distribution: WSLDistribution, fsRoot: String) : EelPathBoundDescriptor,
                                                                                                           EelDescriptorWithoutNativeFileChooserSupport,
                                                                                                           EelDescriptorWithWslDistribution {
   internal val fsRoot = fsRoot.replace('/', '\\')
 
   constructor(distribution: WSLDistribution) : this(distribution, distribution.getUNCRootPath().pathString)
+
+  constructor(distributionId: String) : this(WSLDistribution(distributionId))
 
   override val rootPath: Path get() = fsRoot.let(::Path)
   override val name: @NonNls String = "WSL: ${distribution.presentableName}"

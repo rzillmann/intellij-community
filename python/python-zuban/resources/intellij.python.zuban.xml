@@ -9,9 +9,10 @@
     <module name="intellij.platform.lsp"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.python.community"/>
-    <module name="intellij.python.community.impl"/>
     <module name="intellij.python.lsp.core"/>
     <module name="intellij.python.lsp.core.common"/>
+    <module name="intellij.python.packaging"/>
+    <module name="intellij.python.pyproject"/>
     <module name="intellij.python.pytools.backend"/>
     <module name="intellij.python.sdk.backend"/>
     <module name="intellij.python.zuban.common"/>

@@ -11,12 +11,17 @@ import com.intellij.openapi.application.ArchivedCompilationContextUtil
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.SystemInfoRt
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.openapi.util.io.NioFiles
 import com.intellij.openapi.util.text.StringUtilRt
 import com.intellij.platform.bazel.runfiles.BazelRunfiles
+import com.intellij.platform.ijent.community.buildConstants.IJENT_BAZEL_BINARIES_SYSTEM_PROPERTY
 import com.intellij.platform.ijent.community.buildConstants.IJENT_BOOT_CLASSPATH_MODULE
 import com.intellij.platform.ijent.community.buildConstants.MULTI_ROUTING_FILE_SYSTEM_VMOPTIONS
+import com.intellij.platform.ijent.community.buildConstants.USE_IJENT_FROM_BAZEL_SYSTEM_PROPERTY
+import com.intellij.testFramework.TeamCityLogger
+import com.intellij.util.ThrowableRunnable
 import com.intellij.util.lang.UrlClassLoader
 import io.opentelemetry.api.trace.Span
 import jetbrains.buildServer.messages.serviceMessages.BlockClosed
@@ -51,9 +56,11 @@ import java.io.File
 import java.io.PrintStream
 import java.nio.charset.Charset
 import java.nio.file.AccessDeniedException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.CancellationException
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.absolutePathString
@@ -68,6 +75,7 @@ import kotlin.random.Random
 
 private const val EXIT_FAILURE = 41  // prevent ignoring any System.exit(1) as test failures
 private const val NO_TESTS_ERROR = 42
+private const val TEST_CLASSPATH_ARTIFACT_DIR = "test-classpath"
 
 internal class TestingTasksImpl(context: CompilationContext, private val options: TestingOptions) : TestingTasks {
   private val context: CompilationContext = if (options.useArchivedCompiledClasses) context.asArchived else context
@@ -84,22 +92,11 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
                              ?.map { it.trim() }
                              ?.toList()
                              ?.takeIf { it.any() }
-                           ?: runConfigurations
-                             .map { it.moduleName }
-                             .takeIf { it.any() }
                            ?: listOfNotNull(options.mainModule),
       coveredClasses = requireNotNull(options.coveredClassesPatterns) {
         "Test coverage is enabled but the classes pattern is not specified"
       }.splitToSequence(';').map(::Regex).toList(),
     )
-  }
-
-  private val runConfigurations: List<JUnitRunConfigurationProperties> by lazy {
-    options.testConfigurations
-      ?.splitToSequence(';')
-      ?.filter(String::isNotEmpty)
-      ?.flatMap { loadRunConfigurations(name = it, projectHome = context.paths.projectHome) }
-      ?.toList() ?: emptyList()
   }
 
   @Deprecated("the `defaultMainModule` should be passed via `TestingOptions#mainModule`")
@@ -165,40 +162,13 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
     val mainModule = options.mainModule
     checkOptions(mainModule)
 
-    if (options.validateMainModule) {
-      checkNotNull(mainModule)
-      val withModuleMismatch = runConfigurations.filter { it.moduleName != mainModule }
-      if (withModuleMismatch.isNotEmpty()) {
-        val errorMessage = withModuleMismatch.joinToString(
-          prefix = "Run configuration module mismatch, expected '$mainModule' (set in option 'intellij.build.test.main.module'), actual:\n",
-          separator = "\n",
-        ) { "  * Run configuration: '${it.name}', module: '${it.moduleName}'" }
-        context.messages.logErrorAndThrow(errorMessage)
-      }
-    }
-
     val systemProperties = LinkedHashMap<String, String>(additionalSystemProperties)
     try {
       blockWithDefaultFlowId("compile modules") {
-        if (runConfigurations.any { it.buildProject }) {
-          context.messages.info(
-            "Building the entire project as requested by run configurations: " +
-            runConfigurations.filter { it.buildProject }.map { it.name }
-          )
-          context.compileModules(moduleNames = null, includingTestsInModules = null)
-        }
-        else if (runConfigurations.any()) {
-          context.compileModules(
-            moduleNames = listOf("intellij.tools.testsBootstrap"),
-            includingTestsInModules = listOf("intellij.platform.buildScripts") + runConfigurations.map { it.moduleName },
-          )
-        }
-        else {
-          context.compileModules(
-            moduleNames = listOf("intellij.tools.testsBootstrap"),
-            includingTestsInModules = listOfNotNull(mainModule, "intellij.platform.buildScripts"),
-          )
-        }
+        context.compileModules(
+          moduleNames = listOf("intellij.tools.testsBootstrap"),
+          includingTestsInModules = listOfNotNull(mainModule, "intellij.platform.buildScripts"),
+        )
       }
     }
     catch (e: Exception) {
@@ -222,19 +192,14 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       if (options.enableCoverage) {
         coverage.enable(jvmOptions = effectiveAdditionalJvmOptions, systemProperties = systemProperties)
       }
-      if (runConfigurations.none()) {
-        runTestsFromGroupsAndPatterns(
-          additionalJvmOptions = effectiveAdditionalJvmOptions,
-          mainModule = checkNotNull(mainModule) {
-            "Main module is not specified"
-          },
-          rootExcludeCondition = rootExcludeCondition,
-          systemProperties = systemProperties
-        )
-      }
-      else {
-        runTestsFromRunConfigurations(effectiveAdditionalJvmOptions, runConfigurations, systemProperties)
-      }
+      runTestsFromGroupsAndPatterns(
+        additionalJvmOptions = effectiveAdditionalJvmOptions,
+        mainModule = checkNotNull(mainModule) {
+          "Main module is not specified"
+        },
+        rootExcludeCondition = rootExcludeCondition,
+        systemProperties = systemProperties
+      )
       if (options.isTestDiscoveryEnabled) {
         publishTestDiscovery(context.messages, testDiscoveryTraceFilePath)
       }
@@ -245,25 +210,7 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
   }
 
   private fun checkOptions(mainModule: String?) {
-    if (options.testConfigurations != null) {
-      val testConfigurationsOptionName = "intellij.build.test.configurations"
-      if (options.testPatterns != null) {
-        errorOptionIgnored(testConfigurationsOptionName, testPatternSystemPropertyKey)
-      }
-      if (options.testSimplePatterns != null) {
-        errorOptionIgnored(testConfigurationsOptionName, "intellij.build.test.simple.patterns")
-      }
-      if (options.testGroups != null) {
-        errorOptionIgnored(testConfigurationsOptionName, testGroupSystemPropertyKey)
-      }
-      if (mainModule != null && !options.validateMainModule) {
-        errorOptionIgnored(testConfigurationsOptionName, "intellij.build.test.main.module")
-      }
-      if (options.searchScope != JUnitRunConfigurationProperties.TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized) {
-        errorOptionIgnored(testConfigurationsOptionName, "intellij.build.test.search.scope")
-      }
-    }
-    else if (options.testPatterns != null) {
+    if (options.testPatterns != null) {
       if (options.testSimplePatterns != null) {
         errorOptionIgnored(testPatternSystemPropertyKey, "intellij.build.test.simple.patterns")
       }
@@ -272,24 +219,21 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       }
     }
     else if (options.testSimplePatterns != null) {
-      if (TeamCityHelper.isUnderTeamCity) {
-        context.messages.logErrorAndThrow("'intellij.build.test.simple.patterns' option should be used only for local runs")
-      }
       if (options.testGroups != null) {
         errorOptionIgnored("intellij.build.test.simple.patterns", testGroupSystemPropertyKey)
       }
     }
 
-    if (options.testConfigurations == null && options.testPatterns == null && options.testSimplePatterns == null && options.testGroups == null) {
-      context.messages.logErrorAndThrow("'intellij.build.test.configurations', '$testPatternSystemPropertyKey', 'intellij.build.test.simple.patterns', or '$testGroupSystemPropertyKey' option should be set")
+    if (options.testPatterns == null && options.testSimplePatterns == null && options.testGroups == null) {
+      context.messages.logErrorAndThrow("'$testPatternSystemPropertyKey', 'intellij.build.test.simple.patterns', or '$testGroupSystemPropertyKey' option should be set")
     }
 
     if (options.validateMainModule && mainModule.isNullOrEmpty()) {
       context.messages.logErrorAndThrow("'intellij.build.test.main.module.validate' option requires 'intellij.build.test.main.module' to be set")
     }
 
-    if (options.searchScope != JUnitRunConfigurationProperties.TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized) {
-      if (options.searchScope != JUnitRunConfigurationProperties.TestSearchScope.SINGLE_MODULE.serialized) {
+    if (options.searchScope != TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized) {
+      if (options.searchScope != TestSearchScope.SINGLE_MODULE.serialized) {
         context.messages.logErrorAndThrow("Unsupported 'intellij.build.test.search.scope' value: ${options.searchScope}")
       }
     }
@@ -303,45 +247,6 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
 
   private fun errorOptionIgnored(specifiedOption: String, ignoredOption: String) {
     context.messages.logErrorAndThrow("'${specifiedOption}' option is specified, so '${ignoredOption}' will be ignored.")
-  }
-
-  private fun runTestsFromRunConfigurations(
-    additionalJvmOptions: List<String>,
-    runConfigurations: List<JUnitRunConfigurationProperties>,
-    systemProperties: MutableMap<String, String>,
-  ) {
-    for (configuration in runConfigurations) {
-      blockWithDefaultFlowId("run '${configuration.name}' run configuration") {
-        runTestsFromRunConfiguration(runConfigurationProperties = configuration, additionalJvmOptions = additionalJvmOptions, systemProperties = systemProperties)
-      }
-    }
-  }
-
-  private fun runTestsFromRunConfiguration(
-    runConfigurationProperties: JUnitRunConfigurationProperties,
-    additionalJvmOptions: List<String>,
-    systemProperties: Map<String, String>,
-  ) {
-    try {
-      runTestsProcess(
-        testsModule = context.findRequiredModule(runConfigurationProperties.moduleName),
-        testGroups = null,
-        testPatterns = runConfigurationProperties.testClassPatterns.joinToString(separator = ";"),
-        jvmArgs = removeStandardJvmOptions(runConfigurationProperties.vmParameters) + additionalJvmOptions,
-        systemProperties = systemProperties + listOf(
-          "intellij.build.test.process.name" to runConfigurationProperties.name,
-        ),
-        envVariables = runConfigurationProperties.envVariables,
-        remoteDebugging = false,
-        searchForTestsAcrossModuleDependencies = runConfigurationProperties.testSearchScope == JUnitRunConfigurationProperties.TestSearchScope.MODULE_WITH_DEPENDENCIES,
-        rootExcludeCondition = null,
-      )
-    }
-    catch (e: NoTestsFound) {
-      throw RuntimeException("No tests were found in the configuration '${runConfigurationProperties.name}'").apply {
-        addSuppressed(e)
-      }
-    }
   }
 
   private fun guessTestModulesForGroupsAndPatterns(
@@ -361,8 +266,6 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
     "test.group.roots".let { systemProperties[it]?.run { System.setProperty(it, this) } }  // from systemProperties
     testPatternSystemPropertyKey.let { options.testPatterns?.run { System.setProperty(it, this) } }  // from options, e.g. TestingTasksImpl#runTestsSkippedInHeadlessEnvironment
     testGroupSystemPropertyKey.let { options.testGroups?.run { System.setProperty(it, this) } }  // from options, e.g. RunAnyTestTheSameWayTeamCityDoes#run
-    setPropertyFromPass(TestCaseLoader.INCLUDE_UNCONVENTIONALLY_NAMED_TESTS_FLAG)
-    setPropertyFromPass(TestCaseLoader.INCLUDE_ALL_UNCONVENTIONALLY_NAMED_TESTS_FLAG)
 
     // configure TestCaseLoader#matchesCurrentBucket with the properties from the test process
     listOf(
@@ -418,13 +321,21 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       systemProperties.put("test.group.roots", testGroupRoots.joinToString(File.pathSeparator, transform = Path::absolutePathString))
     }
 
-    val searchForTestsAcrossModuleDependencies = options.searchScope == JUnitRunConfigurationProperties.TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized
+    //filter out for:
+    // - community (ALL_EXCLUDE_DEFINED)
+    // - community java tests (COMMUNITY_JAVA_TESTS)
+    val isBazelMigratedGroup =
+      mainModule.name == "intellij.idea.community.main.tests" && (
+        options.testGroups?.contains(GroupBasedTestClassFilter.ALL_EXCLUDE_DEFINED) == true ||
+        options.testGroups?.contains("COMMUNITY_JAVA_TESTS") == true
+      )
+
+    val searchForTestsAcrossModuleDependencies = options.searchScope == TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized
     val testModules = let {
       if (searchForTestsAcrossModuleDependencies && System.getProperty("pass.jar.dependencies.to.tests") == null && options.testSimplePatterns == null) guessTestModulesForGroupsAndPatterns(mainModule, rootExcludeCondition, systemProperties)
       else listOf(mainModule)
     }.let { modules ->
-      //filter out only for community (ALL_EXCLUDE_DEFINED)
-      if (options.testGroups?.contains(GroupBasedTestClassFilter.ALL_EXCLUDE_DEFINED) == true && mainModule.name == "intellij.idea.community.main.tests") {
+      if (isBazelMigratedGroup) {
         val bazelMigratedTestModules = BazelMigratedTestModules.load(context.paths.communityHomeDir)
         val (bazelMigratedModules, jpsModules) = modules.partition { it.name in bazelMigratedTestModules }
         val jpsModulesNotInAllowlist = jpsModules.filter { !COMMUNITY_AGGREGATOR_JPS_MODULES_ALLOWLIST.contains(it.name) }
@@ -449,7 +360,19 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
         try {
           runTestsProcess(
             testsModule = testModule,
-            runContextModule = mainModule,
+            runContextModule = testModule.takeIf {
+              testModule.name != "intellij.python.tests" &&  // intellij.idea.ultimate.customization vs intellij.pycharm.pro
+              testModule.name != "intellij.python.tests.disabled" &&
+              testModule.name != "intellij.python.tests.django" &&
+              testModule.name != "intellij.python.tests.env" &&
+              testModule.name != "intellij.python.tests.gant" &&
+              testModule.name != "intellij.python.tests.performance" &&
+              mainModule.name != "intellij.clion.main.tests" &&
+              !(mainModule.name == "intellij.idea.ultimate.tests.main" && options.testGroups?.split(';')?.contains("COMMUNITY_JAVA_TESTS") == true) &&
+              !(testModule.name == "intellij.gradle.java.tests.integration.eel" && options.testGroups?.split(';')?.contains("GRADLE_ON_EEL_INTEGRATION_TESTS") == true) &&
+              !(testModule.name == "intellij.gradle.tests.integration.eel" && options.testGroups?.split(';')?.contains("GRADLE_ON_EEL_INTEGRATION_TESTS") == true) &&
+              !(testModule.name == "intellij.maven.integration.tests.docker" && options.testGroups?.split(';')?.contains("MAVEN_IN_DOCKER_INTEGRATION_TESTS") == true)
+            } ?: mainModule,
             testGroups = options.testGroups,
             testPatterns = options.testPatterns,
             testTags = options.testTags,
@@ -471,7 +394,9 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
 
     if (suppressedExceptions.size == testModules.size &&
         // a bucket might be empty for run configurations with too few tests due to imperfect tests balancing
-        options.bucketsCount < 2) {
+        options.bucketsCount < 2 &&
+        // we keep running tests in bazel migrated modules even if there are no tests found to protect from adding new tests to the test group
+        !isBazelMigratedGroup) {
       throw RuntimeException("No tests were found in '${mainModule.name}' module classpath w/ simple patterns '${options.testSimplePatterns}', patterns '${options.testPatterns}', or groups '${options.testGroups}'").apply {
         suppressedExceptions.forEach(::addSuppressed)
       }
@@ -534,9 +459,6 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
     if (options.testPatterns != null) {
       context.messages.warning("'$testPatternSystemPropertyKey' option is ignored while debugging via TeamCity plugin")
     }
-    if (options.testConfigurations != null) {
-      context.messages.warning("'intellij.build.test.configurations' option is ignored while debugging via TeamCity plugin")
-    }
     runTestsProcess(
       testsModule = context.findRequiredModule(mainModule),
       testGroups = null,
@@ -566,7 +488,6 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
     val outputProvider = context.outputProvider
 
     val modulePath: List<String>?
-    val runContextModule = if (runContextModule.name != "intellij.ml.llm.tests") runContextModule else testsModule  // TODO: switch to test module classpath by default
     var testClasspath = buildList {
       addAll(context.getModuleRuntimeClasspath(runContextModule, forTests = true))
 
@@ -635,15 +556,17 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       messages.info("Runtime options: $allJvmArgs")
       messages.info("System properties: $systemProperties")
 
+      val classpathLines = ArrayList<String>()
       if (devBuildServerSettings == null) {
-        messages.info("Bootstrap classpath: $bootstrapClasspath")
+        classpathLines.add("Bootstrap classpath: $bootstrapClasspath")
       }
-
-      messages.info("Tests classpath: $testClasspath")
+      classpathLines.add("Tests classpath: $testClasspath")
       modulePath?.let { mp ->
         @Suppress("SpellCheckingInspection")
-        messages.info("Tests modulepath: $mp")
+        classpathLines.add("Tests modulepath: $mp")
       }
+      reportTestClasspath(testsModule.name, classpathLines)
+
       if (!envVariables.isEmpty()) {
         messages.info("Environment variables: $envVariables")
       }
@@ -790,6 +713,8 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       "teamcity.build.branch" to System.getProperty(BuildOptions.TEAMCITY_BUILD_BRANCH),
       "teamcity.build.branch.is_default" to System.getProperty(BuildOptions.TEAMCITY_BUILD_BRANCH_IS_DEFAULT),
       "jna.nosys" to "true",
+      // without it, a test JVM that starts AWT on macOS becomes the active application and takes the focus
+      "apple.awt.UIElement" to (if (SystemInfoRt.isMac) "true" else null),
       "javax.xml.parsers.SAXParserFactory" to "com.sun.org.apache.xerces.internal.jaxp.SAXParserFactoryImpl",
       "file.encoding" to "UTF-8",
       "io.netty.leakDetectionLevel" to "PARANOID",
@@ -797,6 +722,9 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       "sun.io.useCanonCaches" to "false",
       "user.home" to System.getProperty("user.home"),
       TestingOptions.USE_ARCHIVED_COMPILED_CLASSES to "${options.useArchivedCompiledClasses}",
+      TestingOptions.TEST_JVM_OF_BUILD_SCRIPTS_PROPERTY to "true",
+      USE_IJENT_FROM_BAZEL_SYSTEM_PROPERTY to System.getProperty(USE_IJENT_FROM_BAZEL_SYSTEM_PROPERTY),
+      IJENT_BAZEL_BINARIES_SYSTEM_PROPERTY to System.getProperty(IJENT_BAZEL_BINARIES_SYSTEM_PROPERTY),
     )) {
       if (v != null) {
         systemProperties.putIfAbsent(k, v)
@@ -886,11 +814,24 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
     }
   }
 
+  /**
+   * On TeamCity the class path goes to a build artifact. [TestingOptions.printTestClasspath] prints it in the build log.
+   */
+  private fun reportTestClasspath(moduleName: String, lines: List<String>) {
+    if (options.printTestClasspath || !TeamCityHelper.isUnderTeamCity) {
+      lines.forEach(context.messages::info)
+      return
+    }
+    val file = writeTestClasspath(context.paths.artifactDir.resolve(TEST_CLASSPATH_ARTIFACT_DIR), moduleName, lines)
+    context.notifyArtifactBuilt(file)
+    context.messages.info("Tests classpath: see the build artifact $TEST_CLASSPATH_ARTIFACT_DIR/${file.fileName}")
+  }
+
   override fun runTestsSkippedInHeadlessEnvironment() {
     context.compileModules(moduleNames = null, includingTestsInModules = null)
     val tests = spanBuilder("loading all tests annotated with @SkipInHeadlessEnvironment").use { loadTestsSkippedInHeadlessEnvironment() }
     for (it in tests) {
-      options.searchScope = JUnitRunConfigurationProperties.TestSearchScope.SINGLE_MODULE.serialized
+      options.searchScope = TestSearchScope.SINGLE_MODULE.serialized
       options.testPatterns = it.getFirst()
       options.mainModule = it.getSecond()
       runTests()
@@ -908,7 +849,7 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       val outputRoots = context.outputProvider.getModuleOutputRoots(module, forTests = true)
       if (outputRoots.isEmpty()) return@mapConcurrent emptyList()
       val root = requireNotNull(outputRoots.singleOrNull()) { "More than one output root for module '${module.name}': ${outputRoots.joinToString()}" }
-      ClassFinder(root, "", false).classes
+      ClassFinder(root, "").classes
         .filter(finder::isSkippedInHeadlessEnvironment)
         .map { Pair(it, module.name) }
     }.flatten()
@@ -1077,28 +1018,28 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
         failedClassesListFile?.let { additionalProperties["intellij.build.test.retries.failedClasses.file"] = it.absolutePathString() }
         var failedClasses: List<String>? = null
 
-        // use separate config, system, and log directories per test process
-        val ideaLogPath = let {
-          val old = Path.of(systemProperties[PathManager.PROPERTY_LOG_PATH] ?: error("'${PathManager.PROPERTY_LOG_PATH}' is not set"))
-
-          old.createDirectories()
-          val testProcessName = systemProperties["intellij.build.test.process.name"] ?: error("'intellij.build.test.process.name' is not set")
-          Files.createTempDirectory(old, "junit-$testProcessName-")
-        }
-        val ideaConfigPath = Path.of(systemProperties[PathManager.PROPERTY_CONFIG_PATH] ?: error("'${PathManager.PROPERTY_CONFIG_PATH}' is not set")).resolve(ideaLogPath.fileName)  // reuse the same junit-* name
-        ideaConfigPath.deleteRecursively()
-        val ideaSystemPath = Path.of(systemProperties[PathManager.PROPERTY_SYSTEM_PATH] ?: error("'${PathManager.PROPERTY_SYSTEM_PATH}' is not set")).resolve(ideaLogPath.fileName)
-        ideaSystemPath.deleteRecursively()
-        additionalProperties.putAll(listOf(
-          PathManager.PROPERTY_CONFIG_PATH to ideaConfigPath.absolutePathString(),
-          PathManager.PROPERTY_SYSTEM_PATH to ideaSystemPath.absolutePathString(),
-          PathManager.PROPERTY_LOG_PATH to ideaLogPath.absolutePathString(),
-        ))
-        context.messages.info("Test process log directory: $ideaLogPath")
-
         var exitCode = 0
 
         for (attempt in 1..options.attemptCount) {
+          // use separate config, system, and log directories per test process
+          val ideaLogPath = let {
+            val old = Path.of(systemProperties[PathManager.PROPERTY_LOG_PATH] ?: error("'${PathManager.PROPERTY_LOG_PATH}' is not set"))
+
+            old.createDirectories()
+            val testProcessName = systemProperties["intellij.build.test.process.name"] ?: error("'intellij.build.test.process.name' is not set")
+            FileUtil.createTempDirectory(old.toFile(), "junit-$testProcessName-", null, false).toPath()
+          }
+          val ideaConfigPath = Path.of(systemProperties[PathManager.PROPERTY_CONFIG_PATH] ?: error("'${PathManager.PROPERTY_CONFIG_PATH}' is not set")).resolve(ideaLogPath.fileName)  // reuse the same junit-* name
+          ideaConfigPath.deleteRecursively()
+          val ideaSystemPath = Path.of(systemProperties[PathManager.PROPERTY_SYSTEM_PATH] ?: error("'${PathManager.PROPERTY_SYSTEM_PATH}' is not set")).resolve(ideaLogPath.fileName)
+          ideaSystemPath.deleteRecursively()
+          additionalProperties.putAll(listOf(
+            PathManager.PROPERTY_CONFIG_PATH to ideaConfigPath.absolutePathString(),
+            PathManager.PROPERTY_SYSTEM_PATH to ideaSystemPath.absolutePathString(),
+            PathManager.PROPERTY_LOG_PATH to ideaLogPath.absolutePathString(),
+          ))
+          context.messages.info("Test process log directory: $ideaLogPath")
+
           val spanNameSuffix = buildString {
             if (options.repeatCount > 1) {
               append(" (run $runNumber/${options.repeatCount})")
@@ -1154,14 +1095,14 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
               break // All tests passed or no tests were found; no further attempts needed.
             }
           }
-        }
 
-        // clean up, don't remove the test process logs
-        try {
-          ideaConfigPath.deleteRecursively()
-          ideaSystemPath.deleteRecursively()
-        } catch (e: java.nio.file.FileSystemException) {
-          messages.warning("Can't delete config or system path: ${e.stackTraceToString()}")
+          // clean up, don't remove the test process logs
+          try {
+            ideaConfigPath.deleteRecursively()
+            ideaSystemPath.deleteRecursively()
+          } catch (e: java.nio.file.FileSystemException) {
+            messages.warning("Can't delete config or system path: ${e.stackTraceToString()}")
+          }
         }
 
         val hadRunFailures = exitCode == EXIT_FAILURE
@@ -1234,7 +1175,9 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
 
       val messages = context.messages
       messages.info("Effective main module: $mainModule")
-      messages.info("Effective classpath:\n${classpath.joinToString("\n")}")
+      TeamCityLogger.block("Effective classpath", ThrowableRunnable {
+        messages.info("Effective classpath:\n${classpath.joinToString("\n")}")
+      })
       messages.info("Effective boot classpath:\n${bootClasspath.joinToString("\n")}")
 
       val args = jvmArgs.toMutableList()
@@ -1353,6 +1296,22 @@ internal class TestingTasksImpl(context: CompilationContext, private val options
       context.messages.warning("Tests failed with exit code $exitCode")
     }
     return exitCode
+  }
+}
+
+/**
+ * Writes [lines] to a new file in [directory] and returns the file.
+ * The file name starts with [moduleName], and each call creates its own file, also for the same module.
+ */
+internal fun writeTestClasspath(directory: Path, moduleName: String, lines: List<String>): Path {
+  Files.createDirectories(directory)
+  while (true) {
+    val file = directory.resolve("$moduleName-${Random.nextLong().toULong()}.txt")
+    try {
+      return Files.write(file, lines, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    }
+    catch (_: FileAlreadyExistsException) {
+    }
   }
 }
 
@@ -1482,7 +1441,5 @@ private fun publishTestDiscovery(messages: BuildMessages, file: String?) {
 }
 
 private val COMMUNITY_AGGREGATOR_JPS_MODULES_ALLOWLIST = setOf(
-  "intellij.java.tests",
-  // no tests
-  "kotlin.jvm-debugger.testFramework",
+  "intellij.gradle.tests",
 )

@@ -2,37 +2,55 @@
 package com.siyeh.ig.numeric;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import com.siyeh.InspectionGadgetsBundle;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.siyeh.ig.JavaInspectionFixture;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
 
-public class PointlessArithmeticExpressionInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
+
+@AnalysisHostTest
+public class PointlessArithmeticExpressionInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> getInspection());
 
   private PointlessArithmeticExpressionInspection myInspectionProfileEntry;
 
-  public void testPointlessArithmeticExpression() { doTest(); }
+  @Test
+  public void testPointlessArithmeticExpression() { inspectionFixture.get().doTest(); }
+  @Test
   public void testPointlessArithmeticExpression_disable_m_ignoreExpressionsContainingConstants() {
     myInspectionProfileEntry.m_ignoreExpressionsContainingConstants = false;
-    doTest();
+    inspectionFixture.get().doTest();
   }
-  public void testNestedVersusSuper() { doTest(); }
+  @Test
+  public void testNestedVersusSuper() { inspectionFixture.get().doTest(); }
+  @Test
   public void testComments() { doQuickFixTest(); }
+  @Test
   public void testCast() { doQuickFixTest(); }
+  @Test
   public void testCommentInsideCall() { doQuickFixTest(); }
-  public void testNamedConstants() { doTest(); }
+  @Test
+  public void testNamedConstants() { inspectionFixture.get().doTest(); }
+  @Test
   public void testNamedConstants_disable_m_ignoreExpressionsContainingConstants() {
     myInspectionProfileEntry.m_ignoreExpressionsContainingConstants = false;
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
   private void doQuickFixTest() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("constant.conditional.expression.simplify.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("constant.conditional.expression.simplify.quickfix"));
   }
 
   @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
+  private InspectionProfileEntry getInspection() {
     myInspectionProfileEntry = new PointlessArithmeticExpressionInspection();
     return myInspectionProfileEntry;
   }

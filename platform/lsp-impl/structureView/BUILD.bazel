@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-frontend:frontend"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -37,45 +39,14 @@ jvm_library(
         "//platform/lsp-impl",
         "//platform/structure-view-impl:structureView",
         "//platform/util:util-ui",
-        "//platform/platform-frontend:frontend",
-    ],
-)
-
-jvm_library(
-    name = "structureView_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.lsp.impl.structureView",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":structureView",
-        "//libraries/lsp4j:lsp4j_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/lsp:lsp_test_lib",
-        "//platform/lsp-impl:lsp-impl_test_lib",
-        "//platform/structure-view-impl:structureView_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/platform-frontend:frontend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.lsp.impl.structureView` end
 
 ### auto-generated section `iml intellij.platform.lsp.impl.structureView` start
-exports_files(
-    [
-        "intellij.platform.lsp.impl.structureView.iml",
-        "resources/intellij.platform.lsp.impl.structureView.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.lsp.impl.structureView",
+    descriptors = ["resources/intellij.platform.lsp.impl.structureView.xml"],
+    target = "structureView",
 )
 ### auto-generated section `iml intellij.platform.lsp.impl.structureView` end

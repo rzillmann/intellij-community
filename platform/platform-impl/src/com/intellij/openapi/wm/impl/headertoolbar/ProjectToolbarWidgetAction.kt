@@ -52,6 +52,7 @@ import com.intellij.ui.GroupHeaderSeparator
 import com.intellij.ui.IconManager
 import com.intellij.ui.IdeUICustomization
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.panels.NonOpaquePanel
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.AlignY
@@ -119,7 +120,7 @@ internal class DefaultOpenProjectSelectionPredicateSupplier : OpenProjectSelecti
 @ApiStatus.Internal
 open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
   override fun createPopup(event: AnActionEvent): JBPopup? {
-    val project = event.project
+    val project = event.frameProject
     if (project == null) return null
     val group = createActionGroup(event)
     if (group.childrenCount == 0) return null
@@ -162,10 +163,10 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
   }
 
   override fun update(e: AnActionEvent) {
-    val eventProject = e.project
-    val project = eventProject ?: e.getData(IdeFrame.KEY)?.project // we can handle not yet fully-initialized projects
+    val project = e.frameProject
     val projectName = project?.name ?: ""
-    val projectInitialized = eventProject != null
+    // the frame project is in the context only once it is initialized, see ProjectFrameHelper.uiDataSnapshot
+    val projectInitialized = e.project != null
 
     e.presentation.setText(projectName, false)
     e.presentation.putClientProperty(projectKey, project)
@@ -184,7 +185,7 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
       if (!projectInitialized) {
         // not yet fully initialized project, draw good enough icon
         if (customizer.isAvailable()) {
-          e.presentation.icon = customizer.getProjectIcon(project)
+          e.presentation.icon = projectIcon(project)
         }
       }
       else {
@@ -198,9 +199,10 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
             }
           }
 
-          if (customizer.isAvailable()) {
+          val projectIcon = if (customizer.isAvailable()) projectIcon(project) else null
+          if (projectIcon != null) {
             if (isNotEmpty()) addGap()
-            add(customizer.getProjectIcon(project))
+            add(projectIcon)
           }
         }
         e.presentation.icon = when (icons.size) {
@@ -213,12 +215,45 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
 
   }
 
+  /**
+   * The icon of [project] in the widget, or `null` for a widget that shows no project icon. The update icons of the
+   * widget do not come from here.
+   */
+  protected open fun projectIcon(project: Project): Icon? = ProjectWindowCustomizerService.getInstance().getProjectIcon(project)
+
+  /**
+   * The renderers of the rows of one popup: the function gives the renderer of the rows of an action, or `null` for a row
+   * of the platform. `null` keeps the platform look for each row. A product whose popup lists its own rows gives them its
+   * own look here. The popup puts the section title above such a row, as above each other row.
+   *
+   * Each popup calls this once, so a renderer lives as long as its popup and takes the UI settings of the moment.
+   *
+   * The inline buttons of the row keep the behavior of the platform: the popup finds the button under the pointer in the
+   * right end of the row, so the renderer draws its buttons there.
+   */
+  protected open fun createPopupRowRenderers(): ((AnAction) -> ListCellRenderer<PopupFactoryImpl.ActionItem>?)? = null
+
+  /**
+   * The filter that gives the speed search of the popup the text of each item. The filter of the platform gives a project
+   * row its name and its paths, and each other item its text.
+   *
+   * A product whose popup lists its own rows gives them their search text here, and asks the filter of the platform for
+   * each other item.
+   */
+  protected open fun createSpeedSearchFilter(): SpeedSearchFilter<PopupFactoryImpl.ActionItem> = ProjectWidgetSpeedsearchFilter()
+
   private fun createPopup(project: Project, step: ListPopupStep<PopupFactoryImpl.ActionItem>): ListPopup {
     val widgetRenderer = ProjectWidgetRenderer()
+    val popupRowRenderer = createPopupRowRenderers()
     val renderer = Function<ListCellRenderer<Any>, ListCellRenderer<out Any>> { base ->
       ListCellRenderer<PopupFactoryImpl.ActionItem> { list, value, index, isSelected, cellHasFocus ->
         val action = (value as PopupFactoryImpl.ActionItem).action
-        if (action is ProjectToolbarWidgetPresentable) {
+        val rowRenderer = popupRowRenderer?.invoke(action)
+        if (rowRenderer != null) {
+          val row = rowRenderer.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus) as JComponent
+          withSeparatorAbove(row, getPopupSeparator(list, value), hideLine = index == 0)
+        }
+        else if (action is ProjectToolbarWidgetPresentable) {
           widgetRenderer.getListCellRendererComponent(
             list = list,
             value = value,
@@ -237,6 +272,7 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
 
     if (result is ListPopupImpl) {
       ClientProperty.put(result.list, AnimatedIcon.ANIMATION_IN_RENDERER_ALLOWED, true)
+      ClientProperty.put(result.list, JBScrollPane.ONE_UNIT_PER_WHEEL_NOTCH, true)
 
       ApplicationManager.getApplication().messageBus.connect(result).subscribe(RecentProjectsManager.RECENT_PROJECTS_CHANGE_TOPIC, object : RecentProjectsChange {
         override fun change() {
@@ -270,41 +306,52 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
       }
 
     if (!hideProjectSwitching(initEvent)) {
-      val group = ActionManager.getInstance().getAction("ProjectWidget.Actions") as ActionGroup
-      result.addAll(group.getChildren(initEvent).asList())
-
-      WelcomeUtils.addWelcomeProjectNewAction(initEvent, initEvent.project, result)
-
-      WelcomeUtils.getGotoWelcomeProjectAction()?.let {
-        result.addSeparator()
-        result.add(it)
-      }
-
-      val openProjectsPredicate = OpenProjectSelectionPredicateSupplier.getInstance().getPredicate()
-      val actionsMap = RecentProjectListActionProvider.getInstance().getActions(initEvent.project)
-        .asSequence()
-        .take(MAX_RECENT_COUNT)
-        .groupBy { openProjectsPredicate.test(it) }
-
-      actionsMap.get(true)?.let {
-        result.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.open.projects"))
-        result.addAll(it)
-      }
-
-      actionsMap.get(false)?.let {
-        result.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.recent.projects"))
-        result.addAll(it)
-      }
+      addProjectSwitchingActions(result, initEvent)
     }
 
     return result
+  }
+
+  /**
+   * Adds the part of the popup that opens or switches a project to [group]: the actions of the group
+   * `ProjectWidget.Actions`, then the open projects and the recent projects.
+   *
+   * A product whose window shows something other than one project overrides this to give its own actions and sections.
+   * The popup does not call this when a [ProjectWidgetActionsFilter] hides the project switching.
+   */
+  protected open fun addProjectSwitchingActions(group: DefaultActionGroup, initEvent: AnActionEvent) {
+    val actions = ActionManager.getInstance().getAction("ProjectWidget.Actions") as ActionGroup
+    group.addAll(actions.getChildren(initEvent).asList())
+
+    WelcomeUtils.addWelcomeProjectNewAction(initEvent, initEvent.project, group)
+
+    WelcomeUtils.getGotoWelcomeProjectAction()?.let {
+      group.addSeparator()
+      group.add(it)
+    }
+
+    val openProjectsPredicate = OpenProjectSelectionPredicateSupplier.getInstance().getPredicate()
+    val actionsMap = RecentProjectListActionProvider.getInstance().getActions(initEvent.project)
+      .asSequence()
+      .take(MAX_RECENT_COUNT)
+      .groupBy { openProjectsPredicate.test(it) }
+
+    actionsMap.get(true)?.let {
+      group.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.open.projects"))
+      group.addAll(it)
+    }
+
+    actionsMap.get(false)?.let {
+      group.addSeparator(IdeUICustomization.getInstance().projectMessage("project.widget.recent.projects"))
+      group.addAll(it)
+    }
   }
 
   private fun createStep(actionGroup: ActionGroup, context: DataContext): ListPopupStep<PopupFactoryImpl.ActionItem> {
     val presentationFactory = PresentationFactory()
     val asyncDataContext: DataContext = Utils.createAsyncDataContext(context)
     val options = ActionPopupOptions.showDisabled()
-      .withSpeedSearchFilter(ProjectWidgetSpeedsearchFilter())
+      .withSpeedSearchFilter(createSpeedSearchFilter())
     return ActionPopupStep.createActionsStep(
       null,
       actionGroup,
@@ -400,16 +447,7 @@ private class ProjectWidgetRenderer : ListCellRenderer<PopupFactoryImpl.ActionIt
     isSelected: Boolean,
     cellHasFocus: Boolean,
   ): Component {
-    return createRecentProjectPane(value as PopupFactoryImpl.ActionItem, isSelected, getSeparator(list, value), index == 0)
-  }
-
-  private fun getSeparator(list: JList<out PopupFactoryImpl.ActionItem>?, value: PopupFactoryImpl.ActionItem?): ListSeparator? {
-    val model = list?.model as? ListPopupModel<*> ?: return null
-    val hasSeparator = model.isSeparatorAboveOf(value)
-    if (!hasSeparator) {
-      return null
-    }
-    return ListSeparator(model.getCaptionAboveOf(value))
+    return createRecentProjectPane(value as PopupFactoryImpl.ActionItem, isSelected, getPopupSeparator(list, value), index == 0)
   }
 
   private fun createRecentProjectPane(value: PopupFactoryImpl.ActionItem, isSelected: Boolean, separator: ListSeparator?, hideLine: Boolean): JComponent {
@@ -524,20 +562,35 @@ private class ProjectWidgetRenderer : ListCellRenderer<PopupFactoryImpl.ActionIt
     AccessibleContextUtil.setCombinedName(result, nameLbl, " - ", providerPathLbl, " - ", projectPathLbl)
     AccessibleContextUtil.setCombinedDescription(result, nameLbl, " - ", providerPathLbl, " - ", projectPathLbl)
 
-    if (separator == null) {
-      return result
-    }
-
-    val res = NonOpaquePanel(BorderLayout())
-    res.border = JBUI.Borders.empty()
-    res.add(createSeparator(separator, hideLine), BorderLayout.NORTH)
-    res.add(result, BorderLayout.CENTER)
-
-    AccessibleContextUtil.setName(res, result)
-    AccessibleContextUtil.setDescription(res, result)
-
-    return res
+    return withSeparatorAbove(result, separator, hideLine)
   }
+}
+
+/** The separator that the popup model of [list] has above [value], or `null` when it has none. */
+private fun getPopupSeparator(list: JList<out PopupFactoryImpl.ActionItem>?, value: PopupFactoryImpl.ActionItem?): ListSeparator? {
+  val model = list?.model as? ListPopupModel<*> ?: return null
+  val hasSeparator = model.isSeparatorAboveOf(value)
+  if (!hasSeparator) {
+    return null
+  }
+  return ListSeparator(model.getCaptionAboveOf(value))
+}
+
+/** [row] with [separator] above it, or [row] itself when there is no separator. [hideLine] hides the line of the separator. */
+private fun withSeparatorAbove(row: JComponent, separator: ListSeparator?, hideLine: Boolean): JComponent {
+  if (separator == null) {
+    return row
+  }
+
+  val res = NonOpaquePanel(BorderLayout())
+  res.border = JBUI.Borders.empty()
+  res.add(createSeparator(separator, hideLine), BorderLayout.NORTH)
+  res.add(row, BorderLayout.CENTER)
+
+  AccessibleContextUtil.setName(res, row)
+  AccessibleContextUtil.setDescription(res, row)
+
+  return res
 }
 
 private fun createSeparator(separator: ListSeparator, hideLine: Boolean): JComponent {
@@ -587,3 +640,10 @@ private fun MutableList<in Icon>.addGap() {
 }
 
 private const val BETWEEN_ICONS_GAP = 9
+
+/**
+ * The project of the frame of the toolbar, else the project of the event. A frame that shows frame guests gives the active guest
+ * as its project, see `ProjectFrameHelper.uiDataSnapshot`, and the widget names the project that owns the frame.
+ */
+private val AnActionEvent.frameProject: Project?
+  get() = getData(IdeFrame.KEY)?.project ?: project

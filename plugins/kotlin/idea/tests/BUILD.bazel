@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
@@ -34,26 +35,12 @@ jvm_library(
     module_name = "kotlin.idea.tests",
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "tests_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_tests",
-    module_name = "kotlin.idea.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":tests"],
-)
 ### auto-generated section `build kotlin.idea.tests` end
 
 ### auto-generated section `iml kotlin.idea.tests` start
-exports_files(
-    [
-        "kotlin.idea.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "kotlin.idea.tests",
+    resources = False,
+    target = "tests",
 )
 ### auto-generated section `iml kotlin.idea.tests` end

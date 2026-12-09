@@ -2,33 +2,47 @@
 package com.siyeh.ig.migration;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public final class MathClampMigrationInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixtureByTestName;
 
+@AnalysisHostTest
+public final class MathClampMigrationInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixtureByTestName(projectFixture, testName -> getInspection(testName));
+
+  @Test
   public void testMathClampMigration() {
-    doTest();
-    checkQuickFixAll();
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFixAll();
   }
 
+  @Test
   public void testInvalidInputs() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testFullyQualifiedName() {
-    doTest();
-    checkQuickFixAll();
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFixAll();
   }
 
+  @Test
   public void testMathClampBraveMode() {
-    doTest();
-    checkQuickFixAll();
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFixAll();
   }
   
-  @Override
-  protected InspectionProfileEntry getInspection() {
+  private static InspectionProfileEntry getInspection(String testName) {
     MathClampMigrationInspection inspection = new MathClampMigrationInspection();
-    if (!this.getTestName(false).contains("BraveMode")) {
+    if (!testName.contains("BraveMode")) {
       inspection.braveMode = false;
     }
     return inspection;

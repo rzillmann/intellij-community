@@ -7,8 +7,9 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.terminal.TerminalEmulatorType
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
-import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationProjectResolver
+import org.jetbrains.plugins.terminal.persistentSessions.TerminalPersistentSessionId
 import org.jetbrains.plugins.terminal.startup.TerminalProcessType
+import java.util.concurrent.CompletableFuture
 
 /**
  * Builder for creating a new [TerminalToolWindowTab].
@@ -113,6 +114,15 @@ interface TerminalToolWindowTabBuilder {
   fun restoreOnProjectReopen(restore: Boolean): TerminalToolWindowTabBuilder
 
   /**
+   * The id of the persistent session of a restored tab, from its stored state.
+   * Without it, the builder makes a new id.
+   * A tab gets no id when [restoreOnProjectReopen] is `false`. It gets no new id when the persistent sessions are not allowed.
+   * Then it keeps a stored id only while a backend runs persistent sessions, and its start ends the session of the id.
+   */
+  @ApiStatus.Internal
+  fun persistentSessionId(id: TerminalPersistentSessionId): TerminalToolWindowTabBuilder
+
+  /**
    * Whether to add the tab to the Terminal tool window or create the detached tab.
    * True by default.
    *
@@ -131,16 +141,6 @@ interface TerminalToolWindowTabBuilder {
   @ApiStatus.Internal
   fun pendingContent(content: Content): TerminalToolWindowTabBuilder
 
-  /**
-   * Specifies who answers the project a file hyperlink of this terminal tab navigates in.
-   *
-   * The terminal asks [resolver] at click time. It keeps its own project when no resolver is specified, and when
-   * the resolver answers `null` or the terminal's own project. The resolver owns the project itself, so the
-   * terminal opens no project.
-   */
-  @ApiStatus.Internal
-  fun sourceNavigationProjectResolver(resolver: TerminalSourceNavigationProjectResolver?): TerminalToolWindowTabBuilder
-
   @ApiStatus.Internal
   fun startupFusInfo(startupFusInfo: TerminalStartupFusInfo?): TerminalToolWindowTabBuilder
 
@@ -148,6 +148,18 @@ interface TerminalToolWindowTabBuilder {
    * Creates the new Reworked Terminal tab and adds it to the Terminal tool window.
    * Starts the shell process according to the [deferSessionStartUntilUiShown] option.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createTab(): TerminalToolWindowTab
+
+  /**
+   * Requests a tab and returns a future that completes when the tab is ready.
+   * Use a separate builder for each request.
+   */
+  fun requestCreateTab(): CompletableFuture<TerminalToolWindowTab>
+
+  /**
+   * Suspend variant of [createTab].
+   * Prepares the editor classes on BG, tab creation goes on EDT.
+   */
+  suspend fun createTabAsync(): TerminalToolWindowTab
 }

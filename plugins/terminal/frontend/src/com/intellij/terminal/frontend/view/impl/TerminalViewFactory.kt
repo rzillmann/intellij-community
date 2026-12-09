@@ -4,6 +4,9 @@ package com.intellij.terminal.frontend.view.impl
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.UI
 import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.components.serviceAsync
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.impl.EditorFactoryImpl
 import com.intellij.openapi.project.Project
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.terminal.frontend.session.TerminalSessionsManager
@@ -22,6 +25,17 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.plugins.terminal.JBTerminalSystemSettingsProvider
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.block.ui.TerminalUiUtils
+import org.jetbrains.plugins.terminal.session.impl.dto.TerminalGridGeometryDto
+import org.jetbrains.plugins.terminal.session.toTermSize
+
+/**
+ * Waits until the editor class warm-up has loaded the classes of the first editor.
+ * Call it before the EDT creates a terminal editor.
+ */
+internal suspend fun awaitEditorClassesForTerminal() {
+  val factory = serviceAsync<EditorFactory>() as? EditorFactoryImpl ?: return
+  factory.prepareEditorClasses()
+}
 
 /**
  * Creates the [TerminalView], starts the terminal process according to [options],
@@ -39,7 +53,6 @@ internal fun createTerminalView(
     settings = JBTerminalSystemSettingsProvider(),
     startupFusInfo = options.startupFusInfo,
     coroutineScope = coroutineScope,
-    sourceNavigationProjectResolver = options.sourceNavigationProjectResolver,
   )
   scheduleSessionStart(project, terminalView, options)
   return terminalView
@@ -89,9 +102,10 @@ private suspend fun prepareStartupOptions(
     .envVariables(processOptions.envVariables)
     .processType(processOptions.processType)
     .emulatorType(processOptions.emulatorType)
+    .persistentSessionId(processOptions.persistentSessionId)
 
   return if (calculateSizeFromComponent) {
-    baseOptions.initialTermSize(terminal.awaitLaidOutTermSize()).build()
+    baseOptions.initialGridGeometry(terminal.awaitLaidOutGridGeometry()).build()
   }
   else {
     baseOptions.initialTermSize(TermSize(80, 20)).build()
@@ -99,15 +113,21 @@ private suspend fun prepareStartupOptions(
 }
 
 /**
- * Waits until the view's component has been laid out and returns the grid size it actually has.
+ * Waits until the view's component has been laid out and returns the grid geometry it actually has.
  *
  * Starting a process with a guessed size makes a full-screen TUI paint its first frame at the wrong width and
  * reflow on the following resize, so every path that can wait for the UI should take the size from here instead.
- * Returns null when the grid size is still unknown; the caller then falls back to a default and logs it.
+ * Returns null when the grid is unknown; the caller then falls back to a default and logs it.
  */
-internal suspend fun TerminalView.awaitLaidOutTermSize(): TermSize? {
+internal suspend fun TerminalView.awaitLaidOutGridGeometry(): TerminalGridGeometryDto? {
   return withContext(Dispatchers.UI + ModalityState.any().asContextElement()) {
     TerminalUiUtils.getComponentSizeInitializedFuture(component).await()
-    gridSize?.let { TermSize(it.columns, it.rows) }
+    gridGeometry
   }
+}
+
+/** Sets the initial term size and the initial cell pixel size from [geometry]; null clears both. */
+internal fun ShellStartupOptions.Builder.initialGridGeometry(geometry: TerminalGridGeometryDto?): ShellStartupOptions.Builder {
+  return initialTermSize(geometry?.gridSize?.toTermSize())
+    .initialCellPixelSize(geometry?.cellSize)
 }

@@ -102,7 +102,7 @@ internal class A {
         s.trim()
         s.trimStart()
         s.trimEnd()
-        s + " another"
+        "$s another"
 
         s.toByteArray()
         s.toByteArray(Charset.forName("utf-8"))
@@ -142,6 +142,6 @@ internal class A {
         val order = java.lang.String.CASE_INSENSITIVE_ORDER
     }
 
-    fun useSplit(result: Array<String?>) {
+    fun useSplit(result: Array<String>) {
     }
 }

@@ -19,15 +19,17 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.components.KaExtensionApplicabilityResult
 import org.jetbrains.kotlin.analysis.api.components.KaScopeKind
 import org.jetbrains.kotlin.analysis.api.components.KaScopeWithKindImpl
-import org.jetbrains.kotlin.analysis.api.components.resolveToSymbols
-import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.dataflow.smartCastInfo
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
 import org.jetbrains.kotlin.analysis.api.javaInterop.callableSymbol
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeOwner
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
-import org.jetbrains.kotlin.analysis.api.renderer.render
+import org.jetbrains.kotlin.analysis.api.rendering.KaRenderer
+import org.jetbrains.kotlin.analysis.api.rendering.renderToString
+import org.jetbrains.kotlin.analysis.api.resolution.symbols
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveSymbols
 import org.jetbrains.kotlin.analysis.api.scopes.KaScope
 import org.jetbrains.kotlin.analysis.api.scopes.asCompositeScope
 import org.jetbrains.kotlin.analysis.api.scopes.declarationScope
@@ -54,6 +56,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaLocalVariableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPackageSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolLocation
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
@@ -65,19 +68,24 @@ import org.jetbrains.kotlin.analysis.api.types.KaErrorType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.allSupertypes
 import org.jetbrains.kotlin.analysis.api.types.classId
 import org.jetbrains.kotlin.analysis.api.types.defaultType
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
 import org.jetbrains.kotlin.analysis.api.types.isDenotable
 import org.jetbrains.kotlin.analysis.api.types.isSubtypeOf
 import org.jetbrains.kotlin.analysis.api.types.lowerBoundIfFlexible
 import org.jetbrains.kotlin.analysis.api.types.semanticallyEquals
 import org.jetbrains.kotlin.analysis.api.types.symbol
 import org.jetbrains.kotlin.analysis.api.types.withNullability
+import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.idea.base.analysis.api.utils.allOverriddenSymbolsWithSelf
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.collectReceiverTypesForExplicitReceiverExpression
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.isIgnoredExpectDeclaration
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.isJavaSourceOrLibrary
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.isPossiblySubTypeOf
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.resolveToExpandedSymbol
+import org.jetbrains.kotlin.idea.base.projectStructure.languageVersionSettings
 import org.jetbrains.kotlin.idea.base.psi.isInsideAnnotationEntryArgumentList
 import org.jetbrains.kotlin.idea.codeinsight.utils.canBeUsedAsExtension
 import org.jetbrains.kotlin.idea.codeinsight.utils.isEnum
@@ -106,13 +114,13 @@ import org.jetbrains.kotlin.idea.completion.impl.k2.lookups.factories.FunctionIn
 import org.jetbrains.kotlin.idea.completion.impl.k2.weighers.CallableWeigher.callableWeight
 import org.jetbrains.kotlin.idea.completion.reference
 import org.jetbrains.kotlin.idea.core.NotPropertiesService
-import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.idea.util.positionContext.KDocLinkNamePositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinCallableReferencePositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinExpressionNameReferencePositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinInfixCallPositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinNameReferencePositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinWithSubjectEntryPositionContext
+import org.jetbrains.kotlin.idea.util.withQualifiedNames
 import org.jetbrains.kotlin.kdoc.psi.impl.KDocName
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -131,8 +139,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.nextSiblingOfSameType
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 import org.jetbrains.kotlin.resolve.ArrayFqNames
-import org.jetbrains.kotlin.types.Variance
-import org.jetbrains.kotlin.utils.addToStdlib.plusIfNotNull
+import org.jetbrains.kotlin.resolve.constants.evaluate.canEvalOp
 import kotlin.reflect.KClass
 
 private val NOT_PROPERTIES = NotPropertiesService.DEFAULT.toSet()
@@ -231,6 +238,7 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
         shadowedCallablesFilter: ShadowedCallablesFilter
     ): Sequence<LookupElement> =
         filterIfInsideAnnotationEntryArgument(context.positionContext.position, context.weighingContext.expectedType)
+            .filter { hasRequiredContextArguments(it.signature) }
             .mapNotNull(shadowIfNecessary(context, shadowedCallablesFilter))
             .filter { isRepresentativeOrNonVariadicCallable(it.signature) }
             .filterNot(isUninitializedCallable(context))
@@ -252,16 +260,43 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
                         ?.resolveDenotableConjunct(callableWithMetadata.signature.symbol)
                         ?: return@map builder
 
-                    val typeWithStarProjections = explicitReceiverTypeHint.replaceTypeParametersWithStarProjections()
+                    val castType = explicitReceiverTypeHint.toCodeFragmentCastType()
                         ?: return@map builder
 
                     builder.adaptToExplicitReceiver(
                         receiver = receiver,
-                        typeText =
-                            typeWithStarProjections.render(position = Variance.INVARIANT),
+                        typeText = KaRenderer.withQualifiedNames.renderToString(castType),
                     )
                 }
             }
+
+    private val K2CompletionSectionContext<P>.availableContextArgumentsCache: MutableMap<KaType, Boolean> by LazyCompletionSessionProperty {
+        mutableMapOf()
+    }
+
+    /**
+     * Checks whether the context parameters required by the [signature] are available in the [context].
+     * Could lead to some erroneous results due to using [isPossiblySubTypeOf] for performance reason
+     * and to avoid missing some results with free type variables.
+     */
+    context(_: KaSession, context: K2CompletionSectionContext<P>)
+    protected open fun hasRequiredContextArguments(signature: KaCallableSignature<*>): Boolean {
+        val parameters = signature.contextParameters
+        if (parameters.isEmpty()) return true
+
+        val implicitValues = context.weighingContext.scopeContext.implicitValues
+        val availableContextArguments = context.availableContextArgumentsCache
+
+        for (parameter in parameters) {
+            val requiredType = parameter.returnType
+            val hasArgument = availableContextArguments.getOrPut(requiredType) {
+                implicitValues.any { it.type.isPossiblySubTypeOf(requiredType) }
+            }
+            if (!hasArgument) return false
+        }
+
+        return true
+    }
 
     context(_: KaSession, context: K2CompletionSectionContext<P>)
     fun completeFromLocalScope(
@@ -396,8 +431,7 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
      */
     context(_: KaSession, context: K2CompletionSectionContext<P>)
     protected fun collectReceiverTypesIncludingClassQualifier(explicitReceiver: KtExpression): List<KaType> {
-        return collectReceiverTypesForExplicitReceiverExpression(explicitReceiver)
-            .plusIfNotNull(context.receiverClass?.defaultType)
+        return collectReceiverTypesForExplicitReceiverExpression(explicitReceiver) + listOfNotNull(context.receiverClass?.defaultType)
     }
 
     context(_: KaSession, context: K2CompletionSectionContext<P>)
@@ -465,7 +499,14 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
             typesOfPossibleReceiver = listOfNotNull(if (forRuntimeType) context.runtimeType else receiverType),
             forRuntimeType = forRuntimeType
         )
-        yieldAll(callablesWithMetadata)
+        if (forRuntimeType) {
+            val declaredClasses = receiverType.classesWithSupertypes()
+            yieldAll(
+                callablesWithMetadata.filterNot { it.signature.symbol.isOrOverridesMemberOf(declaredClasses) }
+            )
+        } else {
+            yieldAll(callablesWithMetadata)
+        }
 
         val smartCastInfo = explicitReceiver.smartCastInfo
             ?: return@sequence
@@ -519,6 +560,23 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
 
         yieldAll(nonExtensionMembers)
         yieldAll(extensionNonMembers)
+    }
+
+    /**
+     * Returns the class of [this] type and the classes of all its supertypes.
+     * For a type parameter type, the supertypes include the upper bounds of the type parameter.
+     */
+    context(_: KaSession)
+    private fun KaType.classesWithSupertypes(): Set<KaClassSymbol> =
+        (sequenceOf(this) + allSupertypes).mapNotNullTo(mutableSetOf()) { it.lowerBoundIfFlexible().expandedSymbol }
+
+    /**
+     * Returns true if [this] member of the runtime type is, or overrides any member of [declaredClasses].
+     */
+    context(_: KaSession)
+    private fun KaCallableSymbol.isOrOverridesMemberOf(declaredClasses: Set<KaClassSymbol>): Boolean {
+        if (isExtension) return false
+        return allOverriddenSymbolsWithSelf.any { symbol -> symbol.containingSymbol in declaredClasses }
     }
 
     context(_: KaSession, context: K2CompletionSectionContext<P>)
@@ -839,10 +897,14 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
     ): Sequence<CallableWithMetadataForCompletion> {
         if (!position.isInsideAnnotationEntryArgumentList()) return this
 
+        val isIntrinsicConstEvaluationEnabled =
+            position.languageVersionSettings.supportsFeature(LanguageFeature.IntrinsicConstEvaluation)
+
         return filter { callableWithMetadata ->
             val symbol = callableWithMetadata.signature.symbol
 
             if (symbol.hasConstEvaluationAnnotation()) return@filter true
+            if (isIntrinsicConstEvaluationEnabled && symbol.isCompileTimeBuiltin()) return@filter true
 
             when (symbol) {
                 is KaJavaFieldSymbol -> symbol.isStatic && symbol.isVal && symbol.hasPrimitiveOrStringReturnType()
@@ -866,6 +928,34 @@ internal abstract class K2AbstractCallableCompletionContributor<P : KotlinNameRe
     context(_: KaSession)
     private fun KaCallableSymbol.hasConstEvaluationAnnotation(): Boolean =
         annotations.any { it.classId == StandardClassIds.Annotations.IntrinsicConstEvaluation }
+
+    /**
+     * Checks whether the symbol can be used for compile-time constants.
+     */
+    context(_: KaSession)
+    private fun KaCallableSymbol.isCompileTimeBuiltin(): Boolean {
+        val callableId = when (this) {
+            is KaNamedFunctionSymbol -> callableId
+            is KaPropertySymbol -> fakeOverrideOriginal.callableId
+            else -> null
+        } ?: return false
+
+        val valueParameters = (this as? KaNamedFunctionSymbol)?.valueParameters.orEmpty()
+        if (valueParameters.size > 1) return false
+        val firstParameter = valueParameters.firstOrNull()
+
+        // Only overloads of the supported functions that take at most one compile-time type can be used.
+        val firstParameterCompileTimeType = firstParameter?.let {
+            // A parameter that is not a compile time type cannot be used compile-time constants.
+            COMPILE_TIME_TYPES[it.returnType.classId] ?: return false
+        }
+        val receiverClassId = (containingSymbol as? KaClassSymbol)?.classId ?: receiverType?.classId
+        val receiverCompileTimeType = COMPILE_TIME_TYPES[receiverClassId]
+
+        // This function is the Kotlin compiler's internal way of checking whether the callable can be
+        // used in a compile-time constant.
+        return canEvalOp(callableId, receiverCompileTimeType, firstParameterCompileTimeType)
+    }
 
     context(_: KaSession)
     protected fun KaNamedClassSymbol.staticScope(withCompanionScope: Boolean = true): KaScope = buildList {
@@ -1139,19 +1229,21 @@ internal class K2CallableCompletionContributor : K2AbstractCallableCompletionCon
             showReceiver = true,
             forRuntimeType = false
         )
-        return (fromLocalScope + fromIndex).flatMap { callableWithMetadata ->
-            val signature = callableWithMetadata.signature
+        return (fromLocalScope + fromIndex)
+            .filter { hasRequiredContextArguments(it.signature) }
+            .flatMap { callableWithMetadata ->
+                val signature = callableWithMetadata.signature
 
-            createCallableLookupElements(
-                signature = signature,
-                options = callableWithMetadata.options,
-                scopeKind = callableWithMetadata.scopeKind,
-                presentableText = callableWithMetadata.getItemText(),
-                withTrailingLambda = true,
-            ).map {
-                it.withChainedInsertHandler(WithImportInsertionHandler(listOf(nameToImport)))
+                createCallableLookupElements(
+                    signature = signature,
+                    options = callableWithMetadata.options,
+                    scopeKind = callableWithMetadata.scopeKind,
+                    presentableText = callableWithMetadata.getItemText(),
+                    withTrailingLambda = true,
+                ).map {
+                    it.withChainedInsertHandler(WithImportInsertionHandler(listOf(nameToImport)))
+                }
             }
-        }
     }
 }
 
@@ -1271,6 +1363,9 @@ internal class K2KDocCallableCompletionContributor : K2AbstractCallableCompletio
         return createApplicableExtension(signature, importStrategy)
     }
 
+    context(_: KaSession, context: K2CompletionSectionContext<KDocLinkNamePositionContext>)
+    override fun hasRequiredContextArguments(signature: KaCallableSignature<*>): Boolean = true
+
     // No dot completion from index necessary for KDocs
     context(_: KaSession, context: K2CompletionSectionContext<KDocLinkNamePositionContext>)
     override fun collectDotCompletionFromIndex(
@@ -1287,7 +1382,7 @@ internal class K2KDocCallableCompletionContributor : K2AbstractCallableCompletio
     ): Sequence<CallableWithMetadataForCompletion> = sequence {
         if (explicitReceiver !is KDocName) return@sequence
 
-        val resolvedSymbols = explicitReceiver.mainReference.resolveToSymbols()
+        val resolvedSymbols = explicitReceiver.tryResolveSymbols()?.symbols.orEmpty()
         val scopesWithKinds = resolvedSymbols.flatMap { parentSymbol ->
             when (parentSymbol) {
                 is KaPackageSymbol -> sequenceOfNotNull(parentSymbol.staticScope)

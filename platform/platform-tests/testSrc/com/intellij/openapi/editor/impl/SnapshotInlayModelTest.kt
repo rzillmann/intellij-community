@@ -8,24 +8,53 @@ import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.InlayModel
 import com.intellij.openapi.editor.InlayProperties
 import com.intellij.openapi.editor.ex.DocumentPatch
-import com.intellij.openapi.editor.impl.marker.SnapshotMarker
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore
+import com.intellij.openapi.editor.impl.marker.PMarkerResolution
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
-import com.intellij.openapi.editor.impl.marker.UsePMarkerImplementation
 import com.intellij.openapi.util.Disposer
+import com.intellij.testFramework.EditorTestUtil
 import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.junit5.TestApplication
-import com.intellij.util.ref.GCUtil
+import com.intellij.testFramework.junit5.UsePMarkerImplementation
+import com.intellij.util.ref.GCWatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
-import java.lang.ref.WeakReference
 
+@Suppress("SuspiciousPackagePrivateAccess")
 @TestApplication
 @UsePMarkerImplementation
 class SnapshotInlayModelTest {
+  @Test
+  fun `full traversal preserves inlay order after edits`(): Unit = timeoutRunBlocking {
+    val state = withEditor("abcdef") { editor ->
+      val updatedInlays = ArrayList<Inlay<*>>()
+      val trackingRenderer = object : EditorCustomElementRenderer {
+        override fun calcWidthInPixels(inlay: Inlay<*>): Int {
+          updatedInlays.add(inlay)
+          return 1
+        }
+
+        override fun calcHeightInPixels(inlay: Inlay<*>): Int = 1
+      }
+      val model = editor.inlayModel
+      val shifted = model.addInlineElement(4, false, trackingRenderer)!!
+      val stationary = model.addInlineElement(2, false, trackingRenderer)!!
+      val afterLineEnd = model.addAfterLineEndElement(6, false, trackingRenderer)
+      val block = model.addBlockElement(0, false, false, 0, trackingRenderer)
+
+      editor.document.deleteString(2, 4)
+      editor.document.insertString(0, "x")
+      updatedInlays.clear()
+
+      model.reinitSettings()
+
+      updatedInlays.toList() to listOf(stationary, shifted, block, afterLineEnd)
+    }
+
+    assertThat(state.first).containsExactlyElementsOf(state.second)
+  }
+
   @Test
   fun `inline inlay resolves in snapshot branches`(): Unit = timeoutRunBlocking {
     val state = withEditor("abcdef") { editor ->
@@ -34,10 +63,11 @@ class SnapshotInlayModelTest {
       val marker = editor.inlayModel.addInlineElement(2, false, renderer)!! as SnapshotRangeMarkerImpl
       val rootStore = editor.inlayModel.rootStore()
       val shiftedSnapshot = document.snapshotMarkerStores.applyPatch(initialSnapshot, textPatch(0, 0, "xy"))
+      val shiftedResolution = marker.resolve(rootStore.rootReference(shiftedSnapshot).get())
 
       BranchState(
-        initialOffset = SnapshotMarkerEngineImpl.resolveRangeMarker(marker, rootStore.rootReference(initialSnapshot).get()).startOffset,
-        shiftedOffset = SnapshotMarkerEngineImpl.resolveRangeMarker(marker, rootStore.rootReference(shiftedSnapshot).get()).startOffset,
+        initialOffset = marker.startOffset,
+        shiftedOffset = PMarkerResolution.startOffset(shiftedResolution),
       )
     }
 
@@ -159,11 +189,11 @@ class SnapshotInlayModelTest {
       editor.document.insertString(0, "x")
 
       BlockState(
-        usesSnapshotMarker = inlay is SnapshotMarker,
+        usesSnapshotMarker = inlay is SnapshotRangeMarkerImpl,
         offset = inlay.offset,
         isOnlyRangeResult = editor.inlayModel.getBlockElementsInRange(3, 3) == listOf(inlay),
         isOnlyVisualLineResult = editor.inlayModel.getBlockElementsForVisualLine(1, true) == listOf(inlay),
-        isShownWhenFolded = InlayModelImpl.showWhenFolded(inlay),
+        isShownWhenFolded = inlay.properties.isShownWhenFolded,
         priority = inlay.properties.priority,
       )
     }
@@ -174,6 +204,46 @@ class SnapshotInlayModelTest {
     assertThat(state.isOnlyVisualLineResult).isTrue()
     assertThat(state.isShownWhenFolded).isTrue()
     assertThat(state.priority).isEqualTo(7)
+  }
+
+  @Test
+  fun `pure painting keeps block inlays on the last visual line`(): Unit = timeoutRunBlocking {
+    val (lineCount, inlays, lastInlay) = withEditor("a long line ".repeat(8) + "\n") { editor ->
+      val model = editor.inlayModel
+      val endOffset = editor.document.textLength
+      val lastInlay = model.addBlockElement(endOffset, false, false, 0, renderer)
+      assertThat(EditorTestUtil.configureSoftWraps(editor, 10)).isTrue()
+
+      editor.setPurePaintingMode(true)
+      try {
+        val lastLine = editor.offsetToVisualLine(endOffset)
+        Triple(editor.visibleLineCount, model.getBlockElementsForVisualLine(lastLine, false), lastInlay)
+      }
+      finally {
+        editor.setPurePaintingMode(false)
+      }
+    }
+
+    assertThat(lineCount).isEqualTo(2)
+    assertThat(inlays).containsExactly(lastInlay)
+  }
+
+  @Test
+  fun `inverted ranges contain no inlays`(): Unit = timeoutRunBlocking {
+    val (inlays, hasInlineInlays) = withEditor("") { editor ->
+      val model = editor.inlayModel
+      model.addInlineElement(0, false, renderer)
+      model.addBlockElement(0, false, false, 0, renderer)
+      model.addAfterLineEndElement(0, false, renderer)
+
+      val inlays = model.getInlineElementsInRange(0, -1) +
+                   model.getBlockElementsInRange(0, -1) +
+                   model.getAfterLineEndElementsInRange(0, -1)
+      inlays to model.hasInlineElementsInRange(0, -1)
+    }
+
+    assertThat(inlays).isEmpty()
+    assertThat(hasInlineInlays).isFalse()
   }
 
   @Test
@@ -251,13 +321,15 @@ class SnapshotInlayModelTest {
   }
 
   @Test
-  fun `released editor storage is not retained by document marker stores`(): Unit = timeoutRunBlocking {
-    val releasedStorage = createReleasedEditorStorage()
+  fun `released editor storage is not retained by document marker stores`() {
+    val document = DocumentImpl("abc", true)
+    val watcher = timeoutRunBlocking {
+      createReleasedEditorStorage(document)
+    }
 
-    GCUtil.tryGcSoftlyReachableObjects { releasedStorage.rootStoreReference.get() == null }
+    watcher.ensureCollectedWithinTimeout(15_000)
 
-    assertThat(releasedStorage.rootStoreReference.get()).isNull()
-    assertThat(releasedStorage.document.text).isEqualTo("abc")
+    assertThat(document.text).isEqualTo("abc") // to keep document alive
   }
 
   private suspend fun <T> withEditor(text: String, action: suspend (EditorImpl) -> T): T {
@@ -273,16 +345,12 @@ class SnapshotInlayModelTest {
     }
   }
 
-  private suspend fun createReleasedEditorStorage(): ReleasedEditorStorage {
+  private suspend fun createReleasedEditorStorage(document: DocumentImpl): GCWatcher {
     return withContext(Dispatchers.EDT) {
       val editorFactory = EditorFactory.getInstance()
-      val document = DocumentImpl("abc", true)
       val editor = editorFactory.createEditor(document) as EditorImpl
       try {
-        ReleasedEditorStorage(
-          document,
-          WeakReference(editor.inlayModel.rootStore()),
-        )
+        GCWatcher.tracking(editor.inlayModel.rootStore())
       }
       finally {
         editorFactory.releaseEditor(editor)
@@ -338,11 +406,6 @@ class SnapshotInlayModelTest {
     val inlayIsValid: Boolean,
     val childIsDisposed: Boolean,
     val hasBlockElements: Boolean,
-  )
-
-  private data class ReleasedEditorStorage(
-    val document: DocumentImpl,
-    val rootStoreReference: WeakReference<SnapshotMarkerRootStore>,
   )
 
   private val renderer: EditorCustomElementRenderer = EditorCustomElementRenderer { 1 }

@@ -26,7 +26,7 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase.assertEquals
 import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl
 import com.intellij.testFramework.junit5.fixture.TestFixture
 import com.intellij.testFramework.junit5.fixture.testFixture
-import com.intellij.testFramework.utils.codeVision.CodeVisionTestCase
+import com.intellij.testFramework.utils.codeVision.CodeVisionTestUtil
 import com.intellij.util.ArrayUtilRt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -54,12 +54,14 @@ class CodeVisionTestFixture(
     project.waitForSmartMode()
     val codeVisionHost = readAction { CodeVisionInitializer.getInstance(project).getCodeVisionHost() }
 
-    withContext(Dispatchers.EDT) {
+    val newFile = withContext(Dispatchers.EDT) {
       writeIntentReadAction {
         val settings = CodeVisionSettings.getInstance()
         val file = requireNotNull(PsiManager.getInstance(project).findFile(virtualFile, context))
-        codeVisionHost.providers.map { it.groupId }.toSet().forEach {
-          settings.setProviderEnabled(it, enabledProviderGroupIds.contains(it))
+        codeVisionHost.providers.map { it.groupId }.toSet().forEach { groupId ->
+          val wasEnabled = settings.isProviderEnabled(groupId)
+          Disposer.register(disposable) { settings.setProviderEnabled(groupId, wasEnabled) }
+          settings.setProviderEnabled(groupId, enabledProviderGroupIds.contains(groupId))
         }
         TestModeFlags.set(CodeVisionHost.isCodeVisionTestKey, true, disposable)
         codeVisionHost.providers.forEach {
@@ -73,9 +75,13 @@ class CodeVisionTestFixture(
           document.setText(sourceText)
           PsiDocumentManager.getInstance(project).commitDocument(editor.document)
         }
-        val newFile = requireNotNull(PsiDocumentManager.getInstance(project).getPsiFile(document, context))
-        doHighlighting(newFile)
-        CodeVisionTestCase.waitForCodeVisionSync(editor, codeVisionHost, disposable)
+        requireNotNull(PsiDocumentManager.getInstance(project).getPsiFile(document, context))
+      }
+    }
+    doHighlighting(newFile)
+    withContext(Dispatchers.EDT) {
+      writeIntentReadAction {
+        CodeVisionTestUtil.waitForCodeVisionSync(editor, codeVisionHost, disposable)
       }
     }
     assertText(expectedText)
@@ -93,7 +99,7 @@ class CodeVisionTestFixture(
 
 
   private fun dumpCodeVisionHints(sourceText: String): String {
-    return CodeVisionTestCase.dumpCodeVisionHints(sourceText, editor, onlyCodeVisionHintsAllowed)
+    return CodeVisionTestUtil.dumpCodeVisionHints(sourceText, editor, onlyCodeVisionHintsAllowed)
   }
 }
 
@@ -107,8 +113,11 @@ fun codeVisionFixture(editorFixture: TestFixture<Editor>, fileFixture: TestFixtu
     val codeVisionFixture = CodeVisionTestFixture(editor, file.virtualFile, file.project, disposable)
 
     initialized(codeVisionFixture) {
-      // cleanup
-      Disposer.dispose(disposable)
+      withContext(Dispatchers.EDT) {
+        writeIntentReadAction {
+          Disposer.dispose(disposable)
+        }
+      }
     }
 
   }

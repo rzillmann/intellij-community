@@ -179,6 +179,18 @@ interface PyDataclassResolver {
   fun buildInitSignatureParameterSets(acc: InitFieldsAccumulator): List<List<PyCallableParameter>> =
     listOf(buildParameters(acc.positionalAliasOrFieldNameParams, acc.keywordOnlyAliasOrFieldNameParams))
 
+  /**
+   * Whether instances of [cls] reject attribute assignment. Default: frozen if [cls] or any dataclass ancestor is
+   * frozen, matching stdlib and attrs, which forbid unfreezing a frozen base.
+   */
+  fun isFrozenInstance(cls: PyClass, context: TypeEvalContext): Boolean = isFrozenInAnyDataclassOfHierarchy(cls, context)
+
+  /**
+   * Whether instances of [cls] reject assigning or deleting the attribute [name]. [cls] is a dataclass of this resolver,
+   * or a subclass whose nearest dataclass ancestor uses it. Default: [isFrozenInstance].
+   */
+  fun isFrozenAttribute(cls: PyClass, name: String, context: TypeEvalContext): Boolean = isFrozenInstance(cls, context)
+
   /** Free functions like `dataclasses.replace(obj, ...)` / `attrs.evolve(inst, ...)`. Empty if none. */
   fun copyFunctions(): List<PyDataclassCopyFunction> = emptyList()
 
@@ -209,6 +221,10 @@ interface PyDataclassResolver {
     return true
   }
 }
+
+/** The default [PyDataclassResolver.isFrozenInstance] rule, also used for dataclass types without a resolver. */
+fun isFrozenInAnyDataclassOfHierarchy(cls: PyClass, context: TypeEvalContext): Boolean =
+  (sequenceOf(cls) + cls.getAncestorClasses(context)).any { parseDataclassParameters(it, context)?.frozen == true }
 
 /**
  * Contributes the dataclass fields declared *directly on* [pyClass] (no MRO traversal) to [acc], using this
@@ -289,14 +305,11 @@ private fun PyDataclassResolver.isAssignedOmittedDefault(
  * The field's custom stub, framework-agnostic: field stubs are built context-free by the
  * [com.jetbrains.python.codeInsight.PyDataclassParametersProvider] extensions.
  */
-private fun retrieveFieldStub(field: PyTargetExpression): PyDataclassFieldStub? =
-  if (field.stub != null) {
-    // Reuse the already-built PSI stub when the field is stubbed; otherwise build the field stub from AST.
-    field.stub.getCustomStub(PyDataclassFieldStub::class.java)
-  }
-  else {
-    PyDataclassFieldStubImpl.create(field)
-  }
+private fun retrieveFieldStub(field: PyTargetExpression): PyDataclassFieldStub? {
+  // Read the stub once. The file can switch from the stub to the AST between two reads.
+  val stub = field.stub
+  return if (stub != null) stub.getCustomStub(PyDataclassFieldStub::class.java) else PyDataclassFieldStubImpl.create(field)
+}
 
 @ApiStatus.Internal
 fun isKwOnlyMarkerField(parameter: PyCallableParameter, context: TypeEvalContext): Boolean {
@@ -376,8 +389,9 @@ internal fun collectDataclassInitFields(
   return acc
 }
 
-/** All per-framework resolvers, built-in plus extension-point-contributed. Used by lookups that don't have parsed
- *  parameters yet (e.g. resolving a `dataclasses.replace` call whose target class is not known in advance). The generic
- *  third-party fallback is omitted because its copy functions duplicate the stdlib ones. */
-internal val allRegisteredDataclassResolvers: List<PyDataclassResolver> =
+/**
+ * The resolvers of all registered [PyDataclassParametersProvider] extensions. Used by lookups that do not have parsed
+ * parameters yet, such as a `dataclasses.replace` call whose target class is not known in advance.
+ */
+internal fun allRegisteredDataclassResolvers(): List<PyDataclassResolver> =
   PyDataclassParametersProvider.EP_NAME.extensionList.mapNotNull { it.getType().resolver }

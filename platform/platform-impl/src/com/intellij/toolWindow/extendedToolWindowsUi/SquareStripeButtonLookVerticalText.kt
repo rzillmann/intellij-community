@@ -1,7 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.toolWindow.extendedToolWindowsUi
 
+import com.intellij.ide.actions.ActivateToolWindowAction
 import com.intellij.ide.ui.UISettings
+import com.intellij.ide.ui.UISettingsListener
 import com.intellij.openapi.actionSystem.ActionButtonComponent
 import com.intellij.openapi.wm.impl.SquareStripeButton
 import com.intellij.openapi.wm.impl.SquareStripeButtonLookExtension
@@ -9,30 +11,48 @@ import com.intellij.openapi.wm.impl.ToolWindowAnchorEnum
 import com.intellij.openapi.wm.impl.isHorizontal
 import com.intellij.openapi.wm.impl.toEnum
 import com.intellij.toolWindow.StripeButtonUi
-import com.intellij.ui.icons.toStrokeIcon
+import com.intellij.ui.paint.use
 import com.intellij.ui.paint.useCopy
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.EmptyIcon
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBInsets
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.StartupUiUtil
 import com.intellij.util.ui.UIUtil
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Point
 import java.awt.Rectangle
+import java.awt.geom.AffineTransform
+import java.awt.geom.Point2D
+import java.awt.image.BufferedImage
 import javax.swing.Icon
 import javax.swing.UIManager
 
-internal class SquareStripeButtonLookVerticalText(button: SquareStripeButton) : SquareStripeButtonLookExtension(button) {
+internal class SquareStripeButtonLookVerticalText(button: SquareStripeButton) :
+  SquareStripeButtonLookExtension(button), UISettingsListener {
+
+  private val showToolWindowsNumbers: Boolean
+    get() = UISettings.getInstance().showToolWindowsNumbers
+  private var lastShowToolWindowsNumbers = showToolWindowsNumbers
 
   private fun getForegroundColor(): Color {
-    return if (toolWindow.isActive) StripeButtonUi.SELECTED_FOREGROUND_COLOR else StripeButtonUi.FOREGROUND_COLOR
+    return if (toolWindow.isActive) StripeButtonUi.SELECTED_FOREGROUND_COLOR else UIUtil.getLabelForeground()
+  }
+
+  override fun uiSettingsChanged(uiSettings: UISettings) {
+    val currentShowToolWindowsNumbers = uiSettings.showToolWindowsNumbers
+    if (currentShowToolWindowsNumbers != lastShowToolWindowsNumbers) {
+      lastShowToolWindowsNumbers = currentShowToolWindowsNumbers
+      button.revalidate()
+      button.repaint()
+    }
   }
 
   override fun paintIcon(g: Graphics?, actionButton: ActionButtonComponent?, icon: Icon) {
-    if (actionButton == null) {
+    if (actionButton == null || g == null) {
       return
     }
 
@@ -57,7 +77,7 @@ internal class SquareStripeButtonLookVerticalText(button: SquareStripeButton) : 
     }
 
     val color = UIManager.getColor("ToolWindow.Button.selectedForeground")
-    val renderedIcon = if (!toolWindow.isActive || color == null) icon else toStrokeIcon(icon, color)
+    val renderedIcon = if (!toolWindow.isActive || color == null) icon else button.computeActiveIcon(icon, color)
 
     // Avoid "dancing" for icons with badges, see com.intellij.openapi.wm.impl.SquareStripeButtonLook.getIconPosition
     val labelIconSize = JBUIScale.scale(ToolWindowStripeExtension.ICON_UNSCALED_SIZE)
@@ -74,31 +94,42 @@ internal class SquareStripeButtonLookVerticalText(button: SquareStripeButton) : 
     iconPosition.translate(iconOffset.x, iconOffset.y)
     labelIconPosition.translate(iconOffset.x, iconOffset.y)
 
-    super.paintIcon(g, buttonWrapper, renderedIcon, iconPosition.x, iconPosition.y)
+    val iconRotation = when (anchorEnum) {
+      ToolWindowAnchorEnum.LEFT -> -Math.PI / 2
+      ToolWindowAnchorEnum.RIGHT -> Math.PI / 2
+      ToolWindowAnchorEnum.TOP,
+      ToolWindowAnchorEnum.BOTTOM,
+        -> 0.0
+    }
+    if (iconRotation == 0.0 || ToolWindowStripeExtension.getInstance()?.isIconRotatedWithName() != true) {
+      super.paintIcon(g, buttonWrapper, renderedIcon, iconPosition.x, iconPosition.y)
+    }
+    else {
+      paintRotatedIcon(g, renderedIcon, iconPosition, buttonWrapper, iconRotation)
+    }
 
     val f = getTextFont()
     val fm = button.getFontMetrics(f)
     val text = getStripeText()
-    val verticalOffset = JBUIScale.scale(if (UISettings.getInstance().compactMode) 1 else 2)
-    val leftStripeVerticalOffset = JBUIScale.scale(1)
+    val verticalOffset = JBUIScale.scale(1)
 
-    g!!.useCopy { g2 ->
+    g.useCopy { g2 ->
       g2.color = getForegroundColor()
       g2.font = f
       UISettings.setupAntialiasing(g2)
 
       when (anchorEnum) {
         ToolWindowAnchorEnum.LEFT -> {
-          g2.rotate(-Math.PI / 2)
+          g2.rotate(iconRotation)
           val iconCenterX = labelIconPosition.x + labelIconSize / 2
           val baselineX = iconCenterX + (fm.ascent - fm.descent) / 2 + verticalOffset
           val textBottomY = labelIconPosition.y - scaledInsets.iconLabelInset
           g2.drawString(text, -textBottomY, baselineX)
         }
         ToolWindowAnchorEnum.RIGHT -> {
-          g2.rotate(Math.PI / 2)
+          g2.rotate(iconRotation)
           val iconCenterX = labelIconPosition.x + labelIconSize / 2
-          val baselineX = iconCenterX - (fm.ascent - fm.descent) / 2 - leftStripeVerticalOffset
+          val baselineX = iconCenterX - (fm.ascent - fm.descent) / 2
           val textTopY = labelIconPosition.y + labelIconSize + scaledInsets.iconLabelInset
           g2.drawString(text, textTopY, -baselineX)
         }
@@ -112,6 +143,38 @@ internal class SquareStripeButtonLookVerticalText(button: SquareStripeButton) : 
         }
       }
     }
+  }
+
+  private fun paintRotatedIcon(g: Graphics, icon: Icon, iconPosition: Point, buttonWrapper: ActionButtonComponent, iconRotation: Double) {
+    val iconCenter = getIconCenter(icon, iconPosition)
+    val rotation = AffineTransform.getRotateInstance(iconRotation, iconCenter.x, iconCenter.y)
+    val iconBounds = Rectangle(iconPosition.x, iconPosition.y, icon.iconWidth, icon.iconHeight)
+    val rotatedBounds = rotation.createTransformedShape(iconBounds).bounds
+
+    // The Vulkan pipeline of JBR paints no rotated image under a non-rectangular clip, and a HoledIcon sets such a clip.
+    // So the rotation happens in an offscreen image, and the screen gets the image without a rotation.
+    // Remove this workaround when JBR-10860 is fixed.
+    val image = UIUtil.createImage(button, rotatedBounds.width, rotatedBounds.height, BufferedImage.TYPE_INT_ARGB)
+    image.createGraphics().use { imageGraphics ->
+      imageGraphics.translate(-rotatedBounds.x, -rotatedBounds.y)
+      imageGraphics.transform(rotation)
+      super.paintIcon(imageGraphics, buttonWrapper, icon, iconPosition.x, iconPosition.y)
+    }
+    StartupUiUtil.drawImage(g, image, rotatedBounds.x, rotatedBounds.y, null)
+  }
+
+  /**
+   * Returns the center of the icon without its badge.
+   * The rotation around this point keeps a square icon in the same square.
+   */
+  private fun getIconCenter(icon: Icon, iconPosition: Point): Point2D.Double {
+    val holedIcon = holedIconOf(icon)
+    if (holedIcon != null) {
+      val badgeInsets = holedIcon.getExtraInsets()
+      return Point2D.Double(iconPosition.x + badgeInsets.left + holedIcon.icon.iconWidth / 2.0,
+                            iconPosition.y + badgeInsets.top + holedIcon.icon.iconHeight / 2.0)
+    }
+    return Point2D.Double(iconPosition.x + icon.iconWidth / 2.0, iconPosition.y + icon.iconHeight / 2.0)
   }
 
   override fun paintDraggingButton(g: Graphics, toolbarAnchor: ToolWindowAnchorEnum) {
@@ -147,11 +210,14 @@ internal class SquareStripeButtonLookVerticalText(button: SquareStripeButton) : 
     return UIUtil.computeStringWidth(button, button.getFontMetrics(getTextFont()), getStripeText())
   }
 
-  private fun getTextFont() = if (UISettings.getInstance().compactMode) JBFont.create(button.font).lessOn(1f) else button.font
+  private fun getTextFont() = if (UISettings.getInstance().compactMode) JBFont.create(button.font, false).lessOn(1f) else button.font
 
   private fun getStripeText(): String {
     // Don't use short title the plugin
-    return toolWindow.stripeTitleProvider.get().trim()
+    val title = toolWindow.stripeTitleProvider.get().trim()
+    val mnemonic = ActivateToolWindowAction.Manager.getMnemonicForToolWindow(toolWindow.id)
+
+    return if (showToolWindowsNumbers && mnemonic != -1) "${mnemonic.toChar()}: $title" else title
   }
 
   private fun getButtonScaledInsets(): ButtonScaledInsets {

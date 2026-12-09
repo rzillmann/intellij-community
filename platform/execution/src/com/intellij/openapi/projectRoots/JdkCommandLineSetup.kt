@@ -262,7 +262,7 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
       }
     }
 
-    val commandLineWrapperClass = commandLineWrapperClass(javaParameters)
+    val commandLineWrapperClass = commandLineWrapperClass()
 
     if (dynamicClasspath) {
       if (javaParameters.isArgFile) {
@@ -343,6 +343,10 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
         argFile.addPromisedParameter("-p", composeClassPathValues(javaParameters, modulePath))
       }
 
+      if (dynamicVMOptions) {
+        appendTargetDependentParameters(javaParameters, argFile::addPromisedParameter)
+      }
+
       if (dynamicParameters) {
         for (nextMainClassParam in getMainClassParams(javaParameters)) {
           argFile.addPromisedParameter(nextMainClassParam)
@@ -398,6 +402,7 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
             appendVmParameter(param)
           }
         }
+        appendTargetDependentParameters(javaParameters)
         jarFile.addToManifest("VM-Options", ParametersListUtil.join(properties))
       }
       else {
@@ -459,6 +464,7 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
             appendVmParameter(param)
           }
         }
+        appendTargetDependentParameters(javaParameters)
         if (toWrite.isNotEmpty()) {
           vmParamsFile = FileUtil.createTempFile("idea_vm_params$pseudoUniquePrefix", null)
           commandLine.addFileToDeleteOnTermination(vmParamsFile)
@@ -571,6 +577,13 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
     vmParameters.list.forEach {
       appendVmParameter(it)
     }
+    appendTargetDependentParameters(javaParameters)
+  }
+
+  private fun appendTargetDependentParameters(
+    javaParameters: SimpleJavaParameters,
+    addParameter: (TargetValue<String>) -> Unit = commandLine::addParameter,
+  ) {
     val targetDependentParameters = javaParameters.targetDependentParameters
     targetDependentParameters.asTargetParameters().forEach { javaParameterFunction ->
       val value = javaParameterFunction.apply(request)
@@ -584,7 +597,7 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
           requestDownloadFromTarget(path.localPath, true) { path.afterUploadOrDownloadResolved(it) }
         }
       )
-      commandLine.addParameter(value.parameter)
+      addParameter(value.parameter)
     }
     dependingOnEnvironmentPromise += environmentPromise.then { (environment, _) ->
       targetDependentParameters.setTargetEnvironment(environment)
@@ -640,18 +653,18 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
       }
     }
 
-    if (!parametersList.hasProperty("sun.stdout.encoding") &&
+    val javaVersion = JavaVersion.tryParse(javaParameters.jdk?.versionString) ?: return
+    if (javaVersion.isAtLeast(18) &&
+        !parametersList.hasProperty("sun.stdout.encoding") &&
         !parametersList.hasProperty("sun.stderr.encoding")) {
-      try {
-        val versionString = javaParameters.jdk?.versionString
-        if (versionString != null && JavaVersion.parse(versionString).isAtLeast(18)) {
-          val charset = javaParameters.charset ?: EncodingManager.getInstance().defaultCharset
-          commandLine.addParameter("-Dsun.stdout.encoding=" + charset.name())
-          commandLine.addParameter("-Dsun.stderr.encoding=" + charset.name())
-        }
-      }
-      catch (_: IllegalArgumentException) {
-      }
+      val charset = javaParameters.charset ?: EncodingManager.getInstance().defaultCharset
+      commandLine.addParameter("-Dsun.stdout.encoding=" + charset.name())
+      commandLine.addParameter("-Dsun.stderr.encoding=" + charset.name())
+    }
+
+    // since Java 25, `stdin.encoding` must match the charset that the console uses to write the process input
+    if (javaVersion.isAtLeast(25) && !parametersList.hasProperty("stdin.encoding")) {
+      commandLine.addParameter("-Dstdin.encoding=" + commandLine.charset.name())
     }
   }
 
@@ -717,47 +730,24 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
     private const val COMMAND_LINE_WRAPPER = "com.intellij.rt.execution.CommandLineWrapper"
 
     /**
-     * Finds [COMMAND_LINE_WRAPPER] first through [platformLoader], then through the class loader of [javaParameters].
-     * The second loader sees `idea_rt.jar` when the jar is in the Java plugin.
+     * Returns [COMMAND_LINE_WRAPPER] from the first [CommandLineWrapperClassProvider], or `null` when no plugin registers one.
      */
     // TODO move this class to java plugin
     @ApiStatus.Internal
     @VisibleForTesting
-    fun commandLineWrapperClass(
-      javaParameters: SimpleJavaParameters,
-      platformLoader: ClassLoader = JdkCommandLineSetup::class.java.classLoader,
-    ): Class<*>? {
-      val loaders = linkedSetOf(platformLoader)
-      val parametersLoader = javaParameters.javaClass.classLoader
-      if (parametersLoader != null) {
-        loaders.add(parametersLoader)
-      }
-      for (loader in loaders) {
-        try {
-          return loader.loadClass(COMMAND_LINE_WRAPPER)
-        }
-        catch (_: ClassNotFoundException) {
-        }
-      }
-      return null
+    fun commandLineWrapperClass(): Class<*>? {
+      return CommandLineWrapperClassProvider.EP_NAME.extensionsIfPointIsRegistered.firstOrNull()?.commandLineWrapperClass
     }
 
     /**
-     * Reports a classpath shortening that falls back to the full `-classpath` because [COMMAND_LINE_WRAPPER] is not found.
+     * Reports a classpath shortening that falls back to the full `-classpath` because no plugin registers
+     * a [CommandLineWrapperClassProvider]. A product without the Java plugin has no provider.
      * The full classpath can exceed the OS command line limit, and then the process does not start.
      */
     private fun reportMissingCommandLineWrapper(javaParameters: SimpleJavaParameters) {
       val mode = if (javaParameters.isUseClasspathJar) "a classpath jar" else "a classpath file"
-      val message = "$COMMAND_LINE_WRAPPER is not found by the class loaders of ${JdkCommandLineSetup::class.java.name} " +
-                    "and ${javaParameters.javaClass.name}; the command line uses the full -classpath instead of $mode"
-      if (javaParameters.isUseClasspathJar) {
-        // only a Java run configuration requests MANIFEST, so idea_rt.jar must be reachable
-        LOG.error(message)
-      }
-      else {
-        // CLASSPATH_FILE is the default, and a product without the Java plugin has no idea_rt.jar
-        LOG.warn(message)
-      }
+      LOG.warn("No ${CommandLineWrapperClassProvider::class.java.name} gives $COMMAND_LINE_WRAPPER; " +
+               "the command line uses the full -classpath instead of $mode")
     }
 
     private fun ParametersList.isExplicitClassPath(): Boolean {
@@ -792,20 +782,21 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
 
     private val myPromisedOptionValues: MutableMap<String, TargetValue<String>> = LinkedHashMap()
     private val myPromisedParameters = mutableListOf<TargetValue<String>>()
-    private val myAllPromises = mutableListOf<Promise<String>>()
 
     fun addPromisedParameter(@NonNls optionName: String, promisedValue: TargetValue<String>) {
       myPromisedOptionValues[optionName] = promisedValue
-      registerPromise(promisedValue)
     }
 
     fun addPromisedParameter(promisedValue: TargetValue<String>) {
       myPromisedParameters.add(promisedValue)
-      registerPromise(promisedValue)
     }
 
     fun scheduleWriteFileWhenReady(vmParameters: ParametersList, rememberContent: () -> Unit) {
-      myAllPromises.collectResults().onSuccess {
+      val promises = buildList {
+        addAll(myPromisedOptionValues.values)
+        addAll(myPromisedParameters)
+      }.map { it.targetValue }
+      promises.collectResults().onSuccess {
         try {
           writeArgFileNow(vmParameters)
           rememberContent.invoke()
@@ -836,10 +827,6 @@ class JdkCommandLineSetup(private val request: TargetEnvironmentRequest) {
         fileArgs.add(nextResolvedParameter.targetValue.blockingGet(0))
       }
       CommandLineWrapperUtil.writeArgumentsFile(file, fileArgs, platform.lineSeparator, charset)
-    }
-
-    private fun registerPromise(value: TargetValue<String>) {
-      myAllPromises.add(value.targetValue)
     }
 
   }

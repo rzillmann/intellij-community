@@ -24,8 +24,10 @@ import com.jetbrains.python.psi.PyCallExpression
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyElement
 import com.jetbrains.python.psi.PyElementType
+import com.jetbrains.python.psi.PyEllipsisLiteralExpression
 import com.jetbrains.python.psi.PyExpression
 import com.jetbrains.python.psi.PyExpressionCodeFragment
+import com.jetbrains.python.psi.PyExpressionStatement
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyKeywordArgument
@@ -35,6 +37,7 @@ import com.jetbrains.python.psi.PySequenceExpression
 import com.jetbrains.python.psi.PyStatementList
 import com.jetbrains.python.psi.PyStringLiteralExpression
 import com.jetbrains.python.psi.PyTargetExpression
+import org.jetbrains.annotations.ApiStatus
 
 object PyPsiUtils {
   private val LOG = Logger.getInstance(PyPsiUtils::class.java.name)
@@ -71,10 +74,7 @@ object PyPsiUtils {
    */
   @JvmStatic
   fun getPrevNonCommentSibling(start: PsiElement?, strict: Boolean): PsiElement? {
-    if (!strict && !(start is PsiWhiteSpace || start is PsiComment)) {
-      return start
-    }
-    return PsiTreeUtil.skipWhitespacesAndCommentsBackward(start)
+    return PyPsiUtilsCore.getPrevNonCommentSibling(start, strict)
   }
 
   /**
@@ -99,17 +99,7 @@ object PyPsiUtils {
    */
   @JvmStatic
   fun getPrevNonWhitespaceSiblingOnSameLine(element: PsiElement): PsiElement? {
-    var cur = element.prevSibling
-    while (cur != null) {
-      if (cur !is PsiWhiteSpace) {
-        return cur
-      }
-      else if (cur.textContains('\n')) {
-        break
-      }
-      cur = cur.prevSibling
-    }
-    return null
+    return PyPsiUtilsCore.getPrevNonWhitespaceSiblingOnSameLine(element)
   }
 
   /**
@@ -294,6 +284,14 @@ object PyPsiUtils {
       }
     }
   }
+
+  /**
+   * Checks that [statement] is `pass` or a lone `...`, which stand for an empty body.
+   */
+  @ApiStatus.Internal
+  @JvmStatic
+  fun isPlaceholderStatement(statement: PsiElement): Boolean =
+    statement is PyPassStatement || statement is PyExpressionStatement && statement.expression is PyEllipsisLiteralExpression
 
   @JvmStatic
   fun isMethodContext(element: PsiElement?): Boolean {
@@ -601,13 +599,7 @@ object PyPsiUtils {
    */
   @JvmStatic
   fun getElementTextWithoutHostEscaping(element: PsiElement): String {
-    val manager = InjectedLanguageManager.getInstance(element.project)
-    if (manager.isInjectedFragment(element.containingFile)) {
-      return manager.getUnescapedText(element)
-    }
-    else {
-      return element.text
-    }
+    return PyPsiUtilsCore.getElementTextWithoutHostEscaping(element)
   }
 
   @JvmStatic

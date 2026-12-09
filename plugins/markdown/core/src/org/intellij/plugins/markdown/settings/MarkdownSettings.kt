@@ -13,9 +13,10 @@ import com.intellij.openapi.editor.colors.impl.AppEditorFontOptions
 import com.intellij.openapi.fileEditor.TextEditorWithPreview
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.getOpenedProjects
-import com.intellij.ui.treeStructure.ProjectViewUpdateCause
 import com.intellij.util.application
 import com.intellij.util.messages.Topic
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanelProvider
 
 const val MARKDOWN_SETTINGS_FILE_NAME: String = "markdown.xml"
@@ -52,13 +53,18 @@ class MarkdownSettings private constructor(private val legacyProject: Project?):
     get() = preferences.splitLayout
     set(value) { preferences.splitLayout = value }
 
+  @Suppress("RemoveRedundantQualifierName")
   var previewPanelProviderInfo: MarkdownHtmlPanelProvider.ProviderInfo
-    get() = preferences.previewPanelProviderInfo
+    get() = preferences.previewPanelProviderInfo ?: MarkdownSettings.defaultProviderInfo
     set(value) { preferences.previewPanelProviderInfo = value }
 
   var isVerticalSplit: Boolean
     get() = preferences.isVerticalSplit
     set(value) { preferences.isVerticalSplit = value }
+
+  var previewMode: MarkdownPreviewMode
+    get() = preferences.previewMode
+    set(value) { preferences.previewMode = value }
 
   var isAutoScrollEnabled: Boolean
     get() = preferences.isAutoScrollEnabled
@@ -125,14 +131,15 @@ class MarkdownSettings private constructor(private val legacyProject: Project?):
     publisher.settingsChanged(this)
     if (wasFileGroupingEnabled != isFileGroupingEnabled) {
       for (project in getOpenedProjects()) {
-        ProjectView.getInstance(project).refresh(ProjectViewUpdateCause.SETTINGS)
+        ProjectView.getInstance(project).refresh()
       }
     }
   }
 
   /** Replaces application defaults with project settings once per project. Non-default application values take priority. */
   internal suspend fun reconcileWithProject(project: Project) {
-    val projectState = project.serviceAsync<LegacyMarkdownSettingsV1>().loadedState ?: return
+    val legacySettings = withContext(Dispatchers.Default) { project.serviceAsync<LegacyMarkdownSettingsV1>() }
+    val projectState = legacySettings.loadedState ?: return
     val properties = PropertiesComponent.getInstance(project)
     if (properties.getBoolean(PROJECT_SETTINGS_MIGRATED)) return
     reconcileWithProject(projectState)
@@ -193,19 +200,16 @@ class MarkdownSettings private constructor(private val legacyProject: Project?):
   companion object {
     private const val PROJECT_SETTINGS_MIGRATED = "markdown.settings.migrated.v1"
 
-    internal val defaultFontSize
-      get() = (checkNotNull(AppEditorFontOptions.getInstance().state).FONT_SIZE + 0.5).toInt()
+    internal const val DEFAULT_PREVIEW_FONT_SIZE: Int = 15
 
     internal val defaultFontFamily
-      get() = checkNotNull(AppEditorFontOptions.getInstance().state).FONT_FAMILY
+      get() = AppEditorFontOptions.getInstance().state.FONT_FAMILY
 
     @JvmStatic
     val defaultProviderInfo: MarkdownHtmlPanelProvider.ProviderInfo
       get() {
-        return MarkdownHtmlPanelProvider.getProviders()
-          .firstOrNull { it.isAvailable() == MarkdownHtmlPanelProvider.AvailabilityInfo.AVAILABLE }
-          ?.providerInfo
-               ?: MarkdownHtmlPanelProvider.getProviders().firstOrNull()?.providerInfo
+        return MarkdownHtmlPanelProvider.getAvailable()?.providerInfo
+               ?: MarkdownHtmlPanelProvider.firstProviderOrNull()?.providerInfo
                ?: MarkdownHtmlPanelProvider.ProviderInfo("Unavailable", "Unavailable")
       }
 
@@ -218,4 +222,9 @@ class MarkdownSettings private constructor(private val legacyProject: Project?):
 
     suspend fun getInstanceAsync(): MarkdownSettings = serviceAsync()
   }
+}
+
+enum class MarkdownPreviewMode {
+  JCEF,
+  EDITOR,
 }

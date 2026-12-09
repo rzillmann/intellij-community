@@ -5,6 +5,7 @@ package com.intellij.ide.ui.laf
 
 import com.intellij.CommonBundle
 import com.intellij.diagnostic.StartUpMeasurer
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.diagnostic.runActivity
 import com.intellij.icons.AllIcons
 import com.intellij.ide.IdeBundle
@@ -19,12 +20,14 @@ import com.intellij.ide.ui.UIDensity
 import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.ide.ui.UISettingsUtils
+import com.intellij.ide.ui.UITheme
 import com.intellij.ide.ui.UIThemeProvider
 import com.intellij.ide.ui.laf.SystemDarkThemeDetector.Companion.createParametrizedDetector
 import com.intellij.ide.ui.laf.darcula.DarculaLaf
 import com.intellij.ide.ui.laf.darcula.ui.installNewUiOnOffButtonUI
 import com.intellij.ide.ui.laf.intellij.IdeaPopupMenuUI
 import com.intellij.ide.util.PropertiesComponent
+import com.intellij.idea.AppMode
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -37,6 +40,7 @@ import com.intellij.openapi.actionSystem.impl.ActionToolbarImpl
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ApplicationNamesInfo
 import com.intellij.openapi.application.CoroutineSupport
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ex.ApplicationInfoEx
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.ui
@@ -68,6 +72,9 @@ import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.openapi.util.registry.RegistryManager
+import com.intellij.openapi.util.registry.RegistryValue
+import com.intellij.openapi.util.registry.RegistryValueListener
 import com.intellij.openapi.wm.impl.IdeGlassPaneImpl
 import com.intellij.openapi.wm.impl.ToolWindowManagerImpl
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
@@ -100,12 +107,14 @@ import com.intellij.util.PlatformUtils
 import com.intellij.util.SVGLoader.colorPatcherProvider
 import com.intellij.util.concurrency.SynchronizedClearableLazy
 import com.intellij.util.ui.EDT
+import com.intellij.util.ui.GraphicsUtil
 import com.intellij.util.ui.JBDimension
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBInsets
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.RawSwingDispatcher
 import com.intellij.util.ui.StartupUiUtil
+import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +125,7 @@ import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.TestOnly
+import org.jetbrains.annotations.VisibleForTesting
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
@@ -189,7 +199,9 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
 
   private val storedDefaults = HashMap<String?, MutableMap<String, Any?>>()
   private val lafComboBoxModel = SynchronizedClearableLazy {
-    LafComboBoxModel(ThemeListProvider.getInstance().getShownThemes())
+    val model = LafComboBoxModel(ThemeListProvider.getInstance().getShownThemes())
+    currentTheme?.let { model.selectedItem = LafReference(it.name, it.id) }
+    model
   }
 
   // SystemDarkThemeDetector must be created as part of LafManagerImpl initialization and not on demand because system listeners are added
@@ -273,10 +285,23 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
 
     updateUI(isFirstSetup = true)
     detectAndSyncLaf()
+    showLegacyThemesIfUsed()
   }
 
   private fun addListeners() {
     UIThemeProvider.EP_NAME.addExtensionPointListener(coroutineScope, service<LafDynamicPluginManager>().createUiThemeEpListener(manager = this))
+    RegistryManager.getInstance().get(LegacyThemes.SHOW_LEGACY_THEMES_KEY).addListener(object : RegistryValueListener {
+      override fun afterValueChanged(value: RegistryValue) {
+        coroutineScope.launch(Dispatchers.EDT) {
+          showLegacyThemesIfUsed()
+          updateLafComboboxModel()
+        }
+      }
+    }, coroutineScope)
+
+    // A Swing component keeps the antialiasing of its text in a client property, so a change of the antialiasing sets it
+    // again.
+    UISettings.getInstance().addIdeAntialiasingListener(coroutineScope) { applyIdeAntialiasingToAllComponents() }
     @Suppress("ObjectLiteralToLambda")
     ApplicationManager.getApplication().messageBus.connect(coroutineScope).subscribe(UISettingsListener.TOPIC, object : UISettingsListener {
       override fun uiSettingsChanged(uiSettings: UISettings) {
@@ -434,6 +459,7 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
                                                     /* force = */ true,
                                                     /* lockEditorScheme = */ true)
       }
+      showLegacyThemesIfUsed()
     }
   }
 
@@ -661,6 +687,7 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
     }
 
     currentTheme = lookAndFeelInfo
+    showLegacyThemesIfUsed()
     selectComboboxModel()
     if (!isFirstSetup && installEditorScheme) {
       updateEditorSchemeIfNecessary(oldLaf = oldLaf)
@@ -748,14 +775,15 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
 
   override fun applyDensity() {
     val uiSettings = UISettings.getInstance()
-    val ideScale = uiSettings.currentIdeScale
 
     // need to temporarily reset this to correctly apply new size values
-    uiSettings.currentIdeScale = 1f
-    uiSettings.fireUISettingsChanged()
-    setCurrentLookAndFeel(currentTheme!!, true)
+    uiSettings.runWithIdeScale(1f) {
+      uiSettings.fireUISettingsChanged()
+      setCurrentLookAndFeel(currentTheme!!, true)
+      updateUI()
+    }
+    // The temporary scale changes no used UI option, so the listener does not update the UI back to the real scale.
     updateUI()
-    uiSettings.currentIdeScale = ideScale
     uiSettings.fireUISettingsChanged()
 
     if (SystemInfo.isMac) {
@@ -947,6 +975,7 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
     }
 
     autodetect = value
+    showLegacyThemesIfUsed()
 
     // Notify autodetect is changed
     notifyLookAndFeelChanged()
@@ -973,12 +1002,33 @@ class LafManagerImpl(private val coroutineScope: CoroutineScope) : LafManager(),
     return preferredDarkThemeId
   }
 
+  /**
+   * Returns the IDs of the used themes. They are the current theme and, with the OS sync, the preferred themes.
+   */
+  private fun usedThemeIds(): List<String> =
+    listOfNotNull(currentTheme?.id) + if (getAutodetect()) listOfNotNull(preferredDarkThemeId, preferredLightThemeId) else emptyList()
+
+  /**
+   * Sets the [LegacyThemes.SHOW_LEGACY_THEMES_KEY] registry key to `true` if the user uses a legacy theme. See [usedThemeIds].
+   * The check occurs at the IDE start, at each change of the used themes, and at each change of the registry key.
+   */
+  private fun showLegacyThemesIfUsed() {
+    val app = ApplicationManager.getApplication()
+    if (app.isUnitTestMode || app.isHeadlessEnvironment || AppMode.isRemoteDevHost()) {
+      return
+    }
+
+    LegacyThemes.showIfUsed(usedThemeIds())
+  }
+
   override fun setPreferredDarkLaf(value: UIThemeLookAndFeelInfo) {
     preferredDarkThemeId = value.id
+    showLegacyThemesIfUsed()
   }
 
   override fun setPreferredLightLaf(value: UIThemeLookAndFeelInfo) {
     preferredLightThemeId = value.id
+    showLegacyThemesIfUsed()
   }
 
   override fun resetPreferredEditorColorScheme() {
@@ -1434,6 +1484,67 @@ private fun fixPopupWeight() {
   PopupUtil.setPopupType(factory, popupWeight)
 }
 
+/**
+ * Creates the JDK font manager and the composite font of Inter before the system font scan.
+ * The JDK caches both, so the LaF initialization in the EDT finds them ready.
+ */
+@Internal
+@Suppress("JAVA_MODULE_DOES_NOT_EXPORT_PACKAGE")
+suspend fun preloadDefaultUiFont() {
+  val shouldPreload = shouldPreloadDefaultUiFont(
+    isMac = SystemInfoRt.isMac,
+    isJetBrainsJvm = SystemInfo.isJetBrainsJvm,
+    fallbackToSystemFont = shouldFallbackToSystemFont,
+    isNewUi = ExperimentalUI.isNewUI(),
+    isInterForced = Registry.`is`("ide.ui.font.force.use.inter.font", false),
+    isCustomUiFont = UISettings.instanceOrNull?.overrideLafFonts == true,
+  )
+  if (!shouldPreload) {
+    return
+  }
+
+  try {
+    span("font manager creation") {
+      sun.font.FontManagerFactory.getInstance()
+      Unit
+    }
+  }
+  catch (e: Exception) {
+    rethrowControlFlowException(e)
+    LOG.warn("Cannot create the font manager", e)
+  }
+  try {
+    span("Inter composite font creation") {
+      StartupUiUtil.getFontWithFallback(INTER_NAME, Font.PLAIN, INTER_SIZE.toFloat())
+    }
+  }
+  catch (e: Exception) {
+    rethrowControlFlowException(e)
+    LOG.warn("Cannot preload the Inter font", e)
+  }
+}
+
+/**
+ * Says if the startup preloads the default UI font.
+ * The preload helps only when the LaF uses Inter, with the condition of [useInterFont].
+ * macOS builds no composite font. A custom UI font replaces Inter.
+ */
+@Internal
+@VisibleForTesting
+fun shouldPreloadDefaultUiFont(
+  isMac: Boolean,
+  isJetBrainsJvm: Boolean,
+  fallbackToSystemFont: Boolean,
+  isNewUi: Boolean,
+  isInterForced: Boolean,
+  isCustomUiFont: Boolean,
+): Boolean {
+  if (isMac || isCustomUiFont) {
+    return false
+  }
+  return ((isNewUi && isJetBrainsJvm) || isInterForced) && !fallbackToSystemFont
+}
+
 private fun useInterFont(): Boolean {
   return ((ExperimentalUI.isNewUI() && SystemInfo.isJetBrainsJvm) || Registry.`is`("ide.ui.font.force.use.inter.font", false))
          && !shouldFallbackToSystemFont
@@ -1531,6 +1642,15 @@ internal fun initFontDefaults(defaults: UIDefaults, uiFont: FontUIResource) {
   defaults.put("EditorPane.font", textFont)
 }
 
+/** Sets the antialiasing of [UISettings.ideAAType] to each component of each window. */
+private fun applyIdeAntialiasingToAllComponents() {
+  for (window in Window.getWindows()) {
+    for (component in UIUtil.uiTraverser(window).filter(JComponent::class.java)) {
+      GraphicsUtil.setAntialiasingType(component, AntialiasingType.getAATextInfoForSwingComponent())
+    }
+  }
+}
+
 private fun computeValuesOfUsedUiOptions(): List<Any?> {
   val uiSettings = UISettings.getInstance()
   return listOf(
@@ -1573,7 +1693,7 @@ private sealed interface DefaultThemeStrategy {
 }
 
 private data object DefaultNewUiThemeStrategy : DefaultThemeStrategy {
-  override fun getPlatformDefaultId(isDark: Boolean) = if (isDark) "Islands Dark" else "Islands Light"
+  override fun getPlatformDefaultId(isDark: Boolean) = if (isDark) UITheme.ISLANDS_DARK_ID else UITheme.ISLANDS_LIGHT_ID
 
   override fun getProductDefaultId(isDark: Boolean, appInfo: ApplicationInfoEx): String? {
     return if (isDark) appInfo.defaultDarkLaf else appInfo.defaultLightLaf

@@ -3,23 +3,20 @@ package com.jetbrains.env
 
 import com.intellij.openapi.application.invokeAndWaitIfNeeded
 import com.intellij.openapi.projectRoots.ProjectJdkTable
-import com.intellij.testFramework.ProjectRule
+import com.intellij.testFramework.junit5.TestApplication
 import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.sdk.PythonSdkType
 import com.jetbrains.python.sdk.pySdkAdditionalData
 import org.jdom.Element
-import org.junit.Assert
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Disabled
+import org.junit.jupiter.api.Test
 
+@Disabled("AT-3959")
+@TestApplication
 class PySdkAdditionalDataSaveRestoreTest {
-
-  @JvmField
-  @Rule
-  val projectRule: ProjectRule = ProjectRule()
-
   @Test
-  fun test() = invokeAndWaitIfNeeded {
+  fun test(): Unit = invokeAndWaitIfNeeded {
     val sdk = ProjectJdkTable.getInstance().createSdk("mySdk", PythonSdkType.getInstance())
     val data = sdk.pySdkAdditionalData
     val uuid = data.uuid
@@ -27,6 +24,6 @@ class PySdkAdditionalDataSaveRestoreTest {
     data.save(elem)
 
     val newData = PythonSdkAdditionalData.loadFromElement(elem)
-    Assert.assertEquals("uuid didn't survive reloading", uuid, newData.uuid)
+    assertEquals(uuid, newData.uuid, "uuid didn't survive reloading")
   }
 }

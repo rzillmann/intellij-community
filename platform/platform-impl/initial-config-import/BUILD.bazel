@@ -1,3 +1,5 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,15 +24,20 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "//platform/util-ex",
+        "//platform/forms_rt:java-guiForms-rt",
+        "//platform/platform-util-io-impl:ide-util-io-impl",
+        "//libraries/fastutil",
+    ],
+    deps = [
+        # do not sort,
         "//platform/platform-impl:ide-impl",
         "//platform/core-api:core",
         "//platform/core-impl",
         "//platform/projectModel-api:projectModel",
         "//platform/service-container",
-        "//platform/forms_rt:java-guiForms-rt",
         "//libraries/jackson3/jackson:libraries-jackson3",
         "//platform/statistics",
         "//platform/core-ui",
@@ -39,53 +46,59 @@ jvm_library(
         "//platform/util/xmlDom",
         "//platform/ide-core/plugins",
         "//platform/ide-core",
-        "//platform/platform-util-io-impl:ide-util-io-impl",
-        "//libraries/fastutil",
         "//platform/util/concurrency",
-    ],
-)
-
-jvm_library(
-    name = "initial-config-import_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.ide.initialConfigImport",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":initial-config-import",
-        "//platform/util-ex:util-ex_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/service-container:service-container_test_lib",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//libraries/jackson3/jackson:libraries-jackson3_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/util/xmlDom:xmlDom_test_lib",
-        "//platform/ide-core/plugins:plugins_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/platform-util-io-impl:ide-util-io-impl_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.ide.initialConfigImport` end
 
 ### auto-generated section `iml intellij.platform.ide.initialConfigImport` start
-exports_files(
-    [
-        "intellij.platform.ide.initialConfigImport.iml",
-        "resources/intellij.platform.ide.initialConfigImport.actions.xml",
-        "resources/intellij.platform.ide.initialConfigImport.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.ide.initialConfigImport",
+    descriptors = ["resources/intellij.platform.ide.initialConfigImport.xml"],
+    target = "initial-config-import",
+    exports = ["resources/intellij.platform.ide.initialConfigImport.actions.xml"],
 )
 ### auto-generated section `iml intellij.platform.ide.initialConfigImport` end
+
+### auto-generated section `build intellij.platform.ide.initialConfigImport.tests` start
+jvm_library(
+    name = "ide-initialConfigImport-tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = ["//platform/platform-impl/initial-config-import"],
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/assertj-core",
+        "//libraries/junit6",
+        "//platform/core-api:core",
+        "//platform/core-impl",
+        "//platform/ide-core/plugins",
+        "//platform/platform-impl:ide-impl",
+        "//platform/util",
+    ],
+)
+### auto-generated section `build intellij.platform.ide.initialConfigImport.tests` end
+
+### auto-generated section `iml intellij.platform.ide.initialConfigImport.tests` start
+jps_module(
+    name = "intellij.platform.ide.initialConfigImport.tests",
+    resources = False,
+    target = "ide-initialConfigImport-tests_test_lib",
+)
+### auto-generated section `iml intellij.platform.ide.initialConfigImport.tests` end
+
+### auto-generated section `test intellij.platform.ide.initialConfigImport.tests` start
+jps_test(
+    name = "ide-initialConfigImport-tests_test",
+    runtime_deps = [":ide-initialConfigImport-tests_test_lib"],
+)
+### auto-generated section `test intellij.platform.ide.initialConfigImport.tests` end

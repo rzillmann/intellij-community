@@ -17,6 +17,7 @@ import com.intellij.platform.lsp.impl.serviceView.LspServiceViewSupport
 import com.intellij.util.ConcurrencyUtil
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
+import org.eclipse.lsp4j.InitializeParams
 import org.eclipse.lsp4j.InitializeResult
 import org.eclipse.lsp4j.InitializedParams
 import org.eclipse.lsp4j.jsonrpc.RemoteEndpoint
@@ -43,6 +44,7 @@ internal abstract class Lsp4jServerConnector protected constructor(private val l
   protected abstract val ideToServerStream: OutputStream
   protected abstract val serverToIdeStream: InputStream
 
+  @Volatile
   private var lsCommunicationLogger: LanguageServiceLogger? = null
 
   protected abstract fun prepareConnect()
@@ -65,7 +67,12 @@ internal abstract class Lsp4jServerConnector protected constructor(private val l
 
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
-  internal fun connect(onSuccess: (InitializeResult) -> Unit) {
+  internal fun connect(onSuccess: (InitializeParams, InitializeResult) -> Unit) {
+    // On this thread, before `initialize` is sent, so the log has the request. If `connect` fails, `shutdownExitDisconnect` disconnects it.
+    if (LanguageServiceLoggerService.isDebugLogEnabled()) {
+      lsCommunicationLogger = LanguageServiceLoggerService.getInstance().connect(descriptor.presentableName, true)
+    }
+
     prepareConnect()
 
     val messageJsonHandler = createMessageJsonHandler()
@@ -82,9 +89,6 @@ internal abstract class Lsp4jServerConnector protected constructor(private val l
     ApplicationManager.getApplication().executeOnPooledThread {
       ConcurrencyUtil.runUnderThreadName("LSP Listener: $descriptor") {
         logger.debug("$descriptor: LSP server listener thread started")
-        if (LanguageServiceLoggerService.isDebugLogEnabled()) {
-          lsCommunicationLogger = LanguageServiceLoggerService.getInstance().connect(descriptor.presentableName, true)
-        }
         try {
           StreamMessageProducer(serverToIdeStream, messageJsonHandler).use { messageProducer ->
             messageProducer.listen(remoteEndpoint)
@@ -120,17 +124,19 @@ internal abstract class Lsp4jServerConnector protected constructor(private val l
 
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   @RequiresReadLockAbsence
-  private fun initializeLsp4jServer(onSuccess: (InitializeResult) -> Unit) {
+  private fun initializeLsp4jServer(onSuccess: (InitializeParams, InitializeResult) -> Unit) {
     logger.debug("$descriptor: initializing LSP server")
 
     var error: Throwable? = null
     val countDownLatch = CountDownLatch(1)
 
-    lsp4jServer.initialize(descriptor.createInitializeParams())
+    val initializeParams = descriptor.createInitializeParams()
+
+    lsp4jServer.initialize(initializeParams)
       .whenComplete { result: InitializeResult?, th: Throwable? ->
         if (result != null) {
           lsp4jServer.initialized(InitializedParams())
-          onSuccess(result)
+          onSuccess(initializeParams, result)
         }
         else {
           error = th ?: RuntimeException("No InitializeResult")

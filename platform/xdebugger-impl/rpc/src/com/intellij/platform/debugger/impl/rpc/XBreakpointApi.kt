@@ -3,13 +3,18 @@ package com.intellij.platform.debugger.impl.rpc
 
 import com.intellij.ide.rpc.DocumentPatchVersion
 import com.intellij.ide.rpc.FrontendDocumentId
+import com.intellij.ide.rpc.awaitWithOptionalLocalFallback
 import com.intellij.ide.rpc.util.TextRangeDto
 import com.intellij.ide.ui.icons.IconId
 import com.intellij.ide.vfs.VirtualFileId
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.platform.project.ProjectId
 import com.intellij.platform.rpc.lite.LiteRemoteApiProviderService
 import com.intellij.xdebugger.breakpoints.SuspendPolicy
+import com.intellij.xdebugger.breakpoints.XDataBreakpointAccessType
+import com.intellij.xdebugger.breakpoints.XDataBreakpointHitCountMode
+import com.intellij.xdebugger.breakpoints.XDataBreakpointLifetime
 import com.intellij.xdebugger.breakpoints.XLineBreakpointVerticalPlacement
 import com.intellij.xdebugger.evaluation.EvaluationMode
 import fleet.rpc.RemoteApi
@@ -18,6 +23,7 @@ import fleet.rpc.core.RpcFlow
 import fleet.rpc.remoteApiDescriptor
 import kotlinx.serialization.Serializable
 import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.annotations.Nls
 
 @ApiStatus.Internal
 @Rpc
@@ -54,6 +60,12 @@ interface XBreakpointApi : RemoteApi<Unit> {
 
   suspend fun setPlacement(breakpointId: XBreakpointId, requestId: Long, placement: XLineBreakpointVerticalPlacement)
 
+  suspend fun setDataBreakpointAccessType(breakpointId: XBreakpointId, requestId: Long, accessType: XDataBreakpointAccessType?)
+
+  suspend fun setDataBreakpointLifetime(breakpointId: XBreakpointId, requestId: Long, lifetime: XDataBreakpointLifetime?)
+
+  suspend fun setDataBreakpointHitCount(breakpointId: XBreakpointId, requestId: Long, enabled: Boolean, mode: XDataBreakpointHitCountMode, value: Int)
+
   /**
    * Returns `true` on success, `false` if the request should be retried later due to version mismatch.
    * [highlightRange] is the range the frontend range marker tracks, or `null` for a whole-line marker.
@@ -71,8 +83,7 @@ interface XBreakpointApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XBreakpointApi {
-      // TODO: IJPL-252054
-      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XBreakpointApi>())
+      return LiteRemoteApiProviderService.awaitWithOptionalLocalFallback(remoteApiDescriptor<XBreakpointApi>()) { serviceOrNull<XBreakpointApi>() }
     }
   }
 }
@@ -111,8 +122,10 @@ data class XBreakpointDtoState(
   val tooltipDescription: String,
   val timestamp: Long,
   val lineBreakpointInfo: XLineBreakpointInfo?,
+  val dataBreakpointInfo: XDataBreakpointInfo?,
   val requestId: Long,
   val hasCustomCondition: Boolean,
+  val dependencyUnsupportedReason: @Nls String? = null,
 )
 
 @ApiStatus.Internal
@@ -123,6 +136,19 @@ data class XLineBreakpointInfo(
   val placement: XLineBreakpointVerticalPlacement,
   val highlightingRange: TextRangeDto?,
   val file: VirtualFileId?,
+)
+
+@ApiStatus.Internal
+@Serializable
+data class XDataBreakpointInfo(
+  val expressionPresentation: @NlsSafe String?,
+  val sizeBytes: Int?,
+  val registrationError: @NlsSafe String?,
+  val accessType: XDataBreakpointAccessType?,
+  val lifetime: XDataBreakpointLifetime?,
+  val hitCountEnabled: Boolean,
+  val hitCountMode: XDataBreakpointHitCountMode,
+  val hitCountValue: Int,
 )
 
 @ApiStatus.Internal

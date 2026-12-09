@@ -1,0 +1,94 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+jps_test(
+    name = "service_test",
+    tags = [
+        "gradle-integration-tests",
+        "gradle-tests",
+    ],
+    runtime_deps = [":service_test_lib"],
+)
+### skip generation section `test intellij.gradle.tests.integration.service`
+
+### auto-generated section `build intellij.gradle.tests.integration.service` start
+jvm_library(
+    name = "service_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.gradle.tests.integration.service",
+    visibility = ["//visibility:public"],
+    exports = ["//platform/external-system-api/testFramework"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/libraries/cglib",
+        "//platform/execution.dashboard",
+        "//platform/todo/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
+    deps = [
+        # do not sort,
+        "//libraries/mockito",
+        "//libraries/junit4",
+        "//plugins/gradle",
+        "//libraries/jna",
+        "//plugins/gradle/testFramework",
+        "//platform/analysis-api:analysis",
+        "//platform/backend/workspace",
+        "//platform/core-api:core",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/external-system-impl:externalSystem-impl",
+        "//platform/buildView",
+        "//platform/testFramework/buildView",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/ide-core",
+        "//plugins/gradle/java",
+        "//plugins/gradle/java/plugin",
+        "//java/openapi:java",
+        "//jps/model-api:model",
+        "//platform/lang-core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/testFramework",
+        "//platform/testFramework/junit5",
+        "//platform/external-system-api/testFramework",
+        "//java/testFramework",
+        "//libraries/assertj-core",
+        "//libraries/groovy/json",
+        "//libraries/commons/cli",
+        "//platform/core-ui",
+        "//platform/core-impl",
+        "//platform/util-ex",
+        "//plugins/groovy",
+        "//libraries/kotlinx/coroutines/core",
+        "//platform/workspace/jps",
+        "//platform/workspace/storage",
+        "//libraries/guava",
+        "//platform/execution",
+        "//platform/eel",
+        "//platform/eel-provider",
+        "//libraries/junit5-pioneer",
+        "//plugins/gradle/completion",
+        "//platform/code-style-api:codeStyle",
+        "//libraries/junit6",
+        "//libraries/junit6-params",
+    ],
+)
+### auto-generated section `build intellij.gradle.tests.integration.service` end
+
+### auto-generated section `iml intellij.gradle.tests.integration.service` start
+jps_module(
+    name = "intellij.gradle.tests.integration.service",
+    resources = False,
+    target = "service_test_lib",
+)
+### auto-generated section `iml intellij.gradle.tests.integration.service` end

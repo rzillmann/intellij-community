@@ -2,7 +2,8 @@
   <dependencies>
     <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
     <module name="intellij.kotlin.formatter.minimal"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.implementation"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.core"/>
@@ -17,12 +18,25 @@
     <!-- endregion -->
   </dependencies>
   <extensionPoints>
+    <extensionPoint qualifiedName="org.jetbrains.kotlin.constantTrimCallSupport"
+                    interface="org.jetbrains.kotlin.idea.editor.KotlinConstantTrimCallSupport"
+                    dynamic="true"/>
     <extensionPoint qualifiedName="org.jetbrains.kotlin.smartEnterProcessorFixer" beanClass="com.intellij.lang.LanguageExtensionPoint"
                     dynamic="true">
       <with attribute="implementationClass" implements="com.intellij.lang.SmartEnterProcessorWithFixers$Fixer"/>
     </extensionPoint>
   </extensionPoints>
   <extensions defaultExtensionNs="com.intellij">
+    <!--suppress SplitModeXmlApiUsage -->
+    <targetElementEvaluator language="kotlin"
+                            implementationClass="org.jetbrains.kotlin.idea.codeInsight.search.KotlinFrontendTargetElementEvaluator"
+                            id="kotlin.basic"/>
+
+    <lang.psiStructureViewFactory
+            language="kotlin"
+            implementationClass="org.jetbrains.kotlin.idea.codeInsight.structureView.KotlinFrontendStructureViewFactory"
+            id="kotlin.basic"/>
+
     <moveLeftRightHandler language="kotlin" implementationClass="org.jetbrains.kotlin.idea.codeInsight.KotlinMoveLeftRightHandler"/>
 
     <statementUpDownMover
@@ -39,6 +53,7 @@
             implementationClass="org.jetbrains.kotlin.idea.KotlinFoldingBuilder"/>
 
     <joinLinesHandler implementation="org.jetbrains.kotlin.idea.joinLines.JoinDeclarationAndAssignmentHandler"/>
+    <joinLinesHandler implementation="org.jetbrains.kotlin.idea.joinLines.KDocJoinLinesHandler"/>
     <joinLinesHandler implementation="org.jetbrains.kotlin.idea.joinLines.JoinStatementsAddSemicolonHandler"/>
     <joinLinesHandler implementation="org.jetbrains.kotlin.idea.joinLines.JoinWhenEntryHandler"/>
     <joinLinesHandler implementation="org.jetbrains.kotlin.idea.joinLines.JoinWithTrailingCommaHandler"/>
@@ -169,5 +184,10 @@
     <smartEnterProcessorFixer
             language="kotlin"
             implementationClass="org.jetbrains.kotlin.idea.codeInsight.handlers.fixers.KotlinValueArgumentListFixer"/>
+
+    <smartEnterProcessorFixer
+            language="kotlin"
+            implementationClass="org.jetbrains.kotlin.idea.codeInsight.handlers.fixers.KotlinClassBodyFixer"
+            id="kotlin.basic"/>
   </extensions>
 </idea-plugin>

@@ -18,6 +18,8 @@
     <module name="intellij.tasks.bugzilla"/>
     <module name="intellij.tasks.jira"/>
     <module name="intellij.tasks.java"/>
+    <module name="intellij.tasks" loading="embedded"/>
+    <module name="intellij.tasks.compatibility" loading="embedded"/>
   </content>
   <content>
     <module name="intellij.libraries.xml.rpc"/>
@@ -49,6 +51,7 @@
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.markdown.utils"/>
+    <module name="intellij.platform.polySymbols.backend"/>
     <module name="intellij.platform.polySymbols"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.statistics"/>

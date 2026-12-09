@@ -1,9 +1,9 @@
 package com.intellij.platform.lsp.impl
 
-import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonSyntaxException
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.platform.lsp.impl.util.lsp4jGson
 import com.intellij.util.containers.MultiMap
 import org.eclipse.lsp4j.CallHierarchyRegistrationOptions
 import org.eclipse.lsp4j.CodeActionRegistrationOptions
@@ -21,6 +21,7 @@ import org.eclipse.lsp4j.DocumentOnTypeFormattingRegistrationOptions
 import org.eclipse.lsp4j.DocumentRangeFormattingRegistrationOptions
 import org.eclipse.lsp4j.DocumentSymbolRegistrationOptions
 import org.eclipse.lsp4j.ExecuteCommandRegistrationOptions
+import org.eclipse.lsp4j.FileOperationOptions
 import org.eclipse.lsp4j.FoldingRangeProviderOptions
 import org.eclipse.lsp4j.HoverRegistrationOptions
 import org.eclipse.lsp4j.ImplementationRegistrationOptions
@@ -41,7 +42,6 @@ import org.eclipse.lsp4j.TypeDefinitionRegistrationOptions
 import org.eclipse.lsp4j.TypeHierarchyRegistrationOptions
 import org.eclipse.lsp4j.Unregistration
 import org.eclipse.lsp4j.WorkspaceSymbolRegistrationOptions
-import org.eclipse.lsp4j.jsonrpc.json.MessageJsonHandler
 
 /**
  * Tracks dynamically registered IDE capabilities, which means handling the
@@ -98,6 +98,7 @@ internal class LspDynamicCapabilities {
     val typeDefinition = registration("textDocument/typeDefinition", TypeDefinitionRegistrationOptions::class.java)
     val prepareTypeHierarchy = registration("textDocument/prepareTypeHierarchy", TypeHierarchyRegistrationOptions::class.java)
     val symbol = registration("workspace/symbol", WorkspaceSymbolRegistrationOptions::class.java)
+    val willRenameFiles = registration("workspace/willRenameFiles", FileOperationOptions::class.java)
 
     private fun <T> registration(registrationCapability: String, registrationOptionsClass: Class<T>): Pair<String, Class<T>> {
       val result = registrationCapability to registrationOptionsClass
@@ -108,7 +109,6 @@ internal class LspDynamicCapabilities {
 
 
   private val capabilityToInfo: MultiMap<String, CapabilityInfo> = MultiMap.createConcurrent()
-  private val gson: Gson = MessageJsonHandler(emptyMap()).gson
 
   /**
    * Handles the [client/registerCapability](https://microsoft.github.io/language-server-protocol/specification/#client_registerCapability)
@@ -135,7 +135,7 @@ internal class LspDynamicCapabilities {
     val jsonObject = registration.registerOptions as? JsonObject ?: return null
     val clazz = capabilityToLsp4jRegistrationOptionsClass[registration.method] ?: return null
     try {
-      return gson.fromJson(jsonObject, clazz)
+      return lsp4jGson.fromJson(jsonObject, clazz)
     }
     catch (e: JsonSyntaxException) {
       thisLogger().warn("Failed to convert options of `${registration.method}` to ${clazz.simpleName} class: $e\n$jsonObject")

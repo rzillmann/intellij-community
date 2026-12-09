@@ -1,55 +1,68 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
-load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.textmate.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.textmate",
-        "intellij.textmate.common",
-        "intellij.textmate.core",
-        "intellij.textmate.joni",
-        "intellij.textmate.backend",
-        "intellij.libraries.joni",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.textmate": "//plugins/textmate",
+        "intellij.textmate.common": "//plugins/textmate/common",
+        "intellij.textmate.core": "//plugins/textmate/core",
+        "intellij.textmate.joni": "//plugins/textmate/joni",
+        "intellij.textmate.backend": "//plugins/textmate/backend",
+        "intellij.libraries.joni": "//libraries/joni",
+    },
     main_module = "intellij.textmate.plugin",
+    module_labels = {"intellij.textmate.plugin": "//plugins/textmate/plugin"},
 )
 ### auto-generated section `dev intellij.textmate.plugin` end
 
 ### auto-generated section `build intellij.textmate.plugin` start
-jvm_library(
+ij_plugin_module(
     name = "plugin",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.textmate.plugin",
+    # manually written attribute
+    non_classpath_data = ["//plugins/textmate:bundles_resources"],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.textmate.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.textmate.plugin` end
 
-### auto-generated section `iml intellij.textmate.plugin` start
-exports_files(
-    [
-        "intellij.textmate.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.textmate.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin_plugin_module",
+    content_modules = [
+        # do not sort,
+        "//plugins/textmate",
+        "//plugins/textmate/common",
+        "//plugins/textmate/core",
+        "//plugins/textmate/joni",
+        "//plugins/textmate/backend",
+        "//libraries/joni:joni_plugin_module",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//remote-dev/cwm-guest/plugins/textmate.split.frontend:textmate-frontend-split",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.textmate.plugin` end
+
+### auto-generated section `iml intellij.textmate.plugin` start
+jps_module(
+    name = "intellij.textmate.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.textmate.plugin` end

@@ -3,6 +3,7 @@ package com.intellij.terminal.frontend.toolwindow
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.terminal.frontend.view.TerminalView
 import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManager
@@ -37,14 +38,14 @@ interface TerminalToolWindowTabsManager {
    *
    * Supports both tool-window attached tabs and tabs created with `shouldAddToToolWindow(false)`.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun closeTab(tab: TerminalToolWindowTab)
 
   /**
    * Close the given tool window tab but leave the underlying terminal process running.
    * So, the [TerminalToolWindowTab] can be able to be used in the other context (for example, to be opened as the editor tab).
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun detachTab(tab: TerminalToolWindowTab)
 
   /**
@@ -54,7 +55,7 @@ interface TerminalToolWindowTabsManager {
    * Worth specifying when the terminal tool window is split to open the tab in the specific area.
    * If it is `null`, the tab will be opened in the top-left split area (or in the main area if there are no splits).
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun attachTab(
     tab: TerminalToolWindowTab,
     contentManager: ContentManager? = null,
@@ -64,8 +65,12 @@ interface TerminalToolWindowTabsManager {
   fun addListener(parentDisposable: Disposable, listener: TerminalTabsManagerListener)
 
   companion object {
+    /**
+     * The manager of the Terminal tool window that shows [project].
+     * A frame guest shares the tool window of its frame owner, so it gets the manager of the frame owner.
+     */
     @JvmStatic
-    fun getInstance(project: Project): TerminalToolWindowTabsManager = project.service()
+    fun getInstance(project: Project): TerminalToolWindowTabsManager = IdeFrameGuests.frameOwnerOf(project).service()
   }
 }
 

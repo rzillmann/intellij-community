@@ -1,5 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", compiler_plugin_jvm_library = "jvm_library")
-load("@rules_kotlin//kotlin:kotlin.bzl", "kt_compiler_plugin")
+load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
 compiler_plugin_jvm_library(
@@ -15,6 +16,8 @@ compiler_plugin_jvm_library(
 kt_compiler_plugin(
     name = "noria-plugin",
     id = "jetbrains.fleet.noria-compiler-plugin",
+    # The plugin jar is the embeddable dialect.
+    target_embedded_compiler = True,
     visibility = ["//visibility:public"],
     deps = [":noria-compiler-plugin"],
 )
@@ -49,30 +52,11 @@ jvm_library(
         "@lib//:kotlin-compiler-embeddable-provided",
     ],
 )
-
-jvm_library(
-    name = "noria_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_noria",
-    module_name = "fleet.compiler.plugins.noria",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":noria",
-        "@lib//:kotlin-compiler-embeddable-provided",
-    ],
-)
 ### auto-generated section `build fleet.compiler.plugins.noria` end
 
 ### auto-generated section `iml fleet.compiler.plugins.noria` start
-exports_files(
-    [
-        "fleet.compiler.plugins.noria.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.compiler.plugins.noria",
+    target = "noria",
 )
 ### auto-generated section `iml fleet.compiler.plugins.noria` end

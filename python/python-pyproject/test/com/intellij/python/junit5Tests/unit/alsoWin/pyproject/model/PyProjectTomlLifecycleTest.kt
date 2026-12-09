@@ -3,13 +3,21 @@ package com.intellij.python.junit5Tests.unit.alsoWin.pyproject.model
 
 import com.intellij.facet.FacetType
 import com.intellij.facet.mock.MockFacetType
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.fileLogger
+import com.intellij.openapi.module.ModuleType
+import com.intellij.openapi.module.ModuleTypeManager
+import com.intellij.openapi.module.UnknownModuleType
+import com.intellij.openapi.module.impl.ModuleTypeManagerImpl
 import com.intellij.openapi.project.modules
+import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.writeText
+import com.intellij.platform.ImportNewProjectAttachProcessor
 import com.intellij.platform.attachToProjectAsync
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.entities.ExcludeUrlEntity
@@ -17,12 +25,10 @@ import com.intellij.platform.workspace.jps.entities.FacetEntity
 import com.intellij.platform.workspace.jps.entities.FacetEntityTypeId
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleId
-import com.intellij.platform.workspace.jps.entities.SdkId
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.platform.workspace.jps.entities.SourceRootTypeId
 import com.intellij.platform.workspace.jps.entities.modifyContentRootEntity
 import com.intellij.platform.workspace.jps.entities.modifyModuleEntity
-import com.intellij.platform.workspace.jps.entities.sdkId
 import com.intellij.platform.workspace.storage.entities
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
 import com.intellij.python.junit5Tests.unit.alsoWin.pyproject.div
@@ -30,9 +36,22 @@ import com.intellij.python.pyproject.PY_PROJECT_TOML
 import com.intellij.python.pyproject.model.api.ModelRebuiltListener
 import com.intellij.python.pyproject.model.internal.MODEL_REBUILD
 import com.intellij.python.pyproject.model.internal.platformBridge.toRebuildRequest
+import com.intellij.python.pyproject.model.internal.workspaceBridge.PY_PROJECT_MODEL_OWNS_MODULES_KEY
+import com.intellij.python.pyproject.model.internal.workspaceBridge.PY_PROJECT_MODEL_WRITES_MODULE_DEPENDENCIES_KEY
+import com.intellij.python.pyproject.model.internal.workspaceBridge.pyProjectTomlEntity
+import com.intellij.python.sdk.backend.PIP_MANAGER
+import com.intellij.python.sdk.backend.PyInterpreterLibraryName
+import com.intellij.python.sdk.backend.PythonInterpreterKey
+import com.intellij.python.sdk.backend.pyInterpreterDependency
+import com.intellij.python.sdk.backend.setPyInterpreterDependency
+import com.intellij.python.sdk.common.PyEnvRef
+import com.intellij.python.sdk.common.PyInterpreterRef
 import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.RegistryKeyAppLevel
 import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
 import com.intellij.testFramework.junit5.fixture.disposableFixture
+import com.intellij.testFramework.replaceService
 import com.intellij.testFramework.utils.vfs.createDirectory
 import com.intellij.testFramework.utils.vfs.createFile
 import com.intellij.util.io.createDirectories
@@ -56,8 +75,7 @@ import kotlin.time.Duration.Companion.seconds
  * Tests for pyproject.toml module lifecycle: exclude/un-exclude behavior, module adoption,
  * facet preservation, and dependency updates.
  */
-@TestApplication
-internal class PyProjectTomlLifecycleTest {
+internal abstract class PyProjectTomlLifecycleTest {
 
   companion object {
     private val log = fileLogger()
@@ -75,7 +93,7 @@ internal class PyProjectTomlLifecycleTest {
 
 
   @Test
-  fun `attach workspace`(@TempDir workspace2Parent: Path): Unit = timeoutRunBlocking {
+  fun `attach workspace`(@TempDir workspace2Parent: Path, @TestDisposable disposable: Disposable): Unit = timeoutRunBlocking {
 
     val projectRebuiltTimesCounter = AtomicInteger()
     val projectRebuiltTwoTimes = CompletableDeferred<Unit>()
@@ -113,7 +131,12 @@ internal class PyProjectTomlLifecycleTest {
     try {
       val moduleAttachedDef = CompletableDeferred<Unit>()
       val workspace2Nio = workspace2.toNioPath()
-      attachToProjectAsync(f.project, workspace2Nio, callback = { _, _ -> moduleAttachedDef.complete(Unit) })
+      // The test classpath registers no `ProjectAttachProcessor`, so pass the one PyCharm uses for a directory without `.idea`.
+      // That processor creates the module with the default module type. PyCharm makes it a Python module, and the sync adopts it.
+      ApplicationManager.getApplication().replaceService(ModuleTypeManager::class.java, PythonDefaultModuleTypeManager(), disposable)
+      val attached = attachToProjectAsync(f.project, workspace2Nio, processor = ImportNewProjectAttachProcessor(),
+                                          callback = { _, _ -> moduleAttachedDef.complete(Unit) })
+      assertThat(attached).describedAs("attach $workspace2Nio").isTrue()
       log.info("Waiting for the module attach callback")
       moduleAttachedDef.await()
       log.info("Waiting for the WSM update")
@@ -143,6 +166,14 @@ internal class PyProjectTomlLifecycleTest {
   }
 
   /**
+   * Makes a Python module the default, as `PythonModuleTypeManager` of PyCharm does.
+   * The Python module type of PyCharm is not on the test classpath, and only the id of the type goes into the module.
+   */
+  private class PythonDefaultModuleTypeManager : ModuleTypeManagerImpl() {
+    override fun getDefaultModuleType(): ModuleType<*> = UnknownModuleType(PYTHON, ModuleType.EMPTY)
+  }
+
+  /**
    * pyproject.toml inside an excluded folder should not create a module.
    * When the folder is un-excluded, the module should appear on the next reload.
    */
@@ -167,9 +198,16 @@ internal class PyProjectTomlLifecycleTest {
       }
     }
 
-    // Reload — child module should be removed (pyproject.toml is inside excluded folder)
+    // Reload — child module should be removed (pyproject.toml is inside excluded folder). Outside PyCharm the module stays,
+    // and only the pyproject.toml data goes. The clash check then moves the exclude of `sub` from the root to the child.
     f.reloadProject()
-    f.assertProjectStructure(ExpectedModule("root", contentRoot = ".", excludedFolders = listOf("sub")))
+    if (f.mode == ModuleSyncMode.KEEPING) {
+      f.assertKeptChild(sourceRoots = emptyList<String>(), excludedFolders = listOf("sub"))
+      assertThat(f.excludeNames("root")).describedAs("Module 'root' excluded folders").isEmpty()
+    }
+    else {
+      f.assertProjectStructure(ExpectedModule("root", contentRoot = ".", excludedFolders = listOf("sub")))
+    }
 
     // Un-exclude by removing the ExcludeUrlEntity
     f.project.workspaceModel.update("un-exclude sub") { storage ->
@@ -265,15 +303,16 @@ internal class PyProjectTomlLifecycleTest {
       }
     }
 
-    // Rename "old-app" to "new-app" via pyproject.toml
+    // Rename "old-app" to "new-app" via pyproject.toml. Outside PyCharm the model renames no module.
     edtWriteAction {
       f.root.findChild("app")!!.findChild(PY_PROJECT_TOML)!!.writeText("[project]\nname = \"new-app\"")
     }
+    val appName = if (f.mode == ModuleSyncMode.KEEPING) "old-app" else "new-app"
 
     f.reloadProject()
     f.assertProjectStructure(
       ExpectedModule("lib", contentRoot = "lib"),
-      ExpectedModule("new-app", contentRoot = "app"),
+      ExpectedModule(appName, contentRoot = "app"),
       ExpectedModule("root", contentRoot = "."),
     )
 
@@ -283,7 +322,7 @@ internal class PyProjectTomlLifecycleTest {
     assertThat(libFacets2).describedAs("Facet must survive after second sync").hasSize(1)
     assertThat(libFacets2.first().name).isEqualTo("TestFacet")
 
-    val appFacets = snapshot2.resolve(ModuleId("new-app"))!!.facets
+    val appFacets = snapshot2.resolve(ModuleId(appName))!!.facets
     assertThat(appFacets).describedAs("Facet must survive module rename").hasSize(1)
     assertThat(appFacets.first().name).isEqualTo("AppFacet")
   }
@@ -295,7 +334,11 @@ internal class PyProjectTomlLifecycleTest {
    * is preserved across the dependency update.
    */
   @Test
-  fun `dependencies updated when pyproject dependency direction reverses`(): Unit = timeoutRunBlocking(30.seconds) {
+  fun `dependencies updated when pyproject dependency direction reverses`(
+    @TestDisposable disposable: Disposable,
+  ): Unit = timeoutRunBlocking(30.seconds) {
+    // The write of the module dependencies replaces the dependency list, and that must keep the interpreter entry.
+    Registry.get(PY_PROJECT_MODEL_WRITES_MODULE_DEPENDENCIES_KEY).setValue(true, disposable)
     val aDir = edtWriteAction { f.root.createDirectory("a") }
     val bDir = edtWriteAction { f.root.createDirectory("b") }
     val bUri = bDir.toNioPath().toUri()
@@ -315,12 +358,15 @@ internal class PyProjectTomlLifecycleTest {
       ExpectedModule("root", contentRoot = "."),
     )
 
-    // Simulate user configuring an SDK on module A
-    val fakeSdkId = SdkId("Python 3.12", "Python SDK")
-    f.project.workspaceModel.update("set SDK") { storage ->
+    // Simulate user configuring an interpreter on module A: the interpreter library entry names it
+    val interpreterName = PyInterpreterLibraryName.of(
+      f.root.toNioPath(),
+      PythonInterpreterKey(aDir.toNioPath(), PyInterpreterRef(PyInterpreterRef.Mode.Native, PIP_MANAGER, PyEnvRef(".venv"))),
+    )
+    f.project.workspaceModel.update("set the interpreter") { storage ->
       val moduleA = storage.resolve(ModuleId("A"))!!
       storage.modifyModuleEntity(moduleA) {
-        sdkId = fakeSdkId
+        dependencies.setPyInterpreterDependency(interpreterName)
       }
     }
 
@@ -337,10 +383,11 @@ internal class PyProjectTomlLifecycleTest {
       ExpectedModule("root", contentRoot = "."),
     )
 
-    // Verify SDK is preserved on module A
+    // Verify the interpreter is preserved on module A
     val moduleA2 = f.project.workspaceModel.currentSnapshot.resolve(ModuleId("A"))!!
-    assertThat(moduleA2.sdkId).describedAs("SDK should be preserved across dependency update")
-      .isEqualTo(fakeSdkId)
+    assertThat(moduleA2.dependencies.pyInterpreterDependency?.library?.name)
+      .describedAs("the interpreter library entry should be preserved across dependency update")
+      .isEqualTo(interpreterName.toString())
   }
 
   /**
@@ -381,6 +428,13 @@ internal class PyProjectTomlLifecycleTest {
     // Reload — the excluded content root makes the FS walker skip sub/, so child becomes an orphan
     f.reloadProject()
 
+    if (f.mode == ModuleSyncMode.KEEPING) {
+      // Outside PyCharm the child module stays with its own excludes, and loses the source root `sub/src` that the
+      // model added. The user's root of the same url goes with it. The child excludes its own root, so no file index
+      // check applies.
+      f.assertKeptChild(sourceRoots = emptyList<String>(), excludedFolders = listOf("sub", "sub" / "__pycache__"))
+      return@timeoutRunBlocking
+    }
     // The child module should be gone, and root should have inherited:
     // - source root: sub/src
     // - excluded folders: sub and sub/__pycache__
@@ -431,10 +485,33 @@ internal class PyProjectTomlLifecycleTest {
 
     f.reloadProject()
 
+    if (f.mode == ModuleSyncMode.KEEPING) {
+      // Outside PyCharm the child module stays with the roots of the user, and loses the source root that the model added.
+      // The child excludes its own root, so no file index check applies.
+      f.assertKeptChild(sourceRoots = listOf("sub" / "vanished_src"), excludedFolders = listOf("sub" / "vanished_cache", "sub"))
+      return@timeoutRunBlocking
+    }
     // Only "sub" exclusion should be relocated (it exists); vanished roots should be dropped
     f.assertProjectStructure(ExpectedModule("root", contentRoot = ".", excludedFolders = listOf("sub")))
   }
 }
+
+/** Asserts that the module "child" stays outside PyCharm, without its pyproject.toml data and with these roots. */
+private fun PyProjectTomlSyncTestFixture.assertKeptChild(sourceRoots: List<String>, excludedFolders: List<String>) {
+  val child = project.workspaceModel.currentSnapshot.resolve(ModuleId("child"))
+  assertThat(child).describedAs("Module 'child' must stay").isNotNull
+  assertThat(child!!.pyProjectTomlEntity).describedAs("Module 'child' must lose its pyProjectTomlEntity").isNull()
+  assertThat(sourceRootNames("child")).describedAs("Module 'child' source roots").containsExactlyInAnyOrderElementsOf(sourceRoots)
+  assertThat(excludeNames("child")).describedAs("Module 'child' excluded folders").containsExactlyInAnyOrderElementsOf(excludedFolders)
+}
+
+@TestApplication
+@RegistryKeyAppLevel(key = PY_PROJECT_MODEL_OWNS_MODULES_KEY, value = "true")
+internal class PyProjectTomlLifecycleOwningTest : PyProjectTomlLifecycleTest()
+
+@TestApplication
+@RegistryKeyAppLevel(key = PY_PROJECT_MODEL_OWNS_MODULES_KEY, value = "false")
+internal class PyProjectTomlLifecycleKeepingTest : PyProjectTomlLifecycleTest()
 
 @Service(Service.Level.PROJECT)
 private class MyService(val scope: CoroutineScope)

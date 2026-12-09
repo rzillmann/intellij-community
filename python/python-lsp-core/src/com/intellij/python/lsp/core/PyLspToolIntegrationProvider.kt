@@ -1,9 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.lsp.core
 
-import com.intellij.python.pyproject.model.evolution.evoPyProjects
 import com.intellij.codeInsight.completion.CompletionParameters
-import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.codeInsight.intention.CustomizableIntentionAction
 import com.intellij.codeInsight.intention.FileModifier
 import com.intellij.codeInsight.intention.IntentionAction
@@ -11,18 +9,15 @@ import com.intellij.codeInsight.intention.IntentionActionWithOptions
 import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 import com.intellij.codeInspection.util.IntentionName
 import com.intellij.execution.ExecutionException
-import com.intellij.icons.AllIcons
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.icons.AllIcons
 import com.intellij.lang.LangBundle
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.modcommand.ModCommandAction
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -36,18 +31,9 @@ import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.modules
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.roots.ModuleRootEvent
-import com.intellij.openapi.roots.ModuleRootListener
-import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.NlsActions
-import com.intellij.openapi.util.text.HtmlChunk
-import com.intellij.openapi.util.text.buildChildren
-import com.intellij.openapi.util.text.buildHtml
-import com.intellij.openapi.util.text.plus
+import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientDescriptor
@@ -70,35 +56,48 @@ import com.intellij.platform.lsp.api.customization.LspInlayHintSupport
 import com.intellij.platform.lsp.api.customization.LspOptimizeImportsCustomizer
 import com.intellij.platform.lsp.api.customization.LspOptimizeImportsDisabled
 import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
+import com.intellij.platform.lsp.api.lsWidget.LspWidgetInternalService
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiManager
 import com.intellij.python.community.execService.BinaryToExec
 import com.intellij.python.community.execService.asGeneralCommandLine
 import com.intellij.python.lsp.core.utils.PyLspToolVersionTracker
+import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
 import com.intellij.python.pytools.backend.PyTool
+import com.intellij.python.pytools.backend.runtime.toolExecutableWithBaseArgs
+import com.intellij.python.pytools.backend.runtime.toolExecutableWithBaseArgsIfReady
 import com.intellij.python.pytools.common.PY_EXTERNAL_TOOLS_SETTINGS_ID
+import com.intellij.python.sdk.backend.NativePythonInterpreter
 import com.intellij.python.sdk.backend.PythonInterpreter
-import com.intellij.python.sdk.backend.isFor
-import com.intellij.python.sdk.backend.toolExecutableWithBaseArgs
+import com.intellij.python.sdk.backend.PythonInterpreterKey
+import com.intellij.python.sdk.backend.key
 import com.intellij.ui.JBColor
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.jetbrains.python.PythonPluginDisposable
 import com.jetbrains.python.packaging.common.PythonPackageManagementListener
 import com.jetbrains.python.packaging.management.PythonPackageManager
-import com.jetbrains.python.psi.types.PyTypeEngineSettingsModificationTracker
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.contentRoots
+import com.jetbrains.python.project.excludeRoots
+import com.jetbrains.python.project.findPyProjectForFile
+import com.jetbrains.python.project.name
+import com.jetbrains.python.project.project
+import com.jetbrains.python.project.pyProjects
+import com.jetbrains.python.project.sourceRoots
 import com.jetbrains.python.sdk.ModuleOrProject
-import com.jetbrains.python.sdk.PySdkListener
-import com.jetbrains.python.sdk.pythonSdk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.eclipse.lsp4j.ClientCapabilities
 import org.eclipse.lsp4j.ConfigurationItem
 import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.DiagnosticSeverity
-import org.eclipse.lsp4j.ExecuteCommandParams
 import org.eclipse.lsp4j.InitializeResult
+import org.eclipse.lsp4j.VersionedTextDocumentIdentifier
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.util.Collections
@@ -111,15 +110,18 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
 
   override fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspClientStarter) {
     // The tool decides first, because [getDescriptor] is not cheap. A tool that answers for every
-    // module reads the interpreter and the installed packages of each one, see
-    // [pyLspModulesToServeWith], and this runs in a read action for every file the user opens. A
-    // project that runs neither the tool nor its type engine must pay none of that.
-    if (!pyTool(project).isActiveOn(project))
+    // Python project reads the interpreter and the installed packages of each one, see
+    // [pyLspProjectsToServeWith], and this runs in a read action for every file the user opens. A
+    // project that does not run the tool must pay none of that.
+    if (!isActiveOn(project))
       return
+    // Subscribe before the first snapshot too: its arrival starts the server of this file, see [watchInterpreters].
+    subscribe(project, pyTool(project))
 
-    // Find the module for this file
+    // Only a Python project gets a server. This runs under a read lock, so it reads the snapshot and does not wait.
     val module = ModuleUtilCore.findModuleForFile(file, project) ?: return
-    val descriptor = getDescriptor(module)
+    val pyProject = EvoPyProjectModel.getInstance(project).snapshotOrNull()?.forModule(module)?.pyProject ?: return
+    val descriptor = getDescriptor(pyProject)
     if (!descriptor.isSupportedFile(file))
       return
     attach(descriptor)
@@ -133,16 +135,19 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
   /**
    * Names this provider on [descriptor] and subscribes to the project changes this provider watches.
    *
-   * Every path that builds a descriptor calls this, not [fileOpened] alone. The type engine builds a
-   * descriptor and starts the server itself, and `LspOpenedFilesService` then skips [fileOpened] for
-   * a file the new server already covers. Without this call for that path the provider would never
-   * subscribe, so no package event would ever re-group the modules, and `supportProvider` would stay
-   * unset for a server that advertises `executeCommandProvider`.
+   * Every path that builds a descriptor calls this, not [fileOpened] alone. `LspOpenedFilesService` skips
+   * [fileOpened] for a file that a running server already covers. Without this call for a server that another
+   * path started, the provider would never subscribe, so no package event would ever re-group the modules, and
+   * `supportProvider` would stay unset for a server that advertises `executeCommandProvider`.
    */
   @ApiStatus.Internal
   fun attach(descriptor: PyLspToolDescriptor) {
     descriptor.supportProvider = this
-    val project = descriptor.project
+    subscribe(descriptor.project, descriptor.pyTool)
+  }
+
+  /** Subscribes to the project changes this provider watches, once for each project. */
+  private fun subscribe(project: Project, pyTool: PyLspTool<*>) {
     if (project.isDisposed || project in listenerConnectedForProjects) return
 
     // The set is app-level, because the provider is an application extension. So the disposable that
@@ -159,7 +164,7 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
       listenerConnectedForProjects.remove(project)
     }
     try {
-      subscribeOnChanges(descriptor.pyTool, project, listenerDisposable)
+      subscribeOnChanges(pyTool, project, listenerDisposable)
     }
     catch (e: Throwable) {
       // `fileOpened` runs in a read action that a write action cancels, for example while the first
@@ -183,11 +188,15 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
       override fun createWidgetMainAction(): AnAction =
         OpenPyExternalToolsSettingsAction(widgetActionText, getIcon(lspClient))
 
+      // The platform links the server log only from the notifications of the server, and its error output only after a
+      // crash, so the item offers the log of a server that runs too.
       override fun createWidgetInlineActions(): List<AnAction> =
-        super.createWidgetInlineActions() + OpenPyExternalToolsSettingsAction()
+        super.createWidgetInlineActions() +
+        service<LspWidgetInternalService>().createShowServerLogAction(lspClient) +
+        OpenPyExternalToolsSettingsAction()
     }
 
-  abstract fun getDescriptor(module: Module): PyLspToolDescriptor
+  abstract fun getDescriptor(pyProject: PyProject): PyLspToolDescriptor
 
   fun getIcon(lspClient: LspClient): Icon = (lspClient.descriptor as PyLspToolDescriptor).pyTool.icon
 
@@ -200,13 +209,29 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
   abstract fun pyTool(project: Project): PyLspTool<*>
 
   /**
+   * Whether this provider runs a server for [project].
+   *
+   * The default asks the tool, see [PyLspTool.isActiveOn]. A provider that runs only one of the servers of a tool
+   * answers for that server alone.
+   */
+  open fun isActiveOn(project: Project): Boolean = pyTool(project).isActiveOn(project)
+
+  /**
+   * Whether the servers of this provider run the copy of the tool that the interpreters hold.
+   *
+   * Then a change of the tool package in an interpreter restarts them, and the modules split by the installed
+   * version of the tool, see [PyLspServeKey]. A provider that runs a binary of its own sets `false`.
+   */
+  open val followsToolPackage: Boolean get() = true
+
+  /**
    * Whether one server of this tool holds every served module.
    *
    * Only a tool whose server keeps one workspace for each folder may set this. The server must give
    * each folder its own interpreter, as ty and pyrefly do, or need no interpreter, as Ruff does. A
    * server that gives every folder the same interpreter, as Zuban does, may set it too, when its tool
    * sets [PyLspTool.serverNeedsOneInterpreter]. [getDescriptor] of such a tool builds its descriptor
-   * from [pyLspModulesToServeWith]. Any other tool keeps `false` and runs one server for each module,
+   * from [pyLspProjectsToServeWith]. Any other tool keeps `false` and runs one server for each module,
    * and its servers never need a restart for a change of the folder set.
    */
   open val servesEveryModule: Boolean get() = false
@@ -219,19 +244,15 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
     val executableChanged = PyToolChangeDebouncer(cs) { pyTool.onExecutableChanged(project) }
     val interpreterChanged = PyToolChangeDebouncer(cs) { onInterpreterChanged(pyTool, project) }
     val connection = project.messageBus.connect(parentDisposable)
-    connection.subscribe(PythonPackageManager.PACKAGE_MANAGEMENT_TOPIC, LspPackageListener(pyTool, project, executableChanged))
-    connection.subscribe(ModuleRootListener.TOPIC, LspFolderSetListener(project))
-    // A new module SDK can resolve another binary of the tool, and a running server keeps the old one.
-    connection.subscribe(PySdkListener.TOPIC, object : PySdkListener {
-      override fun moduleSdkUpdated(module: Module, prevSdk: Sdk?, newSdk: Sdk?) {
-        if (module.project == project && prevSdk != newSdk) interpreterChanged.schedule()
-      }
-    })
-    connection.subscribe(ModuleRootListener.TOPIC, LspInterpreterChangeListener(project, interpreterChanged))
+    if (followsToolPackage) {
+      connection.subscribe(PythonPackageManager.PACKAGE_MANAGEMENT_TOPIC, LspPackageListener(pyTool, project, executableChanged))
+    }
+    watchRoots(project, parentDisposable)
+    watchInterpreters(project, interpreterChanged, parentDisposable)
     // A refresh of the serve keys lands without a project event, so it triggers the checks itself. A
     // server that started before the refresh can hold the wrong group, and a module that just got the
     // tool can need a server that nothing started.
-    if (servesEveryModule) {
+    if (servesEveryModule && followsToolPackage) {
       val toolName = pyTool.packageName.name
       connection.subscribe(PY_LSP_SERVE_KEYS_CHANGED, PyLspServeKeysListener { changedTool ->
         if (changedTool != toolName) return@PyLspServeKeysListener
@@ -244,60 +265,62 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
   }
 
   /**
-   * Restarts the clients of this tool when the workspace folders they should serve change.
+   * Tells the running clients that the roots around their folders changed, see [PyLspToolDescriptor.projectChangedAround].
    *
-   * The platform builds the server identity from the root paths and never sends
-   * `didChangeWorkspaceFolders`, so a running server holds a stale folder set once a module or a
-   * content root arrives or leaves. Without the restart the next start request builds a descriptor
-   * with other roots, which starts a second server and leaves the first one running.
-   *
-   * A module that arrives or leaves also changes the project roots, so `rootsChanged` is the one
-   * event to watch. The root manager moves its counter before it fires the event, so the cached
-   * served set is fresh here. The restart only happens when the folder set really differs, see
-   * [pyLspFolderSetIsStale].
+   * Each snapshot is the event, the current one too, because a source root and an excluded root move a snapshot. A
+   * descriptor compares the roots with the roots it applied last, so a snapshot without a change does nothing.
+   * [watchInterpreters] checks the folder sets on the same snapshots.
    */
-  inner class LspFolderSetListener(private val project: Project) : ModuleRootListener {
-    override fun rootsChanged(event: ModuleRootEvent) {
-      // A tool that runs one server for each module never grows a folder set, so it needs no restart.
-      if (!servesEveryModule) return
-      // `rootsChanged` runs inside a write action. Reading an interpreter and its packages there does
-      // first-touch I/O, and it throws for a disposed SDK, which is worse than a late restart.
-      project.service<PyLspService>().cs.launch {
-        if (restartStaleClients(project)) return@launch
-        // Every folder set still fits, but a module nested in a folder can have come or gone.
+  private fun watchRoots(project: Project, parentDisposable: Disposable) {
+    val job = project.service<PyLspService>().cs.launch {
+      EvoPyProjectModel.getInstance(project).snapshotFlow().collect {
+        // A tool that runs one server for each module never grows a folder set, so it needs no restart.
+        if (!servesEveryModule) return@collect
         val providerClass = this@PyLspToolIntegrationProvider::class.java
         for (client in LspClientManager.getInstance(project).getClients(providerClass)) {
           (client.descriptor as? PyLspToolDescriptor)?.projectChangedAround(client)
         }
       }
     }
+    Disposer.register(parentDisposable) { job.cancel() }
   }
 
   /**
-   * Schedules [interpreterChanged] when a client of this tool serves a module whose interpreter is no
-   * longer the one the client started with, see [PyLspToolDescriptor.interpreterChanged].
+   * Acts on each new snapshot. It schedules [interpreterChanged] when the snapshot gives a Python project that a
+   * client of this tool serves another interpreter than the one the client started with, see
+   * [PyLspToolDescriptor.interpreterChanged]. It also starts the clients that the open files need.
    *
-   * The Project Structure dialog, the SDK table and a new project interpreter fire only `rootsChanged`,
-   * not [PySdkListener].
+   * A new interpreter of a Python project reaches the project only through a new snapshot. The Project Structure
+   * dialog, the SDK table and a set through the Python project all end in one. [fileOpened] builds no descriptor
+   * before the first snapshot, so the start on the first snapshot gives a server to a file that the user opened before
+   * it. The start runs again only when the served Python projects change: a Python project that gets its first served
+   * interpreter has no client yet, while its files are already open. A later file opens with a snapshot in place, so
+   * [fileOpened] starts its server itself.
+   *
+   * The folder sets are checked here too, see [restartStaleClients]. The platform builds the server identity from the
+   * root paths and never sends `didChangeWorkspaceFolders`, so a running server holds a stale folder set once a Python
+   * project or a content root arrives or leaves, and both land in a snapshot.
    */
-  inner class LspInterpreterChangeListener(
-    private val project: Project,
-    private val interpreterChanged: PyToolChangeDebouncer,
-  ) : ModuleRootListener {
-    override fun rootsChanged(event: ModuleRootEvent) {
-      val clientManager = LspClientManager.getInstance(project)
-      if (clientManager.getClients(this@PyLspToolIntegrationProvider::class.java).isEmpty()) return
-      // `rootsChanged` runs inside a write action, and the interpreters are read after it.
-      project.service<PyLspService>().cs.launch {
-        if (readAction { anyClientInterpreterChanged(project) }) interpreterChanged.schedule()
+  private fun watchInterpreters(project: Project, interpreterChanged: PyToolChangeDebouncer, parentDisposable: Disposable) {
+    val job = project.service<PyLspService>().cs.launch {
+      var servedModules: Set<Module>? = null
+      EvoPyProjectModel.getInstance(project).snapshotFlow().collect { snapshot ->
+        if (anyClientInterpreterChanged(project, snapshot)) interpreterChanged.schedule()
+        val newServedModules = pyLspServedProjects(snapshot).mapTo(HashSet()) { it.residesOnModule }
+        if (newServedModules != servedModules) {
+          servedModules = newServedModules
+          LspClientManager.getInstance(project).startClientsIfNeeded(this@PyLspToolIntegrationProvider::class.java)
+        }
+        restartStaleClients(project)
       }
     }
+    Disposer.register(parentDisposable) { job.cancel() }
   }
 
-  @RequiresReadLock
-  private fun anyClientInterpreterChanged(project: Project): Boolean =
+  /** Reads the snapshot and the clients only, so it needs no lock. */
+  private fun anyClientInterpreterChanged(project: Project, snapshot: EvoPyProjectModel.Snapshot): Boolean =
     LspClientManager.getInstance(project).getClients(this::class.java)
-      .any { (it.descriptor as? PyLspToolDescriptor)?.interpreterChanged() == true }
+      .any { (it.descriptor as? PyLspToolDescriptor)?.interpreterChanged(snapshot) == true }
 
   /**
    * Calls [PyLspTool.onExecutableChanged] when a client still runs with an interpreter that its modules left,
@@ -311,7 +334,8 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
   private suspend fun onInterpreterChanged(pyTool: PyLspTool<*>, project: Project) {
     project.service<PyLspService>().restartMutex.withLock {
       val noClient = readAction { LspClientManager.getInstance(project).getClients(this::class.java).isEmpty() }
-      if (!noClient && !readAction { anyClientInterpreterChanged(project) }) return@withLock
+      val snapshot = EvoPyProjectModel.getInstance(project).snapshot()
+      if (!noClient && !anyClientInterpreterChanged(project, snapshot)) return@withLock
       thisLogger().debug("The interpreter of a module of ${pyTool.lspServerName} changed. Telling the tool.")
       pyTool.onExecutableChanged(project)
     }
@@ -341,7 +365,7 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
    * after [fileOpened] returns. A serve-key refresh that lands in between finds no client, so it restarts nothing.
    */
   internal fun checkGroupsOfNewClient(project: Project) {
-    if (!servesEveryModule) return
+    if (!servesEveryModule || project.isDisposed) return
     project.service<PyLspService>().cs.launch { restartStaleClients(project) }
   }
 
@@ -354,13 +378,19 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
     }
     if (descriptors.isEmpty()) return false
     val pyTool = descriptors.first().pyTool
-    // Outside the read action, because it reads the interpreter of every served module.
-    val keys = pyLspRefreshServeKeys(project, pyTool)
+    // Outside the read action, because it reads the interpreter of every served module. Without the keys, every
+    // Python project states no version, see [pyLspServeKeyWithoutVersion].
+    val keys = if (followsToolPackage) pyLspRefreshServeKeys(project, pyTool) else emptyMap()
+    val served = pyLspServedProjects(project)
     val (stale, servesNothing) = readAction {
-      val served = pyLspServedModules(project)
-      val keyOf = { module: Module -> keys[module] ?: pyLspServeKeyWithoutVersion(module) }
+      val keyOf = { pyProject: PyProject -> keys.getByModule(pyProject) ?: pyLspServeKeyWithoutVersion(pyProject) }
       pyLspFolderSetIsStale(descriptors, served, keyOf) to descriptors.any { pyLspServesNothing(it, served) }
     }
+
+    // The platform stops a server in a blocking call that ignores cancellation. It waits for a server that still
+    // starts, so a stop that begins while the project closes outlives the project.
+    currentCoroutineContext().ensureActive()
+    if (project.isDisposed) return false
 
     // A server that answers for no served module keeps folders the project dropped, and its
     // descriptor holds every module it was built with, so a disposed module stays reachable while it
@@ -374,7 +404,23 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
     if (!stale) return false
 
     thisLogger().info("The workspace folders of ${pyTool.lspServerName} changed. Restarting its clients.")
-    lspClientManager.stopAndRestartClientsIfNeeded(providerClass)
+    // The fresh groups of every Python project that a stopped server served. `startClientsIfNeeded` alone cannot bring
+    // them back: it skips a file that lies under the root of a running server, and a stale server can hold the root of a
+    // nested Python project that now needs a server of its own.
+    val freshDescriptors = readAction {
+      val keyOf = { pyProject: PyProject -> keys.getByModule(pyProject) ?: pyLspServeKeyWithoutVersion(pyProject) }
+      descriptors.asSequence()
+        .flatMap { it.servedProjects }
+        .mapNotNull { stopped -> served.firstOrNull { it.isSamePyProject(stopped) } }
+        .map { pyLspServeGroupOf(it, served, keyOf) }
+        .distinctBy { group -> group.mapTo(HashSet()) { it.residesOnModule } }
+        .map { group -> getDescriptor(group.first()).also(::attach) }
+        .filter { it.hasExecutable() }
+        .toList()
+    }
+    lspClientManager.stopClients(providerClass)
+    freshDescriptors.forEach { lspClientManager.ensureClientStarted(providerClass, it) }
+    lspClientManager.startClientsIfNeeded(providerClass)
     return true
   }
 
@@ -397,13 +443,17 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
      *
      * This listener fires for one interpreter at a time, and a project can hold several, so one shared entry
      * would let one interpreter without the tool stop a server that another interpreter needs.
+     *
+     * Each key holds only the owner directory and the ref of the interpreter, see [PythonInterpreterKey]. So the entry
+     * of a removed interpreter holds no SDK.
      */
-    private val versionByInterpreter: ConcurrentMap<PythonInterpreter, String> = ConcurrentHashMap()
+    private val versionByInterpreter: ConcurrentMap<PythonInterpreterKey, String> = ConcurrentHashMap()
 
-    /** Whether a client of this provider serves a module whose interpreter is [interpreter]. */
-    private suspend fun runsFor(interpreter: PythonInterpreter): Boolean = readAction {
-      LspClientManager.getInstance(project).getClients(this@PyLspToolIntegrationProvider::class.java)
-        .any { client -> client.pyServedModules.any { !it.isDisposed && it.pythonSdk?.let(interpreter::isFor) == true } }
+    /** Whether a client of this provider serves a Python project whose interpreter is [interpreter]. */
+    private suspend fun runsFor(interpreter: PythonInterpreter): Boolean {
+      val snapshot = EvoPyProjectModel.getInstance(project).snapshot()
+      return LspClientManager.getInstance(project).getClients(this@PyLspToolIntegrationProvider::class.java)
+        .any { client -> client.pyServedProjects.any { snapshot.forPyProject(it)?.interpreter == interpreter } }
     }
 
     override fun packagesChanged(interpreter: PythonInterpreter) {
@@ -411,15 +461,15 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
       // Acting on another project's interpreter would restart the servers of this one for nothing
       // (PY-91655).
       //
-      // The read action guards the project model. This runs on a pool thread with no lock of its
-      // own, and `pyLspServedModules` reads the root manager of each module, which throws once a
-      // write action disposes one.
-      if (runReadActionBlocking { pyLspServedModules(project).none { it.pythonSdk?.let(interpreter::isFor) == true } }) return
+      // This runs under the package reload lock of the interpreter, so it does not wait for a snapshot. Before the first
+      // snapshot no server runs, and the first snapshot starts the servers with the current packages.
+      val snapshot = EvoPyProjectModel.getInstance(project).snapshotOrNull() ?: return
+      if (pyLspServedProjects(snapshot).none { snapshot.forPyProject(it)?.interpreter == interpreter }) return
 
       val version = pyLspToolVersionOf(interpreter, project, pyTool)
       // `put` answers `null` for an interpreter this listener never saw, which is not the same as an
       // interpreter that holds no copy of the tool. [NO_VERSION] keeps the two apart.
-      val previous = versionByInterpreter.put(interpreter, version ?: NO_VERSION)
+      val previous = versionByInterpreter.put(interpreter.key, version ?: NO_VERSION)
       val seenBefore = previous != null
       val action = lspPackageVersionAction(seenBefore, previous?.takeUnless { it == NO_VERSION }, version)
       if (action == LspPackageAction.NONE) return
@@ -473,8 +523,8 @@ abstract class PyLspToolIntegrationProvider : LspIntegrationProvider {
  * manager on the first call and does first-touch I/O.
  */
 private suspend fun PyLspToolIntegrationProvider.LspPackageListener.noServedModuleHolds(pyTool: PyTool): Boolean {
-  val modules = readAction { pyLspServedModules(project) }.toSet()
-  val interpreters = project.evoPyProjects().filter { it.pyProject.residesOnModule in modules }.mapNotNull { it.interpreter }
+  val snapshot = EvoPyProjectModel.getInstance(project).snapshot()
+  val interpreters = pyLspServedProjects(snapshot).mapNotNull { snapshot.forPyProject(it)?.interpreter }
   return interpreters.none { pyLspToolVersionOf(it, project, pyTool) != null }
 }
 
@@ -487,83 +537,103 @@ private val GLOB_CHARACTERS: CharArray = charArrayOf('*', '?', '[', ']', '{', '}
 /**
  * Base class for a Python LSP tool descriptor.
  *
- * The server answers for the content roots of [servedModules], which holds [module] alone by
- * default. A tool whose server keeps one workspace for each folder passes [pyLspModulesToServeWith],
+ * The server answers for the content roots of [servedProjects], which holds [pyProject] alone by
+ * default. A tool whose server keeps one workspace for each folder passes [pyLspProjectsToServeWith],
  * and then one server answers for the whole project. Such a tool also sets
  * [PyLspToolIntegrationProvider.servesEveryModule] to `true`.
  *
- * [module] is the primary module. It answers for a request that carries no workspace scope.
+ * [pyProject] is the primary Python project. It answers for a request that carries no workspace scope.
+ *
+ * [presentableName] is the tool name by default. A tool with two servers gives the second one another name, because
+ * the IDs of the command actions of a server start with it.
  */
 abstract class PyLspToolDescriptor(
-  val module: Module,
+  val pyProject: PyProject,
   val pyTool: PyLspTool<*>,
-  val servedModules: List<Module> = listOf(module),
-) : LspClientDescriptor(module.project, pyTool.lspServerName, *pyLspContentRootsOf(servedModules)) {
+  val servedProjects: List<PyProject> = listOf(pyProject),
+  presentableName: @NlsSafe String = pyTool.lspServerName,
+) : LspClientDescriptor(pyProject.project, presentableName, *pyLspContentRootsOf(servedProjects)) {
   /**
    * Whether this python LSP tool can serve Jupyter notebooks. Defaults to `true` because all current Python LSP tools support notebooks.
    */
   open val supportsNotebooks: Boolean get() = true
 
   override fun isSupportedFile(file: VirtualFile): Boolean =
-    isPythonFile(file, notebookSupported = supportsNotebooks) && servedModuleOf(file) != null
+    isPythonFile(file, notebookSupported = supportsNotebooks) && servedProjectOf(file) != null
 
   /**
-   * The served modules that are still alive. A running client keeps its descriptor, and the
-   * descriptor keeps every served module, so a module can be disposed while this server still runs.
-   * Reading [ModuleRootManager] of a disposed module throws.
+   * The served Python projects that are still alive. A running client keeps its descriptor, and the descriptor keeps
+   * every served Python project, so its module can be disposed while this server still runs. A read of a disposed
+   * module can throw.
    */
-  val liveServedModules: List<Module> get() = servedModules.filterNot { it.isDisposed }
+  val liveServedProjects: List<PyProject> get() = servedProjects.filterNot { it.residesOnModule.isDisposed }
 
   /**
-   * The home path of the interpreter of each served module when [createCommandLine] last ran, or
-   * `null` before that. The binary of the server comes from these interpreters.
+   * The interpreter of each served Python project when [createCommandLine] last ran, or `null` before that. The
+   * binary of the server comes from these interpreters.
+   *
+   * Only a served interpreter counts, see [servedInterpreterOf], so a Python project of a target or a
+   * read-only interpreter maps to `null` here.
    */
   @Volatile
-  private var interpreterHomes: Map<Module, String?>? = null
+  private var startedInterpreters: Map<PyProject, NativePythonInterpreter?>? = null
 
   /**
-   * Whether a live served module now has another interpreter than when the server started. The binary
-   * of the tool comes from the interpreter, so the server can then run the wrong binary.
+   * The interpreter that [pyProject] had when the server started, see [createCommandLine]. `null` before the start
+   * and for a Python project that had none. For a callback of the running server, which must neither take a lock nor
+   * wait.
    */
-  @RequiresReadLock
-  fun interpreterChanged(): Boolean {
-    val started = interpreterHomes ?: return false
-    return liveServedModules.any { started[it] != it.pythonSdk?.homePath }
+  fun startedInterpreterOf(pyProject: PyProject): NativePythonInterpreter? = startedInterpreters?.getByModule(pyProject)
+
+  /** The interpreter of [pyProject] in the current snapshot. Waits for the first snapshot, so call it off the EDT. */
+  @RequiresBackgroundThread
+  fun currentInterpreterOf(pyProject: PyProject): PythonInterpreter? =
+    runBlockingMaybeCancellable { EvoPyProjectModel.getInstance(project).snapshot() }.forPyProject(pyProject)?.interpreter
+
+  /**
+   * Whether [snapshot] gives a live served Python project another interpreter than the one the server started with.
+   * The binary of the tool comes from the interpreter, so the server can then run the wrong binary.
+   */
+  fun interpreterChanged(snapshot: EvoPyProjectModel.Snapshot): Boolean {
+    val started = startedInterpreters ?: return false
+    return liveServedProjects.any { started[it] != snapshot.forPyProject(it)?.interpreter?.let(::servedInterpreterOf) }
   }
 
-  /** The served module that holds [file], or `null` when no served module does. */
-  fun servedModuleOf(file: VirtualFile): Module? =
-    ModuleUtilCore.findModuleForFile(file, project)?.takeIf { it in liveServedModules }
+  /** The served Python project that holds [file], or `null` when no served Python project does. */
+  fun servedProjectOf(file: VirtualFile): PyProject? {
+    val pyProject = project.findPyProjectForFile(file) ?: return null
+    return liveServedProjects.firstOrNull { it.isSamePyProject(pyProject) }
+  }
 
   /**
-   * The served module that the `scopeUri` of [item] points at, or `null`.
+   * The served Python project that the `scopeUri` of [item] points at, or `null`.
    *
    * The server sends one `workspace/configuration` item for each workspace folder it wants the
-   * settings of. Use this to answer with the settings of that folder, so every module gets its own
-   * interpreter. A `null` result means the item names no folder this descriptor serves, and the
-   * caller then answers for the primary module. Two cases give `null`, and they differ:
+   * settings of. Use this to answer with the settings of that folder, so every Python project gets its
+   * own interpreter. A `null` result means the item names no folder this descriptor serves, and the
+   * caller then answers for the primary Python project. Two cases give `null`, and they differ:
    *
    * - The item carries no `scopeUri`. It asks for the settings of the server's default workspace,
    *   which every server asks for once, next to the scoped items. This is expected, so the log entry
-   *   is a debug one. The primary module answers, which is the wrong interpreter for every other
-   *   served module, and only the scoped items keep those modules right.
+   *   is a debug one. The primary Python project answers, which is the wrong interpreter for every
+   *   other served one, and only the scoped items keep those right.
    * - The item names a folder this descriptor does not serve. Nothing explains that, so it is a
    *   warning.
    */
-  fun servedModuleForScope(item: ConfigurationItem): Module? {
+  fun servedProjectForScope(item: ConfigurationItem): PyProject? {
     val scopeUri = item.scopeUri
     if (scopeUri == null) {
       thisLogger().debug("$presentableName asked for the configuration of its default workspace. " +
-                         "The primary module '${module.name}' answers for it.")
+                         "The primary module '${pyProject.name}' answers for it.")
       return null
     }
     val scopeFile = findFileByUri(scopeUri)
     val served = scopeFile?.let { file ->
-      liveServedModules.firstOrNull { ModuleRootManager.getInstance(it).contentRoots.any { root -> root == file } }
+      liveServedProjects.firstOrNull { it.contentRoots.any { root -> root == file } }
     }
     if (served == null) {
       thisLogger().warn("$presentableName asked for the configuration of '$scopeUri', which is no served content root. " +
-                        "The primary module '${module.name}' answers instead, so this folder may get the wrong interpreter.")
+                        "The primary module '${pyProject.name}' answers instead, so this folder may get the wrong interpreter.")
     }
     return served
   }
@@ -577,11 +647,11 @@ abstract class PyLspToolDescriptor(
    * [executableCandidates]. The lookup falls back to `PATH` and `uvx` for any module, so without that
    * order the primary module would win with a binary the user did not install.
    */
-  private fun findExecutable(): Pair<BinaryToExec, List<String>>? {
+  private suspend fun findExecutable(waitForInterpreters: Boolean): Pair<BinaryToExec, List<String>>? {
     for (served in executableCandidates()) {
-      val executable = runBlockingMaybeCancellable {
-        ModuleOrProject.ModuleAndProject(served).toolExecutableWithBaseArgs(pyTool, executableName)
-      }
+      val moduleOrProject = ModuleOrProject.ModuleAndProject(served)
+      val executable = if (waitForInterpreters) moduleOrProject.toolExecutableWithBaseArgs(pyTool, executableName)
+      else moduleOrProject.toolExecutableWithBaseArgsIfReady(pyTool, executableName)
       executable.successOrNull?.let { return it }
       thisLogger().info("$presentableName has no executable in module '${served.name}'.")
     }
@@ -589,13 +659,13 @@ abstract class PyLspToolDescriptor(
   }
 
   /**
-   * The live served modules that may provide the binary, in the order to ask them. The rule is
+   * The live served Python projects that may provide the binary, in the order to ask them. The rule is
    * [pyLspExecutableCandidates], applied to the serve-key snapshot of this tool.
    *
-   * No `ifEmpty { listOf(module) }` fallback: `module` is a served module, so an empty answer means
-   * it is disposed too, and reading the interpreter of a disposed module throws.
+   * No `ifEmpty { listOf(pyProject) }` fallback: [pyProject] is a served Python project, so an empty answer means
+   * its module is disposed too, and reading the interpreter of a disposed module throws.
    */
-  fun executableCandidates(): List<Module> = pyLspExecutableCandidates(liveServedModules, pyLspServeKeysView(project, pyTool))
+  fun executableCandidates(): List<PyProject> = pyLspExecutableCandidates(liveServedProjects, pyLspServeKeysView(project, pyTool))
 
   /** The last computed [projectExcludes]. Only [refreshProjectExcludes] writes it. */
   @Volatile
@@ -619,7 +689,7 @@ abstract class PyLspToolDescriptor(
   /** Computes the [projectExcludes] again, and answers whether they changed. */
   @RequiresReadLock
   fun refreshProjectExcludes(): Boolean {
-    val fresh = pyLspForeignNestedRoots(liveServedModules, project.modules.toList())
+    val fresh = pyLspForeignNestedRoots(liveServedProjects, project.pyProjects)
       .filter { path -> GLOB_CHARACTERS.none { it in path } }
     if (fresh == cachedProjectExcludes) return false
     cachedProjectExcludes = fresh
@@ -667,10 +737,10 @@ abstract class PyLspToolDescriptor(
   @RequiresReadLock
   fun refreshModuleRoots(): Boolean {
     if (!usesSourceRoots && !usesExcludedRoots) return false
-    val managers = liveServedModules.map { ModuleRootManager.getInstance(it) }
+    val served = liveServedProjects
     val fresh = ModuleRoots(
-      sourceRoots = if (usesSourceRoots) managers.flatMap { it.sourceRoots.mapNotNull(::absolutePathOf) }.distinct() else emptyList(),
-      excludedRoots = if (usesExcludedRoots) managers.flatMap { it.excludeRoots.mapNotNull(::absolutePathOf) }.distinct() else emptyList(),
+      sourceRoots = if (usesSourceRoots) served.flatMap { it.sourceRoots().mapNotNull(::absolutePathOf) }.distinct() else emptyList(),
+      excludedRoots = if (usesExcludedRoots) served.flatMap { it.excludeRoots.mapNotNull(::absolutePathOf) }.distinct() else emptyList(),
     )
     if (fresh == cachedModuleRoots) return false
     cachedModuleRoots = fresh
@@ -693,29 +763,32 @@ abstract class PyLspToolDescriptor(
   /** Resolves the command line before the client starts. Bundled tools can override this function. */
   open suspend fun resolveCommandLine(): GeneralCommandLine {
     @Suppress("HardCodedStringLiteral") // this text goes only to the IDE logs
-    val noExecutable = liveServedModules.ifEmpty { null }
-                         ?.let { "No module of ${it.joinToString { m -> m.name }} provides the $presentableName executable" }
+    val noExecutable = liveServedProjects.ifEmpty { null }
+                         ?.let { "No module of ${it.joinToString { p -> p.name }} provides the $presentableName executable" }
                        ?: "Every module the $presentableName server serves is gone"
-    val (binary, baseArgs) = findExecutable() ?: throw ExecutionException(noExecutable)
+    // Outside a read action, when the server starts, so it waits for the interpreters.
+    val (binary, baseArgs) = findExecutable(waitForInterpreters = true) ?: throw ExecutionException(noExecutable)
     val cmd = binary.asGeneralCommandLine().getOr { throw ExecutionException(it.error.message) }
       .withParameters(*baseArgs.toTypedArray(), *lspArguments().toTypedArray())
     return cmd
   }
 
   override fun createCommandLine(): GeneralCommandLine = runBlockingMaybeCancellable {
-    interpreterHomes = readAction { liveServedModules.associateWith { it.pythonSdk?.homePath } }
+    val snapshot = EvoPyProjectModel.getInstance(project).snapshot()
+    startedInterpreters = liveServedProjects.associateWith { snapshot.forPyProject(it)?.interpreter?.let(::servedInterpreterOf) }
     resolveCommandLine()
   }
 
-  open fun hasExecutable(): Boolean = findExecutable() != null
+  /** Whether a served module provides the binary. Called in a read action, so it does not wait for the interpreters. */
+  open fun hasExecutable(): Boolean = runBlockingMaybeCancellable { findExecutable(waitForInterpreters = false) } != null
 
   lateinit var supportProvider: PyLspToolIntegrationProvider
 
   private val commandActionsLock = Any()
 
   /**
-   * The owner of the application-wide command actions of the running server. The server stop disposes it, and so
-   * does [PythonPluginDisposable] of the project.
+   * The owner of the command actions that the running server holds in [PyLspCommandActions]. The server stop disposes
+   * it, and so does [PythonPluginDisposable] of the project.
    */
   private var commandActions: Disposable? = null
 
@@ -730,7 +803,6 @@ abstract class PyLspToolDescriptor(
   open inner class PyLspToolDescriptorLspServerListener : LspServerListener {
     override fun serverInitialized(params: InitializeResult) {
       synchronized(commandActionsLock) { initializedServers++ }
-      dropCachedTypeContexts()
       if (this@PyLspToolDescriptor::supportProvider.isInitialized) supportProvider.checkGroupsOfNewClient(project)
       registerCommandActions(params)
     }
@@ -743,53 +815,38 @@ abstract class PyLspToolDescriptor(
       }
       // The actions go before the project is read, because the stop can come after the project is gone.
       stale?.let { Disposer.dispose(it) }
-      dropCachedTypeContexts()
     }
 
     // workaround for IJPL-196574
     private fun registerCommandActions(params: InitializeResult) {
       val commandProvider = params.capabilities.executeCommandProvider ?: return
       if (project.isDisposed) return
+      if (!this@PyLspToolDescriptor::supportProvider.isInitialized) {
+        thisLogger().warn("$presentableName started without its integration provider, so it gets no command actions")
+        return
+      }
+      val providerClass = supportProvider::class.java
       val parentDisposable = PythonPluginDisposable.getInstance(project)
-      val actionManager = ActionManager.getInstance()
-      val registered = mutableListOf<Pair<String, AnAction>>()
+      val actionRegistry = PyLspCommandActions.getInstance()
+      val registered = mutableListOf<String>()
       // The owner gets its parent only after the loop, so no other thread disposes it while the list grows.
       val registration = Disposer.newDisposable("$presentableName command actions")
       Disposer.register(registration) {
-        for ((actionId, action) in registered) {
-          // Another server of this tool can have taken the ID since, see PY-86023.
-          if (actionManager.getAction(actionId) === action) actionManager.unregisterAction(actionId)
-        }
+        for (actionId in registered) actionRegistry.release(registration, actionId)
         registered.clear()
       }
       var complete = false
       try {
         for (command in commandProvider.commands) {
           val actionId = "LSP.Command.$presentableName.$command"
-          if (actionManager.getAction(actionId) != null) {
-            // workaround for PY-86023
-            actionManager.unregisterAction(actionId)
+          if (command in commandDescriptions && commandDescriptions[command] == null) {
+            actionRegistry.removeForeign(actionId)
+            continue
           }
-          if (command in commandDescriptions && commandDescriptions[command] == null) continue
           val text = "${params.serverInfo?.name ?: presentableName}: " + (commandDescriptions[command] ?: command)
-          val action = object : AnAction(text) {
-            override fun actionPerformed(e: AnActionEvent) {
-              val lspServerManager = LspClientManager.getInstance(project)
-
-              lspServerManager
-                .getClients(supportProvider::class.java)
-                .firstOrNull()
-                ?.let { server ->
-                  project.service<PyLspService>().cs.launch {
-                    server.sendRequest {
-                      it.workspaceService.executeCommand(ExecuteCommandParams(command, null))
-                    }
-                  }
-                }
-            }
-          }
-          actionManager.registerAction(actionId, action)
-          registered.add(actionId to action)
+          val takesDocument = command in documentCommands
+          actionRegistry.acquire(registration, actionId, text) { PyLspCommandAction(it, providerClass, command, takesDocument) }
+          registered.add(actionId)
         }
         // `tryRegister` fails for a project that closes meanwhile, and then the actions go at once.
         complete = Disposer.tryRegister(parentDisposable, registration) && !project.isDisposed
@@ -797,38 +854,39 @@ abstract class PyLspToolDescriptor(
       finally {
         if (!complete) Disposer.dispose(registration)
       }
+      if (!complete) return
       val previous = synchronized(commandActionsLock) { commandActions.also { commandActions = registration } }
       previous?.let { Disposer.dispose(it) }
-    }
-
-    /**
-     * The engine of the selected tool exists before this server runs, and it answers `Unknown` until
-     * then. A type context does not cache that answer, but a cached value or a resolve result built on
-     * it keeps the `Unknown` until the next edit, and nothing else learns that the server started. So
-     * each start and stop of the selected engine's server drops the cached contexts and the PSI
-     * caches, and runs the daemon again.
-     */
-    private fun dropCachedTypeContexts() {
-      if (project.isDisposed || !pyTool.isSelectedAsTypeEngine(project)) return
-      PyTypeEngineSettingsModificationTracker.getInstance(project).incModificationCount()
-      // `dropPsiCaches` needs the EDT or a write action, and the server listener runs on a pooled thread.
-      ApplicationManager.getApplication().invokeLater({
-        PsiManager.getInstance(project).dropPsiCaches()
-        DaemonCodeAnalyzer.getInstance(project).restart("PyLspToolDescriptor.dropCachedTypeContexts")
-      }, project.disposed)
     }
   }
 
   // workaround for IJPL-196574
   open val commandDescriptions: Map<String, String?> = emptyMap()
 
+  /**
+   * The commands of [commandDescriptions] that act on one document. Their action passes the document of the editor
+   * as a [VersionedTextDocumentIdentifier], and it is disabled when there is no editor.
+   */
+  open val documentCommands: Set<String> = emptySet()
+
+  override val clientCapabilities: ClientCapabilities
+    get() = super.clientCapabilities.apply {
+      workspace?.fileOperations?.willRename = false
+    }
+
   override val lspCustomization: PyLspToolCustomization = PyLspToolCustomization(toolConfig, pyTool, project)
 }
 
+/**
+ * The editor features of one server of [pyTool].
+ *
+ * [isActive] tells whether the server may serve now. The default asks the tool, see [PyLspTool.isActiveOn].
+ */
 open class PyLspToolCustomization(
   val toolConfig: PyLspToolSettings,
-  private val pyTool: PyLspTool<*>,
-  private val project: Project,
+  pyTool: PyLspTool<*>,
+  project: Project,
+  private val isActive: () -> Boolean = { pyTool.isActiveOn(project) },
 ) : LspCustomization() {
   val Diagnostic.presentableCode: String?
     get() = code?.get()?.toString()?.let { codeCustomizer(it) }
@@ -839,90 +897,46 @@ open class PyLspToolCustomization(
 
   override val completionCustomizer: LspCompletionCustomizer = object : LspCompletionSupport() {
     override fun shouldRunCodeCompletion(parameters: CompletionParameters): Boolean =
-      pyTool.isActiveOn(project) && toolConfig.completions == true
+      isActive() && toolConfig.completions == true
   }
 
   protected open val diagnosticsSupport: PyLspToolDiagnosticsSupport = PyLspToolDiagnosticsSupport()
 
   // instead of using `shouldAskServerForDiagnostics` we also want to avoid `publishDiagnostics`
   final override val diagnosticsCustomizer: LspDiagnosticsCustomizer
-    get() = if (pyTool.isActiveOn(project) && toolConfig.inspections) diagnosticsSupport else LspDiagnosticsDisabled
+    get() = if (isActive() && toolConfig.inspections) diagnosticsSupport else LspDiagnosticsDisabled
 
   override val optimizeImportsCustomizer: LspOptimizeImportsCustomizer = LspOptimizeImportsDisabled
 
   override val inlayHintCustomizer: LspInlayHintSupport = object : LspInlayHintSupport() {
     override fun shouldAskServerForInlayHints(file: VirtualFile): Boolean =
-      pyTool.isActiveOn(project) && toolConfig.inlayHints == true
+      isActive() && toolConfig.inlayHints == true
   }
 
   override val hoverCustomizer: LspHoverCustomizer
-    get() = if (pyTool.isActiveOn(project) && toolConfig.documentation == true) LspHoverSupport() else LspHoverDisabled
+    get() = if (isActive() && toolConfig.documentation == true) LspHoverSupport() else LspHoverDisabled
 
   override val codeLensCustomizer: LspCodeLensCustomizer = LspCodeLensDisabled
 
   open inner class PyLspToolDiagnosticsSupport : LspDiagnosticsSupport() {
 
+    protected open val showSourceAndCode: Boolean = true
+
     override fun getMessage(diagnostic: Diagnostic): String {
       val messageLines = super.getMessage(diagnostic).split("\n")
-      // source is nullable
-      val firstLine =
-        messageLines[0] + "  ${diagnostic.source.orEmpty()}" + diagnostic.presentableCode?.let { "($it)" }.orEmpty() // NON-NLS
+      val suffix = if (showSourceAndCode) {
+        "  ${diagnostic.source.orEmpty()}" + diagnostic.presentableCode?.let { "($it)" }.orEmpty() // NON-NLS
+      }
+      else ""
+      val firstLine = messageLines[0] + suffix
       if (messageLines.size == 1) return firstLine
       return firstLine + "\n" + messageLines.drop(1).joinToString("\n", prefix = "\n") // NON-NLS
     }
 
     override fun getTooltip(diagnostic: Diagnostic): String {
-      val code = diagnostic.presentableCode
-      val source = diagnostic.source
-      val style = "color: gray"
-      // workaround for IJPL-196845
-      val codeLink = when {
-        diagnostic.codeDescription?.href != null && code != null -> HtmlChunk.link(diagnostic.codeDescription?.href!!, code)
-        code != null -> HtmlChunk.span(style).buildChildren { append(HtmlChunk.text(code)) }
-        else -> null
-      }
-      val suffix = when {
-        source != null && codeLink != null && diagnostic.codeDescription?.href != null -> {
-          // "source(code)" with link
-          HtmlChunk.span(style).buildChildren {
-            append(HtmlChunk.text("$source("))
-          } +
-          codeLink +
-          HtmlChunk.span(style).buildChildren {
-            append(HtmlChunk.text(")"))
-          }
-        }
-        source != null && code != null -> {
-          // "source(code)" without link
-          HtmlChunk.span(style).buildChildren {
-            append(HtmlChunk.text("$source($code)"))
-          }
-        }
-        source != null -> {
-          // "source"
-          HtmlChunk.span(style).buildChildren {
-            append(HtmlChunk.text(source))
-          }
-        }
-        else -> {
-          // "code" or null (empty)
-          codeLink
-        }
-      }
-
-      val tooltip = super.getTooltip(diagnostic)
-      // workaround for leading spaces getting removed
-      val fixed = tooltip.replace(Regex("\n +")) { m ->
-        val spaces = m.value.substring(1)
-        "\n" + "\u00A0".repeat(spaces.length)
-      }
-      // workaround for IJPL-196664
-      return buildHtml {
-        append(HtmlChunk.text(fixed))
-        if (suffix != null) {
-          append(HtmlChunk.nbsp() + suffix)
-        }
-      }
+      val code = diagnostic.presentableCode.takeIf { showSourceAndCode }
+      val source = diagnostic.source.takeIf { showSourceAndCode }
+      return formatTooltip(diagnostic, source, code)
     }
 
     // workaround for IJPL-196573

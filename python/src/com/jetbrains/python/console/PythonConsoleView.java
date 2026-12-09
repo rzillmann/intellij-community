@@ -2,6 +2,8 @@
 package com.jetbrains.python.console;
 
 import com.google.common.collect.Maps;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.execution.console.LanguageConsoleImpl;
 import com.intellij.execution.filters.OpenFileHyperlinkInfo;
 import com.intellij.execution.impl.ConsoleViewUtil;
@@ -26,7 +28,6 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.ui.popup.JBPopup;
 import com.intellij.openapi.ui.popup.JBPopupFactory;
 import com.intellij.openapi.ui.popup.JBPopupListener;
@@ -62,6 +63,9 @@ import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.xdebugger.impl.frame.XStandaloneVariablesView;
 import com.jetbrains.python.PyBundle;
+import com.jetbrains.python.PyLanguageFacade;
+import com.jetbrains.python.PyPsiElementFactory;
+import com.jetbrains.python.ast.PyAstExpressionCodeFragment;
 import com.jetbrains.python.console.actions.CommandQueueForPythonConsoleService;
 import com.jetbrains.python.console.actions.CommandQueueListener;
 import com.jetbrains.python.console.completion.PythonConsoleAutopopupBlockingHandler;
@@ -69,17 +73,12 @@ import com.jetbrains.python.console.pydev.ConsoleCommunication;
 import com.jetbrains.python.console.pydev.ConsoleCommunicationListener;
 import com.jetbrains.python.console.pythonCommandQueue.PythonCommandQueuePanel;
 import com.jetbrains.python.debugger.PyDebugValueDescriptor;
-import com.jetbrains.python.debugger.PyDebuggerEditorsProvider;
+import com.jetbrains.python.debugger.PyDebuggerFacade;
 import com.jetbrains.python.debugger.PyStackFrame;
 import com.jetbrains.python.debugger.PyStackFrameInfo;
 import com.jetbrains.python.debugger.PyDebuggerOptionsProvider;
 import com.jetbrains.python.highlighting.PyHighlighter;
 import com.jetbrains.python.psi.LanguageLevel;
-import com.jetbrains.python.psi.impl.PyExpressionCodeFragmentImpl;
-import com.jetbrains.python.psi.impl.PythonLanguageLevelPusher;
-import com.jetbrains.python.sdk.PySdkUtil;
-import com.jetbrains.python.sdk.flavors.PythonSdkFlavor;
-import com.jetbrains.python.testing.PyTestsSharedKt;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -114,7 +113,6 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
   private XStandaloneVariablesView mySplitView;
   private final ActionCallback myInitialized = new ActionCallback();
   private boolean isShowVars;
-  private @Nullable String mySdkHomePath;
   private PydevConsoleRunner myRunner;
 
   private final Map<String, Map<String, PyDebugValueDescriptor>> myDescriptorsCache = Maps.newConcurrentMap();
@@ -143,18 +141,19 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
   }
 
   private static @NotNull Helper createHelper(@NotNull Project project, String title) {
-    return new Helper(project, Objects.requireNonNull(PsiUtilCore.getVirtualFile(new PyExpressionCodeFragmentImpl(project, title + ".py", "", true))));
+    return new Helper(project, Objects.requireNonNull(PsiUtilCore.getVirtualFile(PyPsiElementFactory.getInstance().createExpressionCodeFragment(project, title + ".py", "", true))));
   }
 
 
   /**
    * @param testMode this console will be used to display test output and should support TC messages
    */
-  public PythonConsoleView(final Project project, final String title, final @Nullable Sdk sdk, final boolean testMode) {
+  @ApiStatus.Internal
+  public PythonConsoleView(final Project project, final String title, final @Nullable PythonInterpreter interpreter, final boolean testMode) {
     super(createHelper(project, title));
     try {
-      myHistoryPsiFile = new PyExpressionCodeFragmentImpl(project, "dummy.py", "", true);
-      if (PsiUtilCore.getPsiFile(project, getVirtualFile()) instanceof PyExpressionCodeFragmentImpl codeFragment) {
+      myHistoryPsiFile = PyPsiElementFactory.getInstance().createExpressionCodeFragment(project, "dummy.py", "", true);
+      if (PsiUtilCore.getPsiFile(project, getVirtualFile()) instanceof PyAstExpressionCodeFragment codeFragment) {
         codeFragment.setContext(myHistoryPsiFile);
       }
 
@@ -162,7 +161,8 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
       myTestMode = testMode;
       isShowVars = PyConsoleOptions.getInstance(project).isShowVariableByDefault();
       VirtualFile virtualFile = getVirtualFile();
-      PythonLanguageLevelPusher.specifyFileLanguageLevel(virtualFile, PySdkUtil.getLanguageLevelForSdk(sdk));
+      LanguageLevel languageLevel = interpreter != null ? PythonInterpreterExtKt.getLanguageLevel(interpreter) : LanguageLevel.getDefault();
+      PyLanguageFacade.getINSTANCE().setEffectiveLanguageLevel(virtualFile, languageLevel);
       virtualFile.putUserData(CONSOLE_KEY, true);
       // Mark editor as console one, to prevent autopopup completion if runtime completion is enabled
       if (PyConsoleOptions.getInstance(getProject()).isRuntimeCodeCompletion()) {
@@ -172,14 +172,6 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
       getHistoryViewer().putUserData(COUNTER_LINE_NUMBER, new HashMap<>());
       super.setPrompt(null);
       setUpdateFoldingsEnabled(false);
-      LanguageLevel languageLevel = LanguageLevel.getDefault();
-      if (sdk != null) {
-        final PythonSdkFlavor<?> sdkFlavor = PythonSdkFlavor.getFlavor(sdk);
-        if (sdkFlavor != null) {
-          languageLevel = sdkFlavor.getLanguageLevel(sdk);
-        }
-        mySdkHomePath = sdk.getHomePath();
-      }
       myPyHighlighter = new PyHighlighter(languageLevel);
       addToolwindowPositionListener(project);
     }
@@ -459,7 +451,7 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
   @Override
   public void print(@NotNull String text, final @NotNull ConsoleViewContentType outputType) {
     if (myTestMode) {
-      text = PyTestsSharedKt.processTCMessage(text);
+      text = PydevConsoleRunnerUtil.processTCMessage(text);
     }
     detectIPython(text);
     if (PyConsoleUtil.detectIPythonEnd(text)) {
@@ -545,15 +537,17 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
     return outputType;
   }
 
-  public void setSdk(Sdk sdk) {
-    getFile().putCopyableUserData(PydevConsoleRunner.CONSOLE_SDK, sdk);
+  /** Stores {@code interpreter} on the console file, see {@link PydevConsoleRunner#CONSOLE_INTERPRETER}. */
+  @ApiStatus.Internal
+  public void setPythonInterpreter(@Nullable PythonInterpreter interpreter) {
+    getFile().putCopyableUserData(PydevConsoleRunner.CONSOLE_INTERPRETER, interpreter);
   }
 
   public void showVariables(PydevConsoleCommunication consoleCommunication) {
     Project project = getProject();
     PyStackFrame stackFrame = new PyStackFrame(project, consoleCommunication, new PyStackFrameInfo("", "", "", null), null);
     stackFrame.restoreChildrenDescriptors(myDescriptorsCache);
-    final XStandaloneVariablesView view = new XStandaloneVariablesView(project, new PyDebuggerEditorsProvider(), stackFrame);
+    final XStandaloneVariablesView view = new XStandaloneVariablesView(project, PyDebuggerFacade.getInstance().createEditorsProvider(), stackFrame);
     consoleCommunication.addCommunicationListener(new ConsoleCommunicationListener() {
       @Override
       public void commandExecuted(boolean more) {
@@ -738,10 +732,6 @@ public final class PythonConsoleView extends LanguageConsoleImpl implements Obse
       validate();
       repaint();
     }
-  }
-
-  public @Nullable String getSdkHomePath() {
-    return mySdkHomePath;
   }
 
   public boolean isInitialized() {

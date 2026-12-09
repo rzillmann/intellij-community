@@ -26,6 +26,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.TextRange
+import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -92,24 +93,35 @@ class MarkdownLivePreviewReconciler private constructor(
     })
   }
 
-  /**
-   * Hands over the specs computed for one state of the document and brings the editor in line with them.
-   * Called on the EDT once the highlighting pass has finished computing.
-   */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  fun publishSpecs(specSet: MarkdownLivePreviewSpecSet?) {
-    if (editor.isDisposed || disposed) return
-    if (specSet != null && !specSet.documentVersion.matches(editor.document, project)) return
-    if (specSet != null && presentation?.documentVersion?.matchesDocument(specSet.documentVersion) != true) {
+  /** Hands over the specs computed for one state of the document and brings the editor in line with them. */
+  suspend fun publishSpecs(specSet: MarkdownLivePreviewSpecSet?) {
+    withContext(Dispatchers.EDT) {
+      val presentation = if (specSet == null) null else prepareSpecs(specSet) ?: return@withContext
+      applySpecs(presentation)
+    }
+  }
+
+  private fun prepareSpecs(specSet: MarkdownLivePreviewSpecSet): MarkdownLivePreviewPresentation? {
+    ThreadingAssertions.assertEventDispatchThread()
+    if (editor.isDisposed || disposed) return null
+    if (!specSet.documentVersion.matches(editor.document, project)) return null
+    if (presentation?.documentVersion?.matchesDocument(specSet.documentVersion) != true) {
       presentationFactory.documentChanged()
     }
-    presentation = specSet?.let(presentationFactory::create)
+    return presentationFactory.create(specSet)
+  }
+
+  private fun applySpecs(presentation: MarkdownLivePreviewPresentation?) {
+    ThreadingAssertions.assertEventDispatchThread()
+    if (editor.isDisposed || disposed) return
+    if (presentation?.documentVersion?.matches(editor.document, project) == false) return
+    this@MarkdownLivePreviewReconciler.presentation = presentation
     revealedElements = emptySet()
     reconcileNow()
   }
 
   @TestOnly
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun hasCurrentSpecs(): Boolean = currentPresentation() != null
 
   /**
@@ -117,7 +129,7 @@ class MarkdownLivePreviewReconciler private constructor(
    * only what actually differs. Does nothing while the specs describe an older state of the document; the
    * next highlighting pass supersedes them.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun reconcileNow() {
     if (updating || editor.isDisposed || disposed || editor.document.isInBulkUpdate) return
     if (!editor.isLivePreviewEnabled() || presentation == null) {
@@ -192,33 +204,44 @@ class MarkdownLivePreviewReconciler private constructor(
     ownedRegions.clear()
     ownedRegions.putAll(kept)
     updateFoldRegions(obsolete, missing)
-    val rangesToReconcile = missing.keys + decorationChanges
-    val failed = reconcileDecorations(desired, rangesToReconcile).mapNotNull { ownedRegions.remove(it) }
+    val failed = reconcileDecorations(desired, missing.keys + decorationChanges).mapNotNull { ownedRegions.remove(it) }
     updateFoldRegions(failed)
   }
 
+  /** Runs [body] in one inlay batch when it makes more than [INLAY_BATCH_THRESHOLD] decoration changes. */
+  private fun changeDecorations(changeCount: Int, body: () -> Unit) {
+    editor.inlayModel.execute(changeCount > INLAY_BATCH_THRESHOLD, body)
+  }
+
+  /** Updates the decorations at [ranges] in place where possible, and replaces the others. */
   private fun reconcileDecorations(
     desired: Map<TextRange, MarkdownLivePreviewFold>,
     ranges: Collection<TextRange>,
   ): List<TextRange> {
-    val failed = ArrayList<TextRange>()
+    val replaced = ArrayList<Pair<TextRange, OwnedFold>>()
     for ((range, owned) in ownedRegions) {
       if (range !in ranges) continue
       val wanted = desired.getValue(range).decoration
-      if (wanted == null) {
+      if (wanted != null && owned.decoration?.update(wanted) == true) {
+        owned.decorationSource = wanted
+        continue
+      }
+      if (wanted != null || owned.decoration != null) replaced += range to owned
+    }
+    val changeCount = replaced.sumOf { [range, owned] ->
+      (if (owned.decoration != null) 1 else 0) + (if (desired.getValue(range).decoration != null) 1 else 0)
+    }
+    val failed = ArrayList<TextRange>()
+    changeDecorations(changeCount) {
+      for ((range, owned) in replaced) {
         owned.disposeMountedDecoration()
-        continue
-      }
-      if (owned.decoration?.update(wanted) == true) {
-        owned.decorationSource = wanted
-        continue
-      }
-      owned.disposeMountedDecoration()
-      val decoration = wanted.create(owned.region)
-      if (decoration == null) failed += range
-      else {
-        owned.decoration = decoration
-        owned.decorationSource = wanted
+        val wanted = desired.getValue(range).decoration ?: continue
+        val decoration = wanted.create(owned.region)
+        if (decoration == null) failed += range
+        else {
+          owned.decoration = decoration
+          owned.decorationSource = wanted
+        }
       }
     }
     return failed
@@ -264,7 +287,7 @@ class MarkdownLivePreviewReconciler private constructor(
     revealedElements = emptySet()
   }
 
-  private fun scheduleReconcile() {
+  internal fun scheduleReconcile() {
     if (updating || reconcileScheduled || editor.isDisposed || disposed) return
     reconcileScheduled = true
     ApplicationManager.getApplication().invokeLater(
@@ -327,7 +350,7 @@ class MarkdownLivePreviewReconciler private constructor(
     removed: Collection<OwnedFold>,
     added: Map<TextRange, MarkdownLivePreviewFold> = emptyMap(),
   ) {
-    removed.forEach(Disposer::dispose)
+    changeDecorations(removed.count { it.decoration != null }) { removed.forEach(Disposer::dispose) }
     if (removed.isNotEmpty()) {
       editor.foldingModel.runBatchFoldingOperation({
         for (owned in removed) {
@@ -359,8 +382,13 @@ class MarkdownLivePreviewReconciler private constructor(
     }
     updating = true
     try {
-      if (editor.scrollingModel.visibleAreaOnScrollingFinished.y == 0) update.run()
-      else EditorScrollingPositionKeeper.perform(editor, false, update)
+      if (editor.scrollingModel.visibleAreaOnScrollingFinished.y == 0) {
+        update.run()
+        editor.scrollingModel.scrollVertically(0)
+      }
+      else {
+        EditorScrollingPositionKeeper.perform(editor, false, update)
+      }
     }
     finally {
       updating = false
@@ -402,7 +430,7 @@ class MarkdownLivePreviewReconciler private constructor(
     private val KEY = Key.create<MarkdownLivePreviewReconciler>("markdown.live.preview.reconciler")
 
     /** The reconciler for [editor], attaching one on first use. Null in cases a reconciler can't be created. */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun getOrCreate(editor: Editor): MarkdownLivePreviewReconciler? {
       if (editor !is EditorEx || editor.isDisposed) return null
       val project = editor.project ?: return null

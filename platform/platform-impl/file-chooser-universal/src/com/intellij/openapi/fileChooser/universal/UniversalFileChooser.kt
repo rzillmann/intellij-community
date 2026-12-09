@@ -22,15 +22,23 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.UI
 import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserDialog
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
+import com.intellij.openapi.fileChooser.NioFileChooserDialog
 import com.intellij.openapi.fileChooser.PathChooserDialog
+import com.intellij.openapi.fileChooser.PathValidationException
+import com.intellij.openapi.fileChooser.impl.FileChooserUsageCollector
 import com.intellij.openapi.fileChooser.impl.FileChooserUtil
 import com.intellij.openapi.fileChooser.universal.UniversalFileChooser.Panel
+import com.intellij.openapi.fileChooser.universal.UniversalFileChooser.toVirtualFile
+import com.intellij.openapi.fileChooser.universal.UniversalFileChooser.validateChosenFiles
 import com.intellij.openapi.fileChooser.universal.UniversalFileChooserContributor.MountStatus
 import com.intellij.openapi.observable.util.whenDisposed
+import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
@@ -46,12 +54,15 @@ import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.HtmlBuilder
 import com.intellij.openapi.util.text.HtmlChunk
+import com.intellij.openapi.util.text.Strings
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.toNioPathOrNull
 import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.toEelApi
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.platform.util.progress.ProgressState
@@ -74,8 +85,8 @@ import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.Consumer
 import com.intellij.util.SystemProperties
+import com.intellij.util.ThrowableConsumer
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.containers.toArray
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -86,6 +97,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -101,6 +114,7 @@ import java.awt.CardLayout
 import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
+import java.awt.GraphicsEnvironment
 import java.awt.GridBagLayout
 import java.awt.Toolkit
 import java.awt.event.FocusAdapter
@@ -112,7 +126,7 @@ import java.awt.event.MouseEvent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
-import java.util.function.BooleanSupplier
+import java.util.function.Predicate
 import java.util.function.Supplier
 import javax.swing.Icon
 import javax.swing.JComponent
@@ -142,7 +156,8 @@ private const val leftPanel: Boolean = false
 private const val defaultWidth: Int = 700
 private const val defaultHeight: Int = 500
 
-@ApiStatus.Internal
+private val LOG = logger<UniversalFileChooser>()
+
 object UniversalFileChooser {
   @JvmStatic
   fun canUseIn(project: Project?): Boolean {
@@ -159,45 +174,86 @@ object UniversalFileChooser {
   /**
    * Capable of choosing files in a local file system and in Docker/WSL containers.
    */
+  @ApiStatus.Experimental
   class Dialog(
     val project: Project,
-    parent: Component? = null,
+    private val parent: Component? = null,
     private val descriptor: FileChooserDescriptor,
     private val contributors: Collection<UniversalFileChooserContributor> = UniversalFileChooserContributor.EP_NAME.extensionList,
     private val persistLocation: Boolean = true,
-    private val preselectPath: Path? = null
-  ) : DialogWrapper(project, parent, true, IdeModalityType.IDE), FileChooserDialog, PathChooserDialog {
+    private val preselectPath: (suspend () -> Path?)? = null
+  ) : DialogWrapper(project, parent, true, IdeModalityType.IDE), FileChooserDialog, PathChooserDialog, NioFileChooserDialog {
     private lateinit var mainPanel: Panel
-
-    /** The files resolved on OK. [choose] reads only this list, so no VFS call runs on the EDT. */
-    private var chosenFiles: List<VirtualFile> = emptyList()
-    private var okJob: Job? = null
-    private var isResolving: Boolean = false
+    private var pathValidator: ThrowableConsumer<List<Path>, Exception>? = null
 
     init {
       init()
       title = descriptor.title ?: UIBundle.message("file.chooser.default.title")
+      isKeepPopupsOpen = descriptor.isKeepPopupsOpen
     }
 
     override fun getDimensionServiceKey(): String? = if (persistLocation) "UniversalFileChooserDialog" else null
 
-    override fun choose(project: Project?, vararg toSelect: VirtualFile?): Array<out VirtualFile?> {
-      val explicit = toSelect.firstOrNull()?.let { runCatching { it.toNioPath() }.getOrNull() }
-      mainPanel.preselect(explicit)
-      if (this.showAndGet()) {
-        return chosenFiles.toArray(VirtualFile.EMPTY_ARRAY)
-      }
-      return emptyArray()
+    override fun choose(project: Project?, vararg toSelect: VirtualFile?): Array<out VirtualFile> {
+      val explicit = toSelect.firstOrNull()?.let { toNioPathForPreselect(it) }
+      val chosen = chooseWithValidation(explicit) ?: return emptyArray()
+      return chosen.toArray(VirtualFile.EMPTY_ARRAY)
     }
 
-    override fun choose(toSelect: VirtualFile?, callback: Consumer<in MutableList<VirtualFile>>) {
-      val explicit = toSelect?.let { runCatching { it.toNioPath() }.getOrNull() }
-      mainPanel.preselect(explicit)
-      if (showAndGet()) {
-        val mutableList = mutableListOf<VirtualFile>()
-        mutableList.addAll(chosenFiles)
-        callback.consume(mutableList)
+    @Suppress("OVERRIDE_DEPRECATION", "UsagesOfObsoleteApi")
+    override fun choose(toSelect: VirtualFile?, callback: Consumer<in List<VirtualFile>>) {
+      val explicit = toSelect?.let { toNioPathForPreselect(it) }
+      deliverChosenFiles(
+        chosen = chooseWithValidation(explicit),
+        onChosen = { callback.consume(it.toMutableList()) },
+        onCancelled = { (callback as? FileChooser.FileChooserConsumer)?.cancelled() },
+      )
+    }
+
+    /**
+     * Shows the dialog and returns the selected paths without a conversion to virtual files.
+     * When [toSelect] is empty, preselects the path from [preselectPath].
+     * Returns an empty list when the user cancels the dialog.
+     */
+    override fun choose(vararg toSelect: Path, preferLastOverToSelect: Boolean): List<Path> {
+      val explicit = toSelect.firstOrNull()
+      LOG.debug { "Dialog.choose(Path): explicit=$explicit, preferLast=$preferLastOverToSelect, preselectPath=${preselectPath != null}" }
+      mainPanel.preselect(preferLastOverToSelect, explicit?.let { path -> suspend { path } } ?: preselectPath)
+      return if (showAndGet()) getSelectedFiles() else emptyList()
+    }
+
+    /**
+     * Shows the dialog and converts the selection to virtual files.
+     * When [toPreselect] is null, preselects the path from [preselectPath].
+     * Validates the result with [validateChosenFiles] before it returns the files.
+     * When the validation fails, reopens the dialog and preselects the first selected file.
+     * Returns null when the user cancels the dialog.
+     */
+    private fun chooseWithValidation(toPreselect: Path?): List<VirtualFile>? {
+      var dialog = this
+      var preselect = toPreselect
+      while (true) {
+        LOG.debug { "Dialog.chooseWithValidation: preselect=$preselect, preselectPath=${dialog.preselectPath != null}" }
+        dialog.mainPanel.preselect(toSelect = preselect?.let { path -> suspend { path } } ?: dialog.preselectPath)
+        if (!dialog.showAndGet()) return null
+        val selection = dialog.getSelectedFiles()
+        val chosen = toVirtualFiles(descriptor, project, selection)
+        if (validateChosenFiles(descriptor, project, chosen)) return chosen
+        preselect = selection.firstOrNull()
+        LOG.debug { "Dialog.chooseWithValidation: the validation failed, reopening the dialog with $preselect" }
+        dialog = Dialog(project, parent, descriptor, contributors, persistLocation)
       }
+    }
+
+    /**
+     * Converts [file] to a NIO path to preselect. Returns null when the conversion fails.
+     */
+    private fun toNioPathForPreselect(file: VirtualFile): Path? {
+      val path = runCatching { file.toNioPath() }
+        .onFailure { e -> if (LOG.isDebugEnabled) LOG.debug("Dialog.choose(VirtualFile): cannot convert $file to a NIO path", e) }
+        .getOrNull()
+      LOG.debug { "Dialog.choose(VirtualFile): toSelect=$file, explicit=$path" }
+      return path
     }
 
     override fun createCenterPanel(): JComponent {
@@ -208,52 +264,56 @@ object UniversalFileChooser {
     override fun getPreferredFocusedComponent(): JComponent? =
       if (::mainPanel.isInitialized) mainPanel.getPreferredFocusedComponent() else null
 
+    override fun show() {
+      super.show()
+      FileChooserUsageCollector.log(this, descriptor, getSelectedFiles())
+    }
+
     fun getSelectedFiles(): List<Path> = mainPanel.getSelectedFiles()
 
+    override fun setPathValidator(validator: ThrowableConsumer<List<Path>, Exception>?) {
+      pathValidator = validator
+    }
+
     override fun doOKAction() {
-      if (isResolving) return
       // Before confirming, resolve the path typed in the text field when it diverges from the tree selection
       mainPanel.confirmOk {
-        if (isDisposed || isResolving) return@confirmOk
-        val paths = getSelectedFiles()
-        paths.firstOrNull()?.let { lastSelected ->
+        val selection = getSelectedFiles()
+        if (!validateSelectedPaths(selection)) return@confirmOk
+        selection.firstOrNull()?.let { lastSelected ->
           FileChooserUtil.setLastOpenedFile(project, lastSelected)
         }
-        if (paths.isEmpty()) {
-          chosenFiles = emptyList()
-          performOkAction()
-          return@confirmOk
-        }
-        // Resolve the NIO paths to VirtualFiles on a background thread while the dialog is still open.
-        isResolving = true
-        isOKActionEnabled = false
-        setErrorText(null)
-        rootPane.cursor = Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR)
-        okJob = mainPanel.resolveSelectionToVirtualFiles(paths) { result ->
-          if (isDisposed) return@resolveSelectionToVirtualFiles
-          isResolving = false
-          okJob = null
-          rootPane.cursor = Cursor.getDefaultCursor()
-          val files = result.getOrNull()
-          if (files.isNullOrEmpty()) {
-            // Keep the dialog open instead of closing it with an empty selection.
-            setErrorText(IdeBundle.message("dialog.message.specified.path.cannot.be.found"))
-          }
-          else {
-            chosenFiles = files
-            isOKActionEnabled = true
-            performOkAction()
-          }
-        }
+        performOkAction()
       }
     }
 
-    override fun doCancelAction() {
-      okJob?.cancel()
-      okJob = null
-      isResolving = false
-      chosenFiles = emptyList()
-      super.doCancelAction()
+    /**
+     * Checks [paths] with [pathValidator]. The validation can do I/O, so it runs on [Dispatchers.IO]
+     * and shows a modal progress when it takes long.
+     * When the validation fails, shows an error dialog and returns false. The file chooser then stays open.
+     * A [PathValidationException] is an expected rejection. Other exceptions are logged as unexpected.
+     */
+    private fun validateSelectedPaths(paths: List<Path>): Boolean {
+      val validator = pathValidator ?: return true
+      if (paths.isEmpty()) return true
+      try {
+        val progressTitle = IdeBundle.message("universal.file.chooser.progress.validating.files")
+        runWithModalProgressBlocking(ModalTaskOwner.component(contentPane), progressTitle) {
+          withContext(Dispatchers.IO) { validator.consume(paths) }
+        }
+        return true
+      }
+      catch (e: PathValidationException) {
+        LOG.debug { "Dialog.validateSelectedPaths: the validator rejected $paths: ${e.message}" }
+        Messages.showErrorDialog(contentPane, e.message, title)
+        return false
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        LOG.warn("Dialog.validateSelectedPaths: the validation of $paths failed unexpectedly", e)
+        Messages.showErrorDialog(contentPane, e.message, title)
+        return false
+      }
     }
 
     private fun performOkAction() {
@@ -262,19 +322,84 @@ object UniversalFileChooser {
   }
 
   /**
-   * Converts [paths] to VirtualFiles. The VFS lookup can do disk or EEL I/O, so call it only on a background thread.
+   * Passes [chosen] to [onChosen] when it holds at least one file. Otherwise, calls [onCancelled].
+   * [chosen] is null when the user cancels the dialog.
+   * It is empty when no selected path gives a VirtualFile.
+   * Like the other file choosers, this keeps the callback contract of [FileChooser.chooseFiles].
    */
-  private fun toVirtualFiles(descriptor: FileChooserDescriptor, paths: List<Path>): List<VirtualFile> {
-    ThreadingAssertions.assertBackgroundThread()
-    // Mirror FileChooserDialogImpl.doOKAction: after resolving NIO paths to VirtualFiles, run each
-    // result through `descriptor.getFileToSelect(...)` (via FileChooserUtil.getChosenFiles) so that,
-    // e.g., an archive file is returned as its `jar://…!/` JarFileSystem VirtualFile when the
-    // descriptor has `isChooseJarContents = true` (see IJPL-250874).
-    val resolved = paths.mapNotNull { path -> VfsUtil.findFile(path, true) }
+  internal fun <T> deliverChosenFiles(chosen: List<T>?, onChosen: (List<T>) -> Unit, onCancelled: () -> Unit) {
+    if (chosen.isNullOrEmpty()) {
+      onCancelled()
+    }
+    else {
+      onChosen(chosen)
+    }
+  }
+
+  /**
+   * Converts [paths] to VirtualFiles through [toVirtualFile]. The VFS lookup does disk or EEL I/O,
+   * so it runs on [Dispatchers.IO]. Callable from the EDT: there it shows a modal progress when the
+   * lookup takes long, and no progress otherwise.
+   */
+  private fun toVirtualFiles(descriptor: FileChooserDescriptor, project: Project, paths: List<Path>): List<VirtualFile> {
+    val title = IdeBundle.message("universal.file.chooser.progress.resolving.files")
+    val resolved: List<VirtualFile> = if (ApplicationManager.getApplication().isDispatchThread) {
+      val owner = if (project.isDefault) ModalTaskOwner.guess() else ModalTaskOwner.project(project)
+      runWithModalProgressBlocking(owner, title) { resolveVirtualFiles(paths) }
+    }
+    else {
+      runBlockingMaybeCancellable { resolveVirtualFiles(paths) }
+    }
     return FileChooserUtil.getChosenFiles(descriptor, resolved)
   }
 
-  class Panel @JvmOverloads constructor(
+  /** Resolves every path in [paths] to a VirtualFile. The lookups run in parallel. */
+  private suspend fun resolveVirtualFiles(paths: List<Path>): List<VirtualFile> = coroutineScope {
+    paths.map { path -> async { toVirtualFile(path) } }.awaitAll().filterNotNull()
+  }
+
+  /** Resolves one [path] to a VirtualFile. The lookup runs on [Dispatchers.IO]. */
+  private suspend fun toVirtualFile(path: Path): VirtualFile? {
+    return withContext(Dispatchers.IO) {
+      VfsUtil.findFile(path, true)
+    }
+  }
+
+  /**
+   * Checks [files] with [FileChooserDescriptor.validateSelectedFiles]. The validation can do I/O,
+   * so it runs on [Dispatchers.IO]. Callable from the EDT: there it shows a modal progress when the
+   * validation takes long, and no progress otherwise.
+   * When the validation fails, shows an error dialog and returns false. When
+   * [FileChooserDescriptor.withValidationErrorFilter] rejects the exception, rethrows it.
+   */
+  private fun validateChosenFiles(descriptor: FileChooserDescriptor, project: Project, files: List<VirtualFile>): Boolean {
+    if (files.isEmpty()) return true
+    val array = files.toArray(VirtualFile.EMPTY_ARRAY)
+    val title = IdeBundle.message("universal.file.chooser.progress.validating.files")
+    try {
+      if (ApplicationManager.getApplication().isDispatchThread) {
+        val owner = if (project.isDefault) ModalTaskOwner.guess() else ModalTaskOwner.project(project)
+        runWithModalProgressBlocking(owner, title) {
+          withContext(Dispatchers.IO) { descriptor.validateSelectedFiles(array) }
+        }
+      }
+      else {
+        runBlockingMaybeCancellable {
+          withContext(Dispatchers.IO) { descriptor.validateSelectedFiles(array) }
+        }
+      }
+      return true
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      if (!descriptor.isValidationErrorShown(e)) throw e
+      val dialogTitle = descriptor.title ?: UIBundle.message("file.chooser.default.title")
+      Messages.showErrorDialog(project, e.message, dialogTitle)
+      return false
+    }
+  }
+
+  internal class Panel @JvmOverloads constructor(
     disposable: Disposable,
     private val descriptor: FileChooserDescriptor,
     private val project: Project,
@@ -283,10 +408,10 @@ object UniversalFileChooser {
     private val contributors: Collection<UniversalFileChooserContributor> = UniversalFileChooserContributor.EP_NAME.extensionList,
     private val extraToolbarActions: ActionGroup = DefaultActionGroup(),
     private val extraPopupActions: ActionGroup = DefaultActionGroup(),
-    preselectPath: Path? = null
+    preselectPath: (suspend () -> Path?)? = null
   ) : JPanel(), FileBrowserPanel {
 
-    companion object {
+    private companion object {
       private val FILE_VIEW_KEY: Key<FileView?> = Key.create<FileView>("universalFileChooser.fileView")
       private const val LOCATIONS_PROPORTION_KEY = "universalFileChooser.locationsProportion"
       private const val LOCATIONS_DEFAULT_PROPORTION = 0.2f
@@ -321,16 +446,26 @@ object UniversalFileChooser {
       topToolbar = toolbar
       toolbarActionGroup = group
       popupActionGroup = DefaultActionGroup(toolbarActionGroup, Separator.getInstance(), extraPopupActions)
-      val screenSize = Toolkit.getDefaultToolkit().screenSize
-      preferredSize = Dimension(
-        minOf(screenSize.width / 2, JBUI.scale(defaultWidth)),
-        minOf(screenSize.height / 2, JBUI.scale(defaultHeight)),
-      )
+      val defaultSize = Dimension(JBUI.scale(defaultWidth), JBUI.scale(defaultHeight))
+      preferredSize = if (GraphicsEnvironment.isHeadless()) {
+        defaultSize
+      }
+      else {
+        val screenSize = Toolkit.getDefaultToolkit().screenSize
+        Dimension(minOf(screenSize.width / 2, defaultSize.width), minOf(screenSize.height / 2, defaultSize.height))
+      }
       tabbedPane = JBTabbedPane()
       val projectContrib = projectContributor(project, contributors)
       val localContrib = localContributor(contributors)
+      val rootOwners = rootOwnerContributors(NioFileChooserUtil.getNioRoots(descriptor), contributors)
       val restrictedContributors: Set<UniversalFileChooserContributor>
-      effectiveContributors = if (descriptor.isEnvironmentRestricted) {
+      effectiveContributors = if (rootOwners.isNotEmpty()) {
+        // The descriptor names the roots to show. The tree shows only these roots, so a tab that owns
+        // none of them has nothing to show.
+        restrictedContributors = emptySet()
+        rootOwners
+      }
+      else if (descriptor.isEnvironmentRestricted) {
         val restricted = projectContrib ?: localContrib
         val primary = restricted?.let { listOf(it) } ?: contributors
         if (descriptor.isLocalFileSystem && localContrib != null && localContrib !in primary) {
@@ -365,7 +500,8 @@ object UniversalFileChooser {
         tabbedPane
       }
 
-      preselect(preselectPath)
+      LOG.debug { "Panel.init: initial preselect, preselectPath=${preselectPath != null}" }
+      preselect(toSelect = preselectPath)
       updateOkEnabled()
 
       if (leftPanel) {
@@ -581,21 +717,46 @@ object UniversalFileChooser {
       }
     }
 
-    fun preselect(toSelect: Path?) {
+    /**
+     * Navigates to the path from [toSelect], or to the default path when [toSelect] gives null.
+     * When [preferLast] is `true`, navigates to the last opened path instead of the path from [toSelect].
+     * A later call or a navigation cancels this request.
+     *
+     * Call it on the EDT. The returned job completes after the request schedules its navigation on the EDT.
+     */
+    fun preselect(preferLast: Boolean = false, toSelect: (suspend () -> Path?)?): Job {
       val requestId = ++preselectRequestId
-      scope.launch {
+      LOG.debug { "Panel.preselect #$requestId: scheduled, preferLast=$preferLast, toSelect=${toSelect != null}" }
+      return scope.launch {
         withContext(Dispatchers.IO) {
-          val target = pathToSelect(toSelect) ?: return@withContext
+          val requested = try {
+            toSelect?.invoke()
+          }
+          catch (e: Exception) {
+            rethrowControlFlowException(e)
+            LOG.warn("Failed to compute the path to preselect", e)
+            null
+          }
+          LOG.debug { "Panel.preselect #$requestId: requested=$requested" }
+          val target = pathToSelect(requested, preferLast)
+          if (target == null) {
+            LOG.debug { "Panel.preselect #$requestId: no path to select" }
+            return@withContext
+          }
           val effective = if (descriptor is FileSaverDescriptor && Files.exists(target) && !Files.isDirectory(target)) {
-            target?.parent ?: target
+            target.parent ?: target
           }
           else {
             target
           }
           runOnEdt {
-            if (requestId != preselectRequestId) return@runOnEdt
+            if (requestId != preselectRequestId) {
+              LOG.debug { "Panel.preselect #$requestId: dropped $effective, because request #$preselectRequestId is newer" }
+              return@runOnEdt
+            }
+            LOG.debug { "Panel.preselect #$requestId: navigating to $effective" }
             navigateToFile(effective, preselectPathText = true)
-            if (toSelect == null) {
+            if (requested == null) {
               preselectProjectTab(project)
             }
           }
@@ -603,24 +764,29 @@ object UniversalFileChooser {
       }
     }
 
-    private suspend fun pathToSelect(toSelect: Path?): Path? {
+    private suspend fun pathToSelect(toSelect: Path?, preferLast: Boolean): Path? {
       // Use the last opened path only when one of the shown contributors owns it. The last path is
       // stored per project, and for the default project it can come from an unrelated chooser
       // whose environment is not shown here (see IJPL-254193).
       val last = NioFileChooserUtil.getLastOpenedPath(project)?.takeIf { effectiveContributors.findOwner(it) != null }
-      if (last != null && (toSelect == null || descriptor.getUserData(PathChooserDialog.PREFER_LAST_OVER_EXPLICIT) == true)) {
+      if (last != null && (toSelect == null || preferLast || descriptor.getUserData(FileChooserDialog.PREFER_LAST_OVER_EXPLICIT) == true)) {
+        LOG.debug { "Panel.pathToSelect: the last opened path $last, toSelect=$toSelect, preferLast=$preferLast" }
         return last
       }
       if (toSelect != null) {
+        LOG.debug { "Panel.pathToSelect: the explicit path $toSelect" }
         return toSelect
       }
       if (!project.isDefault) {
         val projectPath = project.guessedProjectPath()
         if (projectPath != null) {
+          LOG.debug { "Panel.pathToSelect: the project path $projectPath" }
           return projectPath
         }
       }
-      return getHomeDirectory()
+      val home = getHomeDirectory()
+      LOG.debug { "Panel.pathToSelect: the home directory $home" }
+      return home
     }
 
 
@@ -634,32 +800,13 @@ object UniversalFileChooser {
      * path typed in the text field when it diverges from the tree selection and only then runs
      * [proceed] (see [FileView.confirmSelection]).
      */
-    fun confirmOk(proceed: () -> Unit) {
+    internal fun confirmOk(proceed: () -> Unit) {
       val activeView = getActiveFileView()
       if (activeView == null) {
         proceed()
         return
       }
       activeView.confirmSelection(proceed)
-    }
-
-    /**
-     * Converts [paths] to VirtualFiles on [Dispatchers.IO] and calls [onResolved] on the EDT with the result.
-     * An I/O error is given to [onResolved] as a failure. A cancellation is not.
-     */
-    internal fun resolveSelectionToVirtualFiles(paths: List<Path>, onResolved: (Result<List<VirtualFile>>) -> Unit): Job {
-      return scope.launch {
-        val result = try {
-          Result.success(withContext(Dispatchers.IO) { toVirtualFiles(descriptor, paths) })
-        }
-        catch (e: CancellationException) {
-          throw e
-        }
-        catch (e: Exception) {
-          Result.failure(e)
-        }
-        runOnEdt { onResolved(result) }
-      }
     }
 
     /**
@@ -682,12 +829,16 @@ object UniversalFileChooser {
       return null
     }
 
-    fun navigateToFile(file: Path, preselectPathText: Boolean = false) {
+    internal fun navigateToFile(file: Path, preselectPathText: Boolean = false) {
       val index = fileViews.indexOfFirst { it.contributor.ownsPath(file) }
-      if (index < 0) return
+      if (index < 0) {
+        LOG.debug { "Panel.navigateToFile: no tab owns $file" }
+        return
+      }
 
       // Cancel preselect requests scheduled before this navigation
       preselectRequestId++
+      LOG.debug { "Panel.navigateToFile: $file in tab #$index, requests up to #${preselectRequestId - 1} are cancelled" }
       if (fileViews.size > 1) {
         tabbedPane.selectedIndex = index
       }
@@ -755,9 +906,19 @@ object UniversalFileChooser {
       return component.getUserData(FILE_VIEW_KEY)
     }
 
+    /** The running [updateOkEnabled] computation. Only the last one updates the OK button. */
+    private var okEnabledJob: Job? = null
+
     private fun updateOkEnabled() {
+      okEnabledJob?.cancel()
       val activeView = getActiveFileView()
-      okEnabledUpdater(activeView?.isOkEnabled() ?: false)
+      if (activeView == null) {
+        okEnabledUpdater(false)
+        return
+      }
+      okEnabledJob = scope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        okEnabledUpdater(activeView.computeOkEnabled())
+      }
     }
 
     private data class LocationData(
@@ -899,20 +1060,32 @@ object UniversalFileChooser {
        */
       private val foreignPathNavigator: (String) -> Path? = { null },
     ) {
-      val topComponent: JComponent
-      val fileTree: NioFileSystemTree
-      val roots: MutableList<String> = mutableListOf()
+      internal val topComponent: JComponent
+      internal val fileTree: NioFileSystemTree
+      internal val roots: MutableList<String> = mutableListOf()
       private val environmentRestricted: Boolean = restrictRootsToProjectEnvironment
-      private val hasExtensionFilter: Boolean = descriptor.extensionFilter != null
+      private val extensionFilter: List<String>? = descriptor.extensionFilter?.second
+      private val pathFilter: Predicate<in Path>? = descriptor.pathFilter
       private val chooseFiles: Boolean = descriptor.isChooseFiles || descriptor.isChooseJarContents
       private val chooseFolders: Boolean = descriptor.isChooseFolders
 
-      var fileToSelect: Path? = null
+      internal var fileToSelect: Path? = null
 
       /** Completed when the first [loadRoots] pass ends. After a load error, [roots] stays empty. */
-      val rootsLoaded: CompletableDeferred<Unit> = CompletableDeferred()
+      internal val rootsLoaded: CompletableDeferred<Unit> = CompletableDeferred()
 
-      internal val pathTextField: NioPathTextField = NioPathTextField(scope, descriptor.isChooseFiles, descriptor.isChooseJarContents)
+      internal val pathTextField: NioPathTextField = NioPathTextField(
+        scope,
+        chooseFiles = descriptor.isChooseFiles,
+        chooseArchives = descriptor.isChooseJarContents,
+        showHidden = { fileTree.areHiddensShown() },
+        pathParser = ::parseOwnedPath,
+      )
+
+      private fun parseOwnedPath(text: String): Path? =
+        contributor.parsePresentablePath(text)?.takeIf { parsed ->
+          runCatching { contributor.ownsPath(parsed) }.getOrDefault(false)
+        }
 
       /**
        * One-shot flag (EDT only): when set, the next non-empty path-field update selects the whole
@@ -938,7 +1111,7 @@ object UniversalFileChooser {
        */
       private var updatingPathFieldFromTree: Boolean = false
 
-      companion object {
+      private companion object {
         private const val LOADING_CARD = "loading"
         private const val TREE_CARD = "tree"
       }
@@ -963,16 +1136,16 @@ object UniversalFileChooser {
       private val presentationCache: MutableMap<String, UniversalFileChooserContributor.Presentation> = ConcurrentHashMap()
 
       @Volatile
-      var cacheUpdateJob: Job? = null
+      private var cacheUpdateJob: Job? = null
 
       @Volatile
-      var isMountActionInProgress: Boolean = false
+      private var isMountActionInProgress: Boolean = false
 
       /**
        * Cached Desktop directory path for the contributor.
        */
       @Volatile
-      var desktopPath: Path? = null
+      internal var desktopPath: Path? = null
         private set
 
       init {
@@ -1018,8 +1191,6 @@ object UniversalFileChooser {
         }, disposable)
         val scrollPane = ScrollPaneFactory.createScrollPane(fileTree.getTree())
 
-        pathTextField.showHiddenSupplier = BooleanSupplier { fileTree.areHiddensShown() }
-        pathTextField.pathParser = contributor::parsePresentablePath
         ComponentValidator(disposable)
           .withValidator(Supplier<ValidationInfo?> {
             if (pathTextFieldInvalid)
@@ -1118,7 +1289,7 @@ object UniversalFileChooser {
             }
             catch (e: Exception) {
               rethrowControlFlowException(e)
-              logger<UniversalFileChooser>().warn("Failed to load the roots of ${contributor.tabTitle}", e)
+              LOG.warn("Failed to load the roots of ${contributor.tabTitle}", e)
               withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
                 if (loadRootsJob !== loadJob) return@withContext
                 cacheUpdateJob?.cancel()
@@ -1222,7 +1393,7 @@ object UniversalFileChooser {
           .toString()
       }
 
-      fun startCacheUpdates() {
+      private fun startCacheUpdates() {
         cacheUpdateJob?.cancel()
         val changed = mutableSetOf<String>()
         cacheUpdateJob = scope.launch {
@@ -1271,33 +1442,46 @@ object UniversalFileChooser {
         }
       }
 
-      fun isOkEnabled(): Boolean {
+      /**
+       * Computes whether the OK button can be enabled for the current selection. Call it on the
+       * EDT: the tree selection is read there, and the file checks then run with pure NIO on
+       * [Dispatchers.IO], so the EDT does not block.
+       */
+      internal suspend fun computeOkEnabled(): Boolean {
         // The path typed in the text field failed validation on the last OK attempt: keep OK
         // disabled until the user edits the field (see IJPL-253095 and setPathTextFieldError).
         if (pathTextFieldInvalid) return false
         val selected = getSelectedFiles()
-        return selected.isNotEmpty() && selected.all { file ->
-          if (file.parent == null) return@all false
-          val isDir = Files.isDirectory(file)
-          if (isDir) {
-            if (!chooseFolders) return@all false
-            if (hasExtensionFilter) return@all false
-          }
-          else {
-            if (!chooseFiles) return@all false
-          }
-          true
+        if (selected.isEmpty()) return false
+        return withContext(Dispatchers.IO) {
+          selected.all { file -> isSelectable(file, Files.isDirectory(file)) }
         }
       }
 
-      fun canDeleteSelectedFile(): Boolean {
+      /**
+       * Whether the user can choose [file]. A directory is selectable when the descriptor allows
+       * folders. The extension filter and the path filter apply to files only, like the legacy
+       * [FileChooserDescriptor.isFileSelectable] (see IJPL-255793). Call it on a background
+       * thread: the path filter can touch the file system.
+       */
+      private fun isSelectable(file: Path, isDirectory: Boolean): Boolean {
+        if (file.parent == null) return false
+        if (isDirectory) return chooseFolders
+        if (!chooseFiles) return false
+        if (pathFilter?.test(file) == false) return false
+        val extensions = extensionFilter ?: return true
+        val name = file.fileName?.toString() ?: return false
+        return extensions.any { Strings.endsWithIgnoreCase(name, ".$it") }
+      }
+
+      internal fun canDeleteSelectedFile(): Boolean {
         val selected = fileTree.getSelectedFile() ?: return false
         if (roots.contains(selected.invariantSeparatorsPathString)) return false
         if (!Files.isWritable(selected)) return false
         return true
       }
 
-      fun deleteSelectedFile() {
+      internal fun deleteSelectedFile() {
         val selected = fileTree.getSelectedFile() ?: return
         val confirmMessage = if (Files.isDirectory(selected) && !runCatching { Files.list(selected).use { it.findAny().isPresent } }.getOrElse { false }) {
           IdeBundle.message("universal.file.chooser.action.delete.confirm.directory", selected.name)
@@ -1387,7 +1571,7 @@ object UniversalFileChooser {
         fileTree.getTree().requestFocusInWindow()
       }
 
-      fun focusPathField() {
+      internal fun focusPathField() {
         if (!pathTextField.isShowing) return
         pathTextField.requestFocusInWindow()
         pathTextField.selectAll()
@@ -1396,7 +1580,7 @@ object UniversalFileChooser {
       /**
        * Confirms the current selection when the user clicks OK.
        */
-      fun confirmSelection(proceed: () -> Unit) {
+      internal fun confirmSelection(proceed: () -> Unit) {
         val text = getPathFieldText()
         val selectedPresentable = fileTree.getSelectedFile()?.let { contributor.getPresentablePath(it) }
         if (text.isEmpty() || text == selectedPresentable) {
@@ -1416,8 +1600,12 @@ object UniversalFileChooser {
                 return@withContext
               }
             }
+            // The typed path must satisfy the descriptor, like the tree selection does: a directory
+            // passes when folders are allowed, and the extension filter applies to files only.
+            val selectable = path != null && exists &&
+                             isSelectable(path, runCatching { Files.isDirectory(path) }.getOrDefault(false))
             runOnEdt {
-              if (path == null || !exists) {
+              if (path == null || !selectable) {
                 setPathTextFieldError(true)
                 if (pathTextField.isShowing) {
                   pathTextField.requestFocusInWindow()
@@ -1643,6 +1831,22 @@ object UniversalFileChooser {
     ApplicationManager.getApplication().invokeLater(runnable, ModalityState.any())
   }
 
+}
+
+/**
+ * Returns the contributors that own at least one path in [descriptorRoots].
+ *
+ * The result is empty when [descriptorRoots] is empty, or when no contributor owns a root. The caller
+ * then keeps every contributor.
+ */
+internal fun rootOwnerContributors(
+  descriptorRoots: Collection<Path>,
+  contributors: Collection<UniversalFileChooserContributor>,
+): List<UniversalFileChooserContributor> {
+  if (descriptorRoots.isEmpty()) return emptyList()
+  return contributors.filter { contributor ->
+    descriptorRoots.any { root -> runCatching { contributor.ownsPath(root) }.getOrDefault(false) }
+  }
 }
 
 @ApiStatus.Experimental

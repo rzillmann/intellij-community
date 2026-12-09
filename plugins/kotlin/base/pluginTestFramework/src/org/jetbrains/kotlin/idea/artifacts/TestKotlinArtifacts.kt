@@ -7,13 +7,13 @@ import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.libraries.ui.OrderRoot
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.platform.bazel.runfiles.BazelLabel
 import com.intellij.testFramework.common.BazelTestUtil
 import com.intellij.testFramework.common.BazelTestUtil.getFileFromBazelRuntime
 import com.intellij.util.io.DigestUtil
 import com.intellij.util.io.createParentDirectories
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import com.intellij.platform.bazel.runfiles.BazelLabel
 import org.jetbrains.intellij.build.dependencies.BuildDependenciesCommunityRoot
 import org.jetbrains.intellij.build.dependencies.BuildDependenciesDownloader
 import org.jetbrains.intellij.build.dependencies.BuildDependenciesDownloader.extractFile
@@ -82,6 +82,16 @@ object TestKotlinArtifacts {
         targetDirectory
     }
 
+    internal val kotlinDistForIdeAnalyzerUnpacked: Path by lazy {
+        val artifact = getKotlinDepsByLabel("@kotlin_test_deps//:kotlin-dist-for-ide-analyzer.jar")
+        val targetDirectory = KotlinArtifactConstants.KOTLIN_DIST_LOCATION_PREFIX_PATH.resolve(artifact.nameWithoutExtension)
+        runBlocking(Dispatchers.IO) {
+            extractFile(artifact, targetDirectory, communityRoot)
+        }
+
+        targetDirectory
+    }
+
     @JvmStatic
     val kotlinDistForIdeUnpackedForIncrementalCompilation: Path by lazy {
         val artifact = getKotlinDepsByLabel("@kotlin_test_deps//:kotlin-dist-for-ide-increment-compilation.jar")
@@ -120,7 +130,7 @@ object TestKotlinArtifacts {
         // See docs about this process:
         // https://github.com/JetBrains/intellij-community/blob/master/plugins/kotlin/docs/cooperative-development/environment-setup.md
         val fileInCache = if (labelUrl.toString().contains("255-dev-255")) {
-            val relativePath = labelUrl.path.substringAfter("/intellij-dependencies/")
+            val relativePath = labelUrl.path.substringAfter("/ultimate-public/")
             val file = KotlinTestsDependenciesUtil.kotlinCompilerSnapshotPath.resolve(relativePath)
             if (!Files.exists(file)) {
                 error("File $file doesn't exist in cooperative repo ${KotlinTestsDependenciesUtil.kotlinCompilerSnapshotPath}. " +
@@ -128,7 +138,7 @@ object TestKotlinArtifacts {
             }
             file
         } else {
-            val relativePath = labelUrl.path.substringAfter("/intellij-dependencies/")
+            val relativePath = labelUrl.path.substringAfter("/ultimate-public/")
             val fileInM2Folder = Path.of(JpsMavenSettings.getMavenRepositoryPath()).resolve(relativePath)
             if (Files.exists(fileInM2Folder)) {
                 val onDiskSha256 = DigestUtil.sha256Hex(fileInM2Folder.readBytes())

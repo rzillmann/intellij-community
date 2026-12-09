@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,27 +25,12 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "remoteServers-agent-rt_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.remoteServers.agent.rt",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":remoteServers-agent-rt"],
-)
 ### auto-generated section `build intellij.platform.remoteServers.agent.rt` end
 
 ### auto-generated section `iml intellij.platform.remoteServers.agent.rt` start
-exports_files(
-    [
-        "intellij.platform.remoteServers.agent.rt.iml",
-        "resources/intellij.platform.remoteServers.agent.rt.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.remoteServers.agent.rt",
+    descriptors = ["resources/intellij.platform.remoteServers.agent.rt.xml"],
+    target = "remoteServers-agent-rt",
 )
 ### auto-generated section `iml intellij.platform.remoteServers.agent.rt` end

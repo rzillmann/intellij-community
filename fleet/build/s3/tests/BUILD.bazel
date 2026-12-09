@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -16,16 +17,6 @@ create_kotlinc_options(
 )
 
 jvm_library(
-    name = "tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "fleet.build.s3.tests",
-    visibility = ["//visibility:public"],
-)
-
-jvm_library(
     name = "tests_test_lib",
     testonly = True,
     srcs = glob(
@@ -36,37 +27,28 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//fleet/build/s3",
-        "//fleet/build/s3:s3_test_lib",
-    ],
     kotlinc_opts = ":custom_tests",
+    module_name = "fleet.build.s3.tests",
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":tests"],
     deps = [
         # do not sort,
+        "//fleet/build/s3",
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
         "@lib//:slf4j-api",
         "//fleet/test-runtime",
-        "//fleet/test-runtime:test-runtime_test_lib",
         "//libraries/kotlinx/coroutines/test",
-        "//libraries/kotlinx/coroutines/test:test_test_lib",
     ],
 )
 ### auto-generated section `build fleet.build.s3.tests` end
 
 ### auto-generated section `iml fleet.build.s3.tests` start
-exports_files(
-    [
-        "fleet.build.s3.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.build.s3.tests",
+    target = "tests_test_lib",
 )
 ### auto-generated section `iml fleet.build.s3.tests` end
 

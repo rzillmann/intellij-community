@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.vcs.impl.frontend.changes
 
-import com.intellij.openapi.application.UiWithModelAccess
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.FilePath
@@ -75,6 +75,9 @@ internal class FrontendCommitChangesViewWithToolbarPanel(
       forwardDiffActionsToBackend()
     }
     cs.launch {
+      forwardNavigateActionsToBackend()
+    }
+    cs.launch {
       diffableSelectionHelper.diffableSelection.collectLatest {
         ChangesViewDiffApi.getInstance().notifySelectionUpdated(project.projectId(), it)
       }
@@ -88,6 +91,7 @@ internal class FrontendCommitChangesViewWithToolbarPanel(
       changeLists = changeListsState.changeLists,
       unversionedFiles = changeListsState.unversionedFiles,
       ignoredFiles = changeListsState.ignoredFiles.takeIf { ChangesViewSettings.getInstance(project).showIgnored }.orEmpty(),
+      unversionedFileCounts = changeListsState.unversionedFileCounts,
     ) { true }
   }
 
@@ -122,12 +126,18 @@ internal class FrontendCommitChangesViewWithToolbarPanel(
     }
   }
 
+  private suspend fun forwardNavigateActionsToBackend() {
+    navigateRequests.collectLatest { request ->
+      ChangesViewApi.getInstance().performNavigateAction(project.projectId(), request.selection, request.requestFocus)
+    }
+  }
+
   private suspend fun handleBackendEvent(event: BackendChangesViewEvent) {
     LOG.debug { "Handling backend event: $event" }
     when (event) {
       is BackendChangesViewEvent.InclusionChanged -> inclusionModel.applyBackendState(event.inclusionState)
       is BackendChangesViewEvent.RefreshRequested -> scheduleRefresh(event.withDelay, event.refreshCounter)
-      is BackendChangesViewEvent.SelectPath -> withContext(Dispatchers.UiWithModelAccess) {
+      is BackendChangesViewEvent.SelectPath -> withContext(Dispatchers.EDT) {
         val selected = selectPath(event.path)
         if (!selected) {
           diffableSelectionHelper.updateSelection()
@@ -139,7 +149,7 @@ internal class FrontendCommitChangesViewWithToolbarPanel(
   }
 
   @VisibleForTesting
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun selectPath(path: ChangesTreePath): Boolean {
     // Navigating inside an explicit selection of 2+ files must not collapse it to a single node: only the previewed
     // file changes, as in monolith mode.

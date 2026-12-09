@@ -4,7 +4,6 @@ package org.jetbrains.kotlin.idea.k2.hints.compilerPlugins
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.OrderRootType
-import com.intellij.testFramework.rules.TempDirectory
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
 import org.jetbrains.kotlin.idea.base.psi.userDataCached
@@ -25,6 +24,7 @@ import java.nio.file.FileSystems
 import java.nio.file.Path
 import java.util.jar.Manifest
 import kotlin.io.path.absolutePathString
+import kotlin.io.path.copyTo
 import kotlin.io.path.div
 import kotlin.io.path.inputStream
 import kotlin.io.path.outputStream
@@ -53,15 +53,15 @@ fun <T> OpenapiModule.withCompilerPlugin(
     }
 }
 
-/** Creates a "compatible" third-party compiler plugin jar as defined in [CompilerPluginManifestAttributes] */
+/** Creates a "compatible" third-party compiler plugin jar in [targetDir], as defined in [CompilerPluginManifestAttributes] */
 @ApiStatus.Internal
 @TestOnly
 fun createThirdPartyCompilerPluginJar(
     plugin: KotlinK2BundledCompilerPlugins,
-    tempDir: TempDirectory,
+    targetDir: Path,
 ): Path {
     val pluginJar = plugin.bundledJarLocation
-    val newPluginJar = tempDir.newFileNio(pluginJar.fileName.pathString, pluginJar.readBytes())
+    val newPluginJar = pluginJar.copyTo(targetDir / pluginJar.fileName.pathString)
 
     FileSystems.newFileSystem(newPluginJar).use {
         val root = it.rootDirectories.single()
@@ -105,8 +105,9 @@ fun createThirdPartyCompilerPluginJar(
 internal fun OpenapiModule.addPluginLibraryToClassPath(plugin: KotlinK2BundledCompilerPlugins) {
     when (plugin) {
         KotlinK2BundledCompilerPlugins.KOTLINX_SERIALIZATION_COMPILER_PLUGIN -> {
+            val serializationCoreJar = project.serializationCoreJar
             ConfigLibraryUtil.addLibrary(this, "serialization-core") {
-                addRoot(project.serializationCoreJar, OrderRootType.CLASSES)
+                addRoot(serializationCoreJar, OrderRootType.CLASSES)
             }
         }
 

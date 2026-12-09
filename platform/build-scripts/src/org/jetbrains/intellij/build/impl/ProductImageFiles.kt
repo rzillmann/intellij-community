@@ -6,47 +6,60 @@ import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.LinuxDistributionCustomizer
 import org.jetbrains.intellij.build.MacDistributionCustomizer
+import org.jetbrains.intellij.build.ProductProperties
 import org.jetbrains.intellij.build.WindowsDistributionCustomizer
 import java.nio.file.Path
 import kotlin.io.path.exists
 
-@Suppress("DEPRECATION")
 internal fun locateIcoFileForWindowsLauncher(customizer: WindowsDistributionCustomizer, context: BuildContext): Path {
-  if (context.productProperties.productMode == ProductMode.FRONTEND) {
-    val frontendIcoPath = locateFrontendImageFile(filePath = WINDOWS_ICO_FRONTEND_PATH, eapFilePath = WINDOWS_ICO_FRONTEND_EAP_PATH, context = context)
+  return locateIcoFileForWindowsLauncher(customizer, context.productProperties, context.applicationInfo.isEAP)
+}
+
+/** The icon of the Windows launcher of [properties], `bin/<base>.ico`, for an EAP build when [isEap] is set. */
+@Suppress("DEPRECATION")
+@ApiStatus.Internal
+fun locateIcoFileForWindowsLauncher(customizer: WindowsDistributionCustomizer, properties: ProductProperties, isEap: Boolean): Path {
+  if (properties.productMode == ProductMode.FRONTEND) {
+    val frontendIcoPath = locateFrontendImageFile(WINDOWS_ICO_FRONTEND_PATH, WINDOWS_ICO_FRONTEND_EAP_PATH, properties.imagesDirectoryPath, isEap)
     if (frontendIcoPath != null) {
       return frontendIcoPath
     }
   }
-  if (context.applicationInfo.isEAP) {
-    val eapIcoPath = customizer.icoPathForEAP ?: context.productProperties.imagesDirectoryPath?.resolve(WINDOWS_ICO_EAP_PATH)?.takeIf { it.exists() }
+  if (isEap) {
+    val eapIcoPath = customizer.icoPathForEAP ?: properties.imagesDirectoryPath?.resolve(WINDOWS_ICO_EAP_PATH)?.takeIf { it.exists() }
     if (eapIcoPath != null) {
       return eapIcoPath
     }
   }
-  return customizer.icoPath ?: context.productProperties.imagesDirectoryPath?.resolve(WINDOWS_ICO_PATH)
+  return customizer.icoPath ?: properties.imagesDirectoryPath?.resolve(WINDOWS_ICO_PATH)
          ?: error("Path to ico file is not specified")
 }
 
+/** The icon of the macOS app of [properties], for an EAP build when [isEap] is set. */
 @Suppress("DEPRECATION")
-internal fun locateIcnsForMacApp(customizer: MacDistributionCustomizer, context: BuildContext): Path {
-  if (context.productProperties.productMode == ProductMode.FRONTEND) {
-    val frontendIcnsPath = locateIcnsForFrontendMacApp(context)
+internal fun locateIcnsForMacApp(customizer: MacDistributionCustomizer, properties: ProductProperties, isEap: Boolean): Path {
+  if (properties.productMode == ProductMode.FRONTEND) {
+    val frontendIcnsPath = locateIcnsForFrontendMacApp(properties.imagesDirectoryPath, isEap)
     if (frontendIcnsPath != null) {
       return frontendIcnsPath
     }
   }
-  if (context.applicationInfo.isEAP) {
-    val eapIcnsPath = customizer.icnsPathForEAP ?: context.productProperties.imagesDirectoryPath?.resolve(MAC_ICNS_EAP_PATH)?.takeIf { it.exists() }
+  if (isEap) {
+    val eapIcnsPath = customizer.icnsPathForEAP ?: properties.imagesDirectoryPath?.resolve(MAC_ICNS_EAP_PATH)?.takeIf { it.exists() }
     if (eapIcnsPath != null) {
       return eapIcnsPath
     }
   }
-  return customizer.icnsPath ?: context.productProperties.imagesDirectoryPath?.resolve(MAC_ICNS_PATH) ?: error("Path to icns file is not specified")
+  return customizer.icnsPath ?: properties.imagesDirectoryPath?.resolve(MAC_ICNS_PATH) ?: error("Path to icns file is not specified")
 }
 
 internal fun locateIcnsForFrontendMacApp(context: BuildContext): Path? {
-  return locateFrontendImageFile(filePath = MAC_ICNS_FRONTEND_PATH, eapFilePath = MAC_ICNS_FRONTEND_EAP_PATH, context = context)
+  return locateIcnsForFrontendMacApp(context.productProperties.imagesDirectoryPath, context.applicationInfo.isEAP)
+}
+
+/** The icon of the macOS app of the embedded frontend in [imagesDirectoryPath], or `null` without one. */
+internal fun locateIcnsForFrontendMacApp(imagesDirectoryPath: Path?, isEap: Boolean): Path? {
+  return locateFrontendImageFile(MAC_ICNS_FRONTEND_PATH, MAC_ICNS_FRONTEND_EAP_PATH, imagesDirectoryPath, isEap)
 }
 
 @Suppress("DEPRECATION")
@@ -61,21 +74,27 @@ internal fun locateDmgImageForMacApp(customizer: MacDistributionCustomizer, cont
          ?: error("Path to background image for DMG is not specified")
 }
 
-@Suppress("DEPRECATION")
 internal fun locateIconForLinuxLauncher(customizer: LinuxDistributionCustomizer, context: BuildContext): Path? {
-  if (context.productProperties.productMode == ProductMode.FRONTEND) {
-    val frontendIconPath = locateFrontendImageFile(filePath = LINUX_PRODUCT_FRONTEND_PNG_PATH, eapFilePath = LINUX_PRODUCT_FRONTEND_EAP_PNG_PATH, context = context)
+  return locateIconForLinuxLauncher(customizer, context.productProperties, context.applicationInfo.isEAP)
+}
+
+/** The icon of the Linux launcher of [properties], `bin/<base>.png`, for an EAP build when [isEap] is set, or `null`. */
+@Suppress("DEPRECATION")
+@ApiStatus.Internal
+fun locateIconForLinuxLauncher(customizer: LinuxDistributionCustomizer, properties: ProductProperties, isEap: Boolean): Path? {
+  if (properties.productMode == ProductMode.FRONTEND) {
+    val frontendIconPath = locateFrontendImageFile(LINUX_PRODUCT_FRONTEND_PNG_PATH, LINUX_PRODUCT_FRONTEND_EAP_PNG_PATH, properties.imagesDirectoryPath, isEap)
     if (frontendIconPath != null) {
       return frontendIconPath
     }
   }
-  if (context.applicationInfo.isEAP) {
-    val eapIconPath = customizer.iconPngPathForEAP ?: context.productProperties.imagesDirectoryPath?.resolve(LINUX_PRODUCT_EAP_PNG_PATH)?.takeIf { it.exists() }
+  if (isEap) {
+    val eapIconPath = customizer.iconPngPathForEAP ?: properties.imagesDirectoryPath?.resolve(LINUX_PRODUCT_EAP_PNG_PATH)?.takeIf { it.exists() }
     if (eapIconPath != null) {
       return eapIconPath
     }
   }
-  return customizer.iconPngPath ?: context.productProperties.imagesDirectoryPath?.resolve(LINUX_PRODUCT_PNG_PATH)
+  return customizer.iconPngPath ?: properties.imagesDirectoryPath?.resolve(LINUX_PRODUCT_PNG_PATH)
 }
 
 @ApiStatus.Internal
@@ -103,11 +122,7 @@ private fun locateProductFrontendImageFile(filePath: String, eapFilePath: String
 
 /** Whether [imagesDirectoryPath] has the icon the macOS app of the embedded frontend shows, see [locateIcnsForFrontendMacApp]. */
 internal fun hasIcnsForFrontendMacApp(imagesDirectoryPath: Path?, isEap: Boolean): Boolean {
-  return locateFrontendImageFile(MAC_ICNS_FRONTEND_PATH, MAC_ICNS_FRONTEND_EAP_PATH, imagesDirectoryPath, isEap) != null
-}
-
-private fun locateFrontendImageFile(filePath: String, eapFilePath: String, context: BuildContext): Path? {
-  return locateFrontendImageFile(filePath, eapFilePath, context.productProperties.imagesDirectoryPath, context.applicationInfo.isEAP)
+  return locateIcnsForFrontendMacApp(imagesDirectoryPath, isEap) != null
 }
 
 private fun locateFrontendImageFile(filePath: String, eapFilePath: String, imagesDirectoryPath: Path?, isEap: Boolean): Path? {

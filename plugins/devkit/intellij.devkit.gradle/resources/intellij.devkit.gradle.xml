@@ -9,11 +9,12 @@
     <module name="intellij.gradle.toolingExtension"/>
     <module name="intellij.java.psi"/>
     <module name="intellij.java.ui"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.backend.workspace"/>
     <module name="intellij.platform.buildView"/>
     <module name="intellij.platform.consoleView"/>
+    <module name="intellij.platform.consoleView.impl"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>

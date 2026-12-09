@@ -1,20 +1,26 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:OptIn(FlowPreview::class, ExperimentalAtomicApi::class)
 package com.intellij.platform.projectView.pane
 
 import com.intellij.codeWithMe.ClientId
 import com.intellij.codeWithMe.asContextElement
 import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.ide.SelectInContext
+import com.intellij.ide.projectView.impl.ProjectViewTransferableFileImpl
+import com.intellij.openapi.client.ClientSessionsManager
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.options.advanced.AdvancedSettingsChangeListener
+import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.project.Project
 import com.intellij.platform.projectView.actions.EditorChoice
 import com.intellij.platform.projectView.actions.fromDTO
 import com.intellij.platform.projectView.runSafelyCancellable
 import com.intellij.platform.projectView.settings.ProjectViewPaneFileNestingValueImpl
 import com.intellij.platform.projectView.settings.toSettingValue
+import com.intellij.util.concurrency.annotations.RequiresReadLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +48,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.ApiStatus
+import java.nio.file.Path
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.atomics.AtomicReference
@@ -179,7 +186,7 @@ abstract class ProjectViewPaneServiceBase(
   }
 
   override suspend fun getPaneStateFlow(paneId: ProjectViewPaneId): Flow<ProjectViewPaneStateEvent>? {
-    return awaitManager(paneId)?.getPaneStateFlow()
+    return awaitManager(paneId)?.getPaneStateFlow(ClientId.current)
   }
   
   fun getPaneDescriptors(): List<ProjectViewPaneDescriptorImpl> {
@@ -201,17 +208,59 @@ abstract class ProjectViewPaneServiceBase(
     return pane.findNodeForSelectIn(SelectByEditorImpl(editorChoice, isInvokedManually))
   }
 
+  /**
+   * Tells if the pane [paneId] can select the [context], see [ProjectViewPaneModel.canSelect].
+   * Returns `false` if there is no such pane, because [findNodeForSelectIn] finds no node then.
+   */
+  @RequiresReadLock
+  fun canSelect(paneId: ProjectViewPaneId, context: SelectInContext): Boolean {
+    val pane = getPane(paneId) ?: return false
+    return pane.canSelect(SelectByContextImpl(context))
+  }
+
+  /**
+   * Returns the panes that cannot select the [contextDTO], see [ProjectViewPaneModel.canSelect].
+   * A pane whose check fails is not in the result, because Select In must then keep its target enabled.
+   */
+  suspend fun getPanesThatCannotSelect(contextDTO: SelectInContextDTO): List<ProjectViewPaneId> {
+    val managers = managers.value ?: return emptyList()
+    return readAction {
+      val context = restoreSerializedContext(contextDTO, project) ?: return@readAction emptyList()
+      val request = SelectByContextImpl(context)
+      managers.values.filter { manager -> !canSelectOrTrue(manager.pane, request) }.map { it.id }
+    }
+  }
+
+  @RequiresReadLock
+  private fun canSelectOrTrue(pane: ProjectViewPaneModel, request: SelectInRequest): Boolean {
+    return try {
+      pane.canSelect(request)
+    }
+    catch (_: IndexNotReadyException) {
+      true
+    }
+    catch (e: Throwable) {
+      rethrowControlFlowException(e)
+      LOG.warn("The Select In check of the pane $pane failed", e)
+      true
+    }
+  }
+
   override suspend fun findNodeForSelectIn(selectInRequestDTO: SelectInRequestDTO): ProjectViewNodePath? {
-    val managers = managers.value ?: return null
-    val manager = managers.values.firstOrNull { pane ->
-      pane.descriptor.selectInTargetDescriptors.any { selectInTargetDescriptor ->
-        selectInTargetDescriptor.id == selectInRequestDTO.targetId
-      }
-    } ?: return null
+    val manager = managers.value?.get(selectInRequestDTO.paneId) ?: return null
     val selectInRequest = selectInRequestDTO.toSelectInRequest(project) ?: return null
     return manager.withPaneActive { // need to wake it up and keep it alive for a while to search
       manager.pane.findNodeForSelectIn(selectInRequest)
     }
+  }
+
+  /**
+   * Runs [code] while the pane [paneId] is active, the same as [findNodeForSelectIn] does for its pane.
+   * Returns `null` if there is no such pane.
+   */
+  suspend fun <T> withPaneActive(paneId: ProjectViewPaneId, code: suspend (ProjectViewPaneModel) -> T): T? {
+    val manager = awaitManager(paneId) ?: return null
+    return manager.withPaneActive { code(manager.pane) }
   }
 
   suspend fun selectNode(nodePath: ProjectViewNodePath, options: ((SelectInProjectViewRequestBuilder) -> Unit)? = null) {
@@ -231,6 +280,10 @@ private class ProjectViewPaneManager(
     get() = descriptor.id
 
   private val subscriberCount = MutableStateFlow(0)
+  /** The client ID of the latest state subscriber, or `null` if the pane had no state subscribers yet. */
+  private val stateClientId = MutableStateFlow<ClientId?>(null)
+  /** The client ID of the running [ProjectViewPaneModel.manageState], or `null` if the pane is inactive. */
+  private val runningClientId = MutableStateFlow<ClientId?>(null)
   private val stateBuilder = ProjectViewPaneStateBuilderImpl(id)
   private val manageScopeDeferred = CompletableDeferred<CoroutineScope>()
 
@@ -242,18 +295,24 @@ private class ProjectViewPaneManager(
           .distinctUntilChanged() // leave only activate / deactivate events
           .debounce { isActive -> if (isActive) 0.seconds else 30.seconds }
           .distinctUntilChanged() // filter out quick reconnects
-          .collectLatest { isActive ->
-            if (isActive) {
+          .combine(stateClientId) { isActive, clientId -> if (isActive) clientId ?: ClientId.localId else null }
+          .distinctUntilChanged() // a new client ID restarts the active pane, as the previous client has disconnected
+          .collectLatest { clientId ->
+            if (clientId != null) {
               runSafelyCancellable(LOG, taskDescription = { "managing the state of the pane $id" }) {
                 try {
-                  LOG.debug { "The pane $id became active, managing its state..." }
-                  pane.manageState(stateBuilder)
+                  LOG.debug { "The pane $id became active for the client $clientId, managing its state..." }
+                  runningClientId.value = clientId
+                  withContext(clientId.asContextElement()) {
+                    pane.manageState(stateBuilder)
+                  }
                 }
                 finally {
                   LOG.debug { "The pane $id became inactive, clearing its state..." }
                   withContext(NonCancellable) {
                     stateBuilder.clear()
                   }
+                  runningClientId.value = null
                 }
               }
             }
@@ -301,8 +360,13 @@ private class ProjectViewPaneManager(
     }
   }
 
-  fun getPaneStateFlow(): Flow<ProjectViewPaneStateEvent> = flow {
+  fun getPaneStateFlow(clientId: ClientId): Flow<ProjectViewPaneStateEvent> = flow {
+    stateClientId.value = clientId
     withPaneActive {
+      // Wait for the restart under the new client ID, so that the subscriber doesn't get the state of the previous client.
+      // A subscriber that is replaced by a newer one doesn't wait, because the pane never runs under its client ID again.
+      combine(runningClientId, stateClientId) { running, latest -> running == clientId || latest != clientId }.first { it }
+      stateBuilder.awaitInitialized()
       stateBuilder.getStateFlow().collect(this)
     }
   }
@@ -323,7 +387,7 @@ private class ProjectViewPaneManager(
 
   private suspend fun processRequests(requestChannel: Channel<ProjectViewPaneRequest>) {
     for (request in requestChannel) {
-      try {
+      runSafelyCancellable(LOG, taskDescription = { "Processing a request for the pane $id: $request" }) {
         when (request) {
           is ProjectViewPaneLoadChildrenRequest -> pane.loadChildren(request.nodeId, ProjectViewPaneLoadChildrenOptionsImpl)
           is ProjectViewPaneSelectionChanged -> {
@@ -350,15 +414,9 @@ private class ProjectViewPaneManager(
           is ProjectViewPanePasteRequest -> pane.cutCopyPasteDeleteHandler.performPaste(request.nodeIds)
           is ProjectViewPaneDeleteRequest -> pane.cutCopyPasteDeleteHandler.performDelete(request.nodeIds)
           is ProjectViewPaneDnDRequest -> pane.dndHandler.performInternalDnD(request.sourceIDs, request.targetID, ProjectViewDnDOptionsImpl(request.action))
+          is ProjectViewPaneExternalDropRequest -> pane.dndHandler.receiveExternalDrop(request.files.toExternalFiles(), request.targetID, ProjectViewDnDOptionsImpl(request.action))
+          is ProjectViewPaneSendDropToClientRequest -> pane.dndHandler.sendDropToClient(request.nodeIds)
         }
-      }
-      catch (e: Exception) {
-        rethrowControlFlowException(e)
-        LOG.error(
-          "An error has occurred when processing a request for pane $id. " +
-          "The problematic request was $request",
-          e
-        )
       }
     }
   }
@@ -369,3 +427,23 @@ private class ProjectViewPaneManager(
 }
 
 private val LOG = logger<ProjectViewPaneServiceBase>()
+
+private fun List<ProjectViewExternalFileDTO>.toExternalFiles(): List<ProjectViewExternalFile> {
+  val isLocalClient = ClientSessionsManager.getAppSession(ClientId.current)?.isLocal == true
+  return mapNotNull { file ->
+    when (file) {
+      is ProjectViewExternalFileDTO.LocalPath -> {
+        if (isLocalClient) {
+          ProjectViewLocalExternalFile(Path.of(file.path))
+        }
+        else {
+          LOG.warn("A client that is not local dropped a backend path onto the Project View. The path is ignored: ${file.path}")
+          null
+        }
+      }
+      is ProjectViewExternalFileDTO.Transferable -> {
+        ProjectViewClientExternalFile(ProjectViewTransferableFileImpl(file.name, file.transferId))
+      }
+    }
+  }
+}

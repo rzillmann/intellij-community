@@ -8,6 +8,7 @@ import com.intellij.psi.PsiFile;
 import com.intellij.usageView.UsageInfo;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.containers.MultiMap;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -106,6 +107,15 @@ public abstract class MoveFileHandler {
       }
     }
     return DEFAULT;
+  }
+
+  /**
+   * @return whether a registered handler processes {@code element}, see {@link #forElement}; false if only the default handler moves it,
+   * which changes nothing in the file
+   */
+  @ApiStatus.Internal
+  public static boolean hasRegisteredHandler(@NotNull PsiFile element) {
+    return forElement(element) != DEFAULT;
   }
 
   private static final MoveFileHandler DEFAULT = new MoveFileHandler() {

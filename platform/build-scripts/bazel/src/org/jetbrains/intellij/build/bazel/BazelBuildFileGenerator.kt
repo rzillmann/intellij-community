@@ -14,6 +14,7 @@ import org.jetbrains.jps.model.java.JpsJavaDependencyScope
 import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import org.jetbrains.jps.model.java.LanguageLevel
 import org.jetbrains.jps.model.java.compiler.JpsCompilerExcludes
+import org.jetbrains.jps.model.java.compiler.ProcessorConfigProfile
 import org.jetbrains.jps.model.module.JpsLibraryDependency
 import org.jetbrains.jps.model.module.JpsModule
 import org.jetbrains.jps.model.module.JpsModuleDependency
@@ -27,13 +28,17 @@ import java.nio.file.Path
 import java.util.IdentityHashMap
 import java.util.TreeMap
 import java.util.TreeSet
+import java.util.jar.Manifest
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.io.path.exists
 import kotlin.io.path.extension
+import kotlin.io.path.inputStream
 import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
 import kotlin.io.path.readText
 import kotlin.io.path.relativeTo
 import kotlin.io.path.walk
@@ -57,6 +62,8 @@ internal class ModuleList(
     return nameToDescriptor[name] ?: error("Unknown module name: $name")
   }
 
+  fun hasModule(name: String): Boolean = nameToDescriptor.containsKey(name)
+
   @JvmField val deps = IdentityHashMap<ModuleDescriptor, ModuleDeps>()
   @JvmField val testDeps = IdentityHashMap<ModuleDescriptor, ModuleDeps>()
 
@@ -69,6 +76,34 @@ internal class ModuleList(
     }
   }
 
+}
+
+internal const val JVM_LIBRARY_RULE = "jvm_library"
+internal const val IJ_PLUGIN_MODULE_RULE = "ij_plugin_module"
+internal const val IJ_PLUGIN_RULE = "ij_plugin"
+
+/**
+ * The `config_setting` which matches if the community repository is loaded inside the ultimate repository.
+ */
+private const val INSIDE_ULTIMATE_CONFIG_SETTING = "@community//build:is_inside_ultimate"
+
+private data class ContentModuleLabel(
+  @JvmField val label: String,
+  @JvmField val isUltimateModuleOfCommunityPlugin: Boolean,
+)
+
+/**
+ * Returns the value of the `content_modules` attribute for a community plugin with content modules from the ultimate part.
+ * An ultimate module is included only if the community repository is loaded inside the ultimate repository.
+ * The ultimate modules are put after the other modules.
+ */
+private fun contentModulesWithUltimateModules(contentModules: List<ContentModuleLabel>): Renderable {
+  val (ultimateModules, communityModules) = contentModules.partition { it.isUltimateModuleOfCommunityPlugin }
+  val ultimateModulesSelect = formatSelect(linkedMapOf(
+    INSIDE_ULTIMATE_CONFIG_SETTING to ultimateModules.map { it.label }.unsorted(),
+    "//conditions:default" to emptyList<String>(),
+  ))
+  return formatConcatenation(listOf(communityModules.map { it.label }.unsorted(), ultimateModulesSelect))
 }
 
 internal data class CustomModuleDescription(
@@ -111,6 +146,18 @@ internal val DEFAULT_CUSTOM_MODULES: Map<String, CustomModuleDescription> = list
 ).associateBy { it.moduleName }
 
 /**
+ * The rules_jvm modules of the bytecode instrumentation. Their BUILD files are hand-written. The converter lists
+ * their .iml files in the project model and generates no targets for them, as for the jvm-inc-builder modules.
+ * The `imls` attribute of each `jps_modules` call names the .iml file of each of them that .idea/modules.xml
+ * registers, see [checkJpsModulesCall].
+ */
+internal val RULES_JVM_INSTRUMENTATION_MODULES: Set<String> = setOf(
+  "instrumentation-core",
+  "instrumentation-javac-plugin",
+  "tmh-assertions-kotlin-plugin",
+)
+
+/**
  * The modules whose jar holds a gzip member of each `.xml` entry of their provided module libraries, see
  * `gzip_resources.bzl`. A provided library stays off the runtime class path, and no packer merges it.
  */
@@ -146,6 +193,14 @@ internal class BazelBuildFileGenerator(
   @JvmField
   val javaExtensionService: JpsJavaExtensionService = JpsJavaExtensionService.getInstance()
   private val projectJavacSettings = javaExtensionService.getCompilerConfiguration(project)
+
+  /**
+   * The `java_plugin` target of the annotation processor that a JPS library holds, by the library name. A module with
+   * an enabled annotation processing profile gets the plugin of every such library among its dependencies.
+   */
+  private val annotationProcessorPlugins: Map<String, String> = mapOf(
+    "jmh-generator-annprocess" to "@lib//:jmh-benchmark-processor",
+  )
   private val projectCompileExcludes = computeProjectCompileExcludes(projectDir = projectDir, compilerExcludes = projectJavacSettings.compilerExcludes)
   private val projectLanguageLevel: LanguageLevel = run {
     val projectExtension = javaExtensionService.getProjectExtension(project)
@@ -377,6 +432,7 @@ internal class BazelBuildFileGenerator(
           .contains(lib.target.container)
       },
       fileToUpdater = fileToUpdater,
+      libraryContainers = listOfNotNull(communityLibraries, ultimateLibraries),
     )
 
     for (updater in fileToUpdater.values) {
@@ -429,6 +485,11 @@ internal class BazelBuildFileGenerator(
         continue
       }
 
+      if (module.name in RULES_JVM_INSTRUMENTATION_MODULES) {
+        skippedModules.add(descriptor)
+        continue
+      }
+
       if (descriptor.isCommunity) {
         community.add(descriptor)
       }
@@ -449,11 +510,12 @@ internal class BazelBuildFileGenerator(
       moduleToPluginXmlContentData = if (!skipGenerationOfPluginTargets) computePluginXmlContentData(allModules) else emptyMap(),
     )
     for (module in allModules) {
-      val hasSources = module.sources.isNotEmpty()
-      result.deps.put(module, generateDeps(m2Repo = m2Repo, module = module, hasSources = hasSources, isTest = false, context = this))
-
-      val hasTestSources = module.testSources.isNotEmpty()
-      result.testDeps.put(module, generateDeps(m2Repo = m2Repo, module = module, hasSources = hasTestSources, isTest = true, context = this))
+      if (module.isTestModule) {
+        result.testDeps.put(module, generateDeps(m2Repo = m2Repo, module = module, hasSources = module.testSources.isNotEmpty(), isTest = true, context = this))
+      }
+      else {
+        result.deps.put(module, generateDeps(m2Repo = m2Repo, module = module, hasSources = module.sources.isNotEmpty(), isTest = false, context = this))
+      }
     }
 
     return result
@@ -474,6 +536,8 @@ internal class BazelBuildFileGenerator(
     val moduleBuildFiles: Map<Path, BazelFileUpdater>,
     val moduleTargets: List<ModuleTargets>,
     val generatedBuildFileDirs: Set<Path>,
+    /** The modules of each generated BUILD file directory, in the order of the run. */
+    val moduleNamesByBuildFileDir: Map<Path, List<String>>,
   )
 
   private fun validateCustomModules(list: ModuleList) {
@@ -503,12 +567,17 @@ internal class BazelBuildFileGenerator(
     bazelFilesLoader: BazelFilesLoader,
     manuallyWrittenAttributes: ManuallyWrittenAttributes,
     isCommunity: Boolean,
+    starterTestTargets: Map<String, StarterTestTarget> = emptyMap(),
   ): ModuleGenerationResult {
     validateCustomModules(list)
     val targetsPerModule = mutableListOf<ModuleTargets>()
     val fileToUpdater = LinkedHashMap<Path, BazelFileUpdater>()
     // bazel build file -> (bzlFile (for import) -> already imported symbols)
     val existingLoads = mutableMapOf<Path, MutableMap<String, MutableSet<String>>>()
+    val moduleLibraries = localLibraries.values.groupBy { it.target.moduleLibraryModuleName }
+    val modulesByBuildFileDir = LinkedHashMap<Path, MutableList<String>>()
+    // The files that each package exports: by hand, and by the records of the modules that the run wrote before.
+    val exportedFilesByBuildFileDir = HashMap<Path, MutableSet<String>>()
 
     fun getOrCreateFileUpdater(module: ModuleDescriptor): BazelFileUpdater {
       val fileUpdater = fileToUpdater.computeIfAbsent(module.bazelBuildFileDir) {
@@ -517,6 +586,7 @@ internal class BazelBuildFileGenerator(
         fileUpdater.removeSections("iml ")
         fileUpdater.removeSections("test")
         fileUpdater.removeSections("maven libs of ")
+        fileUpdater.removeSections("plugin ")
         
         fileUpdater
       }
@@ -531,12 +601,34 @@ internal class BazelBuildFileGenerator(
         val buildSectionName = "build ${module.module.name}"
         val buildSectionSkipped = fileUpdater.isSectionSkipped(buildSectionName)
 
+        modulesByBuildFileDir.computeIfAbsent(module.bazelBuildFileDir) { ArrayList() }.add(module.module.name)
+        val imlSectionName = "iml ${module.module.name}"
         val imlTargetsBazel = BuildFile()
-        imlTargetsBazel.exportFile(module.imlFile.relativeTo(module.bazelBuildFileDir).invariantSeparatorsPathString)
-        exportDescriptorFiles(module = module, buildFile = imlTargetsBazel, alreadyExported = fileUpdater.handWrittenExportedFiles())
+        if (fileUpdater.isSectionSkipped(imlSectionName)) {
+          // The `jps_modules` repository rule names the targets of the record of each module, so a hand-written section
+          // must declare the record.
+          check(handWrittenRecordPattern(module.module.name).containsMatchIn(fileUpdater.content().orEmpty())) {
+            "${module.bazelBuildFile} skips the section `$imlSectionName`, but declares no `jps_module(name = \"${module.module.name}\", ...)` record"
+          }
+        }
+        else {
+          val packageExportedFiles = exportedFilesByBuildFileDir.computeIfAbsent(module.bazelBuildFileDir) {
+            HashSet(fileUpdater.handWrittenExportedFiles())
+          }
+          packageExportedFiles += imlTargetsBazel.generateJpsModuleRecord(
+            module = module,
+            targets = moduleBuildTargets,
+            customModules = customModules.keys,
+            moduleLibraries = moduleLibraries.get(module.module.name).orEmpty(),
+            exportedFiles = exportedDescriptorFiles(module = module, alreadyExported = packageExportedFiles),
+            packageExportedFiles = packageExportedFiles,
+            communityRoot = communityRoot,
+            ultimateRoot = ultimateRoot,
+          )
+        }
 
         val testTargetsBazel = BuildFile()
-        testTargetsBazel.generateTestTargets(module, list)
+        testTargetsBazel.generateTestTargets(module, starterTestTargets.get(module.module.name))
 
         targetsPerModule.add(moduleBuildTargets)
 
@@ -555,9 +647,14 @@ internal class BazelBuildFileGenerator(
             sectionName = buildSectionName,
             autoGeneratedContent = buildTargetsBazel.render(existingLoads = existingLoadSymbols),
           )
+          generatePluginSection(module, list, manuallyWrittenAttributes, fileUpdater, ::collectLoadStatements, existingLoadSymbols)
         }
 
-        fileUpdater.insertAutoGeneratedSection(sectionName = "iml ${module.module.name}", autoGeneratedContent = imlTargetsBazel.render())
+        collectLoadStatements(imlTargetsBazel.loadStatements)
+        fileUpdater.insertAutoGeneratedSection(
+          sectionName = imlSectionName,
+          autoGeneratedContent = imlTargetsBazel.render(existingLoads = existingLoadSymbols),
+        )
 
         // `plugin-model-tool` writes the `dev ${module.module.name}` section, and this run never touches it.
 
@@ -571,6 +668,11 @@ internal class BazelBuildFileGenerator(
         }
         fileUpdater.appendLoadSymbols(existingLoadSymbols)
       }
+    }
+
+    for ((dir, moduleNames) in modulesByBuildFileDir) {
+      val fileUpdater = fileToUpdater.getValue(dir)
+      checkJpsModuleRecordNames(buildFile = dir.resolve("BUILD.bazel"), content = fileUpdater.content().orEmpty(), moduleNames = moduleNames)
     }
 
     val generatedBuildFileDirs = fileToUpdater.keys.toSet()
@@ -588,7 +690,43 @@ internal class BazelBuildFileGenerator(
       moduleBuildFiles = fileToUpdater.mapValues { it.value },
       moduleTargets = targetsPerModule,
       generatedBuildFileDirs = generatedBuildFileDirs,
+      moduleNamesByBuildFileDir = modulesByBuildFileDir,
     )
+  }
+
+  /**
+   * Generates the `plugin` section with the `ij_plugin` target of [module] if the module has a marked `plugin.xml`.
+   *
+   * In the standalone community repository, a community plugin can register a content module from the ultimate part.
+   * The labels of such modules are known only to the generator in the ultimate repository, so the existing section is kept as is.
+   */
+  private fun generatePluginSection(
+    module: ModuleDescriptor,
+    list: ModuleList,
+    manuallyWrittenAttributes: ManuallyWrittenAttributes,
+    fileUpdater: BazelFileUpdater,
+    collectLoadStatements: (List<LoadStatement>) -> Unit,
+    existingLoadSymbols: Map<String, Set<String>>,
+  ) {
+    val pluginXmlContentData = list.moduleToPluginXmlContentData[module] ?: return
+    val sectionName = "plugin ${module.module.name}"
+    if (fileUpdater.isSectionSkipped(sectionName)) {
+      return
+    }
+
+    val unresolvedContentModules = if (ultimateRoot == null) pluginXmlContentData.contentModuleNames.filterNot { list.hasModule(it) } else emptyList()
+    if (unresolvedContentModules.isNotEmpty()) {
+      val existingContent = fileUpdater.getOriginalSectionContent(sectionName)
+                            ?: error("Content modules $unresolvedContentModules of plugin ${module.module.name} are not in the community project. " +
+                                     "Run ./build/jpsModelToBazel.cmd in the ultimate repository to generate the '$sectionName' section in ${module.bazelBuildFile}")
+      fileUpdater.insertAutoGeneratedSection(sectionName = sectionName, autoGeneratedContent = existingContent)
+      return
+    }
+
+    val pluginTargetBazel = BuildFile()
+    pluginTargetBazel.generatePluginTarget(module, pluginXmlContentData, list, manuallyWrittenAttributes)
+    collectLoadStatements(pluginTargetBazel.loadStatements)
+    fileUpdater.insertAutoGeneratedSection(sectionName = sectionName, autoGeneratedContent = pluginTargetBazel.render(existingLoads = existingLoadSymbols))
   }
 
   fun save(fileToUpdater: Map<Path, BazelFileUpdater>) {
@@ -604,7 +742,7 @@ internal class BazelBuildFileGenerator(
     }
 
     val dependentIsCommunity = dependent.isCommunity
-    val targetName = module.targetName + targetNameSuffix
+    val targetName = module.targetName + (if (module.isTestModule) TEST_LIB_NAME_SUFFIX else "") + targetNameSuffix
     if (!dependentIsCommunity && module.isCommunity) {
       require(module.isCommunity)
 
@@ -658,6 +796,8 @@ internal class BazelBuildFileGenerator(
 
   internal data class ModuleTargets(
     val moduleDescriptor: ModuleDescriptor,
+    /** The label of the one library target of the module, the `jvm_library` or the `ij_plugin_module`. */
+    val target: String,
     val productionTargets: List<String>,
     val productionJars: List<String>,
     val testTargets: List<String>,
@@ -670,23 +810,31 @@ internal class BazelBuildFileGenerator(
     @JvmField val distributionDirectory: String,
   )
 
-  private fun BuildFile.generateTestTargets(moduleDescriptor: ModuleDescriptor, moduleList: ModuleList) {
+  /** Writes `jps_test`, or `starter_test` with the attributes of [starterTest] for a row of `build/starter-bazel-tests.json`. */
+  private fun BuildFile.generateTestTargets(moduleDescriptor: ModuleDescriptor, starterTest: StarterTestTarget?) {
     if (moduleDescriptor.testSources.isEmpty()) {
+      check(starterTest == null) { "${moduleDescriptor.module.name} has a row in $STARTER_BAZEL_TESTS_RELATIVE_PATH and no test sources" }
       return
     }
 
-    load("@community//build:tests-options.bzl", "jps_test")
-
-    val mainModuleLabel = getTestClasspathModule(moduleDescriptor, moduleList)?.let { mainModule ->
-      val productionLabel = getBazelDependencyLabel(mainModule, moduleDescriptor)
-      "$productionLabel$TEST_LIB_NAME_SUFFIX"
-    }
+    val macro = if (starterTest == null) "jps_test" else STARTER_TEST_MACRO
+    load(if (starterTest == null) "@community//build:tests-options.bzl" else STARTER_TEST_BZL, macro)
 
     val testLibTargetName = "${moduleDescriptor.targetName}$TEST_LIB_NAME_SUFFIX"
 
-    target("jps_test") {
+    target(macro) {
       option("name", "${moduleDescriptor.targetName}_test")
-      option("runtime_deps", listOfNotNull(":$testLibTargetName", mainModuleLabel))
+      // buildifier orders the attributes after `name` alphabetically
+      if (starterTest != null) {
+        if (starterTest.contextPlugins.isNotEmpty()) {
+          option("context_plugins", starterTest.contextPlugins)
+        }
+        if (starterTest.frontend) {
+          option("frontend", true)
+        }
+        option("product", starterTest.product)
+      }
+      option("runtime_deps", listOf(":$testLibTargetName"))
     }
   }
 
@@ -696,40 +844,33 @@ internal class BazelBuildFileGenerator(
     val jvmTarget = getLanguageLevel(module)
     val kotlincOptionsLabel = computeKotlincOptions(buildFile = this, module = moduleDescriptor, jvmTarget = jvmTarget, kotlincDefaults = kotlincDefaults)
                               ?: (if (jvmTarget == kotlincDefaults.jvmTarget) null else "@community//:k$jvmTarget")
-    val javacOptionsLabel = computeJavacOptions(moduleDescriptor, jvmTarget)
+    // TODO: require kotlincOptionsLabel == null || sources.isNotEmpty()
+    val pluginConfigurationLabels = computeCompilerPluginConfigurations(buildFile = this, module = moduleDescriptor)
+    val javacOptionsLabel = computeJavacOptions(module = moduleDescriptor, jvmTarget = jvmTarget, moduleList = moduleList)
+    // TODO: require javacOptionsLabel == null || sources.isNotEmpty()
+
+    val sources = if (moduleDescriptor.isTestModule) moduleDescriptor.testSources else moduleDescriptor.sources
+    val resources = if (moduleDescriptor.isTestModule) moduleDescriptor.testResources else moduleDescriptor.resources
+    var deps = if (moduleDescriptor.isTestModule) moduleList.testDeps.get(moduleDescriptor) else moduleList.deps.get(moduleDescriptor)
 
     var directResources: ResourcesInfo? = null
-    var directTestResources: ResourcesInfo? = null
     val resourceJarTargets = mutableListOf<BazelLabel>()
-    val testResourceJarTargets = mutableListOf<BazelLabel>()
-    val productionCompileTargets = mutableListOf<BazelLabel>()
-    val productionCompileJars = mutableListOf<BazelLabel>()
-    val testCompileTargets = mutableListOf<BazelLabel>()
-
-    val sources = moduleDescriptor.sources
-    if (customModule == null) {
-      if (moduleDescriptor.resources.isNotEmpty()) {
-        val result = generateResources(module = moduleDescriptor, forTests = false)
-        directResources = result.resources
-        resourceJarTargets.addAll(result.resourceJarsTargets)
-      }
-      if (moduleDescriptor.testResources.isNotEmpty()) {
-        val result = generateResources(module = moduleDescriptor, forTests = true)
-        directTestResources = result.resources
-        testResourceJarTargets.addAll(result.resourceJarsTargets)
-      }
+    if (customModule == null && resources.isNotEmpty()) {
+      val result = generateResources(module = moduleDescriptor, forTests = moduleDescriptor.isTestModule)
+      directResources = result.resources
+      resourceJarTargets.addAll(result.resourceJarsTargets)
     }
 
-    // reuse production generated provided libraries in test
-    var generatedProvidedLibs = emptyList<BazelLabel>()
+    load("@rules_jvm//:jvm.bzl", JVM_LIBRARY_RULE)
 
-    load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-    var deps = moduleList.deps.get(moduleDescriptor)
     if (deps != null && deps.provided.isNotEmpty()) {
-      val extraDeps = generateProvidedLibs(deps.provided)
-      deps = deps.copy(deps = deps.deps + extraDeps)
-      generatedProvidedLibs = extraDeps
+      val wrappedProvidedLibs = generateProvidedLibs(deps.provided)
+      deps = deps.copy(deps = deps.deps + wrappedProvidedLibs.values, exports = deps.exports.map { export -> wrappedProvidedLibs.get(export) ?: export })
+    }
+    // a plugin configuration needs the plugin, which arrives with the compile dependencies; a target without sources has none
+    val compilesSources = if (customModule == null) sources.isNotEmpty() else customModule.sources.isNotEmpty()
+    if (pluginConfigurationLabels.isNotEmpty() && compilesSources) {
+      deps = withPluginConfigurations(deps, pluginConfigurationLabels)
     }
 
     val mustGenerateFleetPluginServicesResources = moduleDescriptor.isFleetModule() && hasRhizomeDbOrPluginDependency(moduleList, moduleDescriptor)
@@ -759,19 +900,22 @@ internal class BazelBuildFileGenerator(
       resourceJarTargets.add(BazelLabel(label = gzipTargetName, module = null))
     }
 
-    val useIjPluginModule = shouldUseIjPluginModuleFunction(moduleDescriptor, moduleList, manuallyWrittenAttributes)
+    val useIjPluginModule = shouldUseIjPluginModuleFunction(moduleDescriptor, moduleList, manuallyWrittenAttributes) && !moduleDescriptor.isTestModule
     val moduleTargetType: String
     if (useIjPluginModule) {
-      load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
-      moduleTargetType = "ij_plugin_module"
+      load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", IJ_PLUGIN_MODULE_RULE)
+      moduleTargetType = IJ_PLUGIN_MODULE_RULE
     }
     else {
-      moduleTargetType = "jvm_library"
+      moduleTargetType = JVM_LIBRARY_RULE
     }
+    val targetName = moduleDescriptor.targetName + (if (moduleDescriptor.isTestModule) TEST_LIB_NAME_SUFFIX else "")
+    val targetLabel = BazelLabel(targetName, moduleDescriptor)
     target(moduleTargetType) {
-      option("name", moduleDescriptor.targetName)
-      productionCompileTargets.add(moduleDescriptor.targetAsLabel)
-      productionCompileJars.add(moduleDescriptor.targetAsLabel)
+      option("name", targetName)
+      if (moduleDescriptor.isTestModule) {
+        option("testonly", true)
+      }
 
       if (customModule == null) {
         option("srcs", sourcesToGlob(sources, moduleDescriptor))
@@ -797,11 +941,11 @@ internal class BazelBuildFileGenerator(
         option("exported_compiler_plugins", listOf("@lib//:compose-plugin"))
       }
 
-      if (deps != null) {
-        if (deps.associates.isNotEmpty()) {
-          option("associates", deps.associates.sorted())
-        }
+      if (deps != null && deps.associates.isNotEmpty()) {
+        option("associates", deps.associates.sorted())
       }
+
+      insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, DATA_ATTRIBUTE))
 
       if (javacOptionsLabel != null && sources.isNotEmpty()) {
         option("javac_opts", javacOptionsLabel)
@@ -811,12 +955,28 @@ internal class BazelBuildFileGenerator(
         option("kotlinc_opts", kotlincOptionsLabel)
       }
 
-      option("module_name", module.name)
+      if (customModule == null) {
+        val manifestLines = manifestLinesOf(moduleDescriptor)
+        if (manifestLines.isNotEmpty()) {
+          option("manifest_lines", manifestLines)
+        }
+      }
 
-      insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, NON_CLASSPATH_DATA_ATTRIBUTE))
+      // the associates carry the module name
+      if (deps == null || deps.associates.isEmpty()) {
+        option("module_name", module.name)
+      }
+
+      if (useIjPluginModule) {
+        insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, NON_CLASSPATH_DATA_ATTRIBUTE))
+      }
 
       if (useIjPluginModule && deps != null && deps.packedDeps.isNotEmpty()) {
         option("packed_deps", deps.packedDeps.unsorted())
+      }
+
+      if (useIjPluginModule) {
+        insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, PACKED_DEPS_ENTRY_RENAMING_ATTRIBUTE))
       }
 
       if (deps != null && deps.plugins.isNotEmpty()) {
@@ -839,54 +999,17 @@ internal class BazelBuildFileGenerator(
 
       visibility(arrayOf("//visibility:public"))
 
-      renderDeps(deps = deps, target = this, resourceDependencies = emptyList(), forTests = false)
-    }
-
-    target("jvm_library") {
-      val testLibTargetName = "${moduleDescriptor.targetName}$TEST_LIB_NAME_SUFFIX"
-      testCompileTargets.add(BazelLabel(testLibTargetName, moduleDescriptor))
-      option("name", testLibTargetName)
-      option("testonly", true)
-
-      option("srcs", sourcesToGlob(moduleDescriptor.testSources, moduleDescriptor))
-
-      var testDeps = moduleList.testDeps.get(moduleDescriptor)
-
-      if (testDeps != null) {
-        if (testDeps.associates.isNotEmpty()) {
-          option("associates", testDeps.associates.sorted())
-        }
+      if (deps != null && deps.exports.isNotEmpty()) {
+        option("exports", deps.exports.unsorted())
       }
 
-      javacOptionsLabel?.let { option("javac_opts", it) }
-
-      kotlincOptionsLabel?.let { option("kotlinc_opts", it) }
-
-      if (testDeps == null || testDeps.associates.isEmpty()) { // => in this case no 'associates' attribute will be generated
-        option("module_name", module.name)
+      if (deps != null && deps.runtimeDeps.isNotEmpty()) {
+        option("runtime_deps", deps.runtimeDeps.unsorted())
       }
 
-      if (testDeps != null && testDeps.provided.isNotEmpty()) {
-        val extraDeps = generateProvidedLibs(testDeps.provided - moduleList.deps.get(moduleDescriptor)?.provided.orEmpty().toSet())
-        testDeps = testDeps.copy(deps = testDeps.deps + generatedProvidedLibs + extraDeps)
+      if (deps != null && deps.deps.isNotEmpty()) {
+        option("deps", deps.deps.unsorted())
       }
-
-      if (testDeps != null && testDeps.plugins.isNotEmpty()) {
-        option("plugins", testDeps.plugins.sorted())
-      }
-
-      if (testResourceJarTargets.isNotEmpty()) {
-        option("resource_jars", testResourceJarTargets.map { ":${it.label}" })
-      }
-
-      if (directTestResources != null) {
-        option("resource_strip_prefix", directTestResources.stripPrefix)
-        option("resources", glob(directTestResources.fileGlobs, exclude = directTestResources.excludes, allowEmpty = directTestResources.allowEmpty))
-      }
-
-      visibility(arrayOf("//visibility:public"))
-
-      renderDeps(deps = testDeps, target = this, resourceDependencies = emptyList(), forTests = true)
     }
 
     val relativePathFromRoot = moduleDescriptor.relativePathFromProjectRoot.invariantSeparatorsPathString
@@ -925,39 +1048,80 @@ internal class BazelBuildFileGenerator(
       else -> "$outputDirectory/${jarName.label}.jar"
     }
 
-    val pluginDescriptorContentData = moduleList.moduleToPluginXmlContentData[moduleDescriptor]
-    val pluginDistributionTarget = pluginDescriptorContentData?.let {
-      load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-      target("ij_plugin") {
-        option("name", moduleDescriptor.targetName + "_plugin")
-        option("descriptor_module", ":${moduleDescriptor.targetName}${getPluginModuleTargetNameSuffix(moduleDescriptor, moduleList, manuallyWrittenAttributes)}")
-        if (pluginDescriptorContentData.contentModuleNames.isNotEmpty()) {
-          val contentModuleLabels = pluginDescriptorContentData.contentModuleNames.map {
-            val contentModuleDescriptor = moduleList.getModuleDescriptor(it)
-            val contentModuleTargetNameSuffix = getPluginModuleTargetNameSuffix(contentModuleDescriptor, moduleList, manuallyWrittenAttributes)
-            getBazelDependencyLabel(contentModuleDescriptor, moduleDescriptor, targetNameSuffix = contentModuleTargetNameSuffix)
-          }
-          option("content_modules", contentModuleLabels.unsorted())
-        }
-        // the distribution is consumed from other packages: by the build scripts building this plugin by Bazel,
-        // and by the test comparing the result with the build scripts' own output
-        visibility(arrayOf("//visibility:public"))
-      }
-      val label = BazelLabel(moduleDescriptor.targetName + "_plugin", moduleDescriptor)
+    // the `ij_plugin` target itself is generated by `generatePluginTarget`
+    val pluginDistributionTarget = moduleList.moduleToPluginXmlContentData[moduleDescriptor]?.let {
+      val pluginTargetName = getPluginTargetName(moduleDescriptor)
       PluginDistributionTarget(
-        target = addPackagePrefix(label),
-        distributionDirectory = "$outputDirectory/${generateNameForPluginDirectory(moduleDescriptor.module.name)}",
+        target = addPackagePrefix(BazelLabel(pluginTargetName, moduleDescriptor)),
+        distributionDirectory = "$outputDirectory/$pluginTargetName$IJ_PLUGIN_DIST_DIRECTORY_SUFFIX",
       )
     }
 
+    val targets = listOf(addPackagePrefix(targetLabel))
+    val jars = listOf(getJarLocation(targetLabel))
     return ModuleTargets(
       moduleDescriptor = moduleDescriptor,
-      productionTargets = productionCompileTargets.map { addPackagePrefix(it) } + customModule?.additionalProductionTargets.orEmpty(),
-      productionJars = productionCompileJars.map { getJarLocation(it) } + customModule?.additionalProductionJars.orEmpty(),
-      testTargets = testCompileTargets.map { addPackagePrefix(it) },
-      testJars = testCompileTargets.map { getJarLocation(it) },
+      target = targets.single(),
+      productionTargets = (if (moduleDescriptor.isTestModule) emptyList() else targets) + customModule?.additionalProductionTargets.orEmpty(),
+      productionJars = (if (moduleDescriptor.isTestModule) emptyList() else jars) + customModule?.additionalProductionJars.orEmpty(),
+      testTargets = if (moduleDescriptor.isTestModule) targets else emptyList(),
+      testJars = if (moduleDescriptor.isTestModule) jars else emptyList(),
       pluginDistributionTarget = pluginDistributionTarget,
     )
+  }
+
+  /**
+   * Generates the `ij_plugin` target of [moduleDescriptor], which has a marked `plugin.xml` with [pluginXmlContentData].
+   * All content modules must be in [moduleList].
+   */
+  private fun BuildFile.generatePluginTarget(
+    moduleDescriptor: ModuleDescriptor,
+    pluginXmlContentData: PluginXmlContentData,
+    moduleList: ModuleList,
+    manuallyWrittenAttributes: ManuallyWrittenAttributes,
+  ) {
+    load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", IJ_PLUGIN_RULE)
+    val pluginTargetName = getPluginTargetName(moduleDescriptor)
+    target(IJ_PLUGIN_RULE) {
+      option("name", pluginTargetName)
+      option("descriptor_module", ":${moduleDescriptor.targetName}${getPluginModuleTargetNameSuffix(moduleDescriptor, moduleList, manuallyWrittenAttributes)}")
+      if (pluginXmlContentData.contentModuleNames.isNotEmpty()) {
+        val contentModules = pluginXmlContentData.contentModuleNames.map {
+          val contentModuleDescriptor = moduleList.getModuleDescriptor(it)
+          val contentModuleTargetNameSuffix = getPluginModuleTargetNameSuffix(contentModuleDescriptor, moduleList, manuallyWrittenAttributes)
+          ContentModuleLabel(
+            label = getContentModuleLabel(contentModuleDescriptor, moduleDescriptor, contentModuleTargetNameSuffix),
+            isUltimateModuleOfCommunityPlugin = moduleDescriptor.isCommunity && !contentModuleDescriptor.isCommunity,
+          )
+        }
+        if (contentModules.any { it.isUltimateModuleOfCommunityPlugin }) {
+          option("content_modules", contentModulesWithUltimateModules(contentModules))
+        }
+        else {
+          option("content_modules", contentModules.map { it.label }.unsorted())
+        }
+      }
+      insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, DIRECTORY_NAME_ATTRIBUTE, pluginTargetName))
+      insertManuallyWrittenAttributes(manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, PLATFORM_SPECIFIC_ATTRIBUTE, pluginTargetName))
+      // the distribution is consumed from other packages: by the build scripts building this plugin by Bazel,
+      // and by the test comparing the result with the build scripts' own output
+      visibility(arrayOf("//visibility:public"))
+    }
+  }
+
+  private fun getPluginTargetName(moduleDescriptor: ModuleDescriptor): String = moduleDescriptor.targetName + "_plugin"
+
+  /**
+   * Returns the label of [contentModule] for the `content_modules` attribute of the `ij_plugin` target of [pluginModule].
+   * Unlike a usual dependency, a community plugin can register a content module from the ultimate part.
+   * Such a module is referenced from the main repository, which is the ultimate one when the label is used.
+   */
+  private fun getContentModuleLabel(contentModule: ModuleDescriptor, pluginModule: ModuleDescriptor, targetNameSuffix: String): String {
+    if (pluginModule.isCommunity && !contentModule.isCommunity) {
+      // the label as it is written in the ultimate part
+      return "@@" + getBazelDependencyLabel(contentModule, dependent = contentModule, targetNameSuffix = targetNameSuffix)
+    }
+    return getBazelDependencyLabel(contentModule, pluginModule, targetNameSuffix = targetNameSuffix)
   }
 
   /**
@@ -972,8 +1136,17 @@ internal class BazelBuildFileGenerator(
     if (manuallyWrittenAttributes.getManuallyWrittenAttributes(moduleDescriptor, NON_CLASSPATH_DATA_ATTRIBUTE).isNotEmpty()) {
       return true
     }
-    val deps = moduleList.deps[moduleDescriptor]
-    return moduleDescriptor.module.name in moduleList.modulesIncludedInIjPluginRule && deps != null && deps.packedDeps.isNotEmpty()
+    val deps = moduleList.deps.get(moduleDescriptor)
+    if (deps == null || deps.packedDeps.isEmpty()) {
+      return false
+    }
+    if (moduleDescriptor.module.name in moduleList.modulesIncludedInIjPluginRule) {
+      return true
+    }
+
+    /* In the standalone community repository, a plugin from the ultimate part can include a community module.
+       The generator does not see such a plugin, so it keeps the `ij_plugin_module` rule of the existing BUILD file. */
+    return ultimateRoot == null && manuallyWrittenAttributes.getExistingTargetType(moduleDescriptor) == IJ_PLUGIN_MODULE_RULE
   }
 
   private fun ModuleDescriptor.isFleetModule(): Boolean {
@@ -993,20 +1166,21 @@ internal class BazelBuildFileGenerator(
     return glob(sources.flatMap { it.glob }, exclude = sources.flatMap { it.excludes })
   }
 
-  private fun BuildFile.generateProvidedLibs(providedLibs: List<BazelLabel>): List<BazelLabel> {
+  private fun BuildFile.generateProvidedLibs(providedLibs: List<BazelLabel>): Map<BazelLabel, BazelLabel> {
     load("@rules_jvm//:jvm.bzl", "jvm_provided_library")
 
-    val extraDeps = mutableListOf<BazelLabel>()
     val labelToName = getUniqueSegmentName(providedLibs.map { it.label })
-    for (label in providedLibs) {
+    return providedLibs.associateWith { label ->
       val name = labelToName.get(label.label) + "_provided"
-      extraDeps.add(BazelLabel(":$name", null))
       target("jvm_provided_library") {
         option("name", name)
+        if (label.module?.isTestModule == true) {
+          option("testonly", true)
+        }
         option("lib", label)
       }
+      BazelLabel(":$name", null)
     }
-    return extraDeps
   }
 
   private data class ResourcesInfo(
@@ -1092,10 +1266,14 @@ internal class BazelBuildFileGenerator(
 
   private fun Path.containsXmlDescriptors(): Boolean = exists() && walk().any { it.extension == "xml" && it.readText().contains("<idea-plugin") }
 
-  private fun BuildFile.computeJavacOptions(module: ModuleDescriptor, jvmTarget: String): String? {
+  private fun BuildFile.computeJavacOptions(module: ModuleDescriptor, jvmTarget: String, moduleList: ModuleList): String? {
     val extraJavacOptions = projectJavacSettings.currentCompilerOptions.ADDITIONAL_OPTIONS_OVERRIDE.get(module.module.name) ?: ""
     val exports = addExportsRegex.findAll(extraJavacOptions).map { it.groupValues[1] + "=ALL-UNNAMED" }.toList()
-    val noProc = !projectJavacSettings.getAnnotationProcessingProfile(module.module).isEnabled
+    val profile = projectJavacSettings.getAnnotationProcessingProfile(module.module)
+    if (profile.isEnabled) {
+      checkAnnotationProcessingProfile(module = module, profile = profile, moduleList = moduleList)
+    }
+    val noProc = !profile.isEnabled
     if (exports.isEmpty() && noProc) {
       return null
     }
@@ -1114,6 +1292,39 @@ internal class BazelBuildFileGenerator(
       option("x_ep_disable_all_checks", true)
     }
     return ":$customJavacOptionsName"
+  }
+
+  /**
+   * An enabled annotation processing profile reaches the Bazel build as the `java_plugin` targets of
+   * [annotationProcessorPlugins] in `plugins`. The profile must take its processors from the classpath, and the module
+   * must depend on a library of the table.
+   */
+  private fun checkAnnotationProcessingProfile(module: ModuleDescriptor, profile: ProcessorConfigProfile, moduleList: ModuleList) {
+    val moduleName = module.module.name
+    require(profile.isObtainProcessorsFromClasspath && profile.processors.isEmpty() && profile.processorPath.isEmpty() && profile.processorOptions.isEmpty()) {
+      "module '$moduleName': the annotation processing profile '${profile.name}' names processors, a processor path or processor options; " +
+      "the generator maps a profile that takes the processors from the classpath only"
+    }
+    val plugins = moduleList.deps.get(module)?.plugins.orEmpty() + moduleList.testDeps.get(module)?.plugins.orEmpty()
+    require(plugins.any { it in annotationProcessorPlugins.values }) {
+      "module '$moduleName': the annotation processing profile '${profile.name}' is enabled, but the module depends on none of the processor libraries " +
+      annotationProcessorPlugins.keys.sorted()
+    }
+  }
+
+  /**
+   * The `java_plugin` labels of the annotation processors that the libraries in [dependencies] bring to [module]. The
+   * list is empty when the annotation processing profile of the module is disabled.
+   */
+  internal fun annotationProcessorPluginLabels(module: JpsModule, dependencies: Collection<BazelLabel>, libraryLabelByName: Map<String, BazelLabel>): List<String> {
+    if (!projectJavacSettings.getAnnotationProcessingProfile(module).isEnabled) {
+      return emptyList()
+    }
+    val dependencyLabels = dependencies.mapTo(HashSet()) { it.label }
+    return annotationProcessorPlugins.mapNotNull { (libraryName, pluginLabel) ->
+      val libraryLabel = libraryLabelByName.get(libraryName)
+      if (libraryLabel != null && libraryLabel.label in dependencyLabels) pluginLabel else null
+    }
   }
 
   private fun getLanguageLevel(module: JpsModule): String {
@@ -1167,24 +1378,6 @@ internal class BazelBuildFileGenerator(
       .let { if (parentDirDirName != null) it.removePrefix("$parentDirDirName.") else it }
       .replace('.', '-')
   }
-}
-
-// This is a usual convention in the intellij repository for storing classpath for running tests
-// ex.: intellij.idea.community.main intellij.rubymine.main
-private fun isTestClasspathModule(module: ModuleDescriptor): Boolean {
-  return module.module.name.split('.').contains("main")
-}
-
-private fun getTestClasspathModule(module: ModuleDescriptor, moduleList: ModuleList): ModuleDescriptor? {
-  val moduleName = module.module.name
-
-  val mainModuleName = when {
-    moduleName.startsWith("kotlin.jvm-debugger.") -> "intellij.idea.community.main"
-    moduleName.startsWith("intellij.kotlin.jvm.debugger.") -> "intellij.idea.community.main"
-    else -> null
-  }
-
-  return mainModuleName?.let { moduleList.getModuleDescriptor(it) }
 }
 
 private fun computeSources(
@@ -1247,15 +1440,15 @@ private fun computeResources(
       val prefix = resolveRelativeToBazelBuildFileDirectory(root.path, contentRoots, bazelBuildDir, module = module).invariantSeparatorsPathString
       val globPrefix = if (prefix.isEmpty()) "" else "$prefix/"
       val excludes = compileExcludesForRoot(packageExcludes = packageExcludes, rootPrefix = prefix)
-      val iconRobots = if (type == JavaResourceRootType.RESOURCE) scanIconRobots(root.path) else IconRobotsScan.NONE
+      val iconRobots = type == JavaResourceRootType.RESOURCE && hasIconRobots(root.path)
       val relativeOutputPath = (root.properties as JavaResourceRootProperties).relativeOutputPath
       ResourceDescriptor(
         baseDirectory = prefix,
         files = listOf("$globPrefix**/*"),
         relativeOutputPath = relativeOutputPath,
         root = root.path,
-        excludes = if (iconRobots == IconRobotsScan.NONE) excludes else excludes + "$globPrefix**/$ICON_ROBOTS_FILE_NAME",
-        allowEmpty = excludes.isNotEmpty() || iconRobots == IconRobotsScan.ONLY,
+        excludes = if (iconRobots) excludes + "$globPrefix**/$ICON_ROBOTS_FILE_NAME" else excludes,
+        allowEmpty = excludes.isNotEmpty() || iconRobots,
       )
     }
     .toList()
@@ -1264,31 +1457,54 @@ private fun computeResources(
 /**
  * The icon-class generator reads `icon-robots.txt`. No jar ships it, so the resource glob leaves it out.
  * The converter adds the exclude only to a production resource root that holds such a file.
+ * The exclude always comes with `allow_empty`, so untracked build output under the root does not change the generated file.
  */
 private const val ICON_ROBOTS_FILE_NAME = "icon-robots.txt"
 
-private enum class IconRobotsScan { NONE, MIXED, ONLY }
+/** Tells if the resource root holds an `icon-robots.txt` file. */
+private fun hasIconRobots(root: Path): Boolean {
+  return root.isDirectory() && root.walk().any { it.fileName.toString() == ICON_ROBOTS_FILE_NAME }
+}
 
-/** Walks the resource root once and tells if it holds an `icon-robots.txt` file, and if it holds other files too. */
-private fun scanIconRobots(root: Path): IconRobotsScan {
-  if (!root.isDirectory()) {
-    return IconRobotsScan.NONE
-  }
+/** The manifest attributes the jar tool of the rules_kotlin backend writes itself. A module manifest may not set them. */
+private val JAR_TOOL_MANIFEST_ATTRIBUTES = setOf("Manifest-Version", "Created-By")
 
-  var iconRobots = false
-  var otherFile = false
-  for (file in root.walk()) {
-    if (file.fileName.toString() == ICON_ROBOTS_FILE_NAME) {
-      iconRobots = true
+/** The manifest attributes the rules_kotlin rules write for the build graph. A module manifest must not set them. */
+private val RULE_MANIFEST_ATTRIBUTES = setOf("Target-Label", "Injecting-Rule-Kind")
+
+/**
+ * The main attributes of the `META-INF/MANIFEST.MF` a module ships in a production resource root, as `Name: value` lines for the
+ * `manifest_lines` attribute. The rules_kotlin backend assembles the module jar with singlejar, which drops the manifest of every
+ * input and writes its own from these lines; the JPS backend packs the resource file itself. `Manifest-Version` and `Created-By`
+ * are left out because the jar tool writes them and they state nothing about the module.
+ *
+ * The file name is matched exactly: a jar manifest is `META-INF/MANIFEST.MF`, and a file with the same name in another case, such
+ * as the `MANIFEST.mf` of the Fleet modules, is an ordinary resource that a case-insensitive file system must not turn into one.
+ */
+private fun manifestLinesOf(module: ModuleDescriptor): List<String> {
+  val manifestFiles = module.resources
+    .filter { it.relativeOutputPath.isEmpty() }
+    .mapNotNull { resource ->
+      val metaInf = resource.root.resolve("META-INF")
+      if (metaInf.isDirectory()) metaInf.listDirectoryEntries().firstOrNull { it.name == "MANIFEST.MF" } else null
     }
-    else {
-      otherFile = true
-    }
-    if (iconRobots && otherFile) {
-      return IconRobotsScan.MIXED
+  if (manifestFiles.isEmpty()) {
+    return emptyList()
+  }
+  val manifestFile = manifestFiles.singleOrNull()
+                     ?: error("Module ${module.module.name} ships a manifest in several resource roots: $manifestFiles")
+  val manifest = manifestFile.inputStream().use { Manifest(it) }
+  check(manifest.entries.isEmpty()) {
+    "Manifest $manifestFile has per-entry sections, which the manifest_lines attribute cannot express"
+  }
+  return manifest.mainAttributes.entries.mapNotNull { (name, value) ->
+    val attribute = name.toString()
+    when {
+      attribute in JAR_TOOL_MANIFEST_ATTRIBUTES -> null
+      attribute in RULE_MANIFEST_ATTRIBUTES -> error("Manifest $manifestFile sets $attribute, which the rules_kotlin rules write for the build graph")
+      else -> "$attribute: $value"
     }
   }
-  return if (iconRobots) IconRobotsScan.ONLY else IconRobotsScan.NONE
 }
 
 private fun compileExcludesForRoot(packageExcludes: List<String>, rootPrefix: String): List<String> {
@@ -1361,14 +1577,9 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
       options.put("opt_in", effectiveOptIn)
     }
   }
-  //plugin_options
-  handleArgument(K2JVMCompilerArguments::pluginOptions) { pluginOptions ->
-    if (pluginOptions?.isNotEmpty() == true) {
-      options.put("plugin_options", pluginOptions.map {
-        it.replace("${module.bazelBuildFileDir.invariantSeparatorsPathString}/", "${'$'}BASE_DIR$/${module.relativePathFromProjectRoot.invariantSeparatorsPathString}/")
-      })
-    }
-  }
+  // -P options configure compiler plugins, not the compiler: computeCompilerPluginConfigurations emits them as
+  // kt_plugin_cfg targets next to this one.
+  handleArgument(K2JVMCompilerArguments::pluginOptions) { }
   // progressive
   handleArgument(K2JVMCompilerArguments::progressiveMode) {
     if (!it) {
@@ -1392,10 +1603,6 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
     if (it) {
       options.put("x_allow_kotlin_package", true)
     }
-  }
-  //x_allow_result_return_type
-  if (mergedCompilerArguments.errors?.unknownExtraFlags?.contains("-Xallow-result-return-type") == true) {
-    options.put("x_allow_result_return_type", true)
   }
   //x_allow_unstable_dependencies
   handleArgument(K2JVMCompilerArguments::allowUnstableDependencies) {
@@ -1421,22 +1628,16 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
       options.put("x_context_parameters", true)
     }
   }
-  //x_context_receivers
-  handleArgument(K2JVMCompilerArguments::contextReceivers) {
-    if (it) {
-      options.put("x_context_receivers", true)
-    }
-  }
   //x_explicit_api_mode
   handleArgument(K2JVMCompilerArguments::explicitApi) {
     if (it != "disable") {
       options.put("x_explicit_api_mode", it)
     }
   }
-  //x_inline_classes
-  handleArgument(K2JVMCompilerArguments::inlineClasses) {
-    if (it) {
-      options.put("x_inline_classes", true)
+  //x_jsr305
+  handleArgument(K2JVMCompilerArguments::jsr305) { jsr305 ->
+    if (!jsr305.isNullOrEmpty()) {
+      options.put("x_jsr305", jsr305.asList())
     }
   }
   //x_jvm_default
@@ -1493,10 +1694,6 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
       options.put("x_skip_prerelease_check", true)
     }
   }
-  //x_strict_java_nullability_assertions
-  if (mergedCompilerArguments.errors?.unknownExtraFlags?.contains("-Xstrict-java-nullability-assertions") == true) {
-    options.put("x_strict_java_nullability_assertions", true)
-  }
   //x_wasm_attach_js_exception
   if (mergedCompilerArguments.errors?.unknownExtraFlags?.contains("-Xwasm-attach-js-exception") == true) {
     options.put("x_wasm_attach_js_exception", true)
@@ -1533,6 +1730,8 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
     // which is what the x_x_language handling above reads.
     handledArguments = handledArguments + setOf("jvmTarget", "pluginClasspaths", "manuallyConfiguredFeatures"),
     allowedInternalArguments = allowedInternalXXLanguage,
+    // -Xallow-result-return-type and -Xstrict-java-nullability-assertions left the compiler before 2.4. A facet that
+    // still carries one of them gets no option for it; the Kotlin/Wasm flags are emitted above.
     allowedUnknownExtraFlags = setOf("-Xallow-result-return-type", "-Xstrict-java-nullability-assertions", "-Xwasm-attach-js-exception", "-Xwasm-generate-closed-world-multimodule", "-Xwasm-kclass-fqn"),
   )
 
@@ -1542,17 +1741,107 @@ private fun computeKotlincOptions(buildFile: BuildFile, module: ModuleDescriptor
 
   buildFile.load((if (module.isCommunity) "" else "@community") + "//build:compiler-options.bzl", "create_kotlinc_options")
 
+  if (jvmTarget != kotlincDefaults.jvmTarget) {
+    options.put("jvm_target", jvmTarget)
+  }
+
   val kotlincOptionsName = "custom_" + module.targetName
   buildFile.target("create_kotlinc_options") {
     option("name", kotlincOptionsName)
-    if (jvmTarget != kotlincDefaults.jvmTarget) {
-      option("jvm_target", jvmTarget)
-    }
     for ((name, value) in options.entries.sortedBy { it.key }) {
       option(name, value)
     }
   }
   return ":$kotlincOptionsName"
+}
+
+/** A compiler plugin a facet may pass `-P` options to: the id its CommandLineProcessor answers to, its target, and a short name for generated target names. [facetClasspathEntry] is the `pluginClasspaths` entry by which a facet loads the plugin. */
+private data class CompilerPluginTarget(@JvmField val label: String, @JvmField val shortName: String, @JvmField val facetClasspathEntry: String)
+
+private val compilerPluginTargets = mapOf(
+  "androidx.compose.compiler.plugins.kotlin" to CompilerPluginTarget(label = "@lib//:compose-plugin", shortName = "compose", facetClasspathEntry = $$"$KOTLIN_COMPOSE_COMPILER_PLUGIN$"),
+)
+
+private val pluginOptionPattern = Regex("plugin:([^:]+):([^=]+)=(.*)")
+
+/** A `-P` option value; [file] is the package-relative path of the file the value names, if it names one. */
+private class PluginOptionValue(@JvmField val text: String, @JvmField val file: String?)
+
+/**
+ * Emits one `kt_plugin_cfg` target per compiler plugin the module's facet passes `-P plugin:<id>:<key>=<value>` options
+ * to, and returns the labels for the `plugins` attribute of the module's targets that compile sources. The plugin itself
+ * also reaches the module through `exported_compiler_plugins` of a dependency. Both attributes resolve the plugin in the
+ * execution configuration, so the compile rules see one plugin and render the options for its id.
+ * The facet must list the plugin in `pluginClasspaths`: the compiler reads a `-P` option only for a plugin that it loads,
+ * and a `kt_plugin_cfg` target loads its plugin. An option of a plugin that the facet does not list is an error.
+ * A value that names a file next to the BUILD file becomes `$(location <file>)` with the file in `data`, so the compiler
+ * receives an exec-root-relative path and the file is an input of the compilation.
+ */
+private fun computeCompilerPluginConfigurations(buildFile: BuildFile, module: ModuleDescriptor): List<String> {
+  val kotlinFacetModuleExtension = module.module.container.getChild(JpsKotlinFacetModuleExtension.KIND) ?: return emptyList()
+  val mergedCompilerArguments = kotlinFacetModuleExtension.settings.mergedCompilerArguments as? K2JVMCompilerArguments ?: return emptyList()
+  val pluginOptions = mergedCompilerArguments.pluginOptions?.takeIf { it.isNotEmpty() } ?: return emptyList()
+
+  // plugin id -> option key -> values, in facet order
+  val optionsByPlugin = LinkedHashMap<String, LinkedHashMap<String, MutableList<PluginOptionValue>>>()
+  for (pluginOption in pluginOptions) {
+    val match = pluginOptionPattern.matchEntire(pluginOption)
+                ?: error("module '${module.module.name}' has a compiler plugin option of an unknown form: $pluginOption")
+    val (pluginId, key, rawValue) = match.destructured
+    var file: String? = null
+    val path = runCatching { Path.of(rawValue) }.getOrNull()?.let { if (it.isAbsolute) it else module.bazelBuildFileDir.resolve(it) }?.normalize()
+    if (path != null && path.isRegularFile()) {
+      require(path.startsWith(module.bazelBuildFileDir)) {
+        "module '${module.module.name}' passes the file $path to compiler plugin '$pluginId', but the file is outside the package of ${module.bazelBuildFileDir}"
+      }
+      file = module.bazelBuildFileDir.relativize(path).invariantSeparatorsPathString
+    }
+    optionsByPlugin.computeIfAbsent(pluginId) { LinkedHashMap() }.computeIfAbsent(key) { mutableListOf() }.add(PluginOptionValue(text = rawValue, file = file))
+  }
+
+  val labels = ArrayList<String>()
+  for ((pluginId, options) in optionsByPlugin) {
+    val plugin = compilerPluginTargets.get(pluginId)
+                 ?: error("module '${module.module.name}' passes options to compiler plugin '$pluginId', which has no kt_compiler_plugin target known to the generator")
+    require(plugin.facetClasspathEntry in mergedCompilerArguments.pluginClasspaths) {
+      "module must not pass options to compiler plugin '$pluginId' that its Kotlin facet does not load, please remove the options or add ${plugin.facetClasspathEntry} to pluginClasspaths of the facet: ${module.imlFile}"
+    }
+    val name = "${plugin.shortName}_plugin_${module.targetName}"
+    val dataFiles = LinkedHashSet<String>()
+    for (value in options.values.flatten()) {
+      value.file?.let { dataFiles.add(it) }
+    }
+
+    buildFile.load("@rules_kotlin//kotlin:core.bzl", "kt_plugin_cfg")
+    buildFile.target("kt_plugin_cfg") {
+      option("name", name)
+      if (dataFiles.isNotEmpty()) {
+        option("data", dataFiles.toList())
+      }
+      option("options", LinkedHashMap<String, Any>().also { sorted ->
+        for ((key, values) in options.entries.sortedBy { it.key }) {
+          sorted.put(key, values.map { value -> value.file?.let { "${'$'}(location $it)" } ?: value.text })
+        }
+      })
+      option("plugin", plugin.label)
+    }
+    labels.add(":$name")
+  }
+  return labels
+}
+
+/** The module's dependencies with the compiler plugin configurations added to `plugins`. */
+private fun withPluginConfigurations(deps: ModuleDeps?, pluginConfigurationLabels: List<String>): ModuleDeps {
+  return deps?.copy(plugins = deps.plugins + pluginConfigurationLabels)
+         ?: ModuleDeps(
+           deps = emptyList(),
+           provided = emptyList(),
+           runtimeDeps = emptyList(),
+           packedDeps = emptyList(),
+           exports = emptyList(),
+           associates = emptyList(),
+           plugins = pluginConfigurationLabels,
+         )
 }
 
 private fun checkNoUnhandledKotlincOptions(module: JpsModule, mergedCompilerArguments: K2JVMCompilerArguments, handledArguments: Set<String>, allowedInternalArguments: Set<String>, allowedUnknownExtraFlags: Set<String>) {
@@ -1607,55 +1896,6 @@ private fun isSameArgumentValue(value: Any?, defaultValue: Any?): Boolean {
 }
 
 private val addExportsRegex = Regex("""--add-exports\s+([^=]+)=\S+""")
-
-private fun renderDeps(
-  deps: ModuleDeps?,
-  target: Target,
-  resourceDependencies: List<BazelLabel>,
-  forTests: Boolean,
-) {
-  if (deps != null) {
-    if (deps.exports.isNotEmpty()) {
-      target.option("exports", deps.exports.unsorted())
-    }
-  }
-
-  if (resourceDependencies.isNotEmpty() || (deps != null && deps.runtimeDeps.isNotEmpty())) {
-    val runtimeDeps = resourceDependencies
-                        .map {
-                          check(
-                            PRODUCTION_RESOURCES_TARGET_REGEX.matches(it.label) ||
-                            TEST_RESOURCES_TARGET_REGEX.matches(it.label)
-                          ) {
-                            "Unexpected resource dependency target name: $it"
-                          }
-                          check(
-                            !PRODUCTION_RESOURCES_TARGET_REGEX.matches(it.label) ||
-                            !TEST_RESOURCES_TARGET_REGEX.matches(it.label)
-                          ) {
-                            "Resource dependency target name matches both prod and test regex: $it"
-                          }
-                          check(PRODUCTION_RESOURCES_TARGET_REGEX.matches(it.label) ||
-                                (forTests && TEST_RESOURCES_TARGET_REGEX.matches(it.label))) {
-                            "Unexpected resource dependency target name: $it"
-                          }
-                          if (it.label.startsWith('@') || it.label.startsWith("//")) {
-                            it
-                          } else {
-                            it.copy(label = ":${it.label}")
-                          }
-                        } + (deps?.runtimeDeps ?: emptyList())
-    if (runtimeDeps.isNotEmpty()) {
-      target.option("runtime_deps", runtimeDeps.unsorted())
-    }
-  }
-
-  if (deps != null) {
-    if (deps.deps.isNotEmpty()) {
-      target.option("deps", deps.deps.unsorted())
-    }
-  }
-}
 
 private fun getUniqueSegmentName(labels: List<String>): Map<String, String> {
   return labels.associateWith { path ->
@@ -1732,13 +1972,17 @@ internal fun computePackageRelativeExcludes(
   }.sortedBy { compileExcludeSortKey(it) }
 }
 
-/** Uses the same logic as `ij_plugin` rule */
-private fun generateNameForPluginDirectory(moduleName: String): String = moduleName.removePrefix("intellij.").replace('.', '-')
+/**
+ * The suffix that the `ij_plugin` rule adds to the target name to get the name of the dist directory.
+ * The dist directory is in the package of the target, and holds the plugin directory and `packed-modules.yaml`.
+ * The rule uses the same suffix.
+ */
+private const val IJ_PLUGIN_DIST_DIRECTORY_SUFFIX = "_dist"
 
 private fun compileExcludeSortKey(pattern: String): String = pattern.lowercase().replace('/', '{')
 
 /**
- * Exports every XML under this module's production resource roots: content module descriptors,
+ * The files to export: every XML under this module's production resource roots, content module descriptors,
  * `META-INF/plugin.xml`, and the fragments those `xi:include`.
  *
  * The whole tree, not the root and its `META-INF/`. A reference beginning with `/` is taken verbatim
@@ -1746,11 +1990,11 @@ private fun compileExcludeSortKey(pattern: String): String = pattern.lowercase()
  * and a predicate that assumes two directories leaves those unexported, which is an analysis error
  * the moment the plan names one.
  *
- * Deliberately a superset. An `exports_files` entry costs nothing - only what `build/dev_dist_plan.bzl` and the
+ * Deliberately a superset. An `exports_files` entry costs nothing - only what `build/dist_plan.bzl` and the
  * convention probe name is materialized into the project model tree - and keeping the two rules independent is what
  * makes them unable to disagree: this side only has to be wide enough.
  */
-private fun exportDescriptorFiles(module: ModuleDescriptor, buildFile: BuildFile, alreadyExported: Set<String>) {
+internal fun exportedDescriptorFiles(module: ModuleDescriptor, alreadyExported: Set<String>): Set<String> {
   val exported = TreeSet<String>()
   for (resource in module.resources) {
     if (!resource.root.isDirectory()) {
@@ -1773,7 +2017,7 @@ private fun exportDescriptorFiles(module: ModuleDescriptor, buildFile: BuildFile
       // root, and Bazel therefore leaves the subtree out of the main repository's execroot symlink farm:
       // `//:community/<path>` analyses, and an action that declares it gets a symlink to nothing. The label an action
       // can read is `@community//<package>:<path>`, which only the community package can export - see
-      // `containingBazelPackageLabel` in `devDistPluginDescriptorPlan.kt`.
+      // `containingBazelPackageLabel` in `distPluginDescriptorPlan.kt`.
       if (relative.startsWith("../")) {
         continue
       }
@@ -1786,7 +2030,5 @@ private fun exportDescriptorFiles(module: ModuleDescriptor, buildFile: BuildFile
     }
   }
 
-  for (path in exported) {
-    buildFile.exportFile(path)
-  }
+  return exported
 }

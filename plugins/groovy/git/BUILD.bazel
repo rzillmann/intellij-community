@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.groovy.git` start
+content_module_jar(module = ":git")
+### auto-generated section `dev intellij.groovy.git` end
 
 ### auto-generated section `build intellij.groovy.git` start
 jvm_library(
@@ -17,46 +23,26 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/git4idea:vcs-git",
+        "//platform/ide-core",
+    ],
     deps = [
         # do not sort,
         "//plugins/groovy",
         "//platform/util",
-        "//plugins/git4idea:vcs-git",
         "//plugins/git4idea/backend",
         "//platform/core-api:core",
-        "//platform/ide-core",
         "@lib//:kotlin-stdlib",
-    ],
-)
-
-jvm_library(
-    name = "git_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.groovy.git",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":git",
-        "//plugins/groovy:groovy_test_lib",
-        "//platform/util:util_test_lib",
-        "//plugins/git4idea:vcs-git_test_lib",
-        "//plugins/git4idea/backend:backend_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
     ],
 )
 ### auto-generated section `build intellij.groovy.git` end
 
 ### auto-generated section `iml intellij.groovy.git` start
-exports_files(
-    [
-        "intellij.groovy.git.iml",
-        "resources/intellij.groovy.git.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.groovy.git",
+    descriptors = ["resources/intellij.groovy.git.xml"],
+    target = "git",
 )
 ### auto-generated section `iml intellij.groovy.git` end

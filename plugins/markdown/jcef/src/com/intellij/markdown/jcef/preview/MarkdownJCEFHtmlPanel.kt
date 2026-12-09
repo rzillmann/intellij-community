@@ -1,29 +1,30 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.markdown.jcef.preview
 
-import com.intellij.find.FindManager
-import com.intellij.markdown.frontend.preview.jcef.zoomIndicator.PreviewZoomIndicatorManager
 import com.intellij.markdown.jcef.preview.impl.IncrementalDOMBuilder
 import com.intellij.markdown.jcef.preview.impl.JcefBrowserPipeImpl
+import com.intellij.markdown.jcef.preview.impl.addDisplayHandler
 import com.intellij.markdown.jcef.preview.impl.addRequestHandler
 import com.intellij.markdown.jcef.preview.impl.executeCancellableJavaScript
 import com.intellij.markdown.jcef.preview.impl.waitForPageLoad
 import com.intellij.markdown.jcef.preview.impl.waitForReloadIgnoringCache
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.components.service
-import com.intellij.openapi.components.serviceAsync
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.Balloon
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.NlsContexts
+import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.UserDataHolder
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.openapi.util.text.HtmlBuilder
+import com.intellij.openapi.util.text.HtmlChunk
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.ui.awt.RelativePoint
+import com.intellij.platform.ide.impl.jcef.JcefSearchSession
 import com.intellij.ui.components.JBLoadingPanel
 import com.intellij.ui.components.Magnificator
 import com.intellij.ui.components.ZoomableViewport
@@ -33,6 +34,7 @@ import com.intellij.ui.jcef.JCEFHtmlPanel
 import com.intellij.util.application
 import com.intellij.util.io.DigestUtil
 import com.intellij.util.net.NetUtils
+import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -45,10 +47,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
+import org.cef.handler.CefDisplayHandlerAdapter
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
@@ -64,6 +66,7 @@ import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanelEx
 import org.intellij.plugins.markdown.ui.preview.MarkdownImageResourceProvider
 import org.intellij.plugins.markdown.ui.preview.MarkdownImageWatcher
 import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewBrowserActions
+import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewZoomIndicator
 import org.intellij.plugins.markdown.ui.preview.MarkdownUpdateHandler
 import org.intellij.plugins.markdown.ui.preview.MarkdownUpdateHandler.PreviewRequest
 import org.intellij.plugins.markdown.ui.preview.PreviewLAFThemeStyles
@@ -162,7 +165,7 @@ class MarkdownJCEFHtmlPanel(private val project: Project?, private val virtualFi
 
   private val panelComponent by lazy { createComponent() }
 
-  private var searchSession: MarkdownPreviewSearchSession? = null
+  private var searchSession: JcefSearchSession? = null
 
   override fun showSearchBar() {
     searchSession?.showSearchBar()
@@ -177,6 +180,9 @@ class MarkdownJCEFHtmlPanel(private val project: Project?, private val virtualFi
     Disposer.register(this, PreviewStaticServer.instance.registerResourceProvider(imageResourceProvider))
 
     jbCefClient.addRequestHandler(MyFilteringRequestHandler(), cefBrowser, this)
+    if (isOffScreenRendering) {
+      jbCefClient.addDisplayHandler(PageTooltipHandler(), cefBrowser, this)
+    }
     jbCefClient.setProperty(JBCefClient.Properties.JS_QUERY_POOL_SIZE, 20)
 
     browserPipe.subscribe(SET_SCROLL_EVENT, object : BrowserPipe.Handler {
@@ -427,17 +433,12 @@ class MarkdownJCEFHtmlPanel(private val project: Project?, private val virtualFi
     val panel = JBLoadingPanel(BorderLayout(), this)
 
     previewInnerComponent.addPropertyChangeListener(TEMPORARY_FONT_SIZE.toString()) {
-      val balloon = project.service<PreviewZoomIndicatorManager>().createOrGetBalloon(this@MarkdownJCEFHtmlPanel)
-      balloon?.show(RelativePoint.getSouthOf(previewInnerComponent), Balloon.Position.below)
+      project.serviceOrNull<MarkdownPreviewZoomIndicator>()?.show(this@MarkdownJCEFHtmlPanel, previewInnerComponent)
     }
 
-    // MarkdownPreviewSearchSession requires EDT context to update actions in SearchReplaceComponent.updateBindingsActionsAndFocus
     coroutineScope.launch(context = Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
       panel.startLoading()
-      // preload it before we hit it on EDT from MarkdownPreviewSearchSession
-      val findManager = withContext(Dispatchers.Default) { project.serviceAsync<FindManager>() }
-
-      val session = MarkdownPreviewSearchSession(project, findManager, cefBrowser, previewInnerComponent)
+      val session = JcefSearchSession.create(project, cefBrowser, previewInnerComponent)
       previewInnerComponent.add(session.getComponent(), BorderLayout.NORTH)
       searchSession = session
       val viewPort = ViewPort()
@@ -550,10 +551,31 @@ class MarkdownJCEFHtmlPanel(private val project: Project?, private val virtualFi
     }
   }
 
+  private inner class PageTooltipHandler : CefDisplayHandlerAdapter() {
+    override fun onTooltip(browser: CefBrowser?, text: String?): Boolean {
+      setPageTooltip(text?.takeIf { it.isNotBlank() }?.let { toTooltipHtml(it) })
+      return true
+    }
+
+    override fun onAddressChange(browser: CefBrowser?, frame: CefFrame?, url: String?) {
+      if (frame?.isMain == true) {
+        setPageTooltip(null)
+      }
+    }
+
+    private fun setPageTooltip(tooltip: @NlsContexts.Tooltip String?) {
+      UIUtil.invokeLaterIfNeeded {
+        (browserComponent as? JComponent)?.toolTipText = tooltip
+      }
+    }
+  }
+
   companion object {
     private val logger = logger<MarkdownJCEFHtmlPanel>()
 
     private const val SET_SCROLL_EVENT = "setScroll"
+
+    private const val MAX_TOOLTIP_LENGTH = 1000
 
     private data object ImagesChanged
 
@@ -571,6 +593,12 @@ class MarkdownJCEFHtmlPanel(private val project: Project?, private val virtualFi
     private val baseStyles = emptyList<String>()
 
     private fun isOffScreenRendering(): Boolean = Registry.`is`("ide.browser.jcef.markdownView.osr.enabled")
+
+    private fun toTooltipHtml(text: String): @NlsSafe String =
+      HtmlBuilder()
+        .appendWithSeparators(HtmlChunk.br(), text.take(MAX_TOOLTIP_LENGTH).lines().map { HtmlChunk.text(it) })
+        .wrapWithHtmlBody()
+        .toString()
 
     private object ProhibitingResourceRequestHandler : CefResourceRequestHandlerAdapter() {
       override fun onBeforeResourceLoad(browser: CefBrowser?, frame: CefFrame?, request: CefRequest): Boolean = true

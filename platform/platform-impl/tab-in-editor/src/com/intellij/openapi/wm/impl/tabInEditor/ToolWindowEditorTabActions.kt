@@ -63,11 +63,12 @@ internal class MoveToolWindowTabFromEditorToToolWindowAction : DumbAwareAction()
   override fun actionPerformed(e: AnActionEvent) {
     val context = getContext(e) ?: return
     ToolWindowEditorTabTransferController.getInstance(context.project).moveContentToToolWindow(context.toolWindow, context.file)
+    context.toolWindow.activate(null)
   }
 
   private fun getContext(e: AnActionEvent): Context? {
     val project = e.project ?: return null
-    val file = e.getData(PlatformDataKeys.FILE_EDITOR)?.file as? ToolWindowEditorTabFile ?: return null
+    val file = e.getToolWindowEditorTabFile() ?: return null
     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(file.toolWindowId) ?: return null
     if (!ToolWindowEditorTabTransferController.getInstance(project).canMoveContentToToolWindow(toolWindow, file)) {
       return null

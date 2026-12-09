@@ -2,6 +2,7 @@
 package com.intellij.openapi.editor.impl;
 
 import com.intellij.codeInsight.daemon.impl.TestDaemonCodeAnalyzerImpl;
+import com.intellij.ide.impl.OpenProjectTask;
 import com.intellij.lang.FileASTNode;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
@@ -24,13 +25,14 @@ import com.intellij.openapi.editor.ex.RangeHighlighterEx;
 import com.intellij.openapi.editor.ex.RangeMarkerEx;
 import com.intellij.openapi.editor.ex.RangeMarkers;
 import com.intellij.openapi.editor.impl.event.DocumentEventImpl;
-import com.intellij.openapi.editor.impl.marker.SnapshotMarker;
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl;
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerReference;
+import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.MarkupModel;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
@@ -119,7 +121,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 @SuppressWarnings({"deprecation", "WeakerAccess"})
 public class RangeMarkerTest {
   private static final Logger LOG = Logger.getInstance(RangeMarkerTest.class);
-  private static final TestFixture<Project> PROJECT_FIXTURE = FixturesKt.projectFixture();
+  private static final TestFixture<Project> PROJECT_FIXTURE =
+    FixturesKt.projectFixture(FixturesKt.tempPathFixture(), OpenProjectTask.build(), true);
   private static final TestFixture<Module> MODULE_FIXTURE = FixturesKt.moduleFixture(PROJECT_FIXTURE, "range-marker", null);
 
   private final TestFixture<PsiDirectory> sourceRootFixture = FixturesKt.sourceRootFixture(MODULE_FIXTURE);
@@ -175,7 +178,7 @@ public class RangeMarkerTest {
 
   @SuppressWarnings("SameParameterValue")
   private static PsiFile createFile(@NonNls @NotNull String fileName, @NonNls @NotNull String text) {
-    var fileType = FileTypeManager.getInstance().getFileTypeByFileName(fileName);
+    FileType fileType = FileTypeManager.getInstance().getFileTypeByFileName(fileName);
     return PsiFileFactory.getInstance(getProject())
       .createFileFromText(fileName, fileType, text, LocalTimeCounter.currentTime(), true, false);
   }
@@ -507,7 +510,7 @@ public class RangeMarkerTest {
       String newText = StringUtil.replaceSubstring(document.getText(), marker.getTextRange(), "");
       synchronizer.replaceString(document, 0, document.getTextLength(), newText);
 
-      final List<DocumentEvent> events = new ArrayList<>();
+      List<DocumentEvent> events = new ArrayList<>();
       document.addDocumentListener(new DocumentListener() {
         @Override
         public void documentChanged(@NotNull DocumentEvent e) {
@@ -626,7 +629,7 @@ public class RangeMarkerTest {
     RangeMarker marker = createMarker(buffer.toString(), 2, 5);
     WriteCommandAction.runWriteCommandAction(getProject(), () -> {
     synchronizer.startTransaction(getProject(), document, psiFile);
-    final PsiToDocumentSynchronizer.DocumentChangeTransaction transaction = synchronizer.getTransaction(document);
+    PsiToDocumentSynchronizer.DocumentChangeTransaction transaction = synchronizer.getTransaction(document);
     assertNotNull(transaction);
 
     for (int i = 0; i < 10; i++) {
@@ -805,8 +808,8 @@ public class RangeMarkerTest {
 
   @Test
   public void testSwap() {
-    RangeMarkerEx marker1 = createMarker("012345678901234567", 5,6);
-    DocumentEx document = (DocumentEx)marker1.getDocument();
+    RangeMarker marker1 = createMarker("012345678901234567", 5,6);
+    Document document = marker1.getDocument();
     document.createRangeMarker(3, 5);
     document.createRangeMarker(6, 7);
     document.createRangeMarker(4, 4);
@@ -815,12 +818,12 @@ public class RangeMarkerTest {
 
   @Test
   public void testX() {
-    RangeMarkerEx marker1 = createMarker(StringUtil.repeatSymbol(' ', 10), 3,6);
+    RangeMarker marker1 = createMarker(StringUtil.repeatSymbol(' ', 10), 3,6);
     DocumentEx document = (DocumentEx)marker1.getDocument();
     document.createRangeMarker(2, 3);
     document.createRangeMarker(3, 8);
     document.createRangeMarker(7, 9);
-    RangeMarkerEx r1 = (RangeMarkerEx)document.createRangeMarker(6, 8);
+    RangeMarker r1 = document.createRangeMarker(6, 8);
 
     r1.dispose();
     marker1.dispose();
@@ -828,7 +831,7 @@ public class RangeMarkerTest {
 
   @Test
   public void testStickingToRight() {
-    RangeMarkerEx marker = createMarker("ab", 1, 1);
+    RangeMarker marker = createMarker("ab", 1, 1);
     marker.setStickingToRight(true);
     insertString(marker.getDocument(), 1, " ");
     assertTrue(marker.isValid());
@@ -1026,7 +1029,7 @@ public class RangeMarkerTest {
 
   @Test
   public void testRandomStressEdit() {
-    final Random gen = new Random();
+    Random gen = new Random();
     int N_TRIES = Timings.adjustAccordingToMySpeed(7000, false);
     LOG.debug("N_TRIES = " + N_TRIES);
     DocumentEx document = null;
@@ -1054,7 +1057,7 @@ public class RangeMarkerTest {
           for (int i = 0; i < 30; i++) {
             int x = gen.nextInt(N);
             int y = x + gen.nextInt(N - x);
-            RangeMarkerEx r = (RangeMarkerEx)finalDocument.createRangeMarker(x, y);
+            RangeMarker r = finalDocument.createRangeMarker(x, y);
             adds.add(Pair.create(r, r.getTextRange()));
           }
 
@@ -1076,7 +1079,7 @@ public class RangeMarkerTest {
             int size = candidates.size();
             int x = gen.nextInt(size);
             Pair<RangeMarker, TextRange> c = candidates.remove(x);
-            RangeMarkerEx r = (RangeMarkerEx)c.first;
+            RangeMarker r = c.first;
             assertEquals(size - 1, candidates.size());
             dels.add(c);
             r.dispose();
@@ -1115,7 +1118,7 @@ public class RangeMarkerTest {
         if (create || adds.isEmpty()) {
           int x = gen.nextInt(LEN);
           int y = x + gen.nextInt(LEN - x);
-          RangeMarkerEx r = (RangeMarkerEx)document.createRangeMarker(x, y);
+          RangeMarker r = document.createRangeMarker(x, y);
           adds.add(r);
         }
         else {
@@ -1156,14 +1159,14 @@ public class RangeMarkerTest {
   }
 
   @NotNull
-  private RangeMarkerEx createMarker(@NotNull String text, final int start, final int end) {
+  private RangeMarkerEx createMarker(@NotNull String text, int start, int end) {
     psiFile = createFile("x.txt", text);
     fileNode = psiFile.getNode(); // the node should be loaded, otherwise PsiToDocumentSynchronizer will ignore our commands
     return createMarker(psiFile, start, end);
   }
 
   @NotNull
-  private RangeMarkerEx createMarker(@NotNull PsiFile psiFile, final int start, final int end) {
+  private RangeMarkerEx createMarker(@NotNull PsiFile psiFile, int start, int end) {
     document = Objects.requireNonNull(documentManager.getDocument(psiFile));
     return (RangeMarkerEx)document.createRangeMarker(start, end);
   }
@@ -1218,7 +1221,7 @@ public class RangeMarkerTest {
   // Exercises specification replacement after the marker has acquired a lazy offset shift and checks handle identity.
   @Test
   public void testGreedinessChangeAfterLazyShiftPreservesMarker() {
-    RangeMarkerEx marker = createMarker("0123456789", 4, 6);
+    RangeMarker marker = createMarker("0123456789", 4, 6);
     Key<Object> key = Key.create("range.marker.shifted.data");
     Object value = new Object();
     marker.putUserData(key, value);
@@ -1243,7 +1246,7 @@ public class RangeMarkerTest {
   // Covers disposal of an already-invalid marker, including preservation of its last known range and enumeration cleanup.
   @Test
   public void testDisposeInvalidatedMarkerPreservesRangeAndRemovesItFromEnumeration() {
-    RangeMarkerEx marker = createMarker("0123456789", 2, 5);
+    RangeMarker marker = createMarker("0123456789", 2, 5);
     deleteString(document, 1, 6);
     assertFalse(marker.isValid());
     TextRange invalidRange = marker.getTextRange();
@@ -1263,16 +1266,17 @@ public class RangeMarkerTest {
   public void testInvalidMarkerIsPurgedAfterGc() {
     Ref<RangeMarkerEx> markerRef = new Ref<>(createMarker("0123456789", 2, 5));
     long markerId = markerRef.get().getId();
-    boolean snapshotMarker = markerRef.get() instanceof SnapshotMarker;
+    boolean snapshotMarker = markerRef.get() instanceof SnapshotRangeMarkerImpl;
+    SnapshotMarkerReference<?> handle = snapshotMarker ? ((SnapshotRangeMarkerImpl)markerRef.get()).getMarkerHandle() : null;
     deleteString(document, 1, 6);
     assertFalse(markerRef.get().isValid());
 
-    Reference<RangeMarkerEx> reference = new WeakReference<>(markerRef.get());
+    Reference<RangeMarker> reference = new WeakReference<>(markerRef.get());
     markerRef.set(null);
     GCUtil.tryGcSoftlyReachableObjects(() -> reference.get() == null);
     assertNull(reference.get());
     if (snapshotMarker) {
-      while (!SnapshotMarkerEngineImpl.INSTANCE.processQueue()) {
+      while (!SnapshotMarkerReference.processQueue()) {
         Thread.yield();
       }
     }
@@ -1281,16 +1285,16 @@ public class RangeMarkerTest {
       return true;
     });
     if (snapshotMarker) {
-      var documentImpl = (DocumentImpl)document;
-      assertFalse(documentImpl.getRangeMarkers().rootStore().containsMarkerId(documentImpl.getCore().snapshot(), markerId));
+      DocumentImpl documentImpl = (DocumentImpl)document;
+      assertFalse(documentImpl.getRangeMarkers().rootStore().purgeMany(documentImpl.getCore().snapshot(), List.of(handle)));
     }
   }
 
   // Ensures explicit disposal immediately excludes only the disposed handle from overlapping-marker enumeration.
   @Test
   public void testDisposedMarkerIsNotEnumerated() {
-    RangeMarkerEx disposedMarker = createMarker("0123456789", 2, 6);
-    RangeMarkerEx liveMarker = (RangeMarkerEx)document.createRangeMarker(3, 7);
+    RangeMarker disposedMarker = createMarker("0123456789", 2, 6);
+    RangeMarker liveMarker = document.createRangeMarker(3, 7);
     disposedMarker.dispose();
 
     List<RangeMarker> processedMarkers = new ArrayList<>();
@@ -1335,7 +1339,7 @@ public class RangeMarkerTest {
   // Guards disposal idempotence for invalid markers and ensures repeated calls do not lose their retained offsets.
   @Test
   public void testRepeatedDisposeAfterInvalidationIsIdempotent() {
-    RangeMarkerEx marker = createMarker("0123456789", 2, 5);
+    RangeMarker marker = createMarker("0123456789", 2, 5);
     deleteString(document, 1, 6);
     assertFalse(marker.isValid());
     TextRange invalidRange = marker.getTextRange();
@@ -1380,10 +1384,10 @@ public class RangeMarkerTest {
   @Test
   public void testValidationBug() {
     Document document = EditorFactory.getInstance().createDocument("[xxxxxxxxxxxxxx]");
-    final Editor editor = EditorFactory.getInstance().createEditor(document);
+    Editor editor = EditorFactory.getInstance().createEditor(document);
 
     try {
-      final FoldRegion[] fold = new FoldRegion[1];
+      FoldRegion[] fold = new FoldRegion[1];
       editor.getFoldingModel().runBatchFoldingOperation(() -> fold[0] = editor.getFoldingModel().addFoldRegion(0, 2, ""));
       RangeMarker marker = document.createRangeMarker(0, 2);
       deleteString(document, 1, 2);
@@ -1444,7 +1448,7 @@ public class RangeMarkerTest {
 
   @Test
   public void testMoveTextRetargetsMarkers() {
-    RangeMarkerEx marker1 = createMarker("01234567890", 1, 3);
+    RangeMarker marker1 = createMarker("01234567890", 1, 3);
     DocumentEx document = (DocumentEx)marker1.getDocument();
     RangeMarker marker2 = document.createRangeMarker(2, 4);
 
@@ -1457,7 +1461,7 @@ public class RangeMarkerTest {
 
   @Test
   public void testMoveText2() {
-    RangeMarkerEx marker1 = createMarker(StringUtil.repeat(" ",100), 0, 0);
+    RangeMarker marker1 = createMarker(StringUtil.repeat(" ",100), 0, 0);
     DocumentEx document = (DocumentEx)marker1.getDocument();
     RangeMarker marker2 = document.createRangeMarker(49, 49);
 
@@ -1468,7 +1472,7 @@ public class RangeMarkerTest {
 
   @Test
   public void testMoveTextToTheBeginningRetargetsMarkers() {
-    RangeMarkerEx marker1 = createMarker("01234567890", 5, 5);
+    RangeMarker marker1 = createMarker("01234567890", 5, 5);
     DocumentEx document = (DocumentEx)marker1.getDocument();
     RangeMarker marker2 = document.createRangeMarker(5, 7);
 
@@ -1495,11 +1499,11 @@ public class RangeMarkerTest {
 
   @PerformanceUnitTest
   @Test
-  public void testRangeHighlighterLinesInRangeForLongLinePerformance() {
-    final int N = 50000;
+  public void testRangeHighlighterLinesInRangeForVeryLongLinePerformance() {
+    int N = 500_000;
     Document document = EditorFactory.getInstance().createDocument(StringUtil.repeatSymbol('x', 2 * N));
 
-    final MarkupModelEx markupModel = (MarkupModelEx)DocumentMarkupModel.forDocument(document, getProject(), true);
+    MarkupModelEx markupModel = (MarkupModelEx)DocumentMarkupModel.forDocument(document, getProject(), true);
     for (int i=0; i<N-1;i++) {
       markupModel.addRangeHighlighter(null, 2 * i, 2 * i + 1, 0, HighlighterTargetArea.EXACT_RANGE);
     }
@@ -1520,7 +1524,7 @@ public class RangeMarkerTest {
   public void testRangeHighlighterIteratorOrder() {
     Document document = EditorFactory.getInstance().createDocument("1234567890");
 
-    final MarkupModelEx markupModel = (MarkupModelEx)DocumentMarkupModel.forDocument(document, getProject(), true);
+    MarkupModelEx markupModel = (MarkupModelEx)DocumentMarkupModel.forDocument(document, getProject(), true);
     RangeHighlighter exact = markupModel.addRangeHighlighter(null, 3, 6, 0, HighlighterTargetArea.EXACT_RANGE);
     RangeHighlighter line = markupModel.addRangeHighlighter(null, 4, 5, 0, HighlighterTargetArea.LINES_IN_RANGE);
     List<RangeHighlighter> list = new ArrayList<>();
@@ -1731,14 +1735,24 @@ public class RangeMarkerTest {
   @PerformanceUnitTest
   @Test
   public void testGetStartEndOffsetPerformance() {
-    DocumentEx doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
-    List<RangeMarker> markers = new ArrayList<>();
+    doTestGetStartEndOffsetPerformance(4_000);
+  }
+
+  @PerformanceUnitTest
+  @Test
+  public void testGetStartEndOffsetWithUniqueRangesPerformance() {
+    doTestGetStartEndOffsetPerformance(100_000);
+  }
+
+  private void doTestGetStartEndOffsetPerformance(int documentLength) {
+    Document doc = new DocumentImpl(StringUtil.repeat("blah", documentLength / 4));
     int N = 100_000;
+    RangeMarker[] markers = new RangeMarker[N];
     for (int i = 0; i < N; i++) {
       int start = i % doc.getTextLength();
       int end = start + 1;
       RangeMarker marker = doc.createRangeMarker(start, end);
-      markers.add(marker);
+      markers[i] = marker;
     }
     insertString(doc, 0, " ");
     for (RangeMarker rm : markers) {
@@ -1750,7 +1764,7 @@ public class RangeMarkerTest {
         for (RangeMarker rm : markers) {
           length += rm.getEndOffset() - rm.getStartOffset();
         }
-        assertEquals(markers.size(), length);
+        assertEquals(markers.length, length);
       }
     }).runAsStressTest().start();
     deleteString(doc, 0, 1);
@@ -1759,7 +1773,7 @@ public class RangeMarkerTest {
   @PerformanceUnitTest
   @Test
   public void testGetOffsetAfterStructuralModificationPerformance() {
-    DocumentEx doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
+    Document doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
     List<RangeMarker> markers = new ArrayList<>();
     int N = 100_000;
     for (int i = 0; i < N; i++) {
@@ -1786,7 +1800,7 @@ public class RangeMarkerTest {
   @PerformanceUnitTest
   @Test
   public void testDocModificationPerformance() {
-    DocumentEx doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
+    Document doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
     List<RangeMarker> markers = new ArrayList<>();
     int N = 100_000;
     for (int i = 0; i < N; i++) {
@@ -1809,8 +1823,30 @@ public class RangeMarkerTest {
 
   @PerformanceUnitTest
   @Test
+  public void testReplaceMostOfDocumentWithManyMarkersPerformance() {
+    int N = 80_000;
+    // a line for each marker
+    String text = StringUtil.repeat("abcdefghij\n", N);
+    Ref<Document> doc = new Ref<>();
+    List<RangeMarker> markers = new ArrayList<>(N);
+    Benchmark.newBenchmark(classPlusTestName(), () -> {
+      replaceString(doc.get(), text.length() / 4, text.length(), "replacement\n");
+    }).setup(() -> {
+      markers.forEach(marker -> marker.dispose());
+      markers.clear();
+      doc.set(new DocumentImpl(text));
+      for (int i = 0; i < N; i++) {
+        int offset = i * (text.length() / N);
+        markers.add(doc.get().createRangeMarker(offset, offset + 5));
+      }
+    }).runAsStressTest().start();
+    assertEquals(N / 4, markers.stream().filter(marker -> marker.isValid()).count());
+  }
+
+  @PerformanceUnitTest
+  @Test
   public void testRMInsertDisposePerformance() {
-    DocumentEx doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
+    Document doc = new DocumentImpl(StringUtil.repeat("blah", 1000));
     int N = 1_000_000;
     List<RangeMarker> markers = new ArrayList<>(N);
     Benchmark.newBenchmark(classPlusTestName(), ()->{
@@ -2009,9 +2045,9 @@ public class RangeMarkerTest {
     assertEquals(7, marker.getEndOffset());
   }
 
-  private void checkRMTreesAreGCedWhenNoReachableRangeMarkersLeft(@NotNull VirtualFile vf,
-                                                                  RangeMarker @NotNull [] marker,
-                                                                  RangeMarker @NotNull [] persistentMarker) {
+  private static void checkRMTreesAreGCedWhenNoReachableRangeMarkersLeft(@NotNull VirtualFile vf,
+                                                                         RangeMarker @NotNull [] marker,
+                                                                         RangeMarker @NotNull [] persistentMarker) {
     Reference<RangeMarker> markerRef = new WeakReference<>(marker[0]);
     Reference<RangeMarker> persistentMarkerRef = new WeakReference<>(persistentMarker[0]);
     marker[0] = null;
@@ -2094,7 +2130,7 @@ public class RangeMarkerTest {
   @Test
   public void testGetTextRangeMustBeAtomic_Stress() throws ExecutionException, InterruptedException {
     int len = 1000;
-    DocumentEx document = (DocumentEx)EditorFactory.getInstance().createDocument(" ".repeat(len));
+    Document document = EditorFactory.getInstance().createDocument(" ".repeat(len));
     RangeMarker marker = document.createRangeMarker(10, 11);
 
     TestTimeOut t = TestTimeOut.setTimeout(10, TimeUnit.SECONDS);
@@ -2152,9 +2188,14 @@ public class RangeMarkerTest {
   private static void checkCreateRemove(@NotNull Supplier<? extends RangeMarkerEx> creator, @NotNull Consumer<? super RangeMarker> remover) {
     RangeMarkerEx marker = creator.get();
     assertTrue(marker.isValid());
+    TextRange initialRange = marker.getTextRange();
+    insertString(marker.getDocument(), 0, "x");
     TextRange range = marker.getTextRange();
+    assertEquals(initialRange.shiftRight(1), range);
     remover.accept(marker);
     assertFalse(marker.isValid());
+    assertEquals(range.getStartOffset(), marker.getStartOffset());
+    assertEquals(range.getEndOffset(), marker.getEndOffset());
     assertEquals(range, marker.getTextRange());
     assertEquals(TextRangeScalarUtil.toScalarRange(range), marker.getScalarRange());
   }
@@ -2181,21 +2222,21 @@ public class RangeMarkerTest {
 
   @Test
   public void testUnderlyingTextDeletionMustLeadToInvalidation() {
-    RangeMarkerEx marker = createMarker("12345", 1, 3);
+    RangeMarker marker = createMarker("12345", 1, 3);
     deleteString(document, 0, 4);
     assertFalse(marker.isValid());
   }
 
   @Test
   public void testReplaceNotGreedy() {
-    RangeMarkerEx marker = createMarker(" ".repeat(10), 1, 3);
+    RangeMarker marker = createMarker(" ".repeat(10), 1, 3);
     replaceString(document, 0, 2, "xxx");
     assertEquals(TextRange.create(3,4), marker.getTextRange());
   }
   
   @Test
   public void testReplaceBeforeGreedy() {
-    RangeMarkerEx marker = createMarker(" ".repeat(10), 1, 3);
+    RangeMarker marker = createMarker(" ".repeat(10), 1, 3);
     marker.setGreedyToLeft(true);
     replaceString(document, 0, 1, "xxx");
     assertTrue(marker.isValid());

@@ -16,9 +16,11 @@ import com.jetbrains.cef.JCefVersionDetails;
 import org.cef.CefSettings;
 import org.cef.misc.BoolRef;
 import org.cef.misc.Utils;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.awt.GraphicsEnvironment;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
@@ -50,6 +52,10 @@ final class SettingsHelper {
 
   static boolean isOffScreenRenderingModeEnabled() {
     return RegistryManager.getInstance().is("ide.browser.jcef.osr.enabled");
+  }
+
+  private static boolean hasX11Display() {
+    return !StringUtil.isEmptyOrSpaces(System.getenv("DISPLAY"));
   }
 
   static CefSettings loadSettings(@NotNull JCefAppConfig config) {
@@ -199,9 +205,19 @@ final class SettingsHelper {
       args = ArrayUtil.mergeArrays(args, "--remote-debugging-port=0", "--remote-allow-origins=*");
     }
 
-    args = ArrayUtil.mergeArrays(args, "--autoplay-policy=no-user-gesture-required", "--disable-component-update");
-    if (SystemInfoRt.isLinux && !StringUtil.isEmptyOrSpaces(System.getenv("DISPLAY"))) {
-      args = ArrayUtil.mergeArrays(args, "--ozone-platform=x11");
+
+    if (Registry.is("ide.browser.jcef.component.update.disable", false)) {
+      args = ArrayUtil.mergeArrays(args, "--disable-component-update");
+    }
+
+    args = ArrayUtil.mergeArrays(args, "--autoplay-policy=no-user-gesture-required");
+    if (SystemInfoRt.isLinux) {
+      args = switch (getOzonePlatform()) {
+        case X11 -> ArrayUtil.mergeArrays(args, "--ozone-platform=x11");
+        case WAYLAND -> ArrayUtil.mergeArrays(args, "--ozone-platform=wayland",
+                                              "--disable-features=WaylandFractionalScaleV1");
+        case HEADLESS -> ArrayUtil.mergeArrays(args, "--ozone-platform=headless");
+      };
     }
 
     if (!SKIP_CHROMIUM_SPECIAL_ARGS) {
@@ -210,6 +226,10 @@ final class SettingsHelper {
       if (specialArgs != null && !specialArgs.isEmpty()) {
         args = ArrayUtil.mergeArrays(args, ArrayUtil.toStringArray(specialArgs));
       }
+    }
+
+    if (SystemInfoRt.isLinux) {
+      args = ArrayUtil.mergeArrays(args, "--change-stack-guard-on-fork=disable");
     }
 
     return args;
@@ -260,6 +280,15 @@ final class SettingsHelper {
       LOG.debug(e);
     }
     return null;
+  }
+
+  @ApiStatus.Internal
+  static @NotNull JBCefOzonePlatform getOzonePlatform() {
+    String option = RegistryManager.getInstance().get("ide.browser.jcef.linux.ozone.platform").getSelectedOption();
+    if (GraphicsEnvironment.isHeadless()) return JBCefOzonePlatform.HEADLESS;
+    if (JBCefOzonePlatform.X11.getRegistryOption().equals(option)) return JBCefOzonePlatform.X11;
+    if (JBCefOzonePlatform.WAYLAND.getRegistryOption().equals(option)) return JBCefOzonePlatform.WAYLAND;
+    return hasX11Display() ? JBCefOzonePlatform.X11 : JBCefOzonePlatform.WAYLAND;
   }
 
   final static class ChromiumArgs {

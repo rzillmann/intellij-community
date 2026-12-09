@@ -8,6 +8,7 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.TransactionGuard
 import com.intellij.openapi.application.TransactionGuardImpl
+import com.intellij.openapi.application.isModalAwareContext
 import com.intellij.openapi.application.readAndBackgroundWriteAction
 import com.intellij.openapi.application.useBackgroundWriteAction
 import com.intellij.openapi.diagnostic.FrequentEventDetector
@@ -75,6 +76,14 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
 
   private val myRefreshIndicator = RefreshProgress.create()
   private val mySessions: MutableSet<RefreshSessionImpl> = Collections.synchronizedSet(HashSet())
+
+  /**
+   * Files in 'actualizing' state: they were scanned, and changes against VFS were detected -- but the changes are not yet applied to
+   * VFS state
+   */
+  @VisibleForTesting
+  val inFlightScans: InFlightScans = InFlightScans { Registry.`is`("vfs.refresh.sync.rescans.in.flight.files", true) }
+
   private val myEventCounter = FrequentEventDetector(100, 100, FrequentEventDetector.Level.WARN)
   private var myActivityCounter = 0
   private val parallelizationCache = ConcurrentHashMap<ModalityState, Pair<Semaphore, Int>>()
@@ -85,7 +94,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     }
     else if (EDT.isCurrentThreadEdt() || ApplicationManager.getApplication().isWriteAccessAllowed) {
       (TransactionGuard.getInstance() as TransactionGuardImpl).assertWriteSafeEnvironment()
-      val events = runRefreshSession(session, -1L)
+      val events = runRefreshSession(session, ScanSessionStats(-1, RefreshScanPriority.EDT))
       fireEvents(events, session)
     }
     else if (ApplicationManager.getApplication().holdsReadLock()) {
@@ -132,7 +141,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
   private fun queueSession(session: RefreshSessionImpl, modality: ModalityState) {
     if (LOG.isDebugEnabled()) LOG.debug("Queue session with id=" + session.hashCode())
     if (session.isEventSession && !session.isAsynchronous) {
-      processEvents(session, session.modality, runRefreshSession(session, -1L))
+      processEvents(session, session.modality, runRefreshSession(session, ScanSessionStats(-1, RefreshScanPriority.NORMAL)))
     }
     else {
       val queuedAt = System.nanoTime()
@@ -143,7 +152,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
         try {
           val title = IdeCoreBundle.message("progress.title.doing.file.refresh.0", session)
           HeavyProcessLatch.INSTANCE.performOperation(HeavyProcessLatch.Type.Syncing, title, Runnable {
-            events.set(runRefreshSession(session, timeInQueue))
+            events.set(runRefreshSession(session, ScanSessionStats(timeInQueue, RefreshScanPriority.NORMAL)))
           })
         }
         finally {
@@ -159,13 +168,16 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     // suspending VFS refresh works in the context of the caller
     // however, we must maintain an invariant that no more than one scanning part of low-priority refresh is running
     // hence we limit ourselves with a semaphore
+    val queuedAt = TimeSource.Monotonic.markNow()
     val events = when {
       session.isEventSession -> session.events
       highPriority -> highPriorityEventScanSemaphore.withPermit {
-        collectEventsSuspending(session, -1L)
+        val timeInQueue = queuedAt.elapsedNow()
+        collectEventsSuspending(session, ScanSessionStats(timeInQueue.inWholeMilliseconds, RefreshScanPriority.HIGH))
       }
       else -> eventScanSemaphore.withPermit {
-        collectEventsSuspending(session, -1L)
+        val timeInQueue = queuedAt.elapsedNow()
+        collectEventsSuspending(session, ScanSessionStats(timeInQueue.inWholeMilliseconds, RefreshScanPriority.NORMAL))
       }
     }
     executeWithParallelizationGuard(session) {
@@ -173,7 +185,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     }
   }
 
-  private suspend fun collectEventsSuspending(session: RefreshSessionImpl, timeInQueue: Long): Collection<VFileEvent> {
+  private suspend fun collectEventsSuspending(session: RefreshSessionImpl, stats: ScanSessionStats): Collection<VFileEvent> {
     return withBackgroundProgress(BackgroundTaskOwner.allFrames(), IdeCoreBundle.message("file.synchronize.progress"), visibleInStatusBar = false, cancellation = TaskCancellation.nonCancellable()) {
       @OptIn(InternalCoroutinesApi::class)
       coroutineContext.job.invokeOnCompletion(onCancelling = true) { cause ->
@@ -181,7 +193,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
           session.cancel()
         }
       }
-      runRefreshSession(session, timeInQueue)
+      runRefreshSession(session, stats)
     }
   }
 
@@ -196,7 +208,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     val queuedAt = TimeSource.Monotonic.markNow()
     eventScanningScope.launchWithPermit(eventScanSemaphore) {
       val timeInQueue = queuedAt.elapsedNow()
-      val events = collectEventsSuspending(session, timeInQueue.inWholeNanoseconds)
+      val events = collectEventsSuspending(session, ScanSessionStats(timeInQueue.inWholeMilliseconds, RefreshScanPriority.NORMAL))
       eventProcessingScope.launch {
         executeWithParallelizationGuard(session) {
           processEventsSuspending(session, events)
@@ -206,6 +218,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
   }
 
   private suspend fun processEventsSuspending(session: RefreshSessionImpl, events: Collection<VFileEvent>) {
+    LOG.assertTrue(isModalAwareContext(), "Write lock is taken here, so the context modality must not be ModalityState.any()")
     val evQueuedAt = System.nanoTime()
     val evTimeInQueue = AtomicLong(-1)
     val evListenerTime = AtomicLong(-1)
@@ -214,7 +227,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     try {
       readAndBackgroundWriteAction {
         myRefreshIndicator.checkCanceled()
-        val (events, changeAppliers) = collectChangeAppliersInReadAction(session, events, evQueuedAt, evTimeInQueue, evRetries, evListenerTime)
+        val [events, changeAppliers] = collectChangeAppliersInReadAction(session, events, evQueuedAt, evTimeInQueue, evRetries, evListenerTime)
         if (events.isEmpty() && session.myFinishRunnable == null) {
           // someone may be waiting for this refresh synchronously on session's semaphore
           // at the same time, we'd like to avoid issuing a write action if nothing was changed,
@@ -284,6 +297,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     VfsUsageCollector.logEventProcessing(evTimeInQueue.toLong(), TimeUnit.NANOSECONDS.toMillis(evListenerTime.toLong()), evRetries.toInt(), t, events.size)
   }
 
+  @Suppress("ForbiddenInSuspectContextMethod")
   private fun processEvents(session: RefreshSessionImpl, modality: ModalityState, events: Collection<VFileEvent>) {
     if (Registry.`is`("vfs.async.event.processing", true) && !events.isEmpty()) {
       val evQueuedAt = System.nanoTime()
@@ -297,8 +311,8 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
         }
         .expireWith(this)
         .wrapProgress(myRefreshIndicator)
-        .finishOnUiThread(modality) { data ->
-          doFireEvents(session, evTimeInQueue, evListenerTime, evRetries, data.first, data.second, false)
+        .finishOnUiThread(modality) { [val events, val changeAppliers] ->
+          doFireEvents(session, evTimeInQueue, evListenerTime, evRetries, events, changeAppliers, false)
         }
         .submit {
           eventProcessingScope.launch {
@@ -335,10 +349,15 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     }
   }
 
-  private fun runRefreshSession(session: RefreshSessionImpl, timeInQueue: Long): Collection<VFileEvent> {
+  private fun runRefreshSession(session: RefreshSessionImpl, stats: ScanSessionStats): Collection<VFileEvent> {
     try {
       mySessions.add(session)
-      return session.scan(timeInQueue)
+      return session.scan(stats)
+    }
+    catch (e: Throwable) {
+      // The events of a failed scan are never applied, so its files must not stay in flight
+      session.releaseScannedFiles()
+      throw e
     }
     finally {
       mySessions.remove(session)
@@ -360,6 +379,7 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     }
     eventScanningScope.children().forEach { it.cancel() }
     eventProcessingScope.children().forEach { it.cancel() }
+    inFlightScans.releaseAll()
   }
 
   companion object {
@@ -409,6 +429,18 @@ class RefreshQueueImpl(coroutineScope: CoroutineScope) : RefreshQueue(), Disposa
     fun setTestListener(testListener: Consumer<in VirtualFile?>?) {
       assert(ApplicationManager.getApplication().isUnitTestMode())
       RefreshWorker.ourTestListener = testListener
+    }
+
+    @TestOnly
+    @JvmStatic
+    fun scanForTest(session: RefreshSession): Collection<VFileEvent> =
+      (session as RefreshSessionImpl).scan(ScanSessionStats(-1, RefreshScanPriority.NORMAL))
+
+    /** Ends the 'actualizing' state of the files that [scanForTest] has scanned, as if their events were applied */
+    @TestOnly
+    @JvmStatic
+    fun releaseScannedFilesForTest(session: RefreshSession) {
+      (session as RefreshSessionImpl).releaseScannedFiles()
     }
 
     /**

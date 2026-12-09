@@ -48,6 +48,11 @@ public class K2KDocCompletionTestGenerated extends AbstractK2JvmBasicCompletionT
         runTest("../../completion/testData/kdoc/CompanionObject.kt");
     }
 
+    @TestMetadata("ContextArguments.kt")
+    public void testContextArguments() throws Exception {
+        runTest("../../completion/testData/kdoc/ContextArguments.kt");
+    }
+
     @TestMetadata("Extension.kt")
     public void testExtension() throws Exception {
         runTest("../../completion/testData/kdoc/Extension.kt");
@@ -76,6 +81,11 @@ public class K2KDocCompletionTestGenerated extends AbstractK2JvmBasicCompletionT
     @TestMetadata("FQLinkInTag2.kt")
     public void testFQLinkInTag2() throws Exception {
         runTest("../../completion/testData/kdoc/FQLinkInTag2.kt");
+    }
+
+    @TestMetadata("InInjectedFragment.kt")
+    public void testInInjectedFragment() throws Exception {
+        runTest("../../completion/testData/kdoc/InInjectedFragment.kt");
     }
 
     @TestMetadata("Link.kt")

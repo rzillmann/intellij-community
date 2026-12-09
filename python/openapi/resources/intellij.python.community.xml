@@ -13,8 +13,19 @@
     <module name="intellij.platform.util.ex"/>
     <module name="intellij.platform.workspace.jps"/>
     <module name="intellij.platform.workspace.storage"/>
+    <module name="intellij.python.parser"/>
     <module name="intellij.python.processOutput.common"/>
-    <module name="intellij.python.psi"/>
   </dependencies>
   <!-- endregion -->
+  <extensionPoints>
+    <extensionPoint qualifiedName="Pythonid.customPackageIdentifier"
+                    interface="com.jetbrains.python.psi.PyCustomPackageIdentifier"
+                    dynamic="true"/>
+  </extensionPoints>
+  <extensions defaultExtensionNs="com.intellij">
+    <iconMapper mappingFile="PythonIconMappings.json"/>
+    <registryKey defaultValue="true" description="Support eel for local SDK" key="python.eel.native"/>
+    <registryKey key="python.explicit.namespace.packages" defaultValue="true" restartRequired="true"
+                 description="Require marking namespace packages explicitly, treat regular directories as implicit source roots"/>
+  </extensions>
 </idea-plugin>

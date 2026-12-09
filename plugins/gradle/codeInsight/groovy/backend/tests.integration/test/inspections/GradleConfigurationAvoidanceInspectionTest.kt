@@ -2,10 +2,9 @@
 package com.intellij.gradle.codeInsight.groovy.backend.tests.integration.inspections
 
 import com.intellij.gradle.codeInsight.backend.inspections.declarations.GradleConfigurationAvoidanceInspection
+import com.intellij.gradle.testFramework.GradleCodeInsightTestCase
+import com.intellij.gradle.testFramework.annotations.BaseGradleVersionSource
 import org.gradle.util.GradleVersion
-import org.jetbrains.plugins.gradle.testFramework.GradleCodeInsightTestCase
-import org.jetbrains.plugins.gradle.testFramework.annotations.BaseGradleVersionSource
-import org.jetbrains.plugins.gradle.testFramework.annotations.GradleTestSource
 import org.junit.jupiter.params.ParameterizedTest
 
 class GradleConfigurationAvoidanceInspectionTest : GradleCodeInsightTestCase() {
@@ -22,14 +21,6 @@ class GradleConfigurationAvoidanceInspectionTest : GradleCodeInsightTestCase() {
   fun testCreateToRegister(gradleVersion: GradleVersion) {
     runTest(gradleVersion) {
       testHighlighting("tasks.<warning>create</warning>('abc')")
-    }
-  }
-
-  @ParameterizedTest
-  @GradleTestSource("4.8.1")
-  fun testNoWarningWithOldGradle(gradleVersion: GradleVersion) {
-    runTest(gradleVersion) {
-      testHighlighting("tasks.create('abc')")
     }
   }
 

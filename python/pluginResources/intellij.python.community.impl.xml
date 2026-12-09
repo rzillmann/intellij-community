@@ -8,11 +8,6 @@
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.gson"/>
     <module name="intellij.libraries.guava"/>
-    <module name="intellij.libraries.http.client"/>
-    <module name="intellij.libraries.jackson3"/>
-    <module name="intellij.libraries.jackson3.databind"/>
-    <module name="intellij.libraries.jackson3.dataformat.yaml"/>
-    <module name="intellij.libraries.jackson3.module.kotlin"/>
     <module name="intellij.libraries.javax.annotation"/>
     <module name="intellij.libraries.jetbrains.annotations"/>
     <module name="intellij.libraries.jsoup"/>
@@ -24,14 +19,10 @@
     <module name="intellij.libraries.kotlinx.serialization.core"/>
     <module name="intellij.libraries.kotlinx.serialization.json"/>
     <module name="intellij.libraries.libthrift"/>
-    <module name="intellij.libraries.netty.buffer"/>
-    <module name="intellij.libraries.netty.codec.http"/>
     <module name="intellij.libraries.semver"/>
     <module name="intellij.libraries.stream"/>
     <module name="intellij.libraries.xstream"/>
     <module name="intellij.platform.analysis"/>
-    <module name="intellij.platform.backend.observation"/>
-    <module name="intellij.platform.backend.workspace"/>
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.codeStyle.impl"/>
     <module name="intellij.platform.concurrency"/>
@@ -40,7 +31,6 @@
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>
-    <module name="intellij.platform.credentialStore"/>
     <module name="intellij.platform.debugger"/>
     <module name="intellij.platform.debugger.impl"/>
     <module name="intellij.platform.debugger.impl.rpc"/>
@@ -53,7 +43,6 @@
     <module name="intellij.platform.execution.impl"/>
     <module name="intellij.platform.externalSystem"/>
     <module name="intellij.platform.externalSystem.impl"/>
-    <module name="intellij.platform.foldings"/>
     <module name="intellij.platform.ide.codeinsight.inline"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.core.impl"/>
@@ -66,7 +55,6 @@
     <module name="intellij.platform.ide.rpc"/>
     <module name="intellij.platform.ide.ui"/>
     <module name="intellij.platform.indexing"/>
-    <module name="intellij.platform.indexing.impl"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.core"/>
     <module name="intellij.platform.lang.impl"/>
@@ -79,24 +67,19 @@
     <module name="intellij.platform.rpc.backend"/>
     <module name="intellij.platform.smRunner"/>
     <module name="intellij.platform.statistics"/>
-    <module name="intellij.platform.structureView"/>
-    <module name="intellij.platform.testIntegration"/>
-    <module name="intellij.platform.testIntegration.ui"/>
     <module name="intellij.platform.testRunner"/>
-    <module name="intellij.platform.usageView"/>
     <module name="intellij.platform.usageView.impl"/>
+    <module name="intellij.platform.util.annotations"/>
     <module name="intellij.platform.util.coroutines"/>
     <module name="intellij.platform.util.ex"/>
     <module name="intellij.platform.util.progress"/>
     <module name="intellij.platform.util.ui"/>
     <module name="intellij.platform.vcs"/>
     <module name="intellij.platform.welcomeScreen.impl"/>
-    <module name="intellij.platform.workspace.jps"/>
-    <module name="intellij.platform.workspace.storage"/>
     <module name="intellij.platform.wsl.impl"/>
+    <module name="intellij.python.ast"/>
     <module name="intellij.python.community"/>
     <module name="intellij.python.community.common"/>
-    <module name="intellij.python.community.core.impl"/>
     <module name="intellij.python.community.execService"/>
     <module name="intellij.python.community.execService.python"/>
     <module name="intellij.python.community.helpersLocator"/>
@@ -108,18 +91,22 @@
     <module name="intellij.python.community.impl.poetry.backend"/>
     <module name="intellij.python.community.impl.poetry.common"/>
     <module name="intellij.python.community.services.systemPython"/>
-    <module name="intellij.python.externalIndex"/>
+    <module name="intellij.python.console"/>
     <module name="intellij.python.hatch"/>
     <module name="intellij.python.hatch.common"/>
+    <module name="intellij.python.packaging"/>
     <module name="intellij.python.processOutput.common"/>
     <module name="intellij.python.pydev"/>
     <module name="intellij.python.pyproject"/>
     <module name="intellij.python.pytools.backend"/>
+    <module name="intellij.python.pytools.backend.runtime"/>
     <module name="intellij.python.pytools.common"/>
     <module name="intellij.python.requirements.backend"/>
     <module name="intellij.python.sdk.backend"/>
     <module name="intellij.python.sdk.common"/>
+    <module name="intellij.python.sourceRoots"/>
     <module name="intellij.python.syntax"/>
+    <module name="intellij.python.syntax.core"/>
     <module name="intellij.python.uv.backend"/>
     <module name="intellij.python.uv.common"/>
     <module name="intellij.python.venv"/>
@@ -127,7 +114,6 @@
     <module name="intellij.regexp"/>
     <module name="intellij.spellchecker"/>
     <module name="intellij.toml.core"/>
-    <module name="intellij.xml.psi.impl"/>
     <module name="intellij.yaml"/>
   </dependencies>
   <!-- endregion -->
@@ -145,16 +131,13 @@
       are read together. `after EvoPySdkStatusBarWidget` states that from this side; the interpreter widget states it
       from the other.
 
-      It no longer follows `pythonInterpreterWidget`. That is the classic widget, which disables itself whenever the Evo
-      one is on, and an anchor naming a widget that is not registered is dropped rather than honoured — which is how
-      this one ended up separated from the interpreter widget by the schema widget (PY-92487). `CodeStyleStatusBarWidget`
-      leads instead, as the one anchor present in every process and every project.
+      An anchor naming a widget that is not registered is dropped rather than honoured (PY-92487).
+      `CodeStyleStatusBarWidget` leads, as the one anchor present in every process and every project.
     -->
     <statusBarWidgetFactory id="pythonDependencyFileWidget"
                             implementation="com.jetbrains.python.requirements.widget.PyDependenciesFileStatusBarWidgetFactory"
-                            order="after CodeStyleStatusBarWidget, after EvoPySdkStatusBarWidget, after pythonInterpreterWidget, after git, after hg, after JSONSchemaSelector, before ReadOnlyAttribute"/>
+                            order="after CodeStyleStatusBarWidget, after EvoPySdkStatusBarWidget, after git, after hg, after JSONSchemaSelector, before ReadOnlyAttribute"/>
 
-    <registryKey defaultValue="true" description="Support eel for local SDK" key="python.eel.native"/>
     <registryKey defaultValue="20" description="How often conda environments cache must be refreshed (seconds)"
                  key="python.conda.envs.refresh.seconds" restartRequired="true"/>
     <registryKey defaultValue="60" description="TTL of conda environments cache (seconds)" key="python.conda.envs.cache.ttl.seconds"
@@ -166,87 +149,15 @@
     <registryKey defaultValue="true"
                  description="Master switch for the new Python formatter defaults (PY-85946). When off, the feature is fully disabled: classic formatting everywhere, no migration, no balloon."
                  key="python.formatter.new.defaults.enabled" restartRequired="true"/>
-    <fileType name="PyTyped"
-              implementationClass="com.jetbrains.python.codeInsight.typing.PyTypedFileType"
-              fieldName="INSTANCE"
-              fileNamesCaseInsensitive="py.typed"/>
     <fileTypeOverrider implementation="com.jetbrains.python.requirements.RequirementsFileTypeOverrider"/>
     <multiHostInjector implementation="com.jetbrains.python.requirements.injection.TomlRequirementsLanguageInjector"/>
     <multiHostInjector implementation="com.jetbrains.python.requirements.injection.CondaRequirementsLanguageInjector"/>
     <platform.backend.documentation.psiTargetProvider
       implementation="com.jetbrains.python.requirements.RequirementsDocumentationProvider"/>
-    <platform.backend.documentation.lookupElementTargetProvider
-      implementation="com.jetbrains.python.codeInsight.fstrings.PyFStringFormatSpecDocumentationProvider"/>
-    <platform.backend.documentation.targetProvider
-      implementation="com.jetbrains.python.codeInsight.fstrings.PyFStringFormatSpecHoverDocumentationProvider"/>
     <platform.backend.documentation.linkHandler
       implementation="com.jetbrains.python.requirements.RequirementDocumentationLinkHandler"/>
     <psi.referenceContributor language="Requirements"
                               implementation="com.jetbrains.python.requirements.RequirementsReferenceContributor"/>
-
-    <codeInsight.declarativeInlayProvider group="TYPES_GROUP"
-                                          bundle="messages.PyPsiBundle"
-                                          implementationClass="com.jetbrains.python.inlayHints.PyTypeInlayHintsProvider"
-                                          isEnabledByDefault="true"
-                                          language="Python"
-                                          nameKey="INLAY.type.hints"
-                                          providerId="python.type.inlays">
-      <option bundle="messages.PyPsiBundle" descriptionKey="INLAY.reveal.type" enabledByDefault="true" nameKey="INLAY.reveal.type"
-              optionId="python.type.inlays.reveal_type"/>
-      <option bundle="messages.PyPsiBundle" descriptionKey="INLAY.function.return" enabledByDefault="false" nameKey="INLAY.function.return"
-              optionId="python.type.inlays.function.return"/>
-      <option bundle="messages.PyPsiBundle" descriptionKey="INLAY.variance.description" enabledByDefault="true" nameKey="INLAY.variance"
-              optionId="python.type.inlays.variance"/>
-      <option bundle="messages.PyPsiBundle" descriptionKey="INLAY.parameter.type.annotations" enabledByDefault="true"
-              nameKey="INLAY.parameter.type.annotations"
-              optionId="python.type.inlays.parameter.annotation"/>
-      <option bundle="messages.PyPsiBundle" descriptionKey="INLAY.solved.type.parameters.class.description" enabledByDefault="true"
-              nameKey="INLAY.solved.type.parameters.class"
-              optionId="python.type.inlays.solved.type.parameters.class"/>
-      <option bundle="messages.PyPsiBundle" descriptionKey="INLAY.solved.type.parameters.function.description" enabledByDefault="false"
-              nameKey="INLAY.solved.type.parameters.function"
-              optionId="python.type.inlays.solved.type.parameters.function"/>
-    </codeInsight.declarativeInlayProvider>
-
-    <codeInsight.declarativeInlayProvider group="TYPES_GROUP"
-                                          bundle="messages.PyPsiBundle"
-                                          implementationClass="com.jetbrains.python.inlayHints.PyPseudoKeywordPatternInlayHintsProvider"
-                                          isEnabledByDefault="true"
-                                          language="Python"
-                                          nameKey="INLAY.positional.args.patterns"
-                                          providerId="python.pseudo.keyword.pattern.inlays"/>
-
-    <codeInsight.declarativeInlayProvider group="TYPES_GROUP"
-                                          bundle="messages.PyPsiBundle"
-                                          implementationClass="com.jetbrains.python.inlayHints.PyNumericPromotionInlayHintsProvider"
-                                          isEnabledByDefault="true"
-                                          language="Python"
-                                          nameKey="INLAY.numeric.promotion"
-                                          providerId="python.numeric.promotion.inlays"/>
-
-    <codeInsight.declarativeInlayProvider group="VALUES_GROUP"
-                                          bundle="messages.PyPsiBundle"
-                                          implementationClass="com.jetbrains.python.inlayHints.PyEnumAutoValueInlayHintsProvider"
-                                          isEnabledByDefault="true"
-                                          language="Python"
-                                          nameKey="INLAY.enum.auto.value"
-                                          descriptionKey="INLAY.enum.auto.value.description"
-                                          providerId="python.enum.auto.value.inlays"/>
-
-    <codeInsight.declarativeInlayProvider group="PARAMETERS_GROUP"
-                                          bundle="messages.PyPsiBundle"
-                                          implementationClass="com.jetbrains.python.inlayHints.PyTestParametrizeInlayHintsProvider"
-                                          isEnabledByDefault="true"
-                                          language="Python"
-                                          nameKey="INLAY.pytest.parametrize.tuple"
-                                          providerId="python.pytest.parametrize.inlays"/>
-
-    <codeInsight.inlayActionHandler implementationClass="com.jetbrains.python.inlayHints.PyPseudoKeywordPatternInlayActionHandler"
-                                    handlerId="py.pseudo.keyword.pattern"/>
-
-    <localInspection language="" shortName="DependenciesInspection" suppressId="Dependencies" bundle="messages.PyBundle"
-                     key="INSP.dependencies.name" groupKey="INSP.GROUP.dependencies" enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.dependencies.DependenciesInspection"/>
 
     <!-- Requirements.txt support. Can't extract module due to circular dependency between it and community.impl (RequirementsFile inspection)-->
     <completion.contributor language="Requirements"
@@ -266,31 +177,18 @@
     <codeInsight.inlayProvider language="TOML"
                                implementationClass="com.jetbrains.python.packaging.toolwindow.marker.PyDependencyGroupInlayHintsProvider"/>
 
-    <pluginSuggestionProvider order="first" implementation="com.jetbrains.python.suggestions.PycharmProSuggestionProvider"/>
-    <pluginSuggestionProvider implementation="com.jetbrains.python.suggestions.MarimoSuggestionProvider"/>
     <pluginSuggestionProvider implementation="com.jetbrains.python.suggestions.PythonDapPluginSuggestionProvider"/>
     <postStartupActivity implementation="com.jetbrains.python.poetry.PoetryPyProjectTomlPostStartupActivity"/>
-    <postStartupActivity implementation="com.jetbrains.python.psi.resolve.PyPartialStubMarkersInvalidatorActivity"/>
     <postStartupActivity implementation="com.jetbrains.python.debugger.PyDebuggerBackendToolWindowSetup"/>
 
-    <virtualFileCustomDataProvider implementation="com.jetbrains.python.psi.PyLangLevelVirtualFileCustomDataProvider"/>
     <statistics.counterUsagesCollector implementationClass="com.jetbrains.python.run.features.PyRunToolUsageCollector"/>
     <statistics.validation.customValidationRule implementation="com.jetbrains.python.run.features.PyRunToolIdValidator"/>
 
-    <postStartupActivity implementation="com.jetbrains.python.sdk.PostStartupAvailableSdkNotifier"/>
     <postStartupActivity implementation="com.jetbrains.python.formatter.PyCodeStyleMigrationActivity"/>
-    <applicationSettings service="com.jetbrains.python.ReSTService$AppService"/>
-    <projectSettings service="com.jetbrains.python.packaging.PyPackagingSettings"/>
-    <applicationSettings service="com.jetbrains.python.packaging.PyPackageService"/>
-    <applicationSettings service="com.jetbrains.python.packaging.PyPackageRequirementsSettings$AppService"/>
     <projectSettings service="com.jetbrains.python.console.PyConsoleOptions"/>
-    <applicationSettings service="com.jetbrains.python.testing.TestRunnerService$AppService"/>
     <projectSettings service="com.jetbrains.python.debugger.PyDebuggerOptionsProvider"/>
-    <projectSettings service="com.jetbrains.python.inspections.PyCompatibilityInspectionAdvertiserSettings"/>
     <applicationSettings service="com.jetbrains.python.debugger.variablesview.usertyperenderers.PyUserTypeRenderersSettings"/>
     <applicationSettings service="com.jetbrains.python.sdk.add.v2.poetry.PoetryConfigService"/>
-    <projectSettings service="com.jetbrains.python.module.PySourceRootDetectionService"/>
-    <applicationSettings service="com.jetbrains.python.packaging.repository.PyPackageRepositories"/>
     <projectSettings service="com.jetbrains.python.statistics.PyPackageUsageStatistics"/>
 
     <projectConfigurable groupId="python.group.settings"
@@ -300,6 +198,34 @@
                          key="python.packaging.repository.configurable.name"
                          nonDefaultProject="true"/>
     <projectSettings service="com.jetbrains.python.sdk.PyVirtualEnvVcsSettings"/>
+
+    <!-- The interpreter settings of every IDE with the Python plugin (PY-89840). PyCharm moves the Workspace page to the
+      top level, see PyCharmProjectConfigurableStartupActivity. The ids keep their old names, so saved settings and
+      links still find the pages. -->
+    <projectConfigurable groupId="python.group.settings"
+                         id="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyAllInterpretersConfigurable"
+                         bundle="messages.PyBundle"
+                         key="configurable.PyAllInterpretersConfigurable.display.name"
+                         instance="com.jetbrains.python.configuration.interpreter.PyAllInterpretersConfigurable"
+                         groupWeight="199"/>
+    <projectConfigurable groupId="python.group.settings"
+                         id="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyWorkspaceStructureConfigurable"
+                         bundle="messages.PyBundle"
+                         key="configurable.PyWorkspaceStructureConfigurable.display.name"
+                         instance="com.jetbrains.python.configuration.interpreter.PyWorkspaceStructureConfigurable"
+                         groupWeight="200"
+                         nonDefaultProject="true"/>
+    <!-- "Auto-configure project workspace from pyproject.toml" checkbox + cleanup on the Workspace Structure page. -->
+    <registryKey defaultValue="true"
+                 description="Show the 'Auto-configure project workspace from pyproject.toml' checkbox on the Workspace Structure page. When off, the checkbox and the cleanup it triggers are hidden entirely."
+                 key="python.pyproject.toggle.in.settings"
+                 restartRequired="false"/>
+    <applicationService serviceInterface="com.jetbrains.python.run.PyModuleNameFieldFactory"
+                        serviceImplementation="com.jetbrains.python.run.PyDefaultModuleNameFieldFactory"
+                        open="true"/>
+    <applicationService serviceInterface="com.jetbrains.python.debugger.PyDebuggerFacade"
+                        serviceImplementation="com.jetbrains.python.debugger.PyDefaultDebuggerFacade"
+                        open="true"/>
   </extensions>
 
   <projectListeners>
@@ -307,18 +233,14 @@
               topic="com.jetbrains.python.packaging.common.PythonPackageManagementListener"/>
     <listener class="com.jetbrains.python.statistics.PyPackageDaemonListener"
               topic="com.intellij.codeInsight.daemon.DaemonCodeAnalyzer$DaemonListener"/>
-    <listener class="com.jetbrains.python.sdk.inspections.PyInterpreterNotificationFileOpenedListener"
-              topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
-    <listener class="com.jetbrains.python.sdk.AvailableSdkNotifier"
-              topic="com.intellij.openapi.roots.ModuleRootListener"/>
     <listener class="com.jetbrains.python.debugger.PyDapPluginInstallGotItListener"
               topic="com.intellij.xdebugger.XDebuggerManagerListener"
               activeInHeadlessMode="false"/>
+    <listener class="com.jetbrains.python.sdk.inspections.PyInterpreterFixModelRebuiltListener"
+              topic="com.intellij.python.pyproject.model.api.ModelRebuiltListener"/>
   </projectListeners>
 
   <applicationListeners>
-    <listener class="com.jetbrains.python.sdk.PySdkTransferredRootsListener"
-              topic="com.jetbrains.python.sdk.PySdkListener"/>
     <listener class="com.jetbrains.python.formatter.PyNewFormatterDefaultsReformatListener"
               topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
   </applicationListeners>
@@ -331,69 +253,24 @@
     <registryKey defaultValue="true"
                  description="Enable pyi stubs for Django (django-stubs package)"
                  key="django.enable.pyi.stubs"/>
-    <iconMapper mappingFile="PythonIconMappings.json"/>
     <library.type implementation="com.jetbrains.python.library.PythonLibraryType"/>
-    <renameHandler implementation="com.jetbrains.python.magicLiteral.PyMagicLiteralRenameHandler"/>
-    <nameSuggestionProvider implementation="com.jetbrains.python.refactoring.PyNameSuggestionProvider"/>
-    <methodNavigationOffsetProvider implementation="com.jetbrains.python.codeInsight.PyMethodNavigationOffsetProvider"/>
-    <copyPastePreProcessor implementation="com.jetbrains.python.editor.PythonCopyPasteProcessor"/>
-
-    <lang.syntaxHighlighterFactory language="Python" implementationClass="com.jetbrains.python.highlighting.PySyntaxHighlighterFactory"/>
-    <lang.findUsagesProvider language="Python" implementationClass="com.jetbrains.python.findUsages.PythonFindUsagesProvider"/>
-    <lang.namesValidator language="Python" implementationClass="com.jetbrains.python.refactoring.rename.PythonNamesValidator"/>
-    <lang.surroundDescriptor language="Python"
-                             implementationClass="com.jetbrains.python.refactoring.surround.PyStatementSurroundDescriptor"/>
-    <lang.surroundDescriptor language="Python"
-                             implementationClass="com.jetbrains.python.refactoring.surround.PyExpressionSurroundDescriptor"/>
-    <lang.unwrapDescriptor language="Python" implementationClass="com.jetbrains.python.refactoring.unwrap.PyUnwrapDescriptor"/>
-    <lang.psiStructureViewFactory language="Python" implementationClass="com.jetbrains.python.structureView.PyStructureViewFactory"/>
-    <lang.documentationProvider language="Python" implementationClass="com.jetbrains.python.console.PydevDocumentationProvider"/>
-    <lang.documentationProvider language="Python"
-                                implementationClass="com.jetbrains.python.documentation.PythonExternalDocumentationProvider"
-                                order="before pythonDocumentationProvider"/>
-    <lang.emacs language="Python" implementationClass="com.jetbrains.python.editor.PyEmacsHandler"/>
-    <annotator language="Python" implementationClass="com.jetbrains.python.inspections.PyCompatibilityInspectionAdvertiser"/>
+    <library.type implementation="com.jetbrains.python.library.PyInterpreterLibraryType"/>
 
     <editorActionHandler action="EditorCopy" implementationClass="com.intellij.execution.console.ConsoleHistoryCopyHandler"/>
 
     <sdkType implementation="com.jetbrains.python.sdk.PythonSdkType"/>
-    <gotoClassContributor implementation="com.jetbrains.python.PyGotoClassContributor"/>
-    <gotoSymbolContributor implementation="com.jetbrains.python.PyGotoSymbolContributor"/>
-    <codeInsight.parameterInfo language="Python" implementationClass="com.jetbrains.python.PyTypeParameterInfoHandler"/>
-    <codeInsight.parameterInfo language="Python" implementationClass="com.jetbrains.python.PyParameterInfoHandler"/>
-    <codeInsight.fillParagraph language="Python" implementationClass="com.jetbrains.python.actions.PyFillParagraphHandler"/>
-    <stripTrailingSpacesFilterFactory implementation="com.jetbrains.python.editor.PyStripTrailingSpacesFilterFactory"/>
-    <completion.contributor language="Python"
-                            implementationClass="com.jetbrains.python.testing.PyTestParameterCompletionContributor"/>
+    <applicationService serviceInterface="com.jetbrains.python.run.PyCommonOptionsFormFactory"
+                        serviceImplementation="com.jetbrains.python.run.PyCommonOptionsFormFactoryImpl"/>
     <completion.contributor language="Python" id="pythonConsoleCompletionBlocking" order="first"
                             implementationClass="com.jetbrains.python.console.completion.PythonConsoleCompletionBlockingContributor"/>
-
-    <projectService serviceImplementation="com.jetbrains.python.inspections.PyCompatibilityInspectionAdvertiserSettings"/>
-    <projectService serviceImplementation="com.jetbrains.python.packaging.PyPackagingSettings"/>
 
     <projectService serviceInterface="com.jetbrains.python.codeInsight.completion.runtime.patProvider.RemoteFilePathRetrievalService"
                     open="true"
                     serviceImplementation="com.jetbrains.python.codeInsight.completion.runtime.patProvider.DummyRemoteFilePathRetrievalService"
                     testServiceImplementation="com.jetbrains.python.codeInsight.completion.runtime.patProvider.DummyRemoteFilePathRetrievalService"/>
 
-    <applicationService serviceImplementation="com.jetbrains.python.packaging.PyPackageService"/>
-    <applicationService serviceInterface="com.jetbrains.python.sdk.add.v2.EelFileSystemFactory"
-                        serviceImplementation="com.jetbrains.python.sdk.add.v2.EelFileSystemFactoryImpl"/>
-    <applicationService serviceInterface="com.jetbrains.python.psi.resolve.PackageAvailabilityService"
-                        serviceImplementation="com.jetbrains.python.packaging.PackageAvailabilityServiceImpl"/>
-    <typedHandler implementation="com.jetbrains.python.codeInsight.PyMethodNameTypedHandler" id="pyMethodNameTypedHandler"/>
-
-    <idIndexer filetype="Python" implementationClass="com.jetbrains.python.PyIdIndexer"/>
-    <todoIndexer filetype="Python" implementationClass="com.jetbrains.python.PyTodoIndexer"/>
-
-    <declarationRangeHandler key="com.jetbrains.python.psi.PyClass"
-                             implementationClass="com.jetbrains.python.codeInsight.PyDeclarationRangeHandler"/>
-
-    <declarationRangeHandler key="com.jetbrains.python.psi.PyFunction"
-                             implementationClass="com.jetbrains.python.codeInsight.PyDeclarationRangeHandler"/>
-
-    <applicationService serviceImplementation="com.jetbrains.python.ReSTService$AppService"/>
-    <workspaceModel.customImlComponentNameContributor implementation="com.jetbrains.python.ReSTServiceImlComponentNameContributor"/>
+    <applicationService serviceInterface="com.jetbrains.python.sdk.add.v2.FileSystemFactory"
+                        serviceImplementation="com.jetbrains.python.sdk.add.v2.FileSystemFactoryImpl"/>
 
     <!-- Run/Debug -->
     <applicationService serviceInterface="com.jetbrains.python.run.PyRunConfigurationFactory"
@@ -409,10 +286,9 @@
     <xdebugger.breakpointType implementation="com.jetbrains.python.debugger.PyExceptionBreakpointType"/>
     <xdebugger.settings implementation="com.jetbrains.python.debugger.settings.PyDebuggerSettings"/>
     <xdebugger.attachDebuggerProvider implementation="com.jetbrains.python.debugger.attach.PyLocalAttachDebuggerProvider"/>
+    <xdebugger.hotSwapInDebugSessionEnabler implementation="com.jetbrains.python.debugger.PyHotSwapInDebugSessionEnabler"/>
+    <xdebugger.hotSwapUiExtension implementation="com.jetbrains.python.debugger.PyHotSwapUiExtension" order="last"/>
 
-    <codeInsight.containerProvider implementation="com.jetbrains.python.codeInsight.PyContainerProvider"/>
-    <codeInsight.parameterNameHints language="Python"
-                                    implementationClass="com.jetbrains.python.inlayHints.PythonInlayParameterHintsProvider"/>
     <registryKey key="python.debugger.use.dispatcher" defaultValue="false" description="Use dispatcher in Python debugger"/>
     <registryKey key="flask.new.run.config" defaultValue="true" description="Flask Server Run configurations new UI"/>
     <registryKey key="pytest.new.run.config" defaultValue="true" description="PyTest configurations new UI"/>
@@ -422,125 +298,21 @@
     <registryKey key="python.packaging.install.dialog.command.mode" defaultValue="false"
                  description="Enable command mode in the Python Packages install dialog (type a CLI command like `pip ...` to execute it)"/>
 
-    <configurationType implementation="com.jetbrains.python.testing.PythonTestConfigurationType"/>
-    <configurationType implementation="com.jetbrains.python.testing.tox.PyToxConfigurationType"/>
-
-    <runConfigurationProducer implementation="com.jetbrains.python.testing.doctest.PythonDocTestConfigurationProducer"/>
-    <runConfigurationProducer implementation="com.jetbrains.python.testing.tox.PyToxConfigurationProducer"/>
-    <runConfigurationProducer implementation="com.jetbrains.python.testing.PyTestsConfigurationProducer"/>
     <advancedSetting id="python.pytest.swapdiff" default="false" groupKey="group.advanced.settings.python"/>
     <advancedSetting id="python.pytest.show_summary" default="false" groupKey="group.advanced.settings.python"/>
-    <advancedSetting id="python.code.vision.usages.limit" default="500" groupKey="group.advanced.settings.python"/>
     <advancedSetting id="python.debugger.attach.timeout" default="20000" groupKey="group.advanced.settings.python"/>
     <advancedSetting id="python.type.ignore.suppress.include.code" default="true" groupKey="group.advanced.settings.python"/>
     <advancedSetting id="python.type.ignore.suppress.pycharm.namespace" default="false" groupKey="group.advanced.settings.python"/>
     <advancedSetting id="python.typing.strict.unions" default="true" groupKey="group.advanced.settings.python"/>
     <advancedSetting id="python.formatter.use.new.defaults" default="false" groupKey="group.advanced.settings.python"
                      service="com.jetbrains.python.formatter.PyNewFormatterDefaultsSettings" property="useNewDefaults"/>
-    <runLineMarkerContributor language="Python"
-                              implementationClass="com.jetbrains.python.testing.PyTestLineMarkerContributor"/>
+    <applicationService serviceInterface="com.jetbrains.python.formatter.PyNewFormatterDefaultsSettings"
+                        serviceImplementation="com.jetbrains.python.formatter.PyNewFormatterDefaultsSettingsImpl"/>
     <toolWindow id="Python Console" anchor="right" icon="com.jetbrains.python.icons.PythonIcons.Python.PythonConsoleToolWindow"
                 canCloseContents="true"
                 factoryClass="com.jetbrains.python.console.PythonConsoleToolWindowFactory" secondary="false"/>
-    <codeInsight.lineMarkerProvider language="Python" implementationClass="com.jetbrains.python.codeInsight.PyLineMarkerProvider"/>
-    <codeInsight.typeInfo language="Python" implementationClass="com.jetbrains.python.actions.PythonExpressionTypeProvider"/>
-    <runLineMarkerContributor language="Python" implementationClass="com.jetbrains.python.codeInsight.PyRunLineMarkerContributor"/>
-    <gotoTargetRendererProvider implementation="com.jetbrains.python.codeInsight.PyGotoTargetRendererProvider"/>
 
-    <typeHierarchyProvider language="Python" implementationClass="com.jetbrains.python.hierarchy.PyTypeHierachyProvider"/>
-    <callHierarchyProvider language="Python" implementationClass="com.jetbrains.python.hierarchy.call.PyCallHierarchyProvider"/>
-    <highlightUsagesHandlerFactory implementation="com.jetbrains.python.codeInsight.highlighting.PyHighlightExitPointsHandlerFactory"/>
-    <heavyBracesHighlighter implementation="com.jetbrains.python.codeInsight.highlighting.PyControlFlowKeywordBraceHighlighter"/>
-    <codeBlockSupportHandler language="Python"
-                             implementationClass="com.jetbrains.python.codeInsight.highlighting.PyControlFlowKeywordCodeBlockSupportHandler"/>
-
-    <testFinder implementation="com.jetbrains.python.codeInsight.testIntegration.PyTestFinder"/>
-    <testCreator language="Python" implementationClass="com.jetbrains.python.codeInsight.testIntegration.PyTestCreator"/>
-
-    <applicationService serviceInterface="com.jetbrains.python.psi.types.TypeEvalContextFactory"
-                        serviceImplementation="com.jetbrains.python.psi.types.TypeEvalContextFactoryImpl"/>
-
-
-    <localInspection language="Python" shortName="PyUnresolvedReferencesInspection" suppressId="PyUnresolvedReferences"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.unresolved.refs"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.general"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.unresolvedReference.PyUnresolvedReferencesInspection"/>
-    <localInspection language="Python" shortName="PyUnusedImportsInspection"
-                     suppressId="PyUnusedImports" alternativeId="PyUnresolvedReferences"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.unused.imports"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.unused.symbols"
-                     enabledByDefault="true" level="WARNING" runForWholeFile="true"
-                     implementationClass="com.jetbrains.python.inspections.PyUnusedImportsInspection"/>
-    <localInspection language="Python" shortName="PyTestParametrizedInspection" suppressId="PyTestParametrized"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.pytest-parametrized"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.test.frameworks"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.testing.pyTestParametrized.PyTestParametrizedInspection"/>
-    <localInspection language="Python" shortName="PyTestUnpassedFixtureInspection" suppressId="PyTestUnpassedFixture"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.pytest.unpassed.fixture"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.test.frameworks"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.testing.pyTestFixtures.PyTestUnpassedFixtureInspection"/>
-    <localInspection language="Python" shortName="PyMockPatchArgumentCountInspection" suppressId="PyMockPatchArgumentCount"
-                     bundle="messages.PyPsiBundle"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.test.frameworks"
-                     key="INSP.NAME.mock-patch-argument-count" enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.testing.pyMock.PyMockPatchArgumentCountInspection"/>
-    <localInspection language="Python" shortName="PyMockPatchTargetInspection" suppressId="PyMockPatchTarget"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.mock-patch-target"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.test.frameworks"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.testing.pyMock.PyMockPatchTargetInspection"/>
-    <localInspection shortName="PyPackageRequirementsInspection" suppressId="PyPackageRequirements"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.requirements"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.packaging"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.PyPackageRequirementsInspection"/>
-    <localInspection language="Python" shortName="PyPep8Inspection" suppressId="PyPep8"
-                     bundle="messages.PyPsiBundle" key="INSP.pep8.coding.style.violation"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.code.style.issues"
-                     enabledByDefault="true" level="INFORMATION"
-                     implementationClass="com.jetbrains.python.inspections.PyPep8Inspection" unfair="true"/>
-    <editorNotificationProvider implementation="com.jetbrains.python.sdk.inspections.PyInterpreterNotificationProvider"/>
     <editorNotificationProvider implementation="com.jetbrains.python.packaging.management.PyPackageManagerEditorBanner"/>
-    <localInspection language="Python" shortName="PyStubPackagesCompatibilityInspection" suppressId="PyStubPackagesCompatibility"
-                     bundle="messages.PyPsiBundle" key="INSP.stub.packages.compatibility"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.type.hinting"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.codeInsight.stubs.PyStubPackagesCompatibilityInspection"/>
-    <localInspection language="Python" shortName="PyStubPackagesAdvertiser" suppressId="PyStubPackagesAdvertiser"
-                     bundle="messages.PyPsiBundle" key="INSP.stub.packages"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.type.hinting"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.codeInsight.stubs.PyStubPackagesAdvertiser"/>
-    <localInspection language="Python" shortName="PyTypeIgnoreWithoutCodeInspection" suppressId="PyTypeIgnoreWithoutCode"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.type.ignore.without.code"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.type.hinting"
-                     enabledByDefault="false" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.typeignore.PyTypeIgnoreWithoutCodeInspection"/>
-    <localInspection language="Python" shortName="PyUnknownIgnoreCodeInspection" suppressId="PyUnknownIgnoreCode"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.unknown.ignore.code"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.type.hinting"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.typeignore.PyUnknownIgnoreCodeInspection"/>
-    <completion.contributor language="Python" order="first"
-                            implementationClass="com.jetbrains.python.inspections.typeignore.PyIgnoreCodeCompletionContributor"/>
-    <typedHandler implementation="com.jetbrains.python.inspections.typeignore.PyIgnoreCodeTypedHandler"/>
-    <localInspection language="Python" shortName="PyRelativeImportInspection" suppressId="PyPackages"
-                     bundle="messages.PyPsiBundle" key="INSP.NAME.relative.import"
-                     groupPathKey="INSP.GROUP.python" groupKey="INSP.GROUP.python.general"
-                     enabledByDefault="true" level="WEAK WARNING"
-                     implementationClass="com.jetbrains.python.inspections.PyRelativeImportInspection"/>
-    <localInspection language="Python" shortName="PyPandasSeriesToListInspection" suppressId="PyPackages"
-                     bundle="messages.PyPsiBundle" key="INSP.pandas.series.values.replace.with.tolist"
-                     enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.PyPandasSeriesToListInspection" groupKey="INSP.GROUP.pandas"/>
-    <localInspection language="Python" shortName="PyPandasTruthValueIsAmbiguousInspection" suppressId="PyPackages"
-                     bundle="messages.PyPsiBundle"
-                     key="INSP.pandas.truth.value.is.ambiguous.df" enabledByDefault="true" level="WARNING"
-                     implementationClass="com.jetbrains.python.inspections.PyPandasTruthValueIsAmbiguousInspection"
-                     groupKey="INSP.GROUP.pandas"/>
     <localInspection language="CommandLine" shortName="CommandLineInspection" bundle="messages.CommandInterfaceBundle"
                      key="commandLine.inspection.name"
                      enabledByDefault="true" level="WARNING"
@@ -548,132 +320,12 @@
                      groupBundle="messages.PyBundle"
                      implementationClass="com.intellij.commandInterface.commandLine.CommandLineInspection"/>
 
-    <listSplitJoinContext language="Python" implementationClass="com.jetbrains.python.codeInsight.editorActions.PyListSplitJoinContext"/>
-
-    <defaultLiveTemplates file="liveTemplates/Python.xml"/>
-    <liveTemplateContext contextId="Python"
-                         implementation="com.jetbrains.python.codeInsight.liveTemplates.PythonTemplateContextType$General"/>
-    <liveTemplateContext contextId="Python_Class" baseContextId="Python"
-                         implementation="com.jetbrains.python.codeInsight.liveTemplates.PythonTemplateContextType$Class"/>
-    <liveTemplateContext contextId="Python_Top_Level" baseContextId="Python"
-                         implementation="com.jetbrains.python.codeInsight.liveTemplates.PythonTemplateContextType$TopLevel"/>
-    <liveTemplatePreprocessor implementation="com.jetbrains.python.codeInsight.liveTemplates.PyDecoratorTemplatePreprocessor"/>
-    <liveTemplateMacro implementation="com.jetbrains.python.codeInsight.liveTemplates.CollectionElementNameMacro"/>
-    <liveTemplateMacro implementation="com.jetbrains.python.codeInsight.liveTemplates.PyClassNameMacro"/>
-    <liveTemplateMacro implementation="com.jetbrains.python.codeInsight.liveTemplates.PyFunctionNameMacro"/>
-    <liveTemplateMacro implementation="com.jetbrains.python.codeInsight.liveTemplates.PyIterableVariableMacro"/>
-    <liveTemplateMacro implementation="com.jetbrains.python.codeInsight.liveTemplates.PyVerSpecificSuperSignatureMacro"/>
-
-    <codeInsight.overrideMethod language="Python" implementationClass="com.jetbrains.python.codeInsight.override.PyOverrideMethodsHandler"/>
-    <codeInsight.implementMethod language="Python"
-                                 implementationClass="com.jetbrains.python.codeInsight.implement.PyImplementMethodsHandler"/>
-    <lang.refactoringSupport language="Python" implementationClass="com.jetbrains.python.refactoring.PyRefactoringProvider"/>
-    <lang.refactoringSupport.classMembersRefactoringSupport language="Python"
-                                                            implementationClass="com.jetbrains.python.refactoring.classes.PyMembersRefactoringSupport"/>
-    <codeInsight.gotoSuper language="Python" implementationClass="com.jetbrains.python.codeInsight.PyGotoSuperHandler"/>
-    <typeDeclarationProvider implementation="com.jetbrains.python.codeInsight.PyTypeDeclarationProvider"/>
-    <lang.smartEnterProcessor language="Python"
-                              implementationClass="com.jetbrains.python.codeInsight.editorActions.smartEnter.PySmartEnterProcessor"/>
-
-    <elementDescriptionProvider implementation="com.jetbrains.python.findUsages.PyElementDescriptionProvider"/>
-    <elementDescriptionProvider implementation="com.jetbrains.python.magicLiteral.PyMagicLiteralElementDescriptionProvider"/>
-    <fileStructureGroupRuleProvider implementation="com.jetbrains.python.findUsages.PyFunctionGroupingRuleProvider" id="py-function"/>
-    <usageTypeProvider implementation="com.jetbrains.python.findUsages.PyUsageTypeProvider"/>
-    <usageTargetProvider implementation="com.jetbrains.python.magicLiteral.PyMagicLiteralUsageTargetProvider"/>
-    <importFilteringRule implementation="com.jetbrains.python.findUsages.PyImportFilteringRule"/>
-
-    <multiHostInjector implementation="com.jetbrains.python.codeInsight.regexp.PythonRegexpInjector"/>
-    <lang.parserDefinition language="PythonRegExp"
-                           implementationClass="com.jetbrains.python.codeInsight.regexp.PythonRegexpParserDefinition"/>
-    <lang.syntaxHighlighterFactory language="PythonRegExp"
-                                   implementationClass="com.jetbrains.python.codeInsight.regexp.PythonRegexpSyntaxHighlighterFactory"/>
-    <lang.parserDefinition language="PythonVerboseRegExp"
-                           implementationClass="com.jetbrains.python.codeInsight.regexp.PythonVerboseRegexpParserDefinition"/>
-    <lang.syntaxHighlighterFactory language="PythonVerboseRegExp"
-                                   implementationClass="com.jetbrains.python.codeInsight.regexp.PythonVerboseRegexpSyntaxHighlighterFactory"/>
-    <regExpLanguageHost forClass="com.jetbrains.python.psi.impl.PyStringLiteralExpressionImpl"
-                        implementationClass="com.jetbrains.python.codeInsight.PythonRegExpHost"/>
-
-    <autoImportOptionsProvider instance="com.jetbrains.python.codeInsight.imports.PyAutoImportOptions"/>
-
-    <completion.ml.contextFeatures language="Python"
-                                   implementationClass="com.jetbrains.python.codeInsight.mlcompletion.PyContextFeatureProvider"/>
-    <completion.ml.elementFeatures language="Python"
-                                   implementationClass="com.jetbrains.python.codeInsight.mlcompletion.PyElementFeatureProvider"/>
-    <completion.confidence language="Python" implementationClass="com.jetbrains.python.codeInsight.completion.PyCompletionConfidence"/>
-    <completion.ml.model implementation="com.jetbrains.python.codeInsight.mlcompletion.PythonMLRankingProvider"/>
     <typedHandler implementation="com.jetbrains.python.console.completion.PythonConsoleAutopopupBlockingHandler" id="pydevBlockAutoPopup"
                   order="first, before completionAutoPopup"/>
 
-    <referencesSearch implementation="com.jetbrains.python.magicLiteral.PyMagicLiteralReferenceSearcher"/>
-
-    <findUsagesHandlerFactory implementation="com.jetbrains.python.findUsages.PyFindUsagesHandlerFactory" id="Python"
-                              order="last, before default"/>
-    <findUsagesHandlerFactory implementation="com.jetbrains.python.magicLiteral.PyMagicLiteralFindUsagesHandlerFactory"/>
-
-    <renamePsiElementProcessor implementation="com.jetbrains.python.refactoring.rename.RenamePyVariableProcessor" order="last" id="pyvar"/>
-    <renamePsiElementProcessor implementation="com.jetbrains.python.refactoring.rename.RenamePyFunctionProcessor" order="before pyvar"/>
-    <renamePsiElementProcessor implementation="com.jetbrains.python.magicLiteral.PyMagicLiteralRenameProcessor" order="before pyvar"/>
-    <renamePsiElementProcessor implementation="com.jetbrains.python.refactoring.rename.RenamePyFileProcessor" order="first"/>
-    <renamePsiElementProcessor implementation="com.jetbrains.python.refactoring.rename.RenameUnsupportedExpressionProcessor"/>
-    <renameHandler implementation="com.jetbrains.python.refactoring.rename.PyMemberInplaceRenameHandler"/>
-
-    <automaticRenamerFactory implementation="com.jetbrains.python.refactoring.rename.PyContainingFileRenamerFactory"/>
-    <automaticRenamerFactory implementation="com.jetbrains.python.refactoring.rename.PyInheritorRenameFactory"/>
-    <automaticRenamerFactory implementation="com.jetbrains.python.refactoring.rename.PyParametersRenameFactory"/>
-
-    <moveFileHandler implementation="com.jetbrains.python.refactoring.move.PyMoveFileHandler"/>
-    <refactoring.moveHandler implementation="com.jetbrains.python.refactoring.move.PyMoveSymbolDelegate"/>
-
-    <refactoring.changeSignatureUsageProcessor
-      implementation="com.jetbrains.python.refactoring.changeSignature.PyChangeSignatureUsageProcessor" id="Python"/>
-
     <analyzeStacktraceFilter implementation="com.jetbrains.python.run.PythonTracebackFilter"/>
 
-    <internalFileTemplate name="Python Script"/>
-    <internalFileTemplate name="Python Stub"/>
-    <internalFileTemplate name="Python Unit Test"/>
     <internalFileTemplate name="Setup Script"/>
-
-    <problemFileHighlightFilter implementation="com.jetbrains.python.codeInsight.PyProblemFileHighlightFilter"/>
-
-    <editorSmartKeysConfigurable instance="com.jetbrains.python.codeInsight.PySmartKeysOptions" id="editor.preferences.pyOptions"
-                                 bundle="messages.PyBundle"
-                                 key="configurable.PySmartKeysOptions.display.name"/>
-    <codeCompletionConfigurable instance="com.jetbrains.python.codeInsight.completion.PythonCodeCompletionConfigurable"/>
-
-
-    <psi.referenceContributor implementation="com.jetbrains.python.codeInsight.PyConsoleFileReferenceContributor" language="Python"
-                              order="before filePath"/>
-    <psi.referenceContributor implementation="com.jetbrains.python.testing.pyTestFixtures.PyTestFixtureReferenceContributor"
-                              language="Python"/>
-    <psi.referenceContributor implementation="com.jetbrains.python.testing.pyTestParametrized.PyTestParametrizedContributor"
-                              language="Python"/>
-    <psi.referenceContributor implementation="com.jetbrains.python.testing.pyMock.PyMockReferenceContributor"
-                              language="Python"/>
-    <psi.referenceContributor implementation="com.jetbrains.python.testing.pyMonkeypatch.PyMonkeypatchReferenceContributor"
-                              language="Python"/>
-
-    <applicationConfigurable groupId="python.group.settings"
-                             instance="com.jetbrains.python.documentation.PythonDocumentationConfigurable"
-                             id="com.jetbrains.python.documentation.PythonDocumentationConfigurable"
-                             key="external.documentation.configurable.name"/> <!--id is used in PyCharmCorePluginConfigurator-->
-
-    <applicationConfigurable groupId="reference.idesettings.debugger.python"
-                             id="debugger.dataViews.python.type.renderers"
-                             instance="com.jetbrains.python.debugger.variablesview.usertyperenderers.PyUserTypeRenderersConfigurable"
-                             key="configurable.PyUserTypeRenderersConfigurable.display.name"/> <!--id is used in PyCharmCorePluginConfigurator-->
-
-    <projectConfigurable groupId="python.tools.group.settings"
-                         id="com.jetbrains.python.configuration.PyIntegratedToolsModulesConfigurable"
-                         instance="com.jetbrains.python.configuration.PyIntegratedToolsModulesConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyIntegratedToolsModulesConfigurable.display.name"
-                         groupWeight="20"/>
-
-    <search.optionContributor implementation="com.jetbrains.python.PySearchableOptionContributor"/>
-
-    <treeStructureProvider implementation="com.jetbrains.python.projectView.PyTreeStructureProvider"/>
 
     <projectConfigurable groupId="build" dynamic="true" id="pyconsole" instance="com.jetbrains.python.console.PyConsoleOptionsConfigurable"
                          bundle="messages.PyBundle"
@@ -682,12 +334,6 @@
     <projectService serviceImplementation="com.jetbrains.python.console.PyConsoleOptions"/>
     <toolWindowExtractorMode id="Python Console" mode="mirror"/>
 
-    <projectConfigurable groupId="reference.idesettings.debugger.python"
-                         id="python.debug.console"
-                         instance="com.jetbrains.python.console.PyDebugConsoleConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyDebugConsoleConfigurable.display.name"/>
-
     <projectConfigurable groupId="project.propDebugger"
                          groupWeight="119"
                          id="reference.idesettings.debugger.python"
@@ -695,49 +341,19 @@
                          bundle="messages.PyBundle"
                          key="configurable.PyDebuggerConfigurable.display.name"/> <!--id is used in PyCharmProjectConfigurableStartupActivity-->
 
-    <codeBlockProvider language="Python" implementationClass="com.jetbrains.python.codeInsight.PyCodeBlockProvider"/>
-
-    <iconProvider implementation="com.jetbrains.python.PyDirectoryIconProvider" id="pyDirectoryDefault"/>
-
-    <applicationService serviceInterface="com.jetbrains.python.packaging.PyPackageManagers"
-                        serviceImplementation="com.jetbrains.python.packaging.PyPackageManagersImpl"/>
-    <applicationService serviceInterface="com.jetbrains.python.codeInsight.PyCustomMemberProvider"
-                        serviceImplementation="com.jetbrains.python.codeInsight.PyCustomMemberProviderImpl"/>
-
     <projectService serviceInterface="com.jetbrains.python.packaging.management.PythonPackageManagerService"
                     serviceImplementation="com.jetbrains.python.packaging.management.PythonPackageManagerServiceImpl"/>
-
-    <qualifiedNameProvider implementation="com.jetbrains.python.actions.PyQualifiedNameProvider"/>
-
-    <externalAnnotator language="Python" implementationClass="com.jetbrains.python.validation.Pep8ExternalAnnotator"/>
-
-    <additionalTextAttributes scheme="Default" file="colorSchemes/PythonDefault.xml"/>
-    <additionalTextAttributes scheme="Darcula" file="colorSchemes/PythonDarcula.xml"/>
+    <projectService serviceInterface="com.intellij.python.sdk.backend.PythonInterpreterPathsSetup"
+                    serviceImplementation="com.jetbrains.python.sdk.PythonInterpreterFactsPathsSetup"/>
+    <projectService serviceInterface="com.jetbrains.python.module.PyModuleService"
+                    serviceImplementation="com.jetbrains.python.module.PyModuleServiceImpl"/>
 
     <postStartupActivity implementation="com.jetbrains.python.sdk.PythonHeadlessSdkUpdater"/>
     <backgroundPostStartupActivity implementation="com.jetbrains.python.sdk.PythonSdkUpdateProjectActivity"/>
-    <backgroundPostStartupActivity implementation="com.jetbrains.python.sdk.PythonSdkAdditionalDataMigrationActivity"/>
+    <backgroundPostStartupActivity implementation="com.jetbrains.python.packaging.management.PythonPackageManagersStartupActivity"/>
     <backgroundPostStartupActivity implementation="com.jetbrains.python.sdk.uv.UvModeMigrationActivity"/>
 
-    <directoryProjectConfigurator implementation="com.jetbrains.python.configuration.PyDefaultProjectAwareServiceConfigurator"
-                                  id="integratedTools" order="after sdk"/>
-
-
     <macro implementation="com.jetbrains.python.sdk.InterpreterDirectoryMacro"/>
-
-    <!-- TestRunnerService -->
-    <applicationService serviceImplementation="com.jetbrains.python.testing.TestRunnerService$AppService"/>
-    <workspaceModel.customImlComponentNameContributor
-      implementation="com.jetbrains.python.testing.TestRunnerServiceImlComponentNameContributor"/>
-
-    <!-- Packaging -->
-    <applicationService serviceImplementation="com.jetbrains.python.packaging.PyPackageRequirementsSettings$AppService"/>
-    <workspaceModel.customImlComponentNameContributor
-      implementation="com.jetbrains.python.packaging.PyPackageRequirementsSettingsImlComponentNameContributor"/>
-
-    <!-- Namespace packages -->
-    <registryKey key="python.create.namespace.package.action" defaultValue="false"
-                 description="Possibility to create namespace packages from New | Python Package"/>
 
     <!-- asyncio REPL -->
     <registryKey key="python.console.asyncio.repl" defaultValue="true" restartRequired="false"
@@ -770,27 +386,6 @@
                  description="Minimum scroll-bar distance (px) from the bottom that triggers loading the next page of search results in the Install Package dialog."
                  restartRequired="false" key="python.packaging.install.dialog.results.list.load.more.threshold.px"/>
 
-    <!-- typing -->
-    <multiHostInjector implementation="com.jetbrains.python.codeInsight.typing.PyTypingAnnotationInjector"/>
-
-    <codeInsight.lineMarkerProvider language="Python" implementationClass="com.jetbrains.python.pyi.PyiRelatedItemLineMarkerProvider"/>
-
-    <refactoring.invertBoolean language="Python"
-                               implementationClass="com.jetbrains.python.refactoring.invertBoolean.PyInvertBooleanDelegate"/>
-
-    <!--folding-->
-    <codeFoldingOptionsProvider instance="com.jetbrains.python.PythonFoldingOptionsProvider" id="Python"
-                                order="after Android,after C++,after General,after Go,after Handlebars,after JAVA,after JavaScript,after JPAQL,after JSON,after Kubernetes,after LinkerScript,after Markdown,after ObjectiveC,after PHP"/>
-
-    <!-- postfix templates!-->
-    <codeInsight.template.postfixTemplateProvider language="Python"
-                                                  implementationClass="com.jetbrains.python.codeInsight.postfix.PyPostfixTemplateProvider"/>
-
-    <breadcrumbsInfoProvider implementation="com.jetbrains.python.breadcrumbs.PyBreadcrumbsInfoProvider"/>
-    <highlightVisitor implementation="com.jetbrains.python.highlighting.PyRainbowVisitor"/>
-
-    <createFromTemplateHandler implementation="com.jetbrains.python.packaging.setupPy.PyCreateSetupPyFromTemplateHandler"/>
-
     <consoleHistoryModelProvider implementation="com.jetbrains.python.console.PyConsoleHistoryModelProvider"/>
     <scratch.rootType implementation="com.jetbrains.python.console.PyConsoleRootType"/>
     <consoleFilterProvider implementation="com.jetbrains.python.run.PyMessageFilterProvider"/>
@@ -812,9 +407,6 @@
     <statistics.projectUsagesCollector implementation="com.jetbrains.python.statistics.PyInterpreterUsagesCollector"/>
     <statistics.projectUsagesCollector implementation="com.jetbrains.python.statistics.PyPackageVersionUsagesCollector"/>
     <statistics.projectUsagesCollector implementation="com.jetbrains.python.statistics.PyPackageInEditorUsageCollector"/>
-    <statistics.projectUsagesCollector implementation="com.jetbrains.python.statistics.PyCompatibilityInspectionCollector"/>
-    <statistics.counterUsagesCollector implementationClass="com.jetbrains.python.namespacePackages.PyNamespacePackagesStatisticsCollector"/>
-    <statistics.counterUsagesCollector implementationClass="com.jetbrains.python.codeInsight.codeVision.PyCodeVisionUsageCollector"/>
     <statistics.counterUsagesCollector
       implementationClass="com.jetbrains.python.newProjectWizard.collector.PythonNewProjectWizardCollector"/>
     <statistics.validation.customValidationRule
@@ -824,35 +416,12 @@
     <statistics.counterUsagesCollector implementationClass="com.jetbrains.python.debugger.statistics.PyDataViewerCollector"/>
 
     <!-- Code-insight IDE bridge -->
-    <applicationService serviceInterface="com.jetbrains.python.PythonRuntimeService"
-                        serviceImplementation="com.jetbrains.python.PythonRuntimeServiceImpl"/>
-    <applicationService serviceInterface="com.jetbrains.python.PythonUiService"
-                        serviceImplementation="com.jetbrains.python.PythonUiServiceImpl"/>
-    <applicationService serviceInterface="com.jetbrains.python.codeInsight.imports.PyImportCollectorFactory"
-                        serviceImplementation="com.jetbrains.python.codeInsight.imports.CodeStylePyImportCollectorFactory"/>
-    <applicationService serviceInterface="com.jetbrains.python.codeInsight.imports.ImportChooser" open="true"
-                        serviceImplementation="com.jetbrains.python.codeInsight.imports.PyImportChooser"/>
-    <applicationService serviceInterface="com.jetbrains.python.refactoring.PyRefactoringUiService"
-                        serviceImplementation="com.jetbrains.python.refactoring.PyRefactoringUiServiceImpl"/>
-    <applicationService serviceInterface="com.jetbrains.python.PythonDocumentationHighlightingService"
-                        serviceImplementation="com.jetbrains.python.PythonDocumentationHighlightingServiceImpl"/>
 
     <registryKey key="python.relative.import.depth" defaultValue="3"
                  description="Specifies default acceptable number of dots in a relative import statement"/>
 
-    <!-- flake8 -->
-    <lang.inspectionSuppressor language="Python" implementationClass="com.jetbrains.python.inspections.flake8.Flake8InspectionSuppressor"/>
-    <daemon.changeLocalityDetector implementation="com.jetbrains.python.inspections.flake8.Flake8SuppressingCommentLocalityDetector"/>
-
-    <!-- # type: ignore -->
-    <lang.inspectionSuppressor language="Python"
-                               implementationClass="com.jetbrains.python.inspections.typeignore.TypeIgnoreInspectionSuppressor"/>
-
     <!-- Pipenv -->
     <editorFactoryListener implementation="com.jetbrains.python.sdk.pipenv.PipEnvPipFileWatcher"/>
-
-    <suggestedRefactoringSupport language="Python"
-                                 implementationClass="com.jetbrains.python.refactoring.suggested.PySuggestedRefactoringSupport"/>
 
     <!-- Targets API -->
     <registryKey key="enable.conda.on.targets" defaultValue="false" description="Enables Conda configuration on targets."/>
@@ -874,10 +443,6 @@
     <notificationGroup id="CythonWarning" displayType="BALLOON" bundle="messages.PyBundle" key="notification.group.cython"/>
     <statistics.notificationIdsHolder implementation="com.jetbrains.python.statistics.CythonWarningIdsHolder"/>
 
-    <notificationGroup id="Python Compatibility Inspection Advertiser" displayType="STICKY_BALLOON" isLogByDefault="false"
-                       bundle="messages.PyBundle" key="python.compatibility.inspection.advertiser.notifications.group.title"/>
-    <statistics.notificationIdsHolder implementation="com.jetbrains.python.statistics.PythonCompatibilityInspectionAdvertiserIdsHolder"/>
-
     <notificationGroup id="Package requirements" displayType="BALLOON" isLogByDefault="false" bundle="messages.PyBundle"
                        key="notification.group.package.requirements"/>
     <statistics.notificationIdsHolder implementation="com.jetbrains.python.statistics.PackageRequirementsIdsHolder"/>
@@ -898,14 +463,6 @@
                        key="python.sdk.installation.notification.group"/>
     <statistics.notificationIdsHolder implementation="com.jetbrains.python.statistics.PythonInterpreterInstallationIdsHolder"/>
 
-    <!-- Source root detection -->
-    <registryKey key="python.source.root.suggest.quickfix" defaultValue="true"
-                 description="Suggests to mark a detected source root via quick-fix for the red import"/>
-    <registryKey key="python.source.root.suggest.quickfix.auto.apply" defaultValue="true"
-                 description="Automatically applies suggested source root quick-fix"/>
-    <notificationGroup id="Python source root detection" displayType="STICKY_BALLOON" isLogByDefault="true" bundle="messages.PyBundle"
-                       key="python.source.root.detection.confirm.notification.group"/>
-
     <toolWindow id="Python Packages" anchor="right" secondary="false"
                 icon="com.jetbrains.python.icons.PythonIcons.Python.PythonPackages"
                 factoryClass="com.jetbrains.python.packaging.toolwindow.PyPackagesToolWindowFactory"/>
@@ -920,8 +477,6 @@
     <executionTargetLanguageRuntimeType implementation="com.jetbrains.python.target.PythonLanguageRuntimeType"/>
 
     <!--  Code vision -->
-    <vcs.codeVisionLanguageContext language="Python" implementationClass="com.jetbrains.python.vcs.PyVcsContextProvider"/>
-    <codeInsight.daemonBoundCodeVisionProvider implementation="com.jetbrains.python.codeInsight.codeVision.PyReferencesCodeVisionProvider"/>
 
     <backgroundPostStartupActivity implementation="com.jetbrains.python.packaging.management.PythonPackagesUpdater"/>
 
@@ -934,8 +489,6 @@
     <dependencyCollector kind="python" implementation="com.jetbrains.python.packaging.PyDependencyCollector"/>
 
     <!-- Parameter Info -->
-    <registryKey key="python.parameter.info.show.all.hints" defaultValue="false"
-                 description="Show type hints for all parameters in parameter info window"/>
 
     <registryKey key="disable.python.cache.update"
                  defaultValue="false"
@@ -951,14 +504,11 @@
     <registryKey key="python.detect.cross.module.dependencies" defaultValue="false"
                  description="Try to detect and automatically set-up module dependencies in a multi-module project"/>
 
-    <registryKey key="python.prebuilt.skeletons.minor.version.aware" defaultValue="false"
-                 description="When disabled stripes minor version to look for prebuilt skeletons"/>
     <registryKey key="python.activate.virtualenv.on.run" defaultValue="true"
                  description="Whether enabled activates virtualenv before script execution and passes environment to the process"/>
 
     <registryKey key="python.typing.composite.breakdown.max.members" defaultValue="5"
                  description="The widest union or intersection type that still gets a per-member type mismatch breakdown, or 0 for no bound"/>
-
 
     <python.processOutput.common.processOutputIconMapping implementation="com.jetbrains.python.sdk.SdkIconMapping"/>
 
@@ -968,8 +518,6 @@
     <registryKey defaultValue="3" description="Timeout to guess the best suitable SDK when adding new interpreter (seconds)"
                  key="python.guess.sdk.timeout.seconds"/>
 
-    <statistics.counterUsagesCollector
-      implementationClass="com.jetbrains.python.sdk.configuration.PySdkConfigurationCollector"/>
   </extensions>
 
   <extensionPoints>
@@ -985,23 +533,12 @@
     <extensionPoint qualifiedName="com.jetbrains.python.console.runnerFactory"
                     interface="com.jetbrains.python.console.PythonConsoleRunnerFactory"
                     dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.pyTestFixtureExtension"
-                    interface="com.jetbrains.python.testing.pyTestFixtures.PyTestFixtureExtension" dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.pyTestConfigurationSelector"
-                    interface="com.jetbrains.python.testing.PyTestConfigurationSelector" dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.pythonCommandLineEnvironmentProvider"
                     interface="com.jetbrains.python.run.PythonCommandLineEnvironmentProvider" dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.pythonCommandLineTargetEnvironmentProvider"
                     interface="com.jetbrains.python.run.target.PythonCommandLineTargetEnvironmentProvider" dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.pyLaunchPreparer"
                     interface="com.jetbrains.python.run.PyLaunchPreparer" dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.magicLiteral"
-                    interface="com.jetbrains.python.magicLiteral.PyMagicLiteralExtensionPoint"
-                    dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.runnableScriptFilter" interface="com.jetbrains.python.run.RunnableScriptFilter" dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.unresolvedReferenceQuickFixProvider"
-                    interface="com.jetbrains.python.inspections.PyUnresolvedReferenceQuickFixProvider"
-                    dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.runConfigurationExtension" interface="com.jetbrains.python.run.PythonRunConfigurationExtension"
                     dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.remoteInterpreterManager"
@@ -1016,24 +553,15 @@
     <extensionPoint qualifiedName="Pythonid.consoleOptionsProvider"
                     interface="com.jetbrains.python.console.PyConsoleOptionsProvider"
                     dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.pyRootTypeProvider" interface="com.jetbrains.python.module.PyRootTypeProvider" dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.runConfigurationEditorExtension"
                     interface="com.jetbrains.python.run.PyRunConfigurationEditorExtension" dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.pyCustomSdkUiProvider"
                     interface="com.jetbrains.python.sdk.PyCustomSdkUiProvider"
                     dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.pep8ProblemSuppressor"
-                    interface="com.jetbrains.python.validation.Pep8ProblemSuppressor"
-                    dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.debugSessionFactory" interface="com.jetbrains.python.debugger.PyDebugSessionFactory"
-                    dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.pythonDebugBackendRunner" interface="com.jetbrains.python.debugger.PyDebugBackendRunner"
                     dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.pyPregeneratedSkeletonsProvider"
-                    interface="com.jetbrains.python.sdk.skeletons.PyPregeneratedSkeletonsProvider"
-                    dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.packageManagerProvider"
-                    interface="com.jetbrains.python.packaging.PyPackageManagerProvider"
+    <extensionPoint qualifiedName="Pythonid.pythonAttachToProcessBackend"
+                    interface="com.jetbrains.python.debugger.attach.PyAttachToProcessBackend"
                     dynamic="true"/>
 
     <extensionPoint qualifiedName="Pythonid.interpreterTargetEnvironmentFactory"
@@ -1063,24 +591,12 @@
                     interface="com.jetbrains.python.run.target.ConnectionCredentialsToTargetConfigurationConverter"
                     dynamic="true"/>
 
-    <extensionPoint qualifiedName="Pythonid.pythonPackageManagerProvider"
-                    interface="com.jetbrains.python.packaging.management.PythonPackageManagerProvider"
-                    dynamic="true"/>
-
-    <extensionPoint qualifiedName="Pythonid.pythonSdkReadOnlyProvider"
-                    interface="com.jetbrains.python.sdk.readOnly.PythonSdkReadOnlyProvider"
-                    dynamic="true"/>
-
-    <extensionPoint qualifiedName="Pythonid.customProcessHandlerProvider"
-                    interface="com.jetbrains.python.run.PyCustomProcessHandlerProvider"
-                    dynamic="true"/>
-
-    <extensionPoint qualifiedName="com.jetbrains.python.testing.pyTestLineMarkerContributorCustomizer"
-                    interface="com.jetbrains.python.testing.PyTestLineMarkerContributorCustomizer"
-                    dynamic="true"/>
-
     <extensionPoint qualifiedName="com.jetbrains.python.configuration.pyIntegratedToolsTestPanelCustomizer"
                     interface="com.jetbrains.python.configuration.PyIntegratedToolsTestPanelCustomizer"
+                    dynamic="true"/>
+
+    <extensionPoint qualifiedName="com.jetbrains.python.configuration.pyStubPathDetector"
+                    interface="com.jetbrains.python.configuration.PyStubPathDetector"
                     dynamic="true"/>
 
     <extensionPoint qualifiedName="Pythonid.pyRunToolProvider"
@@ -1091,6 +607,10 @@
                     interface="com.jetbrains.python.inspections.dependencies.DependenciesPsiProvider"
                     dynamic="true"/>
 
+    <extensionPoint qualifiedName="Pythonid.addInterpreterProvider"
+                    interface="com.jetbrains.python.sdk.add.v2.PythonAddInterpreterProvider"
+                    dynamic="true"/>
+
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij.platform">
@@ -1099,8 +619,10 @@
   </extensions>
 
   <extensions defaultExtensionNs="Pythonid">
+    <customPackageIdentifier implementation="com.intellij.python.community.impl.PyiCustomPackageIdentifier"/>
     <pyRunToolProvider implementation="com.jetbrains.python.sdk.uv.run.UvRunToolProvider"/>
     <pythonDebugBackendRunner implementation="com.jetbrains.python.debugger.PydevdDebugBackendRunner"/>
+    <pythonAttachToProcessBackend implementation="com.jetbrains.python.debugger.attach.PydevdAttachToProcessBackend"/>
     <pyRunToolProvider implementation="com.jetbrains.python.hatch.run.HatchRunToolProvider"/>
 
     <evoEnvironmentProvider id="UvEvoProvider"
@@ -1115,9 +637,6 @@
                             order="after PoetryEvoProvider"
                             implementation="com.jetbrains.python.conda.sdk.evolution.CondaEvoEnvironmentProvider"/>
 
-    <!-- A pipenv cache environment is named after a hash of the project path, so it is labelled by its version. -->
-    <interpreterPresentationProvider implementation="com.jetbrains.python.sdk.pipenv.PipenvInterpreterPresentationProvider"/>
-
     <!-- Between conda and pip, like hatch: pipenv is a project tool, so it precedes the generic pip fallback. -->
     <evoEnvironmentProvider id="PipenvEvoProvider"
                             order="after CondaEvoProvider, before PipEvoProvider"
@@ -1131,116 +650,26 @@
                             order="after CondaEvoProvider"
                             implementation="com.jetbrains.python.venv.sdk.evolution.VenvEvoEnvironmentProvider"/>
 
-    <pyReferenceCustomTargetChecker implementation="com.jetbrains.python.testing.pyTestFixtures.PyTestFixtureTargetChecker"/>
-
-    <!--stdlib-->
-    <documentationLinkProvider implementation="com.jetbrains.python.codeInsight.stdlib.PyStdlibDocumentationLinkProvider"/>
-
-
-    <!--pytest fixture -->
-    <inspectionExtension implementation="com.jetbrains.python.testing.pyTestFixtures.PyTestFixtureInspectionExtension"/>
-    <inspectionExtension implementation="com.jetbrains.python.testing.pyTestParametrized.PyTestParametrizedInspectionExtension"/>
-    <inspectionExtension implementation="com.jetbrains.python.testing.pyMock.PyMockInspectionExtension"/>
-    <typeProvider implementation="com.jetbrains.python.testing.pyTestParametrized.PyTestParametrizedTypeProvider"/>
-    <typeProvider implementation="com.jetbrains.python.testing.pyTestFixtures.PyTextFixtureTypeProvider"/>
-    <typeProvider implementation="com.jetbrains.python.testing.pyMock.PyMockTypeProvider"/>
-    <typeProvider implementation="com.jetbrains.python.testing.pyMock.PyMockerFixtureTypeProvider"/>
-    <typeCheckerExtension implementation="com.jetbrains.python.testing.pyMock.PyMockTypeCheckerExtension"/>
-
-    <!-- typing -->
-    <visitorFilter language="PythonStub" implementationClass="com.jetbrains.python.pyi.PyiVisitorFilter"/>
-
-    <typeProvider implementation="com.jetbrains.python.debugger.PyCallSignatureTypeProvider"/>
-
-    <!-- NumPy -->
-    <documentationLinkProvider implementation="com.jetbrains.python.numpy.codeInsight.SciPyDocumentationLinkProvider"/>
-
-    <!-- PyDocstring -->
-    <visitorFilter language="Doctest" implementationClass="com.jetbrains.python.documentation.PyDoctestVisitorFilter"/>
-    <visitorFilter language="PythonDocstringCodeBlock" implementationClass="com.jetbrains.python.documentation.PyDocstringCodeBlockVisitorFilter"/>
-
-    <!-- Console -->
-    <visitorFilter language="Python" implementationClass="com.jetbrains.python.console.ConsoleVisitorFilter"/>
-    <inspectionExtension implementation="com.jetbrains.python.console.PyDebuggerConsoleUnresolvedReferenceSkipper"/>
-
-    <!-- Packaging -->
-    <keywordArgumentProvider implementation="com.jetbrains.python.packaging.setupPy.SetupKeywordArgumentProvider"/>
-
-    <!-- PyFunctionTypeAnnotation and PyTypeHint -->
-    <visitorFilter language="PyFunctionTypeComment"
-                   implementationClass="com.jetbrains.python.inspections.PyTypeAnnotationVisitorFilter"/>
-    <visitorFilter language="PyTypeHint"
-                   implementationClass="com.jetbrains.python.inspections.PyTypeAnnotationVisitorFilter"/>
-
-    <!-- PyExpressionCodeFragment -->
-    <visitorFilter language="Python"
-                   implementationClass="com.jetbrains.python.inspections.PyExpressionCodeFragmentVisitorFilter"/>
-
-    <!-- Pipenv -->
-    <pythonFlavorProvider implementation="com.jetbrains.python.sdk.pipenv.PyPipEnvSdkFlavorProvider"/>
-
-
-    <pythonPackageManagerProvider implementation="com.jetbrains.python.hatch.packaging.HatchPackageManagerProvider"/>
-
-    <!-- SDK Flavors -->
-    <pythonFlavorProvider implementation="com.jetbrains.python.sdk.flavors.conda.CondaEnvSdkFlavorProvider"/>
-
     <!-- Other -->
     <pythonFlavorProvider implementation="com.jetbrains.python.sdk.flavors.MayaFlavorProvider"/>
-    <pyPregeneratedSkeletonsProvider id="default" implementation="com.jetbrains.python.sdk.skeletons.DefaultPregeneratedSkeletonsProvider"/>
-    <inspectionExtension implementation="com.jetbrains.python.inspections.PyThirdPartyInspectionExtension"/>
-
-    <customPackageIdentifier implementation="com.jetbrains.python.namespacePackages.PyNamespacePackageCustomIdentifier"/>
-    <pyRootTypeProvider implementation="com.jetbrains.python.namespacePackages.PyNamespacePackageRootProvider"/>
-    <pep8ProblemSuppressor implementation="com.jetbrains.python.validation.Pep8TypeParameterProblemSuppressor"/>
 
     <!-- Experimental packaging extensions-->
     <pySdkProvider implementation="com.jetbrains.python.sdk.pipenv.PyPipEnvSdkProvider"/>
     <pySdkDataProvider implementation="com.jetbrains.python.sdk.pipenv.PyPipEnvSdkDataProvider"/>
 
-
     <pythonSdkReadOnlyProvider implementation="com.jetbrains.python.sdk.readOnly.PythonSystemSdkReadOnlyProvider"/>
-
-    <pythonPackageManagerProvider implementation="com.jetbrains.python.sdk.poetry.PoetryPackageManagerProvider"/>
 
     <pySdkProvider implementation="com.jetbrains.python.sdk.uv.UvSdkProvider"/>
     <pySdkDataProvider implementation="com.jetbrains.python.sdk.uv.UvSdkDataProvider"/>
     <pySdkDataProvider implementation="com.jetbrains.python.venv.sdk.VenvSdkDataProvider"/>
-    <pySdkDataProvider implementation="com.jetbrains.python.sdk.conda.CondaSdkDataProvider"/>
-    <pythonPackageManagerProvider implementation="com.jetbrains.python.sdk.uv.UvPackageManagerProvider"/>
 
-    <pythonPackageManagerProvider implementation="com.jetbrains.python.packaging.pip.PipPackageManagerProvider" order="last"/>
-    <pythonPackageManagerProvider implementation="com.jetbrains.python.packaging.conda.CondaPackageManagerProvider"/>
     <packageInstalledIconProvider implementation="com.jetbrains.python.packaging.conda.CondaPackageInstalledIconProvider"/>
-    <pythonPackageManagerProvider implementation="com.jetbrains.python.packaging.pipenv.PipEnvPackageManagerProvider"/>
 
     <pyDependenciesFileProvider implementation="com.jetbrains.python.sdk.pipenv.PipfileFileProvider"/>
 
-
     <systemPythonProvider implementation="com.jetbrains.python.sdk.uv.UvSystemPythonProvider"/>
 
-    <inspectionExtension implementation="com.jetbrains.python.inspections.PyUnresolvedReferenceDefaultInspectionExtension" order="last"/>
-
     <runConfigurationEditorExtension implementation="com.jetbrains.python.run.PyRunConfigurationTargetOptions"/>
-
-    <projectSdkConfigurationExtension
-      implementation="com.jetbrains.python.venv.sdk.configuration.PyRequirementsTxtOrSetupPySdkConfiguration"
-      id="requirementsTxtOrSetupPy" order="before uv"/>
-    <projectSdkConfigurationExtension
-      implementation="com.jetbrains.python.conda.sdk.configuration.PyEnvironmentYmlSdkConfiguration"
-      id="environmentYml"/>
-    <projectSdkConfigurationExtension implementation="com.jetbrains.python.pipenv.sdk.configuration.PyPipfileSdkConfiguration"
-                                      id="pipfile" order="before requirementsTxtOrSetupPy"/>
-    <projectSdkConfigurationExtension implementation="com.jetbrains.python.uv.sdk.configuration.PyUvSdkConfiguration"
-                                      id="uv" order="before poetry"/>
-    <projectSdkConfigurationExtension implementation="com.jetbrains.python.poetry.sdk.configuration.PyPoetrySdkConfiguration"
-                                      id="poetry"/>
-    <projectSdkConfigurationExtension implementation="com.jetbrains.python.hatch.sdk.configuration.PyHatchSdkConfiguration"
-                                      id="hatch" order="after poetry"/>
-    <projectSdkConfigurationExtension implementation="com.jetbrains.python.uv.sdk.configuration.PyUvBaseSdkConfiguration"
-                                      id="uvBase" order="before venv"/>
-    <projectSdkConfigurationExtension implementation="com.jetbrains.python.venv.sdk.configuration.PyVenvSdkConfiguration"
-                                      id="venv" order="last"/>
 
   </extensions>
 
@@ -1257,9 +686,6 @@
               icon="AllIcons.Actions.Refresh"/>
       <separator/>
       <separator key="separator.python.packaging.settings"/>
-      <action id="PyInterpretersAction"
-              class="com.jetbrains.python.packaging.toolwindow.actions.PyInterpretersAction"
-              icon="AllIcons.General.Settings"/>
       <action id="PyRepositoriesAction"
               class="com.jetbrains.python.packaging.toolwindow.actions.PyRepositoriesAction"
               icon="com.jetbrains.python.packaging.toolwindow.PyPackageIcons.Repository"/>
@@ -1302,6 +728,7 @@
     </action>
 
     <action id="ReloadPyPiCacheAction" class="com.jetbrains.python.packaging.pip.actions.ReloadPyPiCacheAction"/>
+    <action id="ReloadCondaPackageCacheAction" class="com.jetbrains.python.packaging.conda.actions.ReloadCondaCacheAction"/>
 
     <action id="PyRunFileInConsole" class="com.jetbrains.python.actions.PyRunFileInConsoleAction">
       <add-to-group group-id="EditorPopupMenu" anchor="after" relative-to-action="ExecuteInPyConsoleAction"/>
@@ -1311,71 +738,15 @@
       <add-to-group group-id="ToolWindowContextMenu" anchor="last"/>
     </action>
 
-    <action id="NewPythonFile" class="com.jetbrains.python.actions.CreatePythonFileAction">
-      <add-to-group group-id="NewGroup" anchor="before" relative-to-action="NewFile"/>
-    </action>
-
-    <action id="NewPythonPackage" class="com.jetbrains.python.actions.CreatePackageAction"
-            icon="AllIcons.Nodes.Package">
-      <add-to-group group-id="NewGroup" anchor="after" relative-to-action="NewDir"/>
-    </action>
-
-    <action id="CleanPyc" class="com.jetbrains.python.actions.CleanPycAction">
-      <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="ProjectViewPopupMenuRefactoringGroup"/>
-    </action>
-
-    <action id="CollapsePythonTypeAnnotations" class="com.jetbrains.python.actions.PyCollapseTypeAnnotationsAction"/>
-    <action id="ExpandPythonTypeAnnotations" class="com.jetbrains.python.actions.PyExpandTypeAnnotationsAction"/>
-
-
-    <action id="PySyncPythonRequirements" class="com.jetbrains.python.packaging.PySyncPythonRequirementsAction"/>
-    <group id="PyPackagingMenu">
-      <action id="CreateSetupPy" class="com.jetbrains.python.packaging.setupPy.CreateSetupPyAction"/>
-      <action id="RunSetupPyTask" class="com.jetbrains.python.packaging.setupPy.SetupTaskChooserAction"/>
-      <add-to-group group-id="ToolsMenu" anchor="last"/>
-    </group>
-
-
-    <action id="PythonGenerateDictionaries" class="com.jetbrains.python.spellchecker.PythonSpellcheckerGenerateDictionariesAction"
-            internal="true">
-      <add-to-group group-id="Internal"/>
-    </action>
-
     <action id="PyDebugger.ViewArray" class="com.jetbrains.python.debugger.containerview.PyViewNumericContainerAction">
       <add-to-group group-id="XDebugger.ValueGroup" anchor="after" relative-to-action="Debugger.AddToWatch"/>
     </action>
 
-    <action id="PyDebugger.CustomizeDataView"
-            class="com.jetbrains.python.debugger.variablesview.usertyperenderers.ConfigureTypeRenderersAction">
-      <add-to-group group-id="XDebugger.ValueGroup" anchor="first"/>
-    </action>
-
-    <group id="PyDebugger.ViewAsGroup" class="com.jetbrains.python.debugger.actions.ViewAsGroup">
+    <group id="PyDebugger.ViewAsGroup" searchable="false" class="com.jetbrains.python.debugger.actions.ViewAsGroup">
       <add-to-group group-id="XDebugger.ValueGroup" anchor="last"/>
     </group>
 
     <action overrides="true" id="XDebugger.CopyValue" class="com.jetbrains.python.debugger.actions.PyXCopyValueAction"/>
-
-    <action id="PyConvertModuleToPackage" class="com.jetbrains.python.refactoring.convertModulePackage.PyConvertModuleToPackageAction"
-    >
-      <add-to-group group-id="RefactoringMenu" anchor="last"/>
-    </action>
-
-    <action id="PyConvertPackageToModuleAction" class="com.jetbrains.python.refactoring.convertModulePackage.PyConvertPackageToModuleAction"
-    >
-      <add-to-group group-id="RefactoringMenu" anchor="last"/>
-    </action>
-
-    <action id="PyExtractFunction" class="com.jetbrains.python.refactoring.extractmethod.PyExtractFunctionAction"
-            use-shortcut-of="ExtractMethod">
-      <add-to-group group-id="IntroduceActionsGroup" anchor="after" relative-to-action="ExtractMethod"/>
-      <add-to-group group-id="Floating.CodeToolbar.Extract" anchor="first"/>
-    </action>
-
-    <action id="PyIntroduceAttribute" class="com.jetbrains.python.refactoring.introduce.field.PyIntroduceAttributeAction"
-            use-shortcut-of="IntroduceField">
-      <add-to-group group-id="IntroduceActionsGroup" anchor="after" relative-to-action="IntroduceField"/>
-    </action>
 
     <action id="StepIntoMyCode" class="com.jetbrains.python.debugger.PyStepIntoMyCodeAction"
             icon="AllIcons.Debugger.StepIntoMyCode">
@@ -1390,13 +761,15 @@
                          replace-all="true"/>
     </action>
 
+    <action id="PyDebugger.StepOutOfBlock" class="com.jetbrains.python.debugger.PyStepOutOfBlockAction"
+            icon="AllIcons.Actions.StepOutCodeBlock">
+      <add-to-group group-id="DebuggingActionsGroup" anchor="after" relative-to-action="StepOut"/>
+      <add-to-group group-id="XDebugger.ToolWindow.TopToolbar3.Extra" anchor="after" relative-to-action="SmartStepInto"/>
+    </action>
+
     <action id="SetNextStatement" class="com.jetbrains.python.debugger.PySetNextStatementAction">
       <add-to-group group-id="DebugMainMenu" relative-to-action="ForceRunToCursor" anchor="after"/>
       <add-to-group group-id="EditorPopupMenuDebug" relative-to-action="ForceRunToCursor" anchor="after"/>
-    </action>
-
-    <action id="MarkNamespacePackageDirectory" class="com.jetbrains.python.namespacePackages.PyMarkAsNamespacePackageAction">
-      <add-to-group group-id="MarkRootGroup" anchor="after" relative-to-action="MarkSourceRoot"/>
     </action>
 
     <!--suppress PluginXmlI18n -->
@@ -1493,8 +866,6 @@
     <pyprojectmanager implementation="com.jetbrains.python.sdk.impl.poetry.PoetryPyProjectManager"/>
   </extensions>
   <extensions defaultExtensionNs="com.intellij.spellchecker">
-    <support language="Python" implementationClass="com.jetbrains.python.spellchecker.PythonSpellcheckerStrategy"/>
-    <bundledDictionaryProvider implementation="com.jetbrains.python.spellchecker.PythonBundledDictionaryProvider"/>
     <dictionary.runtimeDictionaryProvider
       implementation="com.jetbrains.python.packaging.PyPackagesDictionary$PyPackagesDictionaryProvider"/>
   </extensions>
@@ -1516,14 +887,6 @@
 
   <extensions defaultExtensionNs="com.jetbrains">
     <python.inspections.dependencies.dependenciesInspectionProvider
-      implementation="com.jetbrains.python.requirements.inspections.tools.RequirementsDependenciesPsiProvider"/>
-    <python.inspections.dependencies.dependenciesInspectionProvider
       implementation="com.jetbrains.python.conda.CondaDependenciesPsiProvider"/>
-    <python.inspections.dependencies.dependenciesInspectionProvider
-      implementation="com.jetbrains.python.pipenv.PipEnvDependenciesPsiProvider"/>
-    <python.inspections.dependencies.dependenciesInspectionProvider
-      implementation="com.jetbrains.python.sdk.poetry.LegacyPoetryDependenciesPsiProvider"/>
-    <python.inspections.dependencies.dependenciesInspectionProvider
-      implementation="com.jetbrains.python.packaging.setupPy.SetupPyDependenciesPsiProvider"/>
   </extensions>
 </idea-plugin>

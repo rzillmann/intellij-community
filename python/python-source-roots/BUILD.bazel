@@ -1,0 +1,75 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.python.sourceRoots` start
+content_module_jar(module = ":sourceRoots")
+### auto-generated section `dev intellij.python.sourceRoots` end
+
+### auto-generated section `build intellij.python.sourceRoots` start
+create_kotlinc_options(
+    name = "custom_sourceRoots",
+    warn = "error",
+    x_warning_level = ["DEPRECATION:warning"],
+)
+
+jvm_library(
+    name = "sourceRoots",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    kotlinc_opts = ":custom_sourceRoots",
+    module_name = "intellij.python.sourceRoots",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/fastutil",
+        "//libraries/jetbrains/annotations",
+        "//libraries/kotlinx/coroutines/core",
+        "//platform/analysis-api:analysis",
+        "//platform/backend/workspace",
+        "//platform/util/concurrency",
+        "//platform/core-api:core",
+        "//platform/core-ui",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/extensions",
+        "//platform/platform-api:ide",
+        "//platform/ide-core",
+        "//platform/ide-core-impl",
+        "//jps/model-api:model",
+        "//platform/lang-api:lang",
+        "//platform/lang-core",
+        "//platform/lang-impl",
+        "//platform/projectModel-api:projectModel",
+        "//platform/statistics",
+        "//platform/util",
+        "//platform/util:util-ui",
+        "//platform/workspace/jps",
+        "//platform/workspace/storage",
+        "//python/python-ast:ast",
+        "//python/openapi:community",
+        "//python/python-parser:parser",
+        "//python/python-pyproject:pyproject",
+        "//python/python-syntax-core:syntax-core",
+    ],
+)
+### auto-generated section `build intellij.python.sourceRoots` end
+
+### auto-generated section `iml intellij.python.sourceRoots` start
+jps_module(
+    name = "intellij.python.sourceRoots",
+    descriptors = ["resources/intellij.python.sourceRoots.xml"],
+    target = "sourceRoots",
+)
+### auto-generated section `iml intellij.python.sourceRoots` end

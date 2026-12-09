@@ -46,15 +46,36 @@ com.intellij.openapi.application.ex.ApplicationEx
 a:com.intellij.openapi.application.ex.ApplicationInfoEx
 - com.intellij.openapi.application.ApplicationInfo
 - *a:isPreview():Z
-*a:com.intellij.openapi.editor.impl.DocumentWriteAccessGuard
-- sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
-- <init>():V
-- ps:fail(java.lang.String):com.intellij.openapi.editor.impl.DocumentWriteAccessGuard$Result
-- a:isWritable(com.intellij.openapi.editor.Document):com.intellij.openapi.editor.impl.DocumentWriteAccessGuard$Result
-- ps:success():com.intellij.openapi.editor.impl.DocumentWriteAccessGuard$Result
-*c:com.intellij.openapi.editor.impl.DocumentWriteAccessGuard$Result
-- getFailureReason():java.lang.String
-- isSuccess():Z
+com.intellij.openapi.editor.ex.DocumentEx
+- com.intellij.openapi.editor.Document
+- *:getDocumentText():com.intellij.openapi.editor.ex.DocumentText
+*:com.intellij.openapi.editor.ex.DocumentText
+- *sf:Companion:com.intellij.openapi.editor.ex.DocumentText$Companion
+- a:chars():com.intellij.util.text.ImmutableCharSequence
+- *s:createText(java.lang.CharSequence):com.intellij.openapi.editor.ex.DocumentText
+- a:delete(I,I):com.intellij.openapi.editor.ex.DocumentText
+- a:insert(I,java.lang.CharSequence):com.intellij.openapi.editor.ex.DocumentText
+- a:length():I
+- a:lineCount():I
+- a:lineEndOffset(I):I
+- a:lineIterator():com.intellij.openapi.editor.ex.LineIterator
+- a:lineNumber(I):I
+- a:lineSeparatorLength(I):I
+- a:lineStartOffset(I):I
+- a:luckyChars():java.lang.CharSequence
+- a:replace(I,I,java.lang.CharSequence):com.intellij.openapi.editor.ex.DocumentText
+- a:string():java.lang.String
+- a:string(I,I):java.lang.String
+*f:com.intellij.openapi.editor.ex.DocumentText$Companion
+- f:createText(java.lang.CharSequence):com.intellij.openapi.editor.ex.DocumentText
+f:com.intellij.openapi.editor.impl.DocumentImpl
+- com.intellij.openapi.util.UserDataHolderBase
+- com.intellij.openapi.editor.ex.DocumentEx
+- *:getDocumentText():com.intellij.openapi.editor.ex.DocumentText
+c:com.intellij.openapi.editor.impl.EditorTextFieldRendererDocument
+- com.intellij.openapi.util.UserDataHolderBase
+- com.intellij.openapi.editor.ex.DocumentEx
+- *:getDocumentText():com.intellij.openapi.editor.ex.DocumentText
 a:com.intellij.openapi.fileEditor.impl.FileDocumentManagerBase
 - com.intellij.openapi.fileEditor.FileDocumentManager
 - *s:isTrackable(com.intellij.openapi.vfs.VirtualFile):Z
@@ -74,6 +95,12 @@ a:com.intellij.psi.impl.PsiDocumentManagerBase
 *:com.intellij.psi.impl.PsiDocumentTransactionListenerBackgroundable
 - com.intellij.psi.impl.PsiDocumentTransactionListener
 - sf:TOPIC:com.intellij.util.messages.Topic
+*f:com.intellij.psi.impl.PsiElementIconRequest
+- s:create(com.intellij.psi.PsiElement,I):com.intellij.psi.impl.PsiElementIconRequest
+- equals(java.lang.Object):Z
+- getElement():com.intellij.psi.PsiElement
+- getFlags():I
+- hashCode():I
 com.intellij.psi.impl.PsiFileEx
 - com.intellij.psi.PsiFile
 - *s:isBatchReferenceProcessingEnabled(com.intellij.psi.PsiFile):Z
@@ -89,6 +116,9 @@ f:com.intellij.psi.impl.PsiModificationTrackerImpl
 - com.intellij.psi.impl.PsiTreeChangePreprocessor
 - com.intellij.psi.util.PsiModificationTracker
 - *:incLanguageModificationCount(com.intellij.lang.Language):V
+*:com.intellij.psi.impl.PsiTreeChangePreprocessorBackgroundable
+- com.intellij.psi.impl.PsiTreeChangePreprocessor
+- sf:EP:com.intellij.openapi.extensions.ProjectExtensionPointName
 f:com.intellij.psi.impl.file.PsiFileImplUtil
 - *s:setNonPhysicalFileDeleteHandler(com.intellij.psi.PsiFile,java.util.function.Consumer):V
 com.intellij.psi.impl.file.impl.FileManager
@@ -99,12 +129,6 @@ com.intellij.psi.impl.file.impl.FileManager
 - *a:findViewProvider(com.intellij.openapi.vfs.VirtualFile,com.intellij.codeInsight.multiverse.CodeInsightContext):com.intellij.psi.FileViewProvider
 - *a:getCachedPsiFile(com.intellij.openapi.vfs.VirtualFile,com.intellij.codeInsight.multiverse.CodeInsightContext):com.intellij.psi.PsiFile
 - *a:getCachedPsiFiles(com.intellij.openapi.vfs.VirtualFile):java.util.List
-c:com.intellij.psi.impl.source.resolve.ResolveCache
-- com.intellij.openapi.Disposable
-- *:resolveWithCaching(com.intellij.model.psi.PsiSymbolReference,com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver):java.util.Collection
-- *:resolveWithCaching(com.intellij.model.psi.PsiSymbolReference,Z,com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver):java.util.Collection
-*:com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver
-- a:resolve(com.intellij.model.psi.PsiSymbolReference):java.util.Collection
 c:com.intellij.psi.impl.source.tree.AstBufferUtil$BufferVisitor
 - com.intellij.psi.impl.source.tree.RecursiveTreeElementWalkingVisitor
 - *:<init>(com.intellij.lang.ASTNode,Z,Z,I,C[]):V

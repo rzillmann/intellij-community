@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("ReplaceGetOrSet", "ReplacePutWithAssignment")
 
 package com.intellij.ui
@@ -8,6 +8,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.trace
+import com.intellij.openapi.extensions.TechnologyFilter
+import com.intellij.openapi.extensions.TechnologyFilterListener
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectCloseListener
 import com.intellij.openapi.util.LowMemoryWatcher
@@ -56,8 +58,7 @@ internal class IconDeferrerImpl(coroutineScope: CoroutineScope) : IconDeferrer()
   // we restrict max cache size for cases when a user reads code only.
   @Volatile
   private var maxCacheSize: Int = preConfiguredCacheSize
-  // Due to a critical bug (https://youtrack.jetbrains.com/issue/IDEA-320644/Improve-Smart-PSI-pointer-equals-implementation),
-  // we are not using "caffeine".
+  // We do not use "caffeine" because of https://youtrack.jetbrains.com/issue/IJPL-1310 (Smart PSI pointer "equals").
   private val iconCache: ConcurrentMap<Any, Icon> = ConcurrentHashMap(min(1000, preConfiguredCacheSize))
   @Volatile
   private var mightBePopulated: Boolean = false // used to avoid multiple calls CHM#clear() which might be expensive, no need to be atomic or something else
@@ -90,6 +91,11 @@ internal class IconDeferrerImpl(coroutineScope: CoroutineScope) : IconDeferrer()
       log.trace("clearing icon deferrer cache after VirtualFileAppearanceListener event")
       clearCache()
     })
+    // the icon providers that apply to a project follow its techs
+    connection.subscribe(TechnologyFilter.TOPIC, TechnologyFilterListener {
+      log.trace("clearing icon deferrer cache after a change of the technology filter")
+      clearCache()
+    })
 
     val lowMemoryWatcher = LowMemoryWatcher.register {
       log.trace("Clearing icon deferrer cache because after low memory signal")
@@ -117,10 +123,11 @@ internal class IconDeferrerImpl(coroutineScope: CoroutineScope) : IconDeferrer()
       while (true) {
         delay(deferrerCacheClearingCheckPeriod)
         val currentCacheSize = iconCache.size
-        recomputeMaxCacheSize(currentCacheSize)
         if (currentCacheSize > maxCacheSize) {
           log.trace { "Clearing icon deferrer cache because it's too big: $currentCacheSize > $maxCacheSize" }
           clearCache()
+          // a big VFS batch raised the limit; the clear removed the icons of that batch
+          maxCacheSize = preConfiguredCacheSize
         }
         else {
           log.trace { "icon cache size $currentCacheSize" }
@@ -152,7 +159,7 @@ internal class IconDeferrerImpl(coroutineScope: CoroutineScope) : IconDeferrer()
                          // check if our result is not outdated yet
                          if (started == lastClearTimestamp.sum()) {
                            // use `replace` instead of `put` to ensure that our result is not outdated yet
-                           iconCache.replace(source.param, source, icon)
+                           iconCache.replace(source.evaluationParam, source, icon)
                          }
                        })
     }
@@ -166,7 +173,7 @@ internal class IconDeferrerImpl(coroutineScope: CoroutineScope) : IconDeferrer()
                        param = param,
                        asyncEvaluator = { evaluator(it) ?: DeferredIconImpl.EMPTY_ICON },
                        listener = { source, icon ->
-                         iconCache.replace(source.param, source, icon)
+                         iconCache.replace(source.evaluationParam, source, icon)
                        })
     }
     mightBePopulated = true

@@ -1,33 +1,25 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.daemon.quickFix
 
-import com.intellij.openapi.application.runReadAction
-import com.intellij.openapi.module.ModuleUtilCore
-import com.intellij.openapi.roots.ModuleRootManager
-import com.intellij.openapi.util.Comparing
-import com.intellij.psi.util.PsiUtil
-import com.intellij.psi.util.PsiUtilBase
 import com.intellij.testFramework.FileBasedArgumentProvider
 import com.intellij.testFramework.FileBasedTestCaseHelperEx
 import com.intellij.testFramework.LightProjectDescriptor
-import com.intellij.testFramework.fixtures.CodeInsightTestUtil
+import com.intellij.testFramework.fixtures.JavaCodeInsightTestFixture
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase5
-import com.intellij.testFramework.runInEdtAndWait
-import com.intellij.util.ui.UIUtil
-import org.junit.jupiter.api.fail
+import org.jetbrains.annotations.TestOnly
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ArgumentsSource
 
+/**
+ * @deprecated Use [lightQuickFixFixture] with a parameterized test method and [lightQuickFixTestFiles] in a JUnit 5 test.
+ */
+@Deprecated("Use lightQuickFixFixture with a parameterized test method and lightQuickFixTestFiles")
 abstract class LightQuickFixParameterizedTestCase5(projectDescriptor: LightProjectDescriptor? = null)
   : LightJavaCodeInsightFixtureTestCase5(projectDescriptor), FileBasedTestCaseHelperEx {
-  protected abstract val basePath: String
-
-  override fun getRelativePath(): String {
-    return super.getRelativePath() + basePath
-  }
+  abstract override fun getTestDataPath(): String
 
   override fun getRelativeBasePath(): String {
-    return basePath
+    return ""
   }
 
   override fun getFileSuffix(fileName: String): String? {
@@ -44,31 +36,19 @@ abstract class LightQuickFixParameterizedTestCase5(projectDescriptor: LightProje
   @ArgumentsSource(FileBasedArgumentProvider::class)
   @Throws(Throwable::class)
   fun parameterized(fileName: String) {
-    val filePath = "/" + LightQuickFixTestCase.BEFORE_PREFIX + fileName
-    val file = fixture.configureByFile(filePath)
-    val (hint, context) = runReadAction { ActionHint.parse(file, file.text) to fixture.actionContext }
-    val action = hint.findAndCheck(fixture.availableIntentions, context) {
-      """
-             Test: ${getRelativePath() + filePath}
-             Language level: ${PsiUtil.getLanguageLevel(fixture.project)}
-             SDK: ${ModuleRootManager.getInstance(ModuleUtilCore.findModuleForFile(fixture.file)!!).sdk}
-             Infos: ${LightQuickFixTestCase.getCurrentHighlightingInfo(fixture.doHighlighting())}
-             """.trimIndent()
-    }
-    if (action != null) {
-      val text = action.text
-      val element = runReadAction { PsiUtilBase.getElementAtCaret(fixture.editor) }
-      fixture.launchAction(action)
-
-      runInEdtAndWait { UIUtil.dispatchAllInvocationEvents() }
-
-      val intentions = fixture.availableIntentions
-      val afterAction = CodeInsightTestUtil.findIntentionByText(intentions, text)
-      if (afterAction != null && Comparing.equal(element, runReadAction { PsiUtilBase.getElementAtCaret(fixture.editor) })) {
-        fail("Action '$text' is still available after its invocation in test $filePath")
-      }
-      fixture.checkResultByFile("/" + LightQuickFixTestCase.AFTER_PREFIX + fileName)
-    }
+    doLightQuickFixFileTest(fixture, getTestDataPath(), fileName)
   }
 
+}
+
+/**
+ * Checks one test: the `before` file [fileName] of [testDataPath] with the action hint in it, as [LightQuickFixFixture.doTest] does.
+ * When [exactMatch] is false, the hint text is a prefix of the action text.
+ * It runs off the EDT.
+ */
+@TestOnly
+@JvmOverloads
+fun doLightQuickFixFileTest(fixture: JavaCodeInsightTestFixture, testDataPath: String, fileName: String, exactMatch: Boolean = true) {
+  val options = if (exactMatch) LightQuickFixOptions.DEFAULT else LightQuickFixOptions.DEFAULT.withPrefixActionHintMatch()
+  LightQuickFixFixture(fixture, testDataPath, options).doTest(fileName)
 }

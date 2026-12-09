@@ -462,7 +462,7 @@ public class KotlinCompilerRunner implements CompilerRunner {
       arguments.setLanguageVersion(languageVersion);
     }
     arguments.setProgressiveMode(CLFlags.PROGRESSIVE.isFlagSet(flags));
-    String explicitApiMode = CLFlags.X_EXPLICIT_API.getOptionalScalarValue(flags);
+    String explicitApiMode = CLFlags.X_EXPLICIT_API_MODE.getOptionalScalarValue(flags);
     if (explicitApiMode != null) {
       arguments.setExplicitApi(explicitApiMode);
     }
@@ -474,7 +474,6 @@ public class KotlinCompilerRunner implements CompilerRunner {
     if (jvmDefault != null) {
       arguments.setJvmDefaultStable(jvmDefault);
     }
-    arguments.setInlineClasses(CLFlags.X_INLINE_CLASSES.isFlagSet(flags));
     arguments.setContextParameters(CLFlags.X_CONTEXT_PARAMETERS.isFlagSet(flags));
     arguments.setNoCallAssertions(CLFlags.X_NO_CALL_ASSERTIONS.isFlagSet(flags));
     arguments.setNoParamAssertions(CLFlags.X_NO_PARAM_ASSERTIONS.isFlagSet(flags));

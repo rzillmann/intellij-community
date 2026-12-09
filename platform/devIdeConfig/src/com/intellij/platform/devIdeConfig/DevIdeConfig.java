@@ -17,6 +17,9 @@ import java.util.Properties;
  * different module set is looking at the wrong distribution, and can only notice because the distribution says so
  * here.
  * <p>
+ * The manifest lookup resolves directory values too. Bazel expands directory outputs into one line per file, so the
+ * lookup derives the directory from its file entries.
+ * <p>
  * This class carries the whole format - keys, the relative-home rule, and the runfiles lookup - because its three
  * users sit in three different dependency layers and would otherwise each own a copy. It therefore depends on
  * nothing: not merely to stay small, but because {@code PreBuiltDevMain} must not pull Kotlin into the boot
@@ -42,6 +45,12 @@ public final class DevIdeConfig {
    * business.
    */
   public static final String ADDITIONAL_MODULES_KEY = "additional.modules";
+  /**
+   * The main modules of the plugins that the product bundles, comma-separated and sorted. A consumer that asks for a
+   * plugin module finds it here when the product bundles it, so the module needs no entry in
+   * {@link #ADDITIONAL_MODULES_KEY}. A module can occur in both keys.
+   */
+  public static final String BUNDLED_MODULES_KEY = "bundled.modules";
 
   private DevIdeConfig() {
   }
@@ -52,8 +61,10 @@ public final class DevIdeConfig {
    * @param additionalModules empty when the distribution declares none - which is not the same as "unknown", and is
    *                          why a consumer asking for modules must fail against it rather than assume. See
    *                          {@link #ADDITIONAL_MODULES_KEY} for what a distribution puts in it
+   * @param bundledModules    empty for a config file written before {@link #BUNDLED_MODULES_KEY} existed, or by hand
    */
-  public record Content(Path homePath, String mainClassName, String platformPrefix, List<String> additionalModules) {
+  public record Content(Path homePath, String mainClassName, String platformPrefix, List<String> additionalModules,
+                        List<String> bundledModules) {
   }
 
   public static Content read(Path configFile) throws IOException {
@@ -72,7 +83,8 @@ public final class DevIdeConfig {
     }
 
     return new Content(homePath.normalize(), properties.getProperty(MAIN_CLASS_NAME_KEY), properties.getProperty(PLATFORM_PREFIX_KEY),
-                       splitModules(properties.getProperty(ADDITIONAL_MODULES_KEY)));
+                       splitModules(properties.getProperty(ADDITIONAL_MODULES_KEY)),
+                       splitModules(properties.getProperty(BUNDLED_MODULES_KEY)));
   }
 
   /**
@@ -122,11 +134,9 @@ public final class DevIdeConfig {
     // Windows has no runfiles tree, only this manifest of `<runfiles-relative path> <absolute path>` lines.
     String manifest = System.getenv("RUNFILES_MANIFEST_FILE");
     if (manifest != null && !manifest.isEmpty()) {
-      for (String line : Files.readAllLines(Path.of(manifest))) {
-        int separator = line.indexOf(' ');
-        if (separator == value.length() && line.startsWith(value)) {
-          return Path.of(line.substring(separator + 1));
-        }
+      Path fromManifest = findInRunfilesManifest(Path.of(manifest), value);
+      if (fromManifest != null) {
+        return fromManifest;
       }
     }
 
@@ -135,6 +145,47 @@ public final class DevIdeConfig {
       " (JAVA_RUNFILES=" + System.getenv("JAVA_RUNFILES") +
       ", RUNFILES_DIR=" + System.getenv("RUNFILES_DIR") +
       ", RUNFILES_MANIFEST_FILE=" + manifest + ")");
+  }
+
+  /**
+   * Finds the path for {@code value} in a Bazel runfiles manifest, or {@code null} when it has no matching entry.
+   * <p>
+   * A value that ends with {@code /} names a directory. The manifest holds one line per file because Bazel expands
+   * directory outputs. This method derives the directory from the first file entry below it.
+   */
+  public static Path findInRunfilesManifest(Path manifestFile, String value) throws IOException {
+    boolean directory = value.endsWith("/");
+    for (String line : Files.readAllLines(manifestFile)) {
+      int separator = line.indexOf(' ');
+      if (separator < 1) {
+        continue;
+      }
+
+      String runfilesPath = line.substring(0, separator);
+      String filePath = line.substring(separator + 1);
+      if (!directory) {
+        if (runfilesPath.equals(value)) {
+          return Path.of(filePath);
+        }
+        continue;
+      }
+
+      if (!runfilesPath.startsWith(value)) {
+        continue;
+      }
+
+      String below = runfilesPath.substring(value.length());
+      if (below.isEmpty()) {
+        continue;
+      }
+
+      String normalizedFilePath = filePath.replace('\\', '/');
+      String suffix = "/" + below;
+      if (normalizedFilePath.endsWith(suffix)) {
+        return Path.of(normalizedFilePath.substring(0, normalizedFilePath.length() - suffix.length()));
+      }
+    }
+    return null;
   }
 
   private static List<String> splitModules(String value) {

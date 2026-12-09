@@ -23,14 +23,16 @@
     <module name="intellij.platform.refactoring"/>
     <module name="intellij.platform.usageView"/>
     <module name="intellij.platform.util.ui"/>
+    <module name="intellij.python.codeInsight"/>
     <module name="intellij.python.community.impl"/>
+    <module name="intellij.python.community.impl.classic"/>
     <module name="intellij.python.community.services.systemPython"/>
+    <module name="intellij.python.refactoring"/>
   </dependencies>
   <!-- endregion -->
   <extensions defaultExtensionNs="training">
     <ift.language.extension language="Python" defaultProductName="PyCharm"
                             implementationClass="com.intellij.python.featuresTrainer.ift.PythonLangSupport"/>
     <ift.learning.course language="Python" implementationClass="com.intellij.python.featuresTrainer.ift.PythonLearningCourse"/>
-    <ifs.suggesterSupport language="Python" implementationClass="com.intellij.python.featuresTrainer.ifs.PythonSuggesterSupport"/>
   </extensions>
 </idea-plugin>

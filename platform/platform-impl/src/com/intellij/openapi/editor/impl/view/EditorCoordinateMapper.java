@@ -2,21 +2,23 @@
 package com.intellij.openapi.editor.impl.view;
 
 import com.intellij.openapi.editor.CustomFoldRegion;
-import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.Inlay;
 import com.intellij.openapi.editor.LogicalPosition;
 import com.intellij.openapi.editor.SoftWrap;
 import com.intellij.openapi.editor.VisualPosition;
+import com.intellij.openapi.editor.ex.DocumentEx;
+import com.intellij.openapi.editor.ex.DocumentText;
+import com.intellij.openapi.editor.ex.DocumentTextUtil;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.ex.InlayModelEx;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
+import com.intellij.openapi.editor.impl.EditorStateSnapshot;
 import com.intellij.openapi.editor.impl.FoldingKeys;
 import com.intellij.openapi.editor.impl.FoldingModelInternal;
 import com.intellij.openapi.editor.impl.SoftWrapModelImpl;
 import com.intellij.openapi.editor.impl.softwrap.SoftWrapDrawingType;
 import com.intellij.openapi.editor.impl.softwrap.SoftWrapEx;
-import com.intellij.util.DocumentUtil;
 import com.intellij.util.IntPair;
 import com.intellij.util.ObjectUtils;
 import org.jetbrains.annotations.NotNull;
@@ -35,28 +37,26 @@ import java.util.List;
  */
 final class EditorCoordinateMapper {
   private final EditorView myView;
-  private final Document myDocument;
+  private final DocumentEx myDocument;
   private final FoldingModelInternal myFoldingModel;
   private final InlayModelEx myInlayModel;
   private final SoftWrapModelImpl mySoftWrapModel;
-  private final LogicalPositionCache myLogicalPositionCache;
 
-  EditorCoordinateMapper(EditorView view, LogicalPositionCache logicalPositionCache) {
+  EditorCoordinateMapper(EditorView view) {
     myView = view;
     myDocument = myView.getDocument();
     myFoldingModel = myView.getFoldingModel();
     myInlayModel = myView.getInlayModel();
     mySoftWrapModel = myView.getSoftWrapModel();
-    myLogicalPositionCache = logicalPositionCache;
   }
 
-  int @NotNull [] visualLineToYRange(int line) {
+  int @NotNull [] visualLineToYRange(DocumentText document, int line) {
     if (line < 0) {
       line = 0;
     }
-    int offset = line >= getVisibleLineCount()
-                 ? myDocument.getTextLength() + 1
-                 : visualLineToOffset(line);
+    int offset = line >= getVisibleLineCount(document)
+                 ? document.length() + 1
+                 : visualLineToOffset(document, line);
     int lineHeight = getLineHeight();
     int idx = myFoldingModel.getLastCollapsedRegionBefore(offset);
     IntPair adjustment = myFoldingModel.getCustomRegionsYAdjustment(offset, idx);
@@ -68,8 +68,8 @@ final class EditorCoordinateMapper {
     return new int[] { startY, endY };
   }
 
-  int visualLineToY(int line) {
-    return visualLineToYRange(line)[0];
+  int visualLineToY(DocumentText document, int line) {
+    return visualLineToYRange(document, line)[0];
   }
 
   int yToVisualLine(int y) {
@@ -79,8 +79,9 @@ final class EditorCoordinateMapper {
     }
     int lineMin = 0;
     int yMin = 0;
-    int lineMax = getVisibleLineCount() - 1;
-    int yMax = visualLineToY(lineMax + 1);
+    DocumentText document = myDocument.getDocumentText();
+    int lineMax = getVisibleLineCount(document) - 1;
+    int yMax = visualLineToY(document, lineMax + 1);
     if (y >= yMax) {
       return lineMax + 1 + (y - yMax) / lineHeight;
     }
@@ -89,7 +90,7 @@ final class EditorCoordinateMapper {
         return lineMin + (y - yMin) / lineHeight;
       }
       int lineMid = (lineMin + lineMax) / 2;
-      int[] yMidRange = visualLineToYRange(lineMid);
+      int[] yMidRange = visualLineToYRange(document, lineMid);
       if (y < yMidRange[0]) {
         int yMidMin = yMidRange[0] - getInlaysHeight(lineMid, true);
         if (y >= yMidMin) {
@@ -109,50 +110,29 @@ final class EditorCoordinateMapper {
     return lineMin;
   }
 
-  /**
-   * Safe without read action
-   */
-  @NotNull LogicalPosition offsetToLogicalPosition(int offset) {
-    return myLogicalPositionCache.offsetToLogicalPosition(offset);
-  }
-
-  /**
-   * Safe without read action
-   */
-  int offsetToLogicalColumn(int line, int intraLineOffset) {
-    return myLogicalPositionCache.offsetToLogicalColumn(line, intraLineOffset);
-  }
-
-  /**
-   * Safe without read action
-   */
-  int logicalPositionToOffset(@NotNull LogicalPosition pos) {
-    return myLogicalPositionCache.logicalPositionToOffset(pos);
-  }
-
-  @NotNull VisualPosition logicalToVisualPosition(@NotNull LogicalPosition pos, boolean beforeSoftWrap) {
+  @NotNull VisualPosition logicalToVisualPosition(@NotNull DocumentText document, @NotNull LogicalPosition pos, boolean beforeSoftWrap) {
     int line = pos.line;
     int column = pos.column;
-    int logicalLineCount = Math.max(1, myDocument.getLineCount());
+    int logicalLineCount = Math.max(1, document.lineCount());
     if (line >= logicalLineCount) {
       return new VisualPosition(
-        line - logicalLineCount + getVisibleLineCount(),
+        line - logicalLineCount + getVisibleLineCount(document),
         column,
         pos.leansForward
       );
     }
-    int offset = logicalPositionToOffset(pos);
-    int visualLine = offsetToVisualLine(offset, beforeSoftWrap);
+    int offset = myView.logicalPositionToOffset(pos);
+    int visualLine = offsetToVisualLine(document, offset, beforeSoftWrap);
     int maxVisualColumn = 0;
     int maxLogicalColumn = 0;
     int endLogicalLine = line;
-    for (var fragment : createVisualLineFragmentsIterator(offset, beforeSoftWrap, false)) {
+    for (var fragment : VisualLineFragmentsIterator.create(myView, document, offset, beforeSoftWrap)) {
       if (!pos.leansForward && offset == fragment.getVisualLineStartOffset()) {
         return new VisualPosition(visualLine, fragment.getStartVisualColumn());
       }
       endLogicalLine = fragment.getEndLogicalLine();
       maxVisualColumn = fragment.getEndVisualColumn();
-      FoldRegion foldRegion = fragment.getCurrentFoldRegion();
+      FoldRegion foldRegion = fragment.getFoldRegion();
       if (foldRegion != null) {
         if (foldRegion instanceof CustomFoldRegion) {
           return new VisualPosition(visualLine, 0);
@@ -170,7 +150,7 @@ final class EditorCoordinateMapper {
         maxLogicalColumn = startLogicalLine == endLogicalLine
                            ? Math.max(maxLogicalColumn, endLogicalColumn)
                            : endLogicalColumn;
-      } else if (fragment.getCurrentInlay() == null) {
+      } else if (fragment.getInlay() == null) {
         int minColumn = fragment.getMinLogicalColumn();
         int maxColumn = fragment.getMaxLogicalColumn();
         if (line == fragment.getStartLogicalLine() &&
@@ -193,26 +173,26 @@ final class EditorCoordinateMapper {
     return new VisualPosition(visualLine, resultColumn, pos.leansForward);
   }
 
-  @NotNull LogicalPosition visualToLogicalPosition(@NotNull VisualPosition pos) {
+  @NotNull LogicalPosition visualToLogicalPosition(@NotNull DocumentText document, @NotNull VisualPosition pos) {
     int line = pos.line;
     int column = pos.column;
-    int visualLineCount = getVisibleLineCount();
+    int visualLineCount = getVisibleLineCount(document);
     if (line >= visualLineCount) {
       return new LogicalPosition(
-        line - visualLineCount + myDocument.getLineCount(),
+        line - visualLineCount + document.lineCount(),
         column,
         pos.leansRight
       );
     }
-    int offset = visualLineToOffset(line);
-    int logicalLine = myDocument.getLineNumber(offset);
+    int offset = visualLineToOffset(document, line);
+    int logicalLine = document.lineNumber(offset);
     int maxVisualColumn = 0;
     int maxLogicalColumn = 0;
     int maxOffset = offset;
     LogicalPosition delayedResult = null;
     boolean delayedInlay = false;
-    for (var fragment : createVisualLineFragmentsIterator(offset, false, false)) {
-      FoldRegion foldRegion = fragment.getCurrentFoldRegion();
+    for (var fragment : VisualLineFragmentsIterator.create(myView, document, offset, false)) {
+      FoldRegion foldRegion = fragment.getFoldRegion();
       if (foldRegion instanceof CustomFoldRegion) {
         return new LogicalPosition(fragment.getStartLogicalLine(), fragment.getStartLogicalColumn());
       }
@@ -220,7 +200,7 @@ final class EditorCoordinateMapper {
       int maxColumn = fragment.getEndVisualColumn();
       if (delayedResult != null) {
         LogicalPosition possibleResult = delayedInlay
-                                         ? delayedResult.leanForward(fragment.getCurrentInlay() == null)
+                                         ? delayedResult.leanForward(fragment.getInlay() == null)
                                          : delayedResult;
         if (minColumn != maxColumn) {
           return possibleResult;
@@ -233,13 +213,13 @@ final class EditorCoordinateMapper {
         }
       }
       if (column < minColumn || column == minColumn && !pos.leansRight && minColumn != maxColumn) {
-        return offsetToLogicalPosition(offset);
+        return myView.offsetToLogicalPosition(offset);
       }
       if (column > minColumn && column < maxColumn ||
           column == minColumn ||
           column == maxColumn && !pos.leansRight) {
         // for visual positions between adjacent inlays, we return same result as for visual position before the first one
-        delayedInlay = fragment.getCurrentInlay() != null;
+        delayedInlay = fragment.getInlay() != null;
         delayedResult = new LogicalPosition(
           column == maxColumn ? fragment.getEndLogicalLine() : fragment.getStartLogicalLine(),
           fragment.visualToLogicalColumn(column),
@@ -268,83 +248,156 @@ final class EditorCoordinateMapper {
       }
       return new LogicalPosition(logicalLine, resultColumn, leansForward[0]);
     } else {
-      return offsetToLogicalPosition(maxOffset).leanForward(true);
+      return myView.offsetToLogicalPosition(maxOffset).leanForward(true);
     }
   }
 
-  @NotNull VisualPosition offsetToVisualPosition(int offset, boolean leanTowardsLargerOffsets, boolean beforeSoftWrap) {
-    LogicalPosition pos = offsetToLogicalPosition(offset).leanForward(leanTowardsLargerOffsets);
-    return logicalToVisualPosition(pos, beforeSoftWrap);
+  @NotNull VisualPosition offsetToVisualPosition(@NotNull DocumentText document, int offset, boolean leanTowardsLargerOffsets, boolean beforeSoftWrap) {
+    LogicalPosition pos = myView.offsetToLogicalPosition(offset).leanForward(leanTowardsLargerOffsets);
+    return logicalToVisualPosition(document, pos, beforeSoftWrap);
   }
 
-  int visualPositionToOffset(VisualPosition visualPosition) {
-    LogicalPosition pos = visualToLogicalPosition(visualPosition);
-    return logicalPositionToOffset(pos);
+  int visualPositionToOffset(@NotNull DocumentText document, VisualPosition visualPosition) {
+    LogicalPosition pos = visualToLogicalPosition(document, visualPosition);
+    return myView.logicalPositionToOffset(pos);
   }
 
-  int offsetToVisualLine(int offset, boolean beforeSoftWrap) {
-    int textLength = myDocument.getTextLength();
+  int offsetToVisualLine(@NotNull DocumentText document, int offset, boolean beforeSoftWrap) {
+    int textLength = document.length();
     if (offset < 0 || textLength == 0) {
       return 0;
     }
     offset = Math.min(offset, textLength);
-    offset = DocumentUtil.alignToCodePointBoundary(myDocument, offset);
+    offset = DocumentTextUtil.alignToCodePointBoundary(document, offset);
     FoldRegion outermostCollapsed = myFoldingModel.getCollapsedRegionAtOffset(offset);
     if (outermostCollapsed != null && offset > outermostCollapsed.getStartOffset()) {
       assert outermostCollapsed.isValid();
       offset = outermostCollapsed.getStartOffset();
       beforeSoftWrap = false;
     }
+    return visualLineOf(document.lineNumber(offset), offset, beforeSoftWrap);
+  }
+
+  /**
+   * Gives the result of {@link #offsetToVisualLine(DocumentText, int, boolean)} for an offset on the logical line {@code logicalLine}.
+   * The offset must be inside that line of {@code document}.
+   */
+  int offsetToVisualLine(DocumentText document, int offset, int logicalLine, boolean beforeSoftWrap) {
+    offset = DocumentTextUtil.alignToCodePointBoundary(document, offset);
+    FoldRegion outermostCollapsed = myFoldingModel.getCollapsedRegionAtOffset(offset);
+    if (outermostCollapsed != null && offset > outermostCollapsed.getStartOffset()) {
+      return offsetToVisualLine(document, offset, beforeSoftWrap);
+    }
+    return visualLineOf(logicalLine, offset, beforeSoftWrap);
+  }
+
+  /**
+   * Gives the visual line of an offset on the logical line {@code logicalLine}.
+   * The offset must be outside the collapsed fold regions, or at the start of one.
+   */
+  private int visualLineOf(int logicalLine, int offset, boolean beforeSoftWrap) {
     int wrapIndex = mySoftWrapModel.getSoftWrapIndex(offset);
     int softWrapsBeforeOrAtOffset = wrapIndex < 0
                                     ? (-wrapIndex - 1)
                                     : wrapIndex + (beforeSoftWrap ? 0 : 1);
-    return myDocument.getLineNumber(offset)
+    return logicalLine
            - myFoldingModel.getFoldedLinesCountBefore(offset)
            + softWrapsBeforeOrAtOffset;
   }
 
-  int visualLineToOffset(int visualLine) {
+  int visualLineToOffset(@NotNull DocumentText document, int visualLine) {
     int start = 0;
-    int end = myDocument.getTextLength();
+    int end = document.length();
     if (visualLine <= 0) {
       return start;
     }
-    if (visualLine >= getVisibleLineCount()) {
+    if (visualLine >= getVisibleLineCount(document)) {
       return end;
     }
     if (mySoftWrapModel.getSoftWrapsIntroducedLinesNumber() == 0) {
       int line = myFoldingModel.getLogicalLineForVisualLineWithoutSoftWraps(visualLine);
-      return myDocument.getLineStartOffset(line);
+      return document.lineStartOffset(line);
     }
+    int offset = visualLineToOffsetBySoftWraps(document, visualLine);
+    return offset >= 0 ? offset : visualLineToOffsetByOffsets(document, visualLine);
+  }
+
+  /**
+   * Gives the start offset of the visual line {@code visualLine} from a search of the soft wraps.
+   * It gives -1 when a collapsed fold region hides a soft wrap, or when the soft wraps do not agree with the document.
+   */
+  private int visualLineToOffsetBySoftWraps(@NotNull DocumentText document, int visualLine) {
+    List<? extends SoftWrap> softWraps = mySoftWrapModel.getRegisteredSoftWraps();
+    int low = 0;
+    int high = softWraps.size() - 1;
+    int wrapsUpToLine = 0;
+    boolean wrapStartsLine = false;
+    while (low <= high) {
+      int mid = (low + high) >>> 1;
+      int wrapLine = softWrapVisualLine(document, softWraps.get(mid).getStart(), mid);
+      if (wrapLine < 0) {
+        return -1;
+      }
+      if (wrapLine <= visualLine) {
+        wrapsUpToLine = mid + 1;
+        wrapStartsLine = wrapLine == visualLine;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    if (wrapStartsLine) {
+      return softWraps.get(wrapsUpToLine - 1).getStart();
+    }
+    int line = myFoldingModel.getLogicalLineForVisualLineWithoutSoftWraps(visualLine - wrapsUpToLine);
+    return line < document.lineCount() ? document.lineStartOffset(line) : -1;
+  }
+
+  /**
+   * Gives the visual line that the soft wrap with the index {@code wrapIndex} starts.
+   * It gives -1 when a collapsed fold region hides the soft wrap.
+   */
+  private int softWrapVisualLine(@NotNull DocumentText document, int wrapStart, int wrapIndex) {
+    FoldRegion outermostCollapsed = myFoldingModel.getCollapsedRegionAtOffset(wrapStart);
+    if (outermostCollapsed != null && wrapStart > outermostCollapsed.getStartOffset()) {
+      return -1;
+    }
+    return document.lineNumber(wrapStart) - myFoldingModel.getFoldedLinesCountBefore(wrapStart) + wrapIndex + 1;
+  }
+
+  /**
+   * Gives the start offset of the visual line {@code visualLine} from a search of all offsets of the document.
+   */
+  private int visualLineToOffsetByOffsets(@NotNull DocumentText document, int visualLine) {
     int current = ObjectUtils.binarySearch(
       0,
-      myDocument.getTextLength(),
-      mid -> Integer.compare(offsetToVisualLine(mid, false), visualLine)
+      document.length(),
+      mid -> Integer.compare(offsetToVisualLine(document, mid, false), visualLine)
     );
     if (current < 0) {
       current = -current - 1;
     }
-    return visualLineStartOffset(current, true);
+    return visualLineStartOffset(document, current, true);
   }
 
-  float getRightAlignmentLineStartX(int visualLine) {
-    checkRightAlignment();
-    int max = getRightAlignmentMarginX();
+  float getRightAlignmentLineStartX(int visualLine, @NotNull EditorStateSnapshot state) {
+    checkRightAlignment(state);
+    DocumentText document = myDocument.getDocumentText();
+    int max = getRightAlignmentMarginX(state);
     float shift = visualLine == 0 ? getPrefixTextWidthInPixels() : 0;
-    if (visualLine >= getVisibleLineCount()) {
+    if (visualLine >= getVisibleLineCount(document)) {
       return max - shift;
     }
-    VisualLinesIterator iterator = createVisualLinesIterator(visualLine);
+    VisualLinesIterator iterator = createVisualLinesIterator(document, visualLine);
     int lineWidth = getSizeManager().getVisualLineWidth(iterator, false);
     return Math.max(max - lineWidth, 0);
   }
 
-  int getRightAlignmentMarginX() {
-    checkRightAlignment();
+  int getRightAlignmentMarginX(@NotNull EditorStateSnapshot state) {
+    checkRightAlignment(state);
     EditorEx editor = myView.getEditor();
     JScrollBar vsb = editor.getScrollPane().getVerticalScrollBar();
-    int vsbWidth = vsb != null && editor.getVerticalScrollbarOrientation() == EditorEx.VERTICAL_SCROLLBAR_RIGHT
+    int vsbWidth = vsb != null && state.getVerticalScrollbarOrientation() == EditorEx.VERTICAL_SCROLLBAR_RIGHT
                    ? vsb.getWidth()
                    : 0;
     return editor.getContentComponent().getWidth()
@@ -354,17 +407,19 @@ final class EditorCoordinateMapper {
   }
 
   /// @noinspection IntegerDivisionInFloatingPointContext
-  @NotNull VisualPosition xyToVisualPosition(@NotNull Point2D p) {
+  @NotNull VisualPosition xyToVisualPosition(@NotNull DocumentText document, @NotNull Point2D p) {
     int visualLine = yToVisualLine((int) p.getY());
     int lastColumn = 0;
-    float x = getStartX(visualLine);
+    EditorStateSnapshot state = getStateSnapshot();
+    float x = getStartX(visualLine, state);
     float px = (float) p.getX();
     int logicalLine = -1;
-    if (visualLine < getVisibleLineCount()) {
+    if (visualLine < getVisibleLineCount(document)) {
       int maxOffset = 0;
-      int visualLineStartOffset = visualLineToOffset(visualLine);
-      for (var fragment : createVisualLineFragmentsIterator(visualLineStartOffset, false, true)) {
-        if (fragment.getCurrentFoldRegion() instanceof CustomFoldRegion) {
+      int visualLineStartOffset = visualLineToOffset(document, visualLine);
+      var fragments = VisualLineFragmentsIterator.createAligned(myView, document, visualLineStartOffset, false, state);
+      for (var fragment : fragments) {
+        if (fragment.getFoldRegion() instanceof CustomFoldRegion) {
           return new VisualPosition(visualLine, 0);
         }
         if (px <= fragment.getStartX()) {
@@ -413,7 +468,7 @@ final class EditorCoordinateMapper {
         }
         logicalLine = -1;
       } else if (logicalLine == -1) {
-        logicalLine = myDocument.getLineNumber(visualLineStartOffset);
+        logicalLine = document.lineNumber(visualLineStartOffset);
       }
     }
     float plainSpaceWidth = getPlainSpaceWidth();
@@ -448,18 +503,20 @@ final class EditorCoordinateMapper {
     );
   }
 
-  @NotNull Point2D visualPositionToXY(@NotNull VisualPosition pos) {
+  @NotNull Point2D visualPositionToXY(@NotNull DocumentText document, @NotNull VisualPosition pos) {
     int visualLine = pos.line;
     int column = pos.column;
-    int y = visualLineToY(visualLine);
-    float x = getStartX(visualLine);
+    int y = visualLineToY(document, visualLine);
+    EditorStateSnapshot state = getStateSnapshot();
+    float x = getStartX(visualLine, state);
     int lastColumn = 0;
     int logicalLine = -1;
-    if (visualLine < getVisibleLineCount()) {
+    if (visualLine < getVisibleLineCount(document)) {
       int maxOffset = 0;
-      int visualLineStartOffset = visualLineToOffset(visualLine);
-      for (var fragment : createVisualLineFragmentsIterator(visualLineStartOffset, false, true)) {
-        if (fragment.getCurrentFoldRegion() instanceof CustomFoldRegion) {
+      int visualLineStartOffset = visualLineToOffset(document, visualLine);
+      var fragments = VisualLineFragmentsIterator.createAligned(myView, document, visualLineStartOffset, false, state);
+      for (var fragment : fragments) {
+        if (fragment.getFoldRegion() instanceof CustomFoldRegion) {
           return new Point2D.Double(fragment.getStartX(), y);
         }
         int startVisualColumn = fragment.getStartVisualColumn();
@@ -480,7 +537,7 @@ final class EditorCoordinateMapper {
         column--;
         x += mySoftWrapModel.getMinDrawingWidthInPixels(SoftWrapDrawingType.BEFORE_SOFT_WRAP_LINE_FEED);
       } else if (logicalLine == -1) {
-        logicalLine = myDocument.getLineNumber(visualLineStartOffset);
+        logicalLine = document.lineNumber(visualLineStartOffset);
       }
     }
     if (column > lastColumn + 1 && logicalLine >= 0) {
@@ -502,25 +559,25 @@ final class EditorCoordinateMapper {
     return new Point2D.Double(x + additionalShift, y);
   }
 
-  @NotNull Point2D offsetToXY(int offset, boolean leanTowardsLargerOffsets, boolean beforeSoftWrap) {
-    offset = Math.clamp(offset, 0, myDocument.getTextLength());
-    offset = DocumentUtil.alignToCodePointBoundary(myDocument, offset);
-    int logicalLine = myDocument.getLineNumber(offset);
-    int visualLine = offsetToVisualLine(offset, beforeSoftWrap);
-    int visualLineStartOffset = visualLineToOffset(visualLine);
-    int y = visualLineToY(visualLine);
-    float x = getStartX(logicalLine);
+  @NotNull Point2D offsetToXY(@NotNull DocumentText document, int offset, boolean leanTowardsLargerOffsets, boolean beforeSoftWrap) {
+    offset = Math.clamp(offset, 0, document.length());
+    offset = DocumentTextUtil.alignToCodePointBoundary(document, offset);
+    int visualLine = offsetToVisualLine(document, offset, beforeSoftWrap);
+    int visualLineStartOffset = visualLineToOffset(document, visualLine);
+    int y = visualLineToY(document, visualLine);
+    EditorStateSnapshot state = getStateSnapshot();
+    float x = getStartX(visualLine, state);
     boolean firstFragment = true;
-    for (var fragment : createVisualLineFragmentsIterator(offset, beforeSoftWrap, true)) {
+    for (var fragment : VisualLineFragmentsIterator.createAligned(myView, document, offset, beforeSoftWrap, state)) {
       if (firstFragment && offset == visualLineStartOffset && !leanTowardsLargerOffsets ||
-          fragment.getCurrentFoldRegion() instanceof CustomFoldRegion) {
+          fragment.getFoldRegion() instanceof CustomFoldRegion) {
         x = fragment.getStartX();
         break;
       }
       firstFragment = false;
       int minOffset = fragment.getMinOffset();
       int maxOffset = fragment.getMaxOffset();
-      if (fragment.getCurrentInlay() == null &&
+      if (fragment.getInlay() == null &&
           (offset > minOffset && offset < maxOffset ||
           offset == minOffset && leanTowardsLargerOffsets ||
           offset == maxOffset && !leanTowardsLargerOffsets)) {
@@ -533,22 +590,22 @@ final class EditorCoordinateMapper {
     return new Point2D.Double(x, y);
   }
 
-  int getVisibleLineCount() {
-    return Math.max(1, getVisibleLogicalLinesCount() + mySoftWrapModel.getSoftWrapsIntroducedLinesNumber());
+  int getVisibleLineCount(@NotNull DocumentText document) {
+    return Math.max(1, getVisibleLogicalLinesCount(document) + mySoftWrapModel.getSoftWrapsIntroducedLinesNumber());
   }
 
   /**
    * @return the number of visible logical lines, which is the number of total logical lines minus the number of folded lines
    */
-  private int getVisibleLogicalLinesCount() {
-    return myDocument.getLineCount() - myFoldingModel.getTotalNumberOfFoldedLines();
+  private int getVisibleLogicalLinesCount(DocumentText document) {
+    return document.lineCount() - myFoldingModel.getTotalNumberOfFoldedLines();
   }
 
   /// @noinspection SameParameterValue
-  private int visualLineStartOffset(int offset, boolean leanForward) {
-    offset = DocumentUtil.alignToCodePointBoundary(myDocument, offset);
-    int result = EditorUtil.getNotFoldedLineStartOffset(myDocument, myFoldingModel, offset, false);
-    List<? extends SoftWrap> softWraps = mySoftWrapModel.getRegisteredSoftWraps();
+  private int visualLineStartOffset(@NotNull DocumentText document, int offset, boolean leanForward) {
+    offset = DocumentTextUtil.alignToCodePointBoundary(document, offset);
+    int result = EditorUtil.getNotFoldedLineStartOffset(document, myFoldingModel, offset, false);
+    var softWraps = mySoftWrapModel.getRegisteredSoftWraps();
     int currentOrPrevWrapIndex = mySoftWrapModel.getSoftWrapIndex(offset);
     SoftWrap currentOrPrevWrap;
     if (currentOrPrevWrapIndex < 0) {
@@ -590,18 +647,14 @@ final class EditorCoordinateMapper {
     return remainingVisColumns - inlayCount;
   }
 
-  private float getStartX(int line) {
-    return isRightAligned()
-           ? getRightAlignmentLineStartX(line)
+  private float getStartX(int line, @NotNull EditorStateSnapshot state) {
+    return state.isRightAligned()
+           ? getRightAlignmentLineStartX(line, state)
            : getInsets().left + (line == 0 ? getPrefixTextWidthInPixels() : 0);
   }
 
-  private @NotNull Iterable<VisualLineFragmentsIterator.Fragment> createVisualLineFragmentsIterator(int offset, boolean beforeSoftWrap, boolean align) {
-    return VisualLineFragmentsIterator.create(myView, offset, beforeSoftWrap, align);
-  }
-
-  private @NotNull VisualLinesIterator createVisualLinesIterator(int visualLine) {
-    return new VisualLinesIterator(myView, visualLine);
+  private @NotNull VisualLinesIterator createVisualLinesIterator(@NotNull DocumentText document, int visualLine) {
+    return new VisualLinesIterator(document, myView, visualLine);
   }
 
   private float getPlainSpaceWidth() {
@@ -620,16 +673,16 @@ final class EditorCoordinateMapper {
     return myView.getLineHeight();
   }
 
-  private boolean isRightAligned() {
-    return myView.getEditor().isRightAligned();
+  private @NotNull EditorStateSnapshot getStateSnapshot() {
+    return myView.getEditor().getStateSnapshot();
   }
 
   private EditorSizeManager getSizeManager() {
     return myView.getSizeManager();
   }
 
-  private void checkRightAlignment() {
-    if (!isRightAligned()) {
+  private static void checkRightAlignment(@NotNull EditorStateSnapshot state) {
+    if (!state.isRightAligned()) {
       throw new IllegalStateException("Editor is not right-aligned");
     }
   }

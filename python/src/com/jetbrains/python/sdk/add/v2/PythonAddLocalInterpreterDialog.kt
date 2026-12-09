@@ -31,7 +31,7 @@ import javax.swing.JComponent
 internal class PythonAddLocalInterpreterDialog(
   private val dialogPresenter: PythonAddLocalInterpreterPresenter,
   /** Environment manager to preselect (e.g. when opened from a specific tool's "add new environment" row); `null` keeps the dialog default. */
-  private val preselectManager: PythonSupportedEnvironmentManagers? = null,
+  private val preselectManager: PythonEnvironmentManager? = null,
 ) : DialogWrapper(dialogPresenter.moduleOrProject.project) {
 
   private lateinit var mainPanel: PythonAddCustomInterpreter<PathHolder.Eel>
@@ -50,7 +50,7 @@ internal class PythonAddLocalInterpreterDialog(
     return "create.python.interpreter"
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun doOKAction() {
     super.doOKAction()
     val addEnvironment = mainPanel.currentSdkManager
@@ -69,7 +69,7 @@ internal class PythonAddLocalInterpreterDialog(
     val errorSink = ErrorSink().withProject(project)
 
     val rootPanel = panel {
-      model = PythonLocalAddInterpreterModel(ProjectPathFlows.create(basePath), EelFileSystem(eelApi = eel))
+      model = PythonLocalAddInterpreterModel(ProjectPathFlows.create(basePath), EelFileSystem(eelApi = eel), project)
       model.navigator.selectionMode = AtomicProperty(PythonInterpreterSelectionMode.CUSTOM)
       mainPanel = PythonAddCustomInterpreter(
         model = model,

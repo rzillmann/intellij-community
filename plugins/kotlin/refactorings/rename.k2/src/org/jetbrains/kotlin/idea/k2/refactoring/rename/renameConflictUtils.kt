@@ -11,6 +11,7 @@ import com.intellij.psi.search.searches.MethodReferencesSearch
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.usageView.UsageInfo
+import com.intellij.util.containers.ContainerUtil
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
 import org.jetbrains.kotlin.analysis.api.resolution.KaExplicitReceiverValue
@@ -60,8 +61,6 @@ import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.createExpressionByPattern
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedElementSelector
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
-import org.jetbrains.kotlin.utils.addIfNotNull
-import org.jetbrains.kotlin.utils.addToStdlib.runUnless
 
 fun checkClassNameShadowing(
     declaration: KtClassLikeDeclaration,
@@ -161,14 +160,14 @@ fun checkCallableShadowing(
             val resolvedSymbol = resolveCall?.symbol
             if (resolvedSymbol is KaSyntheticJavaPropertySymbol) {
                 val getter = resolvedSymbol.javaGetterSymbol.psi
-                externalDeclarations.addIfNotNull(getter)
-                externalDeclarations.addIfNotNull(resolvedSymbol.javaSetterSymbol?.psi)
+                ContainerUtil.addIfNotNull(externalDeclarations, getter)
+                ContainerUtil.addIfNotNull(externalDeclarations, resolvedSymbol.javaSetterSymbol?.psi)
                 getter
             } else {
                 val element = resolvedSymbol?.psi
                     //callable references are ignored now by resolveCallOld() in AA, thus they require separate treatment here
                     ?: (copyCallExpression as? KtCallableReferenceExpression)?.callableReference?.mainReference?.resolve()
-                externalDeclarations.addIfNotNull(element)
+                ContainerUtil.addIfNotNull(externalDeclarations, element)
                 element
             }
         }
@@ -244,7 +243,7 @@ fun checkCallableShadowing(
         processedDeclarations.addAll(externalDeclarations)
         processedDeclarations.addAll(shadowedElements)
         retargetExternalDeclarations(declaration, newName) {
-            val callableDeclaration = it.psi as? KtNamedDeclaration
+            val callableDeclaration = it.psi
             if (callableDeclaration != null && processedDeclarations.add(callableDeclaration)) {
                 retargetExternalDeclaration(callableDeclaration)
             }
@@ -323,7 +322,14 @@ private fun createQualifiedExpression(callExpression: KtExpression, newName: Str
         }
 
         val qualifierText = when (receiver) {
-            is KaImplicitReceiverValue -> runUnless(singleCall?.symbol?.isCompanion == true) { getThisQualifier(receiver) }
+            is KaImplicitReceiverValue -> {
+                val symbol = singleCall?.symbol
+                if (symbol?.isCompanion == true) {
+                    (symbol.containingDeclaration as? KaClassSymbol)?.classId?.asSingleFqName()?.quoteIfNeeded()?.asString()
+                } else {
+                    getThisQualifier(receiver)
+                }
+            }
 
             is KaExplicitReceiverValue -> {
                 getExplicitQualifier(receiver) ?: return QualifiedState(null, true)

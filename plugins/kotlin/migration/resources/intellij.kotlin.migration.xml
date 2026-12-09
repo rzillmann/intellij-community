@@ -2,6 +2,7 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <plugin id="org.jetbrains.kotlin"/>
+    <module name="intellij.kotlin.base.codeInsight"/>
     <module name="intellij.kotlin.base.compilerConfiguration"/>
     <module name="intellij.kotlin.base.plugin"/>
     <module name="intellij.kotlin.base.projectStructure"/>
@@ -9,7 +10,9 @@
     <module name="intellij.kotlin.base.util"/>
     <module name="intellij.kotlin.formatter"/>
     <module name="intellij.kotlin.ide"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation.cli.options"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>

@@ -17,6 +17,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.name
 import kotlin.script.experimental.api.ScriptCompilationConfigurationKeys
 import kotlin.script.experimental.host.ScriptingHostConfiguration
+import kotlin.script.experimental.host.getRefinementEnvironment
 import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
 import kotlin.script.experimental.util.PropertiesCollection
 
@@ -25,8 +26,8 @@ private const val GRADLE_WITH_NEW_SCRIPTING_TEMPLATES = "9.1"
 class GradleDefinitionsParams(
     val workingDir: String,
     val gradleHome: String,
-    val javaHome: String?, // null due to k1
-    val gradleVersion: String?, // null due to k1
+    val javaHome: String,
+    val gradleVersion: String,
     val jvmArguments: List<String>,
     val environment: Map<String, String>,
 )
@@ -36,7 +37,7 @@ fun loadGradleDefinitions(params: GradleDefinitionsParams): List<GradleScriptDef
     val templateClasspath = getFullDefinitionsClasspath(gradleLibDir)
     val kotlinLibsClassPath = kotlinStdlibAndCompiler(gradleLibDir)
 
-    val templateClasses = getGradleTemplatesNames(params.gradleVersion?.let { GradleVersion.version(it) })
+    val templateClasses = getGradleTemplatesNames(GradleVersion.version(params.gradleVersion))
 
     val hostConfiguration = params.toHostConfiguration()
     return loadDefinitionsFromTemplates(
@@ -70,19 +71,23 @@ fun getGradleTemplatesNames(gradleVersion: GradleVersion?): List<String> {
     return templateClasses
 }
 
-private fun GradleDefinitionsParams.toHostConfiguration(): ScriptingHostConfiguration =
-    ScriptingHostConfiguration(defaultJvmScriptingHostConfiguration) {
-        getEnvironment {
-            mapOf(
-                "gradleHome" to gradleHome.let(::File),
-                "gradleJavaHome" to javaHome,
-                "projectRoot" to workingDir.let(::File),
-                "gradleOptions" to emptyList<String>(), // There is no option in UI to set project wide gradleOptions
-                "gradleJvmOptions" to jvmArguments,
-                "gradleEnvironmentVariables" to environment
-            )
-        }
+private fun GradleDefinitionsParams.toHostConfiguration(): ScriptingHostConfiguration {
+    val refinementEnvironment = {
+        mapOf(
+            "gradleHome" to gradleHome.let(::File),
+            "gradleJavaHome" to javaHome,
+            "projectRoot" to workingDir.let(::File),
+            "gradleOptions" to emptyList<String>(), // There is no option in UI to set project wide gradleOptions
+            "gradleJvmOptions" to jvmArguments,
+            "gradleEnvironmentVariables" to environment
+        )
     }
+    return ScriptingHostConfiguration(defaultJvmScriptingHostConfiguration) {
+        getRefinementEnvironment(refinementEnvironment)
+        // still consumed by the Gradle script definitions
+        @Suppress("DEPRECATION") getEnvironment(refinementEnvironment)
+    }
+}
 
 fun String?.toGradleHomePath(): Path {
     if (this == null) error(KotlinGradleScriptingBundle.message("error.text.unable.to.get.gradle.home.directory"))

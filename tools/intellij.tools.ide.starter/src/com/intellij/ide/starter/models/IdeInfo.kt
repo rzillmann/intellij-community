@@ -47,6 +47,9 @@ data class IdeInfo(
 
   val fullName: String,
 
+  /** The OS that the installer is for. [com.intellij.ide.starter.ide.installer.StandardInstaller] sets it. */
+  val installerOs: OS = OS.CURRENT,
+
   val getInstaller: (IdeInfo) -> IdeInstaller = { di.direct.instance<IdeInstallerFactory>().createInstaller(it) }
 ) {
   val isFrontend: Boolean = platformPrefix == PlatformUtils.JETBRAINS_CLIENT_PREFIX
@@ -80,14 +83,13 @@ data class IdeInfo(
         "CL" -> "CLion"
         "DS" -> "dataspell"
         "PC" -> "pycharmPC"
-        "QA" -> "aqua"
         "RR" -> "RustRover"
         "AI" -> "AndroidStudio"
         "JBC" -> PlatformUtils.JETBRAINS_CLIENT_PREFIX
         "RD" -> "JetBrains.Rider"
         "WRS" -> "writerside"
         "GW" -> "gateway"
-        "JB" -> "ij-void"
+        "JB" -> "unified-ide"
         else -> error("Unknown product code: $productCode")
       }
 
@@ -104,7 +106,7 @@ data class IdeInfo(
 
   val installerFileExt: String
     get() {
-      val ext = when (OS.CURRENT) {
+      val ext = when (installerOs) {
         OS.Windows -> ".exe"
         OS.Linux -> ".tar.gz"
         OS.macOS -> ".dmg"

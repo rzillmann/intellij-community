@@ -1,7 +1,6 @@
 <idea-plugin visibility="public" xmlns:xi="http://www.w3.org/2001/XInclude">
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
-    <module name="fleet.rhizomedb"/>
     <module name="intellij.libraries.caffeine"/>
     <module name="intellij.libraries.cli.parser"/>
     <module name="intellij.libraries.commons.lang3"/>
@@ -50,7 +49,6 @@
     <module name="intellij.platform.editor.ex"/>
     <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.eel.provider"/>
-    <module name="intellij.platform.experiment"/>
     <module name="intellij.platform.foldings"/>
     <module name="intellij.platform.ide.codeinsight.inline"/>
     <module name="intellij.platform.ide.concurrency"/>
@@ -65,7 +63,6 @@
     <module name="intellij.platform.ide.util.io.impl"/>
     <module name="intellij.platform.indexing"/>
     <module name="intellij.platform.indexing.impl"/>
-    <module name="intellij.platform.kernel"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.core"/>
     <module name="intellij.platform.locking.impl"/>
@@ -211,6 +208,9 @@
     <extensionPoint qualifiedName="com.intellij.consoleOptionsProvider" beanClass="com.intellij.execution.console.ConsoleOptionsProviderEP" dynamic="true">
       <with attribute="instance" implements="com.intellij.openapi.options.UnnamedConfigurable" />
     </extensionPoint>
+    <extensionPoint qualifiedName="com.intellij.runLineMarkerContributor" beanClass="com.intellij.lang.LanguageExtensionPoint" dynamic="true">
+      <with attribute="implementationClass" implements="com.intellij.execution.lineMarker.RunLineMarkerContributorBase"/>
+    </extensionPoint>
     <extensionPoint dynamic="true" qualifiedName="com.intellij.editorAppearanceConfigurable" beanClass="com.intellij.application.options.editor.EditorAppearanceConfigurableEP">
       <with attribute="instance" implements="com.intellij.openapi.options.UnnamedConfigurable"/>
     </extensionPoint>
@@ -253,6 +253,7 @@
     <extensionPoint qualifiedName="com.intellij.saveFileAsTemplateHandler" interface="com.intellij.ide.actions.SaveFileAsTemplateHandler" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.printOption" interface="com.intellij.codeEditor.printing.PrintOption" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.findInProjectExtension" interface="com.intellij.find.impl.FindInProjectExtension" dynamic="true" />
+    <extensionPoint qualifiedName="com.intellij.findInProjectDirectoriesProvider" interface="com.intellij.find.impl.FindInProjectDirectoriesProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.patterns.patternClass" beanClass="com.intellij.patterns.compiler.PatternClassBean" dynamic="true">
       <with attribute="className" implements="java.lang.Object"/>
     </extensionPoint>
@@ -294,6 +295,18 @@
     <extensionPoint qualifiedName="com.intellij.refactoring.codeVisionSupport"
                     interface="com.intellij.refactoring.RefactoringCodeVisionSupport"
                     dynamic="true" />
+
+    <extensionPoint qualifiedName="com.intellij.codeInsight.inlayHintSettingsOverrider"
+                    interface="com.intellij.codeInsight.hints.InlayHintSettingsOverrider" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.codeInsight.inlayContextMenuContributor"
+                    interface="com.intellij.codeInsight.hints.InlayContextMenuContributor" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.codeInsight.declarativeInlayPayloadContributor"
+                    interface="com.intellij.codeInsight.hints.declarative.impl.DeclarativeInlayPayloadContributor" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.codeVision.codeVisionEntryExtraActionContributor"
+                    interface="com.intellij.codeInsight.codeVision.ui.CodeVisionEntryExtraActionContributor" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.codeInsight.inlaySettingsConfigurableFactory"
+                    interface="com.intellij.codeInsight.hints.settings.InlaySettingsConfigurableFactory" dynamic="true"/>
+
     <extensionPoint qualifiedName="com.intellij.modelScopeItemPresenter" interface="com.intellij.analysis.dialog.ModelScopeItemPresenter" />
     <extensionPoint qualifiedName="com.intellij.defaultLiveTemplatesProvider" interface="com.intellij.codeInsight.template.impl.DefaultLiveTemplatesProvider"/>
     <extensionPoint qualifiedName="com.intellij.defaultLiveTemplates" beanClass="com.intellij.codeInsight.template.impl.DefaultLiveTemplateEP" dynamic="true"/>
@@ -314,6 +327,9 @@
                     dynamic="true"/>
     <extensionPoint name="projectViewSelectInTargetProvider"
                     interface="com.intellij.ide.impl.ProjectViewSelectInTargetProvider"
+                    dynamic="true"/>
+    <extensionPoint name="selectInPrefetcher"
+                    interface="com.intellij.ide.impl.SelectInPrefetcher"
                     dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.workspaceModel.optionalExclusionContributor" dynamic="true"
                     interface="com.intellij.workspaceModel.ide.OptionalExclusionContributor"/>
@@ -366,6 +382,8 @@
                     dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.lookup.usageDetails" interface="com.intellij.codeInsight.lookup.impl.LookupUsageDescriptor" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.createDirectoryCompletionContributor" interface="com.intellij.ide.actions.CreateDirectoryCompletionContributor" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.copyReference.targetProvider" dynamic="true" interface="com.intellij.ide.actions.copyReference.CopyReferenceTargetProvider"/>
+    <extensionPoint qualifiedName="com.intellij.copyReference.symbolTargetProvider" dynamic="true" interface="com.intellij.ide.actions.copyReference.SymbolCopyReferenceTargetProvider"/>
     <extensionPoint dynamic="true" qualifiedName="com.intellij.codeCompletionConfigurable" beanClass="com.intellij.application.options.CodeCompletionConfigurableEP">
       <with attribute="instance" implements="com.intellij.openapi.options.UnnamedConfigurable" />
     </extensionPoint>
@@ -472,6 +490,7 @@
     <extensionPoint qualifiedName="com.intellij.resultHandlerProvider" interface="com.intellij.codeInspection.incorrectFormatting.IncorrectFormattingResultHandlerProvider"/>
     <extensionPoint qualifiedName="com.intellij.refactoring.copyHandler" interface="com.intellij.refactoring.copy.CopyHandlerDelegate" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.refactoring.moveHandler" interface="com.intellij.refactoring.move.MoveHandlerDelegate" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.refactoring.fileMoveVeto" interface="com.intellij.refactoring.move.FileMoveVeto" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.refactoring.invertBoolean" beanClass="com.intellij.lang.LanguageExtensionPoint" dynamic="true">
       <with attribute="implementationClass" implements="com.intellij.refactoring.invertBoolean.InvertBooleanDelegate"/>
     </extensionPoint>
@@ -483,7 +502,17 @@
     </extensionPoint>
     <extensionPoint qualifiedName="com.intellij.refactoring.moveDirectoryWithClassesHelper" interface="com.intellij.refactoring.move.moveClassesOrPackages.MoveDirectoryWithClassesHelper" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.refactoring.safeDeleteProcessor" interface="com.intellij.refactoring.safeDelete.SafeDeleteProcessorDelegate" dynamic="true"/>
-    <extensionPoint qualifiedName="com.intellij.refactoring.safeDeleteAvailability" interface="com.intellij.refactoring.safeDelete.SafeDeleteAvailability" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.refactoring.modPlanSafeDeleteProvider"
+                    interface="com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.refactoring.modPlanRenameProvider"
+                    interface="com.intellij.refactoring.modplan.rename.ModPlanRenameProvider" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.refactoring.modPlanMoveProvider"
+                    interface="com.intellij.refactoring.modplan.move.ModPlanMoveProvider" dynamic="true"/>
+    <!-- Temporary. See ModPlanRenameSupportedLanguage. Remove it when every language has its providers. -->
+    <extensionPoint qualifiedName="com.intellij.refactoring.modPlanRenameSupportedLanguage"
+                    beanClass="com.intellij.refactoring.modplan.rename.ModPlanRenameSupportedLanguage" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.refactoring.modPlanCopyProvider"
+                    interface="com.intellij.refactoring.modplan.copy.ModPlanCopyProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.moveFileHandler" interface="com.intellij.refactoring.move.moveFilesOrDirectories.MoveFileHandler" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.rename.symbolRenameTargetFactory" dynamic="true"
                     interface="com.intellij.refactoring.rename.symbol.SymbolRenameTargetFactory"/>
@@ -562,6 +591,14 @@
     <projectSettings service="com.intellij.ui.tabs.PerUserFileColorModelStorageManager"/>
     <projectSettings service="com.intellij.ui.tabs.PerTeamFileColorModelStorageManager"/>
     <applicationSettings service="com.intellij.codeInsight.hints.chain.DeclarativeCallChainInlaySettings"/>
+    <registryKey key="daemon.suppress.stub.inconsistency.errors" defaultValue="true" restartRequired="false"
+                 description="Log stub inconsistencies at debug level during highlighting"/>
+    <registryKey key="refactoring.safeDelete.modPlan" defaultValue="false" restartRequired="false"
+                 description="Run the interactive Safe Delete on the ModPlan engine, in the same steps, where the engine supports the elements"/>
+    <registryKey key="refactoring.rename.modPlan" defaultValue="false" restartRequired="false"
+                 description="Run the Rename of the dialog and the inline Rename of members on the ModPlan engine, in the same steps, where the engine supports the elements"/>
+    <registryKey key="refactoring.copyClass.modPlan" defaultValue="true" restartRequired="false"
+                 description="Run the Copy of files, directories and classes on the ModPlan engine, where the engine supports the elements"/>
     <registryKey key="hyperlink.ide.decompiler.open.file" defaultValue="true" description="Load binary files in hyperlink on background thread"/>
     <registryKey key="build.console.max.inlays" defaultValue="100"
                  description="Maximum number of Swing component inlays in the single build console. Extra messages are printed as plain text."/>
@@ -576,6 +613,11 @@
                  description="How long a scanning thread may keep a read action after a write action became pending, in ms"/>
     <registryKey key="ide.scanning.cancellation.monitor.max.reports" defaultValue="10"
                  description="Maximum number of scanning cancellation reports per session. Use '-1' to keep reporting."/>
+    <registryKey key="search.everywhere.goto.file.literal.directory.match" defaultValue="true"
+                 description="Goto File resolves a directory pattern that is a literal path through the VFS cache, instead of walking the project tree."/>
+    <registryKey key="editor.injection.halloween.party" defaultValue="false"
+                 description="Gives each injected fragment a random installed font family. This is an internal demo of the editor font families."/>
+    <postStartupActivity implementation="com.intellij.codeInsight.daemon.impl.InjectionHalloweenPartyActivity"/>
     <applicationService serviceImplementation="com.intellij.codeInsight.template.TemplateGroupOrderProvider" open="true"/>
     <appStarter id="intentions" implementation="com.intellij.help.impl.IntentionDump" internal="true"/>
     <appStarter id="inspections" implementation="com.intellij.help.impl.InspectionDump" internal="true"/>
@@ -584,9 +626,6 @@
                         serviceImplementation="com.intellij.ide.actions.searcheverywhere.SearchEverywhereMlTabsCustomizationStrategy"/>
     <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorPaletteFactory"
                         serviceImplementation="com.intellij.openapi.options.colors.EditorColorPaletteFactoryImpl"/>
-    <statistics.applicationUsagesCollector implementation="com.intellij.ide.scratch.ScratchFilesUsagesCollector"/>
-    <projectService serviceInterface="com.intellij.openapi.project.UnindexedFilesScannerExecutor"
-                    serviceImplementation="com.intellij.util.indexing.UnindexedFilesScannerExecutorImpl"/>
     <applicationService serviceInterface="com.intellij.openapi.options.colors.ColorSettingsPages"
                         serviceImplementation="com.intellij.openapi.options.colors.pages.ColorSettingsPagesImpl"/>
     <applicationService serviceInterface="com.intellij.psi.search.scope.packageSet.PackageSetFactory"
@@ -683,15 +722,6 @@
       serviceImplementation="com.intellij.codeInspection.ui.UiDslOptPaneRenderer"/>
     <psi.declarationProvider implementation="com.intellij.model.psi.impl.DefaultPsiSymbolDeclarationProvider" order="last"/>
     <referencesSearch implementation="com.intellij.psi.impl.search.NonPhysicalReferenceSearcher"/>
-    <!-- FileBasedIndex / SerializationManager is quite important and in any case will be used better to preload it -->
-    <applicationService serviceInterface="com.intellij.util.indexing.FileBasedIndex"
-                        serviceImplementation="com.intellij.util.indexing.FileBasedIndexImpl" preload="notLightEdit"/>
-    <vfs.asyncListener implementation="com.intellij.util.indexing.events.ChangedFilesCollector"/>
-    <applicationService serviceImplementation="com.intellij.util.indexing.diagnostic.IndexDiagnosticDumper" preload="notLightEdit"/>
-    <applicationService serviceInterface="com.intellij.psi.stubs.StubIndex"
-                        serviceImplementation="com.intellij.psi.stubs.StubIndexImpl" preload="notLightEdit"/>
-    <applicationService serviceInterface="com.intellij.psi.stubs.StubUpdatableIndexFactory"
-                        serviceImplementation="com.intellij.psi.stubs.StubUpdatableIndexFactoryImpl"/>
     <applicationService serviceImplementation="com.intellij.codeInsight.TargetElementUtil" open="true"/>
     <applicationService serviceInterface="com.intellij.codeInsight.completion.CompletionService"
                         serviceImplementation="com.intellij.codeInsight.completion.impl.CompletionServiceImpl"
@@ -721,7 +751,6 @@
                         serviceImplementation="com.intellij.util.indexing.EntityIndexingServiceImpl"/>
     <projectService serviceInterface="com.intellij.util.indexing.IndexingIteratorsProvider"
                     serviceImplementation="com.intellij.util.indexing.roots.IndexingIteratorsProviderImpl"/>
-    <projectService serviceImplementation="com.intellij.util.indexing.projectFilter.ProjectIndexableFilesFilterHealthCheck"/>
     <applicationService serviceImplementation="com.intellij.packageDependencies.DependencyUISettings"/>
     <applicationService serviceImplementation="com.intellij.refactoring.rename.RenameHandlerRegistry" open="true"/>
     <projectService serviceInterface="com.intellij.ide.fileTemplates.FileTemplateManager"
@@ -766,7 +795,7 @@
       implementation="com.intellij.codeInsight.intention.impl.config.IntentionSearchableOptionContributor"/>
     <applicationService serviceInterface="com.intellij.find.FindSettings"
                         serviceImplementation="com.intellij.find.impl.LangFindSettingsImpl"/>
-    <applicationInitializedListener implementation="com.intellij.find.impl.FindSettingsInitializer"/>
+    <applicationActivity implementation="com.intellij.find.impl.FindSettingsInitializer"/>
     <projectService serviceInterface="com.intellij.find.FindInProjectSettings"
                     serviceImplementation="com.intellij.find.impl.FindInProjectRecents"/>
     <projectService serviceInterface="com.intellij.ide.util.FileStructurePopupLoadingStateUpdater" open="true"
@@ -779,8 +808,6 @@
                         serviceImplementation="com.intellij.psi.search.PredefinedSearchScopeProviderImpl"/>
     <applicationService serviceInterface="com.intellij.patterns.compiler.PatternCompilerFactory"
                         serviceImplementation="com.intellij.patterns.compiler.PatternCompilerFactoryImpl"/>
-    <applicationService serviceInterface="com.intellij.psi.stubs.StubTreeLoader"
-                        serviceImplementation="com.intellij.psi.stubs.StubTreeLoaderImpl"/>
     <applicationService serviceInterface="com.intellij.platform.backend.navigation.NavigationRequests"
                         serviceImplementation="com.intellij.platform.backend.navigation.impl.NavigationRequestsImpl"/>
     <applicationService serviceInterface="com.intellij.l10n.LocalizationStateService"
@@ -866,11 +893,10 @@
 
     <registryKey key="ide.analysisignore.file.enabled" defaultValue="true" restartRequired="true"
                  description="Enable the '.analysisignore' file: a list of files and directories excluded from the IDE analysis."/>
-    <registryKey key="ide.analysisignore.defaults.enabled" defaultValue="false" restartRequired="true"
-                 description="Exclude the default names, as 'node_modules' and '.venv', from a project root without a '.analysisignore' file in the root directory."/>
+    <registryKey key="ide.analysisignore.defaults.enabled" defaultValue="true" restartRequired="true"
+                 description="Exclude the default names, as 'node_modules' and '.venv', from analysis and search."/>
     <workspaceModel.fileIndexContributor implementation="com.intellij.ide.analysisignore.AnalysisIgnoreWorkspaceFileIndexContributor"/>
     <postStartupActivity implementation="com.intellij.ide.analysisignore.AnalysisIgnoreStartupActivity"/>
-    <projectFileScanner implementation="com.intellij.ide.analysisignore.AnalysisIgnoreIndexableFileScanner"/>
     <vfs.asyncListenerBackgroundable implementation="com.intellij.ide.analysisignore.AnalysisIgnoreVfsListener"/>
     <editorFactoryDocumentListener implementation="com.intellij.ide.analysisignore.AnalysisIgnoreDocumentListener"/>
     <fileType name="AnalysisIgnore" language="AnalysisIgnore" fileNames=".analysisignore" fieldName="INSTANCE"
@@ -881,7 +907,9 @@
                                    implementationClass="com.intellij.ide.analysisignore.lang.AnalysisIgnoreSyntaxHighlighterFactory"/>
     <lang.commenter language="AnalysisIgnore" implementationClass="com.intellij.ide.analysisignore.lang.AnalysisIgnoreCommenter"/>
     <editorNotificationProvider implementation="com.intellij.ide.analysisignore.AnalysisIgnoreEditorNotificationProvider"/>
-    <editorNotificationProvider implementation="com.intellij.ide.analysisignore.AnalysisIgnoreDefaultLinesNotificationProvider"/>
+    <applicationConfigurable parentId="language" id="analysis.ignore.defaults"
+                             bundle="messages.LangBundle" key="analysis.ignore.settings.defaults.display.name"
+                             provider="com.intellij.ide.analysisignore.AnalysisIgnoreDefaultsConfigurable$Provider"/>
     <statistics.projectUsagesCollector implementation="com.intellij.ide.analysisignore.AnalysisIgnoreUsagesCollector"/>
     <workspaceModel.optionalExclusionContributor implementation="com.intellij.ide.analysisignore.AnalysisIgnoreExclusionContributor"
                                                  order="last"/>
@@ -902,11 +930,11 @@
     <useScopeEnlarger implementation="com.intellij.ide.scratch.ScratchFileServiceImpl$UseScopeExtension"/>
     <usageTypeProvider implementation="com.intellij.ide.scratch.ScratchFileServiceImpl$UsageTypeExtension" order="last"/>
     <todoExtraPlaces implementation="com.intellij.ide.scratch.ScratchTodoExtraPlaces"/>
-    <scratch.rootType implementation="com.intellij.ide.scratch.ScratchRootType"/>
     <scratch.rootType implementation="com.intellij.execution.console.HistoryRootType"/>
     <scratch.rootType implementation="com.intellij.ide.actions.WelcomeFilesRootType"/>
     <nonProjectFileWritingAccessExtension implementation="com.intellij.ide.actions.WelcomeNonProjectFileWritingAccessExtension"/>
     <projectCloseHandler implementation="com.intellij.ide.actions.WelcomeProjectCloseHandler" order="last"/>
+    <postStartupActivity implementation="com.intellij.ide.actions.WelcomeFilesReopenActivity"/>
     <!--  Inlay hints  -->
     <editorFactoryMouseListener implementation="com.intellij.codeInsight.hints.declarative.impl.DeclarativeInlayEditorMouseListener"/>
     <editorFactoryMouseListener implementation="com.intellij.codeInsight.hints.presentation.listeners.InlayEditorMouseListener"/>
@@ -921,7 +949,6 @@
                          parentId="editor"
                          key="settings.hints"
                          bundle="messages.ApplicationBundle"
-                         dynamic="true"
                          groupWeight="1"/>
     <search.optionContributor implementation="com.intellij.codeInsight.hints.settings.InlayHintsSettingsSearchableContributor"/>
     <codeInsight.inlayProviderFactory implementation="com.intellij.codeInsight.hints.SingleLanguageInlayProviderFactory"/>
@@ -998,6 +1025,7 @@
     <lang.syntaxHighlighterFactory language="TEXT" implementationClass="com.intellij.openapi.fileTypes.PlainTextSyntaxHighlighterFactory"/>
     <lang.braceMatcher language="TEXT" implementationClass="com.intellij.ide.highlighter.custom.impl.CustomFileTypeBraceMatcher"/>
     <lang.quoteHandler language="TEXT" implementationClass="com.intellij.ide.highlighter.custom.impl.CustomFileTypeQuoteHandler"/>
+    <uiDataRule implementation="com.intellij.ide.actions.copyReference.CopyReferenceTargetsDataRule"/>
     <uiDataRule implementation="com.intellij.ide.impl.dataRules.BasicLangUiDataRule" order="last"/>
     <uiDataRule implementation="com.intellij.model.psi.impl.TargetSymbolsDataRule"/>
     <uiDataRule implementation="com.intellij.find.actions.SearchTargetsDataRule"/>
@@ -1042,7 +1070,6 @@
     <liveTemplateMacro implementation="com.intellij.codeInsight.template.macro.CommentMacro$AnyCommentEnd"/>
     <liveTemplateMacro implementation="com.intellij.codeInsight.template.macro.EnumMacro"/>
     <fileBasedIndex implementation="com.intellij.psi.impl.cache.impl.id.IdIndexImpl"/>
-    <fileBasedIndex implementation="com.intellij.psi.search.FileTypeIndexImpl"/>
     <fileBasedIndex implementation="com.intellij.psi.impl.include.FileIncludeIndex"/>
     <lang.elementManipulator forClass="com.intellij.psi.PsiPlainTextFile"
                              implementationClass="com.intellij.psi.impl.source.resolve.reference.impl.manipulators.PlainFileManipulator"/>
@@ -1087,6 +1114,7 @@
     <modcompletion.completionItemProvider language="any" implementationClass="com.intellij.codeInsight.template.impl.LiveTemplateModCompletionItemProvider"
                                           id="liveTemplates" order="first"/>
     <codeCompletionConfigurable provider="com.intellij.codeInsight.completion.command.configuration.CommandCompletionConfigurableProvider"/>
+    <codeInsight.lineMarkerProvider language="" implementationClass="com.intellij.execution.lineMarker.RunLineMarkerProvider"/>
     <applicationService serviceImplementation="com.intellij.execution.console.ConsoleFoldingSettings"/>
     <applicationSettings service="com.intellij.execution.console.ConsoleFoldingSettings"/>
     <console.folding implementation="com.intellij.execution.console.SubstringConsoleFolding"/>
@@ -1162,7 +1190,7 @@
                            dynamic="true"/>
     <editorOptionsProvider instance="com.intellij.application.options.editor.EditorAppearanceConfigurable"
                            id="editor.preferences.appearance" bundle="messages.ApplicationBundle"
-                           key="tab.editor.settings.appearance" newOptions="true"/>
+                           key="tab.editor.settings.appearance"/>
     <editorAppearanceInlineDocHandler instance="com.intellij.application.options.editor.EditorAppearanceConfigurable$DefaultInlineDocAdditionalConfigurable"
                                       id="default"/>
     <editorOptionsProvider instance="com.intellij.application.options.editor.GutterIconsConfigurable" id="editor.preferences.gutterIcons"
@@ -1292,6 +1320,7 @@
                     serviceImplementation="com.intellij.ide.projectView.impl.ProjectViewImpl"/>
     <pathMacroFilter implementation="com.intellij.ide.projectView.impl.ProjectViewPathMacroFilter"/>
     <projectService serviceImplementation="com.intellij.ide.projectView.impl.ProjectViewState"/>
+    <projectService serviceImplementation="com.intellij.ide.projectView.impl.ProjectViewFrontendState"/>
     <applicationService serviceInterface="com.intellij.codeInsight.documentation.render.DocRenderItemManager"
                         serviceImplementation="com.intellij.codeInsight.documentation.render.DocRenderItemManagerImpl" />
     <codeInsight.documentation.render.itemUpdateProvider implementation="com.intellij.codeInsight.documentation.render.DefaultDocRenderItemUpdateProvider"/>
@@ -1381,7 +1410,6 @@
     <statistics.counterUsagesCollector implementationClass="com.intellij.codeInsight.daemon.impl.DaemonFusCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.codeInsight.daemon.impl.IdentifierHighlightingFUSCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.codeInspection.ex.GlobalInspectionContextImpl$InspectionPerformanceCollector"/>
-    <statistics.counterUsagesCollector implementationClass="com.intellij.util.indexing.projectFilter.IndexableFilesFilterHealthCheckCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.codeInsight.completion.command.CommandCompletionCollector"/>
     <statistics.applicationUsagesCollector implementation="com.intellij.codeInsight.completion.command.CommandCompletionStateCollector"/>
     <statistics.projectUsagesCollector implementation="com.intellij.codeInsight.multiverse.CodeInsightContextFusCollector"/>
@@ -1420,6 +1448,8 @@
       implementationClass="com.intellij.openapi.fileTypes.impl.associate.OSFileAssociationFeatureUsagesUtil"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.codeInsight.hints.declarative.impl.InlayActionHandlerUsagesCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.ide.actions.AttachDirectoryUsagesCollector"/>
+    <statistics.counterUsagesCollector implementationClass="com.intellij.ide.actions.WelcomeFilesUsageCollector"/>
+    <statistics.collectorExtension implementation="com.intellij.ide.actions.WelcomeNewFileFusEventFields"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiFileProcessor" order="last" id="renamePsiFile"/>
     <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiFileProcessor$HeadlessRenamePsiFileProcessor" order="last" id="renamePsiFile"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiFileDumbProcessor"/>
@@ -1516,6 +1546,22 @@
     <applicationService serviceImplementation="com.intellij.ide.projectView.impl.ProjectViewFileNestingService"/>
     <treeStructureProvider id="NestingTreeStructureProvider" implementation="com.intellij.ide.projectView.impl.NestingTreeStructureProvider" order="last"/>
     <refactoring.safeDeleteProcessor implementation="com.intellij.refactoring.safeDelete.RelatedFilesSafeDeleteProcessorDelegate"/>
+    <refactoring.modPlanSafeDeleteProvider implementation="com.intellij.refactoring.modplan.safeDelete.impl.ModPlanLegacyBridgeSafeDeleteProvider" order="last"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.rename.RenamePsiFileProcessor$ModPlanRenamePsiFileProvider"
+                                       order="last, before modPlanHeadlessRename"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.modplan.rename.impl.ModPlanRenameableElementProvider"
+                                       order="last, before modPlanHeadlessRename"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.modplan.rename.impl.ModPlanHeadlessRenameProvider"
+                                       id="modPlanHeadlessRename" order="last"/>
+    <refactoring.modPlanMoveProvider implementation="com.intellij.refactoring.modplan.move.impl.ModPlanFileMoveProvider"
+                                     id="modPlanFileMove" order="last"/>
+    <refactoring.modPlanRenameSupportedLanguage language="TEXT"/>
+    <applicationService serviceInterface="com.intellij.refactoring.modplan.impl.ModPlanFlowUi"
+                        serviceImplementation="com.intellij.refactoring.modplan.impl.ModPlanDialogFlowUi"
+                        testServiceImplementation="com.intellij.refactoring.modplan.impl.ModPlanTestFlowUi"/>
+    <applicationService serviceInterface="com.intellij.refactoring.modplan.ModPlanUiInterpreter"
+                        serviceImplementation="com.intellij.refactoring.modplan.impl.ModPlanUiInterpreterImpl"/>
+    <inspectionCustomComponent implementation="com.intellij.refactoring.modplan.impl.ModPlanQuestionComponent"/>
     <automaticRenamerFactory implementation="com.intellij.refactoring.rename.RelatedFilesRenamerFactory"/>
     <refactoring.moveHandler implementation="com.intellij.refactoring.move.moveFilesOrDirectories.MoveRelatedFilesHandler"
                              order="before moveFileOrDir"/>
@@ -1528,9 +1574,7 @@
     <searchEverywhereContributor implementation="com.intellij.ide.actions.searcheverywhere.FileSearchEverywhereContributorFactory"/>
     <searchEverywhereContributor implementation="com.intellij.ide.actions.searcheverywhere.NonIndexableFilesSEContributor$Factory"/>
     <searchEverywhereContributor implementation="com.intellij.ide.actions.searcheverywhere.ActionSearchEverywhereContributor$Factory"/>
-    <searchEverywhereContributor implementation="com.intellij.ide.actions.searcheverywhere.CalculatorSEContributorFactory"/>
     <searchEverywhereContributor implementation="com.intellij.ide.actions.searcheverywhere.RecentFilesSEContributor$Factory"/>
-    <searchEverywhereContributor implementation="com.intellij.ide.actions.searcheverywhere.TopHitSEContributor$Factory"/>
     <searchEverywhereResultsEqualityProvider implementation="com.intellij.ide.actions.searcheverywhere.TrivialElementsEqualityProvider"/>
     <searchEverywhereResultsEqualityProvider implementation="com.intellij.ide.actions.searcheverywhere.PsiElementsEqualityProvider"/>
     <searchEverywhereResultsEqualityProvider implementation="com.intellij.ide.actions.searcheverywhere.ActionsEqualityProvider"/>
@@ -1630,19 +1674,13 @@
     <platform.backend.documentation.inlineDocumentationProvider order="last"
       implementation="com.intellij.codeInsight.documentation.render.CompatibilityInlineDocumentationProvider"/>
     <psi.treeChangeListener implementation="com.intellij.openapi.fileEditor.impl.FileEditorPsiTreeChangeListener"/>
-    <psi.treeChangePreprocessor implementation="com.intellij.util.indexing.events.FileBasedIndexTreeChangePreprocessor"/>
     <fileSetDescriptorFactory implementation="com.intellij.application.options.codeStyle.excludedFiles.NamedScopeDescriptor$Factory"/>
     <fileSetDescriptorFactory implementation="com.intellij.application.options.codeStyle.excludedFiles.GlobPatternDescriptor$Factory"/>
-    <projectIndexingActivityHistoryListener implementation="com.intellij.util.indexing.diagnostic.ProjectIndexingHistoryFusReporterListener"/>
-    <statistics.counterUsagesCollector implementationClass="com.intellij.util.indexing.IndexesScanningSkipCollector"/>
     <actionOnSaveInfoProvider id="FormatOnSaveInfoProvider"
                               implementation="com.intellij.codeInsight.actions.onSave.FormatOnSaveInfoProvider"
                               order="first"/>
     <actionOnSave id="FormatOnSaveAction" implementation="com.intellij.codeInsight.actions.onSave.FormatOnSaveAction" order="first"/>
     <statistics.projectUsagesCollector implementation="com.intellij.codeInsight.actions.onSave.FormatOnSaveUsagesCollector"/>
-    <recoveryAction implementation="com.intellij.util.indexing.RescanIndexesAction"/>
-    <recoveryAction implementation="com.intellij.util.indexing.ReindexAction"/>
-    <recoveryAction implementation="com.intellij.util.indexing.RefreshIndexableFilesAction"/>
     <postStartupActivity implementation="com.intellij.codeInsight.documentation.DocumentationSettingsListener"/>
     <projectService serviceInterface="com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider" open="true"
                     serviceImplementation="com.intellij.lang.documentation.ide.impl.IdeDocumentationTargetProviderImpl"/>
@@ -1698,7 +1736,8 @@
                             order="before legacy"/>
     <renameInputValidator implementation="com.intellij.microservices.url.parameters.PathVariableRenameInputValidator"/>
     <renamePsiElementProcessor implementation="com.intellij.microservices.url.parameters.SemElementRenamePsiElementProcessor"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.microservices.url.parameters.SemElementRenamePsiElementProcessor"/>
+    <refactoring.modPlanRenameProvider
+      implementation="com.intellij.microservices.url.parameters.SemElementRenamePsiElementProcessor$ModPlanSemElementRenameProvider"/>
     <findUsagesHandlerFactory implementation="com.intellij.microservices.url.parameters.RenameableSemElementFindUsagesHandlerFactory"/>
     <findUsagesHandlerFactory implementation="com.intellij.microservices.url.UrlPathUsagesHandlerFactory"/>
     <referencesSearch implementation="com.intellij.microservices.url.parameters.SemElementRenamePsiReferenceSearcher"/>
@@ -1746,6 +1785,7 @@
     <projectSettings service="com.intellij.ide.projectView.impl.ProjectViewImpl"/>
     <applicationSettings service="com.intellij.lang.LocalizationStateServiceImpl"/>
     <projectSettings service="com.intellij.ide.projectView.impl.ProjectViewState"/>
+    <projectSettings service="com.intellij.ide.projectView.impl.ProjectViewFrontendState"/>
     <applicationSettings service="com.intellij.ide.projectView.impl.ProjectViewSharedSettings"/>
     <projectSettings service="com.intellij.ide.fileTemplates.impl.FileTemplateSettings"/>
     <applicationSettings service="com.intellij.codeInsight.intention.impl.config.IntentionManagerSettings"/>
@@ -1774,7 +1814,7 @@
                         serviceImplementation="com.intellij.openapi.roots.impl.PushedFilePropertiesRetrieverImpl"/>
     <applicationService serviceInterface="com.intellij.psi.impl.source.tree.injected.InjectedEditorWindowTracker"
                         serviceImplementation="com.intellij.psi.impl.source.tree.injected.InjectedEditorWindowTrackerImpl"/>
-    <applicationActivity implementation="com.intellij.openapi.fileTypes.impl.associate.OSFileAssociationStartupConfigurator"/>
+    <backgroundPostStartupActivity implementation="com.intellij.openapi.fileTypes.impl.associate.OSFileAssociationRestoreActivity"/>
     <applicationService serviceInterface="com.intellij.ide.projectView.impl.AbstractUrl$AbstractUrlLoader"
                         serviceImplementation="com.intellij.ide.projectView.impl.AbstractUrlLoaderImpl"/>
     <applicationSettings service="com.intellij.codeInspection.ex.ApplicationInspectionProfileManager"/>
@@ -1830,6 +1870,8 @@
     <projectStructure.sourceRootEditHandler implementation="com.intellij.openapi.roots.ui.configuration.JavaTestSourceRootEditHandler"/>
     <applicationService serviceInterface="com.intellij.openapi.projectRoots.ProjectJdkTable" open="true"
                         serviceImplementation="com.intellij.openapi.projectRoots.impl.ProjectJdkTableImpl"/>
+    <applicationService serviceInterface="com.intellij.workspaceModel.ide.legacyBridge.sdk.SdkTableImplementationDelegate"
+                        serviceImplementation="com.intellij.workspaceModel.ide.impl.legacyBridge.sdk.SdkTableBridgeImpl"/>
     <projectService serviceInterface="com.intellij.openapi.projectRoots.SdkTableProjectViewProvider"
                     serviceImplementation="com.intellij.openapi.projectRoots.impl.SdkTableProjectViewProviderImpl"/>
     <applicationService serviceInterface="com.intellij.workspaceModel.ide.legacyBridge.GlobalSdkTableBridgeRegistry"
@@ -1862,7 +1904,6 @@
       serviceImplementation="com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl"
     />
     <postStartupActivity implementation="com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerStatusBarUpdater"/>
-    <backgroundPostStartupActivity implementation="com.intellij.codeInsight.daemon.impl.ResetAutoReparseSettingsActivity"/>
     <backgroundPostStartupActivity implementation="com.intellij.ide.actions.searcheverywhere.SearchEverywhereWarmupActivity"/>
     <vfs.asyncListenerBackgroundable order="first" implementation="com.intellij.workspaceModel.ide.impl.WorkspaceModelRootWatcher"/>
     <projectService serviceImplementation="com.intellij.workspaceModel.ide.impl.legacyBridge.watcher.VirtualFileUrlWatcher"/>
@@ -1890,6 +1931,9 @@
     <projectService serviceInterface="com.intellij.util.indexing.DumbModeReindexingScheduler"
                     serviceImplementation="com.intellij.util.indexing.NoopDumbModeReindexingScheduler"
                     open="true"/>
+    <applicationService serviceInterface="com.intellij.util.indexing.diagnostic.ChangedFilesPushedEventReporter"
+                        serviceImplementation="com.intellij.util.indexing.diagnostic.NoopChangedFilesPushedEventReporter"
+                        open="true"/>
     <projectService serviceImplementation="com.intellij.ide.navigationToolbar.rider.RiderMainToolbarRootPaneManager" open="true"/>
     <applicationService serviceImplementation="com.intellij.codeInsight.inline.completion.tooltip.onboarding.InlineCompletionOnboardingComponent"/>
     <applicationService serviceInterface="com.intellij.util.gist.GistManager"
@@ -1901,15 +1945,21 @@
     <applicationSettings service="com.intellij.codeInsight.inline.completion.tooltip.onboarding.InlineCompletionOnboardingComponent"/>
 
     <applicationActivity implementation="com.intellij.ide.RegionSettingsServiceActivity"/>
+    <registryKey key="ide.status.bar.simplified" defaultValue="false" description="Hides standard editing related status bar widgets by default"/>
   </extensions>
   <applicationListeners>
     <listener class="com.intellij.codeInsight.hints.InlayUnloadingListener" activeInHeadlessMode="false" activeInTestMode="false"
               topic="com.intellij.ide.plugins.DynamicPluginListener"/>
+    <listener class="com.intellij.codeInsight.hints.InlayHintsSettingsPluginListener" topic="com.intellij.ide.plugins.DynamicPluginListener"/>
+    <listener class="com.intellij.codeInsight.hints.InlayHintsTechnologyFilterListener"
+              topic="com.intellij.openapi.extensions.TechnologyFilterListener"/>
     <listener class="com.intellij.codeInsight.daemon.impl.EssentialHighlightingModeListener"
               topic="com.intellij.openapi.util.registry.RegistryValueListener"/>
     <listener topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"
               class="com.intellij.codeInsight.daemon.impl.EditorTrackerImpl$MyAppLevelFileEditorManagerListener"/>
     <listener class="com.intellij.codeInsight.hints.codeVision.CodeVisionPluginListener" topic="com.intellij.ide.plugins.DynamicPluginListener"/>
+    <listener class="com.intellij.ide.actions.copyReference.CopyReferenceTransferablePluginListener"
+              topic="com.intellij.ide.plugins.DynamicPluginListener"/>
     <listener class="com.intellij.ide.projectView.impl.ProjectViewImpl$MyToolWindowManagerListener"
               topic="com.intellij.openapi.wm.ex.ToolWindowManagerListener"/>
     <listener class="com.intellij.ide.GeneratedSourceFileChangeTrackerImpl$MyProjectManagerListener"
@@ -1927,6 +1977,9 @@
               topic="com.intellij.openapi.options.advanced.AdvancedSettingsChangeListener"/>
     <listener class="com.intellij.ide.projectView.impl.ProjectViewVfsInfoListener" topic="com.intellij.openapi.util.registry.RegistryValueListener"/>
     <listener class="com.intellij.ide.projectView.impl.ProjectViewIndexableInfoListener" topic="com.intellij.openapi.util.registry.RegistryValueListener"/>
+    <listener class="com.intellij.codeInsight.daemon.impl.InjectionHalloweenPartyRegistryListener"
+              topic="com.intellij.openapi.util.registry.RegistryValueListener"
+              activeInHeadlessMode="false" activeInTestMode="false"/>
   </applicationListeners>
   <projectListeners>
     <listener class="com.intellij.codeInsight.inline.completion.listeners.typing.InlineCompletionTemplateListener"

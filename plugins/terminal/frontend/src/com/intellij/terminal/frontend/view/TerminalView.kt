@@ -13,6 +13,7 @@ import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.TerminalStartupOptions
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
+import org.jetbrains.plugins.terminal.session.impl.dto.TerminalGridGeometryDto
 import org.jetbrains.plugins.terminal.view.TerminalOutputModel
 import org.jetbrains.plugins.terminal.view.TerminalOutputModelsSet
 import org.jetbrains.plugins.terminal.view.TerminalSendTextBuilder
@@ -51,6 +52,10 @@ interface TerminalView {
    * This property represents the current size of the grid.
    */
   val gridSize: TerminalGridSize?
+
+  /** [gridSize] with the pixel size of one cell, or null if it cannot be measured. */
+  @get:ApiStatus.Internal
+  val gridGeometry: TerminalGridGeometryDto?
 
   /**
    * The name of the terminal session.
@@ -102,6 +107,13 @@ interface TerminalView {
    * Or if shell integration is not available and OS-specific heuristics fail to determine the working directory of the process.
    */
   val workingDirectoryFlow: StateFlow<Path?>
+
+  /**
+   * Tracks the bracketed paste mode that the shell requests.
+   * The value can remain `false` if the shell does not enable the mode.
+   */
+  @get:ApiStatus.Internal
+  val bracketedPasteMode: StateFlow<Boolean>
 
   /**
    * Can be used to get or await the shell integration initialization.
@@ -160,6 +172,8 @@ interface TerminalView {
 
   /**
    * Creates the builder with additional options for sending text to the shell process.
+   * Sending text uses the current terminal modes and does not wait for shell initialization.
+   * Callers that need a ready shell must wait before sending text.
    */
   fun createSendTextBuilder(): TerminalSendTextBuilder
 

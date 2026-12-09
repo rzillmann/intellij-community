@@ -1,0 +1,68 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
+
+jps_test(
+    name = "exploratory_test",
+    timeout = "moderate",
+    tags = [
+        "community-exploratory-tests",
+    ],
+    runtime_deps = [":exploratory_test_lib"],
+)
+### skip generation section `test intellij.platform.workspace.storage.tests.exploratory`
+
+### auto-generated section `build intellij.platform.workspace.storage.tests.exploratory` start
+create_kotlinc_options(
+    name = "custom_exploratory",
+    opt_in = [
+        "com.intellij.platform.workspace.storage.instrumentation.EntityStorageInstrumentationApi",
+        "com.intellij.platform.workspace.storage.WorkspaceEntityInternalApi",
+    ],
+)
+
+jvm_library(
+    name = "exploratory_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = ["//platform/workspace/storage"],
+    kotlinc_opts = ":custom_exploratory",
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "//platform/core-api:core",
+        "//platform/testFramework",
+        "//platform/workspace/storage/testEntities:workspace-storage-entities-testFramework",
+        "//libraries/guava",
+        "//libraries/kotlin/reflect",
+        "//libraries/fastutil",
+        "@lib//:kotlin-stdlib",
+        "//platform/analysis-api:analysis",
+        "//libraries/kotlin/test:libraries-kotlinTest",
+        "//libraries/kryo5",
+        "//platform/testFramework/junit5",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//libraries/jetcheck",
+        "//libraries/junit4",
+        "//libraries/junit6",
+        "//libraries/junit6-params",
+        "//platform/workspace/storage/tests/testFramework",
+    ],
+)
+### auto-generated section `build intellij.platform.workspace.storage.tests.exploratory` end
+
+### auto-generated section `iml intellij.platform.workspace.storage.tests.exploratory` start
+jps_module(
+    name = "intellij.platform.workspace.storage.tests.exploratory",
+    resources = False,
+    target = "exploratory_test_lib",
+)
+### auto-generated section `iml intellij.platform.workspace.storage.tests.exploratory` end

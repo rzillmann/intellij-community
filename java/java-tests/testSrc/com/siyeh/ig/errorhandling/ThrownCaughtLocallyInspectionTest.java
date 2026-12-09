@@ -15,18 +15,24 @@
  */
 package com.siyeh.ig.errorhandling;
 
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public class ThrownCaughtLocallyInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
-  @Override
-  protected LocalInspectionTool getInspection() {
-    return new ThrowCaughtLocallyInspection();
-  }
-  
+@AnalysisHostTest
+public class ThrownCaughtLocallyInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new ThrowCaughtLocallyInspection());
+
+  @Test
   public void testLambdaOrAnonymous() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class C {
              private Object bar() {
                      try{

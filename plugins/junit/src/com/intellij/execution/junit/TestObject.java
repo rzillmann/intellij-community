@@ -22,13 +22,10 @@ import com.intellij.execution.testframework.SourceScope;
 import com.intellij.execution.testframework.TestSearchScope;
 import com.intellij.execution.util.JavaParametersUtil;
 import com.intellij.execution.util.ProgramParametersUtil;
-import com.intellij.ide.JavaUiBundle;
-import com.intellij.jarRepository.JarRepositoryManager;
 import com.intellij.java.JavaBundle;
-import com.intellij.junit4.JUnit4IdeaTestRunner;
+import com.intellij.java.jarRepository.RepositoryLibraryResolver;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ArchivedCompilationContextUtil;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.module.Module;
@@ -51,15 +48,13 @@ import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.openapi.vfs.StandardFileSystems;
-import com.intellij.openapi.vfs.VfsUtil;
-import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiJavaModule;
 import com.intellij.psi.PsiMethod;
+import com.intellij.psi.PsiModifier;
 import com.intellij.psi.PsiPackage;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.GlobalSearchScopesCore;
@@ -121,13 +116,6 @@ public abstract class TestObject extends JavaTestFrameworkRunnableState<JUnitCon
 
   private final Map<Module, JavaParameters> myAdditionalJarsForModuleFork = new HashMap<>();
 
-  static final Map<String, String> RUNNER_VERSIONS = Map.of(
-    JUnitStarter.JUNIT3_PARAMETER, "3",
-    JUnitStarter.JUNIT4_PARAMETER, "4",
-    JUnitStarter.JUNIT5_PARAMETER, "5",
-    JUnitStarter.JUNIT6_PARAMETER, "6"
-  );
-
   protected static final Set<String> JUPITER_RUNNERS = Set.of(JUnitStarter.JUNIT5_PARAMETER, JUnitStarter.JUNIT6_PARAMETER);
 
   protected TestObject(JUnitConfiguration configuration, ExecutionEnvironment environment) {
@@ -166,6 +154,7 @@ public abstract class TestObject extends JavaTestFrameworkRunnableState<JUnitCon
       }
 
       for (final T element : elements) {
+        ProgressManager.checkCanceled();
         final String name = nameFunction.fun(element);
         if (name == null) {
           continue;
@@ -298,54 +287,11 @@ public abstract class TestObject extends JavaTestFrameworkRunnableState<JUnitCon
   }
 
   public static File getJUnitRtFile(@NotNull String runner) throws CantRunException {
-    String version = RUNNER_VERSIONS.getOrDefault(runner, "5");
-    File junit4Rt = getJUnitRtPath();
-    if (version.equals("3") || version.equals("4")) {
-      return junit4Rt;
-    }
-
-    // guess by module name, flat classloaders
-    String junitCurrentModuleName = "intellij.junit.v" + version + ".rt";
-    if (junit4Rt.isDirectory()) {
-      return new File(junit4Rt.getParent(), junitCurrentModuleName);
-    }
-    else {
-      var relevantJarsRoot = ArchivedCompilationContextUtil.getArchivedCompiledClassesLocation();
-      Map<String, String> mapping = ArchivedCompilationContextUtil.getArchivedCompiledClassesMapping();
-      if (relevantJarsRoot != null && junit4Rt.toPath().startsWith(relevantJarsRoot) && mapping != null) {
-        return new File(mapping.get("production/" + junitCurrentModuleName));
-      }
-    }
-
-    // fallback to idea test runner jar location, production-like classloaders
-    String junitCurrentIdeaTestRunnerClassName = "com.intellij.junit" + version + ".JUnit" + version + "IdeaTestRunner";
-    Class<?> junitCurrentIdeaTestRunnerClass;
-    try {
-      junitCurrentIdeaTestRunnerClass = Class.forName(junitCurrentIdeaTestRunnerClassName, false, TestObject.class.getClassLoader());
-    }
-    catch (ClassNotFoundException e) {
-      throw new CantRunException(JUnitBundle.message("dialog.message.failed.to.resolve.junit.rt.jar.class.0.not.found", junitCurrentIdeaTestRunnerClassName), e);
-    }
-
-    return new File(PathUtil.getJarPathForClass(junitCurrentIdeaTestRunnerClass));
+    return JUnitRtJars.getJUnitRtFile(runner);
   }
 
   public static File getJUnitRtPath() {
-    String currentPath = PathUtil.getJarPathForClass(TestObject.class);
-    String currentUrl = VfsUtil.getUrlForLibraryRoot(new File(currentPath));
-    if (StandardFileSystems.FILE_PROTOCOL.equals(VirtualFileManager.extractProtocol(currentUrl))) {  // JPS compilation
-      File rtDir = new File(new File(currentPath).getParentFile(), "intellij.junit.rt");
-      if (rtDir.isDirectory()) {
-        return rtDir;
-      }
-    }
-    else if (StandardFileSystems.JAR_PROTOCOL.equals(VirtualFileManager.extractProtocol(currentUrl))) {  // Bazel compilation
-      File rtJar = new File(new File(new File(currentPath).getParentFile().getParentFile(), "junit_rt"), "junit-rt.jar");
-      if (rtJar.isFile()) {
-        return rtJar;
-      }
-    }
-    return new File(PathUtil.getJarPathForClass(JUnit4IdeaTestRunner.class));
+    return JUnitRtJars.getJUnitRtPath();
   }
 
   /**
@@ -494,10 +440,10 @@ public abstract class TestObject extends JavaTestFrameworkRunnableState<JUnitCon
       ThreadingAssertions.assertNoOwnReadAccess();
       TargetProgressIndicator targetProgressIndicator = getTargetProgressIndicator();
       if (targetProgressIndicator != null) {
-        String title = JavaUiBundle.message("jar.repository.manager.dialog.resolving.dependencies.title", 1);
+        String title = JUnitBundle.message("progress.text.resolving.maven.dependencies");
         targetProgressIndicator.addSystemLine(title);
       }
-      roots = JarRepositoryManager.loadDependenciesSync(
+      roots = RepositoryLibraryResolver.loadDependenciesSync(
         project, properties, false, false, null, null,
         targetProgressIndicator != null
         ? new ProgressIndicatorWrapper(targetProgressIndicator)
@@ -754,11 +700,17 @@ public abstract class TestObject extends JavaTestFrameworkRunnableState<JUnitCon
     }
   }
 
+  private static boolean isPackageRunnerPreferred(@NotNull Project project, @Nullable Module module) {
+    return ContainerUtil.exists(JUnitRunnerSelectionPolicy.EP_NAME.getExtensionList(),
+                                policy -> policy.isPackageRunnerPreferred(project, module));
+  }
+
   @RequiresBackgroundThread
   private @NotNull String getRunnerInner() {
     Project project = myConfiguration.getProject();
     LOG.assertTrue(!DumbService.getInstance(project).isAlternativeResolveEnabled());
-    final GlobalSearchScope globalSearchScope = JUnitUtil.getScope(myConfiguration.getConfigurationModule().getModule(), myConfiguration.getProject());
+    Module module = myConfiguration.getConfigurationModule().getModule();
+    final GlobalSearchScope globalSearchScope = JUnitUtil.getScope(module, project);
     JUnitConfiguration.Data data = myConfiguration.getPersistentData();
     if (JUnitConfiguration.TEST_CATEGORY.equals(data.TEST_OBJECT)) {
       return JUnitStarter.JUNIT4_PARAMETER;
@@ -773,6 +725,11 @@ public abstract class TestObject extends JavaTestFrameworkRunnableState<JUnitCon
                               ? DumbService.getInstance(project).computeWithAlternativeResolveEnabled(
       () -> JavaExecutionUtil.findMainClass(project, data.getMainClassName(), globalSearchScope))
                               : null;
+
+    // The Vintage engine skips an abstract class, also with @RunWith.
+    if ((psiClass == null || !psiClass.hasModifierProperty(PsiModifier.ABSTRACT)) && isPackageRunnerPreferred(project, module)) {
+      return getRunner(globalSearchScope, project);
+    }
 
     if (psiClass != null) {
       Set<TestFramework> testFrameworks = TestFrameworks.detectApplicableFrameworks(psiClass);

@@ -1,18 +1,28 @@
 // Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.siyeh.ig.threading;
 
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class AccessToNonThreadSafeStaticFieldFromInstanceInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class AccessToNonThreadSafeStaticFieldFromInstanceInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_21);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new AccessToNonThreadSafeStaticFieldFromInstanceInspection());
 
+  @Test
   public void testSimple() {
-    doTest("import java.util.Date;" +
+    inspectionFixture.get().doTest("import java.util.Date;" +
            "import java.text.DateFormat;" +
            "import java.text.SimpleDateFormat;" +
            "class C {" +
@@ -21,8 +31,9 @@ public class AccessToNonThreadSafeStaticFieldFromInstanceInspectionTest extends 
            "}");
   }
 
+  @Test
   public void testDeepCheck() {
-    doTest("import java.util.Date;" +
+    inspectionFixture.get().doTest("import java.util.Date;" +
            "import java.text.DateFormat;" +
            "import java.text.SimpleDateFormat;" +
            "class C {" +
@@ -35,8 +46,9 @@ public class AccessToNonThreadSafeStaticFieldFromInstanceInspectionTest extends 
            "}");
   }
 
+  @Test
   public void testGetDateInstance() {
-    doTest("import java.util.Date;" +
+    inspectionFixture.get().doTest("import java.util.Date;" +
            "import java.text.DateFormat;" +
            "import java.text.SimpleDateFormat;" +
            "class MyClass {" +
@@ -45,15 +57,5 @@ public class AccessToNonThreadSafeStaticFieldFromInstanceInspectionTest extends 
            "    return /*Access to non-thread-safe static field 'F' of type 'java.text.DateFormat'*/F/**/.format(new Date());" +
            "  }" +
            "}");
-  }
-
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_21;
-  }
-
-  @Override
-  protected LocalInspectionTool getInspection() {
-    return new AccessToNonThreadSafeStaticFieldFromInstanceInspection();
   }
 }

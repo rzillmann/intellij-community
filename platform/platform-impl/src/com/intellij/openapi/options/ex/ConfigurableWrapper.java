@@ -33,11 +33,14 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
 public class ConfigurableWrapper implements SearchableConfigurable, Weighted, HierarchicalConfigurable, ConfigurableMarkerProvider {
   static final Logger LOG = Logger.getInstance(ConfigurableWrapper.class);
+  private static final Set<String> WARNED_DYNAMIC_CONFIGURABLE_TYPES = ConcurrentHashMap.newKeySet();
 
   public static @Nullable <T extends UnnamedConfigurable> T wrapConfigurable(@NotNull ConfigurableEP<T> ep) {
     return wrapConfigurable(ep, false);
@@ -121,7 +124,19 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
     return false;
   }
 
+  /**
+   * A page of several projects answers a cast with its page of the selected project,
+   * unless the page itself is of the type.
+   */
+  private static @Nullable UnnamedConfigurable unwrapFrameProject(@NotNull Class<?> type, @Nullable UnnamedConfigurable configurable) {
+    if (configurable instanceof FrameProjectConfigurable frameProject && !type.isInstance(configurable)) {
+      return frameProject.getSelectedDelegate();
+    }
+    return configurable;
+  }
+
   public static @Nullable <T> T cast(@NotNull Class<T> type, @Nullable UnnamedConfigurable configurable) {
+    configurable = unwrapFrameProject(type, configurable);
     if (configurable instanceof ConfigurableWrapper wrapper) {
       if (wrapper.myConfigurable == null) {
         Class<?> configurableType = wrapper.getExtensionPoint().getConfigurableType();
@@ -145,6 +160,7 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
    */
   @ApiStatus.Internal
   public static @Nullable <T> T castIfCreated(@NotNull Class<T> type, @Nullable UnnamedConfigurable configurable) {
+    configurable = unwrapFrameProject(type, configurable);
     if (configurable instanceof ConfigurableWrapper wrapper) {
       if (wrapper.myConfigurable == null) {
         return null;
@@ -155,6 +171,7 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
   }
 
   private final ConfigurableEP<?> myEp;
+  private volatile @Nullable String myDeclaredDisplayName;
   int myWeight; // see ConfigurableExtensionPointUtil.getConfigurableToReplace
 
   private ConfigurableWrapper(@NotNull ConfigurableEP<?> ep) {
@@ -193,9 +210,18 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
     return myWeight;
   }
 
+  private @NotNull String getDeclaredDisplayName() {
+    String displayName = myDeclaredDisplayName;
+    if (displayName == null) {
+      displayName = myEp.getDisplayName();
+      myDeclaredDisplayName = displayName;
+    }
+    return displayName;
+  }
+
   @Override
   public @Nullable String getDisplayNameFast() {
-    return myEp.displayName == null && myEp.key == null ? null : myEp.getDisplayName();
+    return myEp.displayName == null && myEp.key == null ? null : getDeclaredDisplayName();
   }
 
   @Override
@@ -215,7 +241,7 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
         return name;
       }
     }
-    return myEp.getDisplayName();
+    return getDeclaredDisplayName();
   }
 
   public String getProviderClass() {
@@ -379,6 +405,9 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
             Collections.addAll(list, configurables);
           }
         }
+        else {
+          warnDynamicNonComposite();
+        }
       }
       if (super.myEp.children != null) {
         for (ConfigurableEP<?> ep : super.myEp.getChildren()) {
@@ -439,6 +468,34 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
       return myKids;
     }
 
+    private void warnDynamicNonComposite() {
+      UnnamedConfigurable configurable = getRawConfigurable();
+      Class<?> configurableType = configurable == null ? super.myEp.getConfigurableType() : configurable.getClass();
+      if (configurableType == null ||
+          Composite.class.isAssignableFrom(configurableType) ||
+          Configurable.WithEpDependencies.class.isAssignableFrom(configurableType)) {
+        return;
+      }
+
+      String providerClassName = super.myEp.providerClass;
+      if (providerClassName != null) {
+        Class<?> providerType = super.myEp.findClassOrNull(providerClassName);
+        if (providerType != null && Configurable.WithEpDependencies.class.isAssignableFrom(providerType)) {
+          return;
+        }
+      }
+
+      if (!WARNED_DYNAMIC_CONFIGURABLE_TYPES.add(configurableType.getName())) {
+        return;
+      }
+
+      PluginDescriptor pluginDescriptor = super.myEp.getPluginDescriptor();
+      String pluginId = pluginDescriptor == null ? "<unknown>" : pluginDescriptor.getPluginId().getIdString();
+      String message = "Configurable " + configurableType.getName() + " with id '" + super.myEp.id +
+                       "' in plugin '" + pluginId + "' declares dynamic=true but does not implement Configurable.Composite";
+      LOG.warn(message);
+    }
+
     @Override
     public ConfigurableWrapper addChild(Configurable configurable) {
       if (myComparator != null) {
@@ -493,6 +550,20 @@ public class ConfigurableWrapper implements SearchableConfigurable, Weighted, Hi
 
     public void setFilter(Predicate<? super Configurable> filter) {
       myFilter = filter;
+    }
+
+    /**
+     * The children that the grouping by the parent id added to this page, see {@link #addChild}.
+     * After {@link #getConfigurables()} the answer is every child.
+     */
+    Configurable @NotNull [] getAddedConfigurables() {
+      return myKids;
+    }
+
+    /** Makes {@code kids} the children of this page, in their order. The page then builds no child itself. */
+    void setConfigurables(Configurable @NotNull [] kids) {
+      myKids = kids;
+      isInitialized = true;
     }
   }
 }

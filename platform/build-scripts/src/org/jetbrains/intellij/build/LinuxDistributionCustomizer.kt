@@ -3,7 +3,9 @@ package org.jetbrains.intellij.build
 
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
+import org.jetbrains.intellij.build.impl.commonExecutableFilePatterns
 import org.jetbrains.intellij.build.impl.support.RepairUtilityBuilder
+import org.jetbrains.intellij.build.impl.copyDeclaredDistFiles
 import org.jetbrains.intellij.build.impl.support.bundleRepairUtility
 import java.nio.file.Path
 
@@ -78,6 +80,15 @@ class LinuxCustomizerBuilder @PublishedApi internal constructor(private val proj
    */
   var snaps: PersistentList<LinuxDistributionCustomizer.Snap> = persistentListOf()
 
+  /**
+   * The text files of the distribution that templates of the checkout render, see [DistTemplateFile]. A split
+   * distribution renders them too.
+   */
+  var templateFiles: PersistentList<DistTemplateFile> = persistentListOf()
+
+  /** The copies of the native launcher under another name, see [DistLauncherCopy]. A split distribution places them too. */
+  var launcherCopies: PersistentList<DistLauncherCopy> = persistentListOf()
+
   // Method override handlers (stored as lambdas)
   private var copyAdditionalFilesHandler: ((Path, JvmArchitecture, BuildContext) -> Unit)? = null
   private var rootDirectoryNameHandler: ((ApplicationInfoProperties, String) -> String)? = null
@@ -88,6 +99,9 @@ class LinuxCustomizerBuilder @PublishedApi internal constructor(private val proj
    * @return the current handler, or `null` if none is set
    */
   fun getCopyAdditionalFilesHandler(): ((Path, JvmArchitecture, BuildContext) -> Unit)? = copyAdditionalFilesHandler
+
+  /** Returns the handler that [executableFilePatterns] set, so that a wrapper can extend it, or `null`. */
+  fun getExecutableFilePatternsHandler(): ((Sequence<String>, Boolean, JvmArchitecture, LibcImpl, BuildContext) -> Sequence<String>)? = executableFilePatternsHandler
 
   /**
    * Adds custom logic for copying additional files to the Linux distribution.
@@ -141,6 +155,8 @@ class LinuxCustomizerBuilder @PublishedApi internal constructor(private val proj
       extraExecutables = builder.extraExecutables
       buildArtifactWithoutRuntime = builder.buildArtifactWithoutRuntime
       snaps = builder.snaps
+      templateFiles = builder.templateFiles
+      launcherCopies = builder.launcherCopies
     }
 
     override fun copyAdditionalFiles(targetDir: Path, arch: JvmArchitecture, context: BuildContext) {
@@ -168,6 +184,18 @@ class LinuxCustomizerBuilder @PublishedApi internal constructor(private val proj
 
 open class LinuxDistributionCustomizer {
   /**
+   * The text files of the distribution that templates of the checkout render, see [DistTemplateFile].
+   * [copyAdditionalFiles] renders them, and a split distribution renders them from the same declarations.
+   */
+  var templateFiles: List<DistTemplateFile> = emptyList()
+
+  /**
+   * The copies of the native launcher under another name, see [DistLauncherCopy]. [copyAdditionalFiles] copies them, and a
+   * split distribution places them from the same declarations.
+   */
+  var launcherCopies: List<DistLauncherCopy> = emptyList()
+
+  /**
    * Path to a 128x128 .png product icon for the Linux distribution.
    * If omitted, only an SVG icon will be included.
    */
@@ -187,13 +215,7 @@ open class LinuxDistributionCustomizer {
 
   open fun generateExecutableFilesPatterns(includeRuntime: Boolean, arch: JvmArchitecture, targetLibcImpl: LibcImpl, context: BuildContext): Sequence<String> {
     val basePatterns = if (context.isLanguageServer) sequenceOf("bin/${context.productProperties.baseFileName}")
-    else sequenceOf(
-      "bin/*.sh",
-      "plugins/**/*.sh",
-      "bin/fsnotifier",
-      "bin/restarter",
-      "bin/${context.productProperties.baseFileName}",
-    )
+    else commonExecutableFilePatterns(OsFamily.LINUX).asSequence() + "bin/${context.productProperties.baseFileName}"
 
     val rtPatterns = if (includeRuntime) {
       val distribution =
@@ -208,8 +230,7 @@ open class LinuxDistributionCustomizer {
     return basePatterns +
            rtPatterns +
            RepairUtilityBuilder.executableFilesPatterns(context) +
-           extraExecutables +
-           context.getExtraExecutablePattern(OsFamily.LINUX)
+           extraExecutables
   }
 
   /**
@@ -254,5 +275,6 @@ open class LinuxDistributionCustomizer {
    */
   open fun copyAdditionalFiles(targetDir: Path, arch: JvmArchitecture, context: BuildContext) {
     bundleRepairUtility(os = OsFamily.LINUX, arch = arch, distributionDir = targetDir, context = context)
+    copyDeclaredDistFiles(templateFiles, launcherCopies, targetDir, OsFamily.LINUX, arch, context)
   }
 }

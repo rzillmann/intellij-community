@@ -73,13 +73,15 @@ data class ModuleSetGenerationConfig(
    */
   @JvmField val testPluginsByProduct: Map<String, Set<TargetName>> = emptyMap(),
 
+  @JvmField val syntheticTestPlugins: SyntheticTestPlugins = SyntheticTestPlugins.EMPTY,
+
   /**
    * When true, scan module sources for test plugin descriptors, and seed [contentPluginPopulation], to enrich the
    * PluginGraph in analysis-only flows.
    */
   @JvmField val includeTestPluginDescriptorsFromSources: Boolean = false,
   /**
-   * The plugin main modules the dev distribution states content for. `derivePluginPopulation` of the build scripts
+   * The plugin main modules the distribution states content for. `derivePluginPopulation` of the build scripts
    * derives the set from the product model and the platform table. The caller passes the result, because this module
    * cannot read the build scripts. A name this project does not hold is a name nothing matches.
    */
@@ -95,6 +97,11 @@ data class ModuleSetGenerationConfig(
    * because they won't be present at runtime.
    */
   @JvmField val testFrameworkContentModules: Set<ContentModuleName> = emptySet(),
+  /**
+   * The main modules of the production plugins that declare a module of [testFrameworkContentModules] as `<content>`.
+   * The generator does not treat such a plugin as a test plugin, so its content modules satisfy production dependencies.
+   */
+  @JvmField val productionPluginsThatIncludeTestFrameworkModules: Set<TargetName> = emptySet(),
   /**
    * Library names that are considered testing libraries.
    * Modules in product distributions should have these libraries in 'test' scope only.

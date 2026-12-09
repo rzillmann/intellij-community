@@ -38,8 +38,8 @@ import java.util.regex.Pattern;
 
 
 public class PythonRunConfiguration extends AbstractPythonRunConfiguration<PythonRunConfiguration>
-  implements AbstractPythonRunConfigurationParams, PythonRunConfigurationParams, RefactoringListenerProvider, InputRedirectAware,
-             PyBareScriptConfiguration {
+  implements AbstractPythonRunConfigurationParams, PythonRunConfigurationParams, PyEmulatedTerminalRunConfiguration,
+             RefactoringListenerProvider, InputRedirectAware, PyBareScriptConfiguration {
   public static final String SCRIPT_NAME = "SCRIPT_NAME";
   public static final String PARAMETERS = "PARAMETERS";
   public static final String SHOW_COMMAND_LINE = "SHOW_COMMAND_LINE";
@@ -56,6 +56,11 @@ public class PythonRunConfiguration extends AbstractPythonRunConfiguration<Pytho
   private boolean myModuleMode = false;
   private @NotNull String myInputFile = "";
   private boolean myRedirectInput = false;
+  /**
+   * Set by {@link LegacyUvRunConfigurationConverterKt#applyLegacyUvRunConfiguration} and consumed by the next {@link #writeExternal}.
+   * Never serialized.
+   */
+  boolean myLegacyUvMigrationPending = false;
 
   protected PythonRunConfiguration(Project project, ConfigurationFactory configurationFactory) {
     super(project, configurationFactory);
@@ -192,6 +197,7 @@ public class PythonRunConfiguration extends AbstractPythonRunConfiguration<Pytho
     JDOMExternalizerUtil.writeField(element, MODULE_MODE, Boolean.toString(myModuleMode));
     JDOMExternalizerUtil.writeField(element, REDIRECT_INPUT, Boolean.toString(myRedirectInput));
     JDOMExternalizerUtil.writeField(element, INPUT_FILE, myInputFile);
+    LegacyUvRunConfigurationConverterKt.writeLegacyUvMigrationMarker(element, this);
   }
 
   @Override
@@ -256,7 +262,7 @@ public class PythonRunConfiguration extends AbstractPythonRunConfiguration<Pytho
           }
 
           private void updateScriptName(String path) {
-            myScriptName = FileUtil.toSystemDependentName(path);
+            myScriptName = FileUtil.toSystemIndependentName(path);
           }
         };
       }

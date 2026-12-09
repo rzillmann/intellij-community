@@ -7,36 +7,27 @@ import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ex.ProjectRootManagerEx
 import com.intellij.openapi.vfs.writeText
-import com.intellij.testFramework.ApplicationRule
-import com.intellij.testFramework.TemporaryDirectory
 import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.common.waitUntil
 import com.intellij.testFramework.createOrLoadProject
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.writeChild
 import com.intellij.util.concurrency.ThreadingAssertions
 import org.assertj.core.api.Assertions
-import org.junit.ClassRule
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.minutes
 
+@TestApplication
 class ProjectRootManagerImplTest {
-  companion object {
-    @JvmField
-    @ClassRule
-    val appRule = ApplicationRule()
-  }
-
-  @JvmField
-  @Rule
-  val tempDirManager = TemporaryDirectory()
+  private val tempDirManager = tempPathFixture()
 
   @Test
   @TestFor(issues = ["IDEA-232634"])
   fun testMiscFileChangeFiresJdkChangeEvent(): Unit = timeoutRunBlocking(100.minutes) {
-    createOrLoadProject(tempDirManager, {
+    createOrLoadProject(tempDirManager.get(), {
       it.writeChild("${Project.DIRECTORY_STORE_FOLDER}/misc.xml", $$"""
         <?xml version="1.0" encoding="UTF-8"?>
         <project version="4">
@@ -69,8 +60,9 @@ class ProjectRootManagerImplTest {
           """.trimIndent())
       }
 
+      // the write action that applies the new SDK name also fires the event, and a read action cannot run in the middle of it
       waitUntil {
-        "corretto-17" == ProjectRootManagerEx.getInstanceEx(project).projectSdkName
+        readAction { "corretto-17" == ProjectRootManagerEx.getInstanceEx(project).projectSdkName }
       }
 
       Assertions.assertThat(count).hasValue(1)
@@ -79,8 +71,8 @@ class ProjectRootManagerImplTest {
 
   @Test
   @TestFor(issues = ["IDEA-330499"])
-  fun testNoEventsIfNothingChanged() = timeoutRunBlocking {
-    createOrLoadProject(tempDirManager, {
+  fun testNoEventsIfNothingChanged(): Unit = timeoutRunBlocking {
+    createOrLoadProject(tempDirManager.get(), {
       it.writeChild("${Project.DIRECTORY_STORE_FOLDER}/misc.xml", $$"""
         <?xml version="1.0" encoding="UTF-8"?>
         <project version="4">
@@ -115,9 +107,5 @@ class ProjectRootManagerImplTest {
 
       Assertions.assertThat(count).hasValue(0)
     }
-  }
-
-  private suspend fun awaitWriteActions() {
-    readAction { } // custom read action in order to dispatch pending WAs; it will execute after all pending WAs
   }
 }

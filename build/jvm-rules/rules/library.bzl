@@ -1,5 +1,5 @@
 load("@rules_java//java:defs.bzl", _JavaInfo = "JavaInfo")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("@rules_kotlin//kotlin:jvm.bzl", _kt_jvm_library = "kt_jvm_library")
 load("@rules_kotlin//kotlin/internal:defs.bzl", "KtPluginConfiguration", _KtCompilerPluginInfo = "KtCompilerPluginInfo", _KtJvmInfo = "KtJvmInfo")
 load("//:rules/common-attrs.bzl", "USE_RULES_KOTLIN_BACKEND", "add_dicts", "common_attr", "common_outputs", "common_toolchains")
 load("//:rules/impl/compile.bzl", "kt_jvm_produce_jar_actions")
@@ -71,8 +71,10 @@ _jvm_library_jps = rule(
 
     Compiler plugins listed here will be treated as if they were added in the plugins attribute
     of any targets that directly depend on this target. Unlike `java_plugin`s exported_plugins,
-    this is not transitive""",
+    this is not transitive. The plugins resolve in the execution configuration, like `plugins`, so a
+    plugin that also reaches a dependent through its own `kt_plugin_cfg` is one configured target.""",
             default = [],
+            cfg = "exec",
             providers = [[_KtCompilerPluginInfo]],
         ),
         "exports": attr.label_list(
@@ -113,17 +115,8 @@ def _prefix_path(prefix):
 def _tree_resource_entry(file):
     return "%s:%s" % (file.path, file.tree_relative_path)
 
-def _jvm_resource_jar_impl(ctx):
-    groups = []
-    source_jars = []
-    if ctx.files.resources:
-        groups.append(struct(files = ctx.files.resources, strip_prefix = ctx.file.strip_prefix, add_prefix = ""))
-    for target in ctx.attr.resource_jars:
-        if ResourceGroupInfo in target:
-            groups.append(target[ResourceGroupInfo])
-        else:
-            source_jars.extend(target[_JavaInfo].runtime_output_jars)
-
+def _pack_resource_jar(ctx, jar, groups, source_jars):
+    """Registers the action that packs the files of `groups` by path, and the `source_jars` whole, into `jar`."""
     entries = []
     trees = []
     inputs = list(source_jars)
@@ -147,7 +140,6 @@ def _jvm_resource_jar_impl(ctx):
                 path = add_prefix + "/" + path
             entries.append("%s:%s" % (file.path, path))
 
-    jar = ctx.actions.declare_file(ctx.label.name + ".jar")
     args = ctx.actions.args()
     args.use_param_file("@%s")
 
@@ -171,6 +163,20 @@ def _jvm_resource_jar_impl(ctx):
         mnemonic = "JvmResourceJar",
         progress_message = "Packing the resources of %{label}",
     )
+
+def _jvm_resource_jar_impl(ctx):
+    groups = []
+    source_jars = []
+    if ctx.files.resources:
+        groups.append(struct(files = ctx.files.resources, strip_prefix = ctx.file.strip_prefix, add_prefix = ""))
+    for target in ctx.attr.resource_jars:
+        if ResourceGroupInfo in target:
+            groups.append(target[ResourceGroupInfo])
+        else:
+            source_jars.extend(target[_JavaInfo].runtime_output_jars)
+
+    jar = ctx.actions.declare_file(ctx.label.name + ".jar")
+    _pack_resource_jar(ctx, jar, groups, source_jars)
     return [DefaultInfo(files = depset([jar]))]
 
 _jvm_resource_jar = rule(
@@ -199,6 +205,47 @@ _jvm_resource_jar = rule(
     cfg = jvm_platform_transition,
 )
 
+def _jvm_resource_group_jars_impl(ctx):
+    jars = []
+    for index, target in enumerate(ctx.attr.resource_jars):
+        files = target[DefaultInfo].files.to_list()
+        gives_jars = len(files) > 0 and all([file.extension == "jar" for file in files])
+        if ResourceGroupInfo in target and not gives_jars:
+            jar = ctx.actions.declare_file("%s_%d.jar" % (ctx.label.name, index))
+            _pack_resource_jar(ctx, jar, [target[ResourceGroupInfo]], [])
+            files = [jar]
+        jars.extend(files)
+    return [DefaultInfo(files = depset(jars))]
+
+_jvm_resource_group_jars = rule(
+    doc = """Gives each resource group of a `jvm_library` as jars. The rules_kotlin backend merges the `resource_jars` as jar files.""",
+    implementation = _jvm_resource_group_jars_impl,
+    attrs = {
+        "resource_jars": attr.label_list(
+            doc = """The resource groups. The rule packs a `ResourceGroupInfo` group by path when its default outputs are not jars.
+            It gives the default outputs of each other target.""",
+        ),
+        "_singlejar": attr.label(
+            default = Label("@rules_java//toolchains:singlejar"),
+            cfg = "exec",
+            allow_single_file = True,
+            executable = True,
+        ),
+    },
+)
+
+def _kt_jvm_library_impl(ctx):
+    return ctx.super()
+
+kt_jvm_library = rule(
+    doc = """rules_kotlin-based implementation: a child rule of the `kt_jvm_library` of rules_kotlin with the jvm platform
+    transition. A module is then on the jvm platform for each dependent, as on the JPS backend.
+    The rule has the name of its parent, so the rule kind of a module stays `kt_jvm_library` for a tool that reads it.""",
+    implementation = _kt_jvm_library_impl,
+    parent = _kt_jvm_library,
+    cfg = jvm_platform_transition,
+)
+
 def jvm_library(
         name,
         srcs = [],
@@ -213,6 +260,7 @@ def jvm_library(
         module_name = None,
         kotlinc_opts = None,
         javac_opts = None,
+        manifest_lines = [],
         exported_compiler_plugins = [],
         associates = [],
         data = [],
@@ -224,6 +272,11 @@ def jvm_library(
 
     The macro also declares `<name>_resource_jar`. Its output `<name>_resource_jar.jar` holds the resource entries
     of the module jar and no classes. A target without resources gets a jar with only a manifest.
+
+    On the rules_kotlin backend, a target with `resource_jars` also gets `<name>_resource_group_jars`. It gives each
+    resource group as jars, because that backend merges jar files only.
+
+    On both backends, `<name>` has the jvm platform transition. So a module is on the jvm platform for each dependent.
 
     Args:
         name: Target name
@@ -239,6 +292,10 @@ def jvm_library(
         module_name: Kotlin module name
         kotlinc_opts: Kotlin compiler options label
         javac_opts: Java compiler options label
+        manifest_lines: `Name: value` lines of the module's own manifest, the main attributes of the
+            `META-INF/MANIFEST.MF` in its resource root without `Manifest-Version` and `Created-By`. The JPS backend packs the
+            resource file itself, so the lines reach the rules_kotlin backend only: it assembles the jar with
+            singlejar, which drops the manifest of every input and writes its own from these lines.
         exported_compiler_plugins: Exported compiler plugins
         associates: Kotlin associate modules
         data: Data files
@@ -261,24 +318,60 @@ def jvm_library(
         visibility = visibility,
     )
 
+    # The threading model assertions of the Kotlin output come from the tmh-assertions kotlin plugin of rules_jvm on
+    # both backends, under --@rules_jvm//:tmh_assertions_kotlin_plugin=true. The flag stays out of the exec
+    # configuration, so a tool of the build compiles without the plugin. The Java output gets its assertions from the
+    # jvm-inc-builder worker on the JPS backend, and from the javac plugin through the Bazel flag --plugin on the
+    # rules_kotlin backend.
+    effective_plugins = plugins + select({
+        str(Label("//:tmh_assertions_kotlin_plugin_enabled")): [Label("//tmh-assertions-kotlin-plugin:plugin")],
+        "//conditions:default": [],
+    })
+
     if use_rules_kotlin_backend:
         # rules_kotlin's kt_jvm_library only accepts .kt/.java/.srcjar in srcs. IntelliJ GUI
         # Designer .form files are still allowed in srcs for compatibility with generated
         # BUILD files, but no backend compiles them, so filter them out here.
+        kt_srcs = [s for s in srcs if not s.endswith(".form")] if type(srcs) == "list" else srcs
+
+        # A sourceless module's plain dependencies are runtime-visible to dependents but not
+        # compile-visible, both in IntelliJ/JPS (only exported dependencies of a sourceless
+        # module reach dependents' compile classpath, which the generator emits as `exports`)
+        # and in rules_kotlin (which rejects deps without srcs). Spell them as runtime_deps.
+        effective_deps = deps
+        effective_runtime_deps = runtime_deps
+        if type(kt_srcs) == "list" and not kt_srcs and deps:
+            effective_runtime_deps = runtime_deps + [d for d in deps if d not in runtime_deps]
+            effective_deps = []
+
+        # rules_kotlin merges the files of `resource_jars` as jars, and a resource group can give a directory.
+        # This target gives each resource group as jars.
+        effective_resource_jars = resource_jars
+        if resource_jars:
+            _jvm_resource_group_jars(
+                name = name + "_resource_group_jars",
+                resource_jars = resource_jars,
+                tags = ["manual"],
+                testonly = kwargs.get("testonly", False),
+                visibility = ["//visibility:private"],
+            )
+            effective_resource_jars = [":" + name + "_resource_group_jars"]
+
         kt_jvm_library(
             name = name,
-            srcs = [s for s in srcs if not s.endswith(".form")] if type(srcs) == "list" else srcs,
-            deps = deps,
+            srcs = kt_srcs,
+            deps = effective_deps,
             exports = exports,
-            runtime_deps = runtime_deps,
+            runtime_deps = effective_runtime_deps,
             resources = resources,
             resource_strip_prefix = resource_strip_prefix,
-            resource_jars = resource_jars,
+            resource_jars = effective_resource_jars,
             neverlink = neverlink,
-            plugins = plugins,
+            plugins = effective_plugins,
             module_name = module_name,
             kotlinc_opts = effective_kotlinc_opts,
             javac_opts = javac_opts,
+            manifest_lines = manifest_lines,
             exported_compiler_plugins = exported_compiler_plugins,
             associates = associates,
             data = data,
@@ -304,7 +397,7 @@ def jvm_library(
             resource_strip_prefix = standard_resource_strip_prefix,
             resource_jars = resource_jars,
             neverlink = neverlink,
-            plugins = plugins,
+            plugins = effective_plugins,
             module_name = module_name,
             kotlinc_opts = effective_kotlinc_opts,
             javac_opts = javac_opts,

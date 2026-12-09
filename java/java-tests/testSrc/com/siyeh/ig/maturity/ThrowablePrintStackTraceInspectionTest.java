@@ -15,30 +15,43 @@
  */
 package com.siyeh.ig.maturity;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class ThrowablePrintStackTraceInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class ThrowablePrintStackTraceInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new ThrowablePrintStackTraceInspection());
 
+  @Test
   public void testSimple() {
-    doStatementTest("new Throwable()./*Call to 'printStackTrace()' should probably be replaced with more robust logging*/printStackTrace/**/();");
+    inspectionFixture.get().doStatementTest("new Throwable()./*Call to 'printStackTrace()' should probably be replaced with more robust logging*/printStackTrace/**/();");
   }
 
+  @Test
   public void testInTestCode() {
-    addEnvironmentClass("package org.junit;" +
+    inspectionFixture.get().addEnvironmentClass("package org.junit;" +
                         "@Retention(RetentionPolicy.RUNTIME) " +
                         "@Target({ElementType.METHOD}) " +
                         "public @interface Test {}");
-    doMemberTest("@org.junit.Test public void testSomething() {" +
+    inspectionFixture.get().doMemberTest("@org.junit.Test public void testSomething() {" +
                  "  new RuntimeException()./*Call to 'printStackTrace()' should probably be replaced with more robust logging*/printStackTrace/**/();" +
                  "}");
   }
 
+  @Test
   public void testPrintStacktraceOverridden() {
-    addEnvironmentClass("""
+    inspectionFixture.get().addEnvironmentClass("""
                           public class FException extends Exception {
                               @Override
                               public void printStackTrace() {
@@ -46,11 +59,6 @@ public class ThrowablePrintStackTraceInspectionTest extends LightJavaInspectionT
                               }
                           }
                           """);
-    doStatementTest("new FException()./*Call to 'printStackTrace()' should probably be replaced with more robust logging*/printStackTrace/**/();");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new ThrowablePrintStackTraceInspection();
+    inspectionFixture.get().doStatementTest("new FException()./*Call to 'printStackTrace()' should probably be replaced with more robust logging*/printStackTrace/**/();");
   }
 }

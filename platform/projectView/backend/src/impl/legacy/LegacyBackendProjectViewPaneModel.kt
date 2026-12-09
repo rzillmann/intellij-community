@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:OptIn(ExperimentalAtomicApi::class)
 @file:Suppress("DestructuringDeclaration")
 
@@ -21,7 +21,9 @@ import com.intellij.ide.projectView.impl.nodes.getVirtualFileForNodeOrItsPSI
 import com.intellij.ide.scopeView.ScopeViewPane
 import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.ide.util.treeView.NodeDescriptor
+import com.intellij.ide.util.treeView.PathElementIdProvider
 import com.intellij.ide.util.treeView.PresentableNodeDescriptor
+import com.intellij.ide.util.treeView.TreeState
 import com.intellij.idea.AppMode
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.CustomizedDataContext
@@ -83,7 +85,6 @@ import com.intellij.ui.tree.AsyncTreeModel
 import com.intellij.ui.tree.RestoreSelectionListener
 import com.intellij.ui.tree.buildTreeNodeDescriptorPresentation
 import com.intellij.ui.treeStructure.CachingTreePath
-import com.intellij.ui.treeStructure.ProjectViewUpdateCause
 import com.intellij.ui.treeStructure.TreeNodePresentation
 import com.intellij.ui.treeStructure.TreeNodePresentationBuilder
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -130,7 +131,7 @@ private class LegacyBackendProjectViewPaneService(
   private val coroutineScope: CoroutineScope,
 ) {
   suspend fun createPanes(): List<ProjectViewPaneModel> {
-    withContext(Dispatchers.UI) {
+    withContext(Dispatchers.EDT) {
       (ProjectView.getInstance(project) as ProjectViewImpl).setupBackend()
     }
     return AbstractProjectViewPane.EP.getExtensions(project).flatMap { legacyPane ->
@@ -190,7 +191,6 @@ private class LegacyBackendProjectViewPaneModel(
     if (addSelectInTargetDescriptors) {
       val selectInTarget = legacyPaneManager.selectInTarget
       addSelectInTarget(
-        id = legacyPaneManager.id, // For the PV it's the same as selectInTarget.minorViewId, but that one is declared nullable.
         presentableName = selectInTarget.toString(),
         weight = selectInTarget.weight
       )
@@ -278,12 +278,19 @@ private class LegacyBackendProjectViewPaneModel(
    * gives all the keys the copy/paste/delete handlers need, including the pane's own
    * [com.intellij.openapi.actionSystem.PlatformDataKeys.DELETE_ELEMENT_PROVIDER] choice.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun selectionDataContext(nodeIds: List<Long>): DataContext {
     return CustomizedDataContext.withSnapshot(DataContext.EMPTY_CONTEXT) { sink ->
       sink[CommonDataKeys.PROJECT] = project
       legacyPaneManager.uiDataSnapshot(sink, nodeIds)
     }
+  }
+
+  /** The same check as the Select In target of the legacy pane. */
+  @RequiresReadLock
+  override fun canSelect(request: SelectInRequest): Boolean = when (request) {
+    is SelectByContext -> legacyPaneManager.selectInTarget.canSelect(request.context)
+    is SelectByEditor -> true
   }
 
   override suspend fun findNodeForSelectIn(selectInRequest: SelectInRequest): ProjectViewNodePath? {
@@ -300,7 +307,7 @@ private class LegacyBackendProjectViewPaneModel(
   private suspend fun findNodeForContext(selectByContext: SelectByContext): ProjectViewNodePath? {
     val target = legacyPaneManager.selectInTarget
     val context = selectByContext.context
-    if (!readAction { target.canSelect(context) }) return null
+    if (!readAction { canSelect(selectByContext) }) return null
     return selectAndGetPath {
       LOG.debug { "[$id] Selecting using the context $context" }
       target.selectIn(context, false) // requestFocus doesn't matter because it's backend code
@@ -560,8 +567,9 @@ private class AbstractProjectViewPaneStateManager(
     val isLeaf = withContext(Dispatchers.UI) {
       treeModel.isLeaf(node)
     }
+    val modelNode = requireNotNull(TreeUtil.getUserObject(node)) { "The node has a null user object: $node" }
     return readAction {
-      buildProjectViewNodeModel(id, LegacyProjectViewNodeUserObject(nodeByModelNode)) { nodeBuilder ->
+      buildProjectViewNodeModel(id, LegacyProjectViewNodeUserObject(modelNode)) { nodeBuilder ->
         nodeBuilder.buildPresentation { presentationBuilder ->
           buildNodePresentation(node, presentationBuilder, isLeaf)
         }
@@ -828,7 +836,7 @@ private class AbstractProjectViewPaneStateManager(
     val impl = ProjectViewImpl.getInstance(project) as ProjectViewImpl
     impl.setUseFileNestingRules(fileNesting.isFileNestingOn)
     ProjectViewFileNestingService.getInstance().setRules(fileNesting.nestingRules)
-    impl.currentProjectViewPane?.updateFromRoot(true, ProjectViewUpdateCause.SETTINGS)
+    impl.currentProjectViewPane?.updateFromRoot(true)
     updateActionStates()
   }
 
@@ -981,10 +989,16 @@ private data class LegacyProjectViewNode(
 
 private data class LegacyProjectViewNodeUserObject(
   val modelNode: Any,
-) : ProjectViewNodeUserObject {
+) : ProjectViewNodeUserObject, PathElementIdProvider {
+  override val name: String = (modelNode as? PresentableNodeDescriptor<*>)?.name ?: ""
+
   override fun getVirtualFile(): VirtualFile? {
     return (modelNode as? AbstractTreeNode<*>)?.getVirtualFileForNodeOrItsPSI()
   }
+
+  override fun getPathElementType(): String = TreeState.calcType(modelNode)
+
+  override fun getPathElementId(): String = TreeState.calcId(modelNode)
 }
 
 private enum class ChildrenState {

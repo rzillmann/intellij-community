@@ -11,10 +11,12 @@ import com.intellij.openapi.wm.impl.ToolWindowExternalDecorator
 import com.intellij.openapi.wm.impl.ToolWindowImpl
 import com.intellij.ui.drag.DragButton
 import com.intellij.ui.drag.asDragButton
+import org.jetbrains.annotations.ApiStatus
 import javax.swing.Icon
 import javax.swing.JComponent
 
-internal interface StripeButtonManager {
+@ApiStatus.Internal
+interface StripeButtonManager {
   val id: String
   val toolWindow: ToolWindowImpl
   val windowDescriptor: WindowInfo
@@ -32,9 +34,10 @@ internal interface StripeButtonManager {
   fun asDragButton(): DragButton = getComponent().asDragButton()
 }
 
-internal class ToolWindowEntry(stripeButton: StripeButtonManager?,
-                               @JvmField val toolWindow: ToolWindowImpl,
-                               @JvmField val disposable: Disposable) {
+@ApiStatus.Internal
+class ToolWindowEntry(stripeButton: StripeButtonManager?,
+                      @JvmField val toolWindow: ToolWindowImpl,
+                      @JvmField val disposable: Disposable) {
   var stripeButton: StripeButtonManager? = stripeButton
     set(value) {
       if (value == null) {
@@ -52,11 +55,17 @@ internal class ToolWindowEntry(stripeButton: StripeButtonManager?,
   @JvmField
   var windowedDecorator: FrameWrapper? = null
 
-  val externalDecorator: ToolWindowExternalDecorator?
+  internal val externalDecorator: ToolWindowExternalDecorator?
     get() = toolWindow.decorator?.getExternalDecorator(toolWindow.type)
 
   @JvmField
   var balloon: Balloon? = null
+
+  /**
+   * The visible state of [toolWindow] that the last event of the manager reported to its listeners.
+   * A registration reports the state that the tool window has when the manager creates this entry.
+   */
+  internal var reportedVisible: Boolean = toolWindow.isVisible
 
   val id: String
     get() = toolWindow.id

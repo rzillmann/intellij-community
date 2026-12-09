@@ -34,6 +34,7 @@ import org.jetbrains.plugins.gitlab.api.GitLabApiUtil
 import org.jetbrains.plugins.gitlab.api.dto.GitLabSnippetBlobAction
 import org.jetbrains.plugins.gitlab.api.dto.GitLabSnippetBlobActionEnum
 import org.jetbrains.plugins.gitlab.api.dto.GitLabVisibilityLevel
+import org.jetbrains.plugins.gitlab.api.getClient
 import org.jetbrains.plugins.gitlab.api.getResultOrThrow
 import org.jetbrains.plugins.gitlab.authentication.GitLabLoginSource
 import org.jetbrains.plugins.gitlab.authentication.GitLabLoginUtil
@@ -41,7 +42,7 @@ import org.jetbrains.plugins.gitlab.authentication.LoginResult
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccount
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccountManager
 import org.jetbrains.plugins.gitlab.authentication.save
-import org.jetbrains.plugins.gitlab.mergerequest.util.localizedMessageOrClassName
+import org.jetbrains.plugins.gitlab.mergerequest.util.GitLabThrowableUtil
 import org.jetbrains.plugins.gitlab.util.GitLabBundle.message
 import org.jetbrains.plugins.gitlab.util.GitLabStatistics.SnippetAction.CREATE_CANCEL
 import org.jetbrains.plugins.gitlab.util.GitLabStatistics.SnippetAction.CREATE_CREATED
@@ -105,7 +106,7 @@ internal class GitLabSnippetService(private val project: Project, private val se
         VcsNotifier.getInstance(project)
           .notifyError(GL_NOTIFICATION_CREATE_SNIPPET_ERROR,
                        message("snippet.create.action.error.title"),
-                       e.localizedMessageOrClassName())
+                       GitLabThrowableUtil.localizedMessageOrClassName(e))
       }
     }
   }
@@ -115,7 +116,7 @@ internal class GitLabSnippetService(private val project: Project, private val se
    */
   private suspend fun attemptLogin(accountManager: GitLabAccountManager): Boolean {
     return coroutineScope {
-      async(Dispatchers.Main) {
+      async(Dispatchers.EDT) {
         GitLabLoginUtil.loginWithOAuthOrToken(project, null, loginSource = GitLabLoginSource.SNIPPET) { server, name ->
           GitLabLoginUtil.isAccountUnique(accountManager.accountsState.value, server, name)
         }.asSafely<LoginResult.Success>()?.also {
@@ -276,7 +277,7 @@ internal class GitLabSnippetService(private val project: Project, private val se
         )
       )
 
-      val dialogIsOk = async(Dispatchers.Main) {
+      val dialogIsOk = async(Dispatchers.EDT) {
         val dialog = GitLabCreateSnippetComponentFactory
           .create(this, project, vm)
 

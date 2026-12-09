@@ -15,49 +15,49 @@
  */
 package com.siyeh.ig.bugs;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
+@AnalysisHostTest
 @SuppressWarnings("StringEqualsCharSequence")
-public class StringEqualsCharSequenceInspectionTest extends LightJavaInspectionTestCase {
+public class StringEqualsCharSequenceInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_8);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new StringEqualsCharSequenceInspection());
 
+  @Test
   public void testSimple() {
-    doMemberTest("boolean m(String s, CharSequence cs) {" +
+    inspectionFixture.get().doMemberTest("boolean m(String s, CharSequence cs) {" +
                  "  return s./*'String.equals()' called with 'CharSequence' argument*/equals/**/(cs);" +
                  "}");
   }
 
+  @Test
   public void testMethodReference() {
-    doStatementTest("java.util.function.Predicate<CharSequence> p = \"123\"::/*'String.equals()' called with 'CharSequence' argument*/equals/**/;");
+    inspectionFixture.get().doStatementTest("java.util.function.Predicate<CharSequence> p = \"123\"::/*'String.equals()' called with 'CharSequence' argument*/equals/**/;");
   }
 
+  @Test
   public void testObjectsEquals() {
-    doMemberTest("boolean m(String s, CharSequence cs) {" +
+    inspectionFixture.get().doMemberTest("boolean m(String s, CharSequence cs) {" +
                  "  return java.util.Objects./*'String.equals()' called with 'CharSequence' argument*/equals/**/(s, cs);" +
                  "}");
   }
 
+  @Test
   public void testPredicate() {
-    doMemberTest("boolean m(String s, CharSequence cs) {" +
+    inspectionFixture.get().doMemberTest("boolean m(String s, CharSequence cs) {" +
                  "  return java.util.function.Predicate./*'String.equals()' called with 'CharSequence' argument*/isEqual/**/(s).test(cs);" +
                  "}");
-  }
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new StringEqualsCharSequenceInspection();
-  }
-
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_8;
   }
 }

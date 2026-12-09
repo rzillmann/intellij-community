@@ -1,7 +1,7 @@
 <!-- BUILD_USING_BAZEL_MARKER: this plugin is also packaged by the `ij_plugin` Bazel rule, and IjPluginDistributionEquivalenceTest
      checks that the result matches the distribution produced by the build scripts. See IJPL-251444. -->
 <!--suppress SplitModeMixedDependencies -->
-<idea-plugin>
+<idea-plugin implementation-detail="true">
   <id>com.intellij.problemsView</id>
   <name>Problems View</name>
   <vendor>JetBrains</vendor>
@@ -25,8 +25,9 @@
     <module name="intellij.platform.problemView.shared"/>
     <module name="intellij.platform.problemView.ui"/>
     <module name="intellij.platform.problemView.backend"/>
+    <module name="intellij.platform.problemView.rpc.backend"/>
     <module name="intellij.platform.problemView.frontend"/>
     <module name="intellij.platform.problemView.security" loading="on-demand"/>
-    <module name="intellij.platform.problemView.security.frontend" loading="on-demand"/>
+    <module name="intellij.platform.problemView.security.backend" loading="on-demand"/>
   </content>
 </idea-plugin>

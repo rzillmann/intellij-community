@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin;
 
 import com.intellij.openapi.diagnostic.Logger;
@@ -14,7 +15,7 @@ public interface Version {
   /**
    * Current version of lombok plugin
    */
-  @NonNls String LAST_LOMBOK_VERSION = "1.18.42";
+  @NonNls String LAST_LOMBOK_VERSION = "1.18.48";
 
   @NonNls String LAST_LOMBOK_VERSION_WITH_JPS_FIX = "1.18.16";
   @NonNls String LOMBOK_VERSION_WITH_JDK16_FIX = "1.18.20";

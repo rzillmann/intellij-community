@@ -1,31 +1,19 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.add.v2
 
-import com.jetbrains.python.sdk.guessLocalFlavorAndData
-import com.jetbrains.python.sdk.flavors.UnixPythonSdkFlavor
-import com.jetbrains.python.sdk.flavors.PyFlavorData
-import com.jetbrains.python.sdk.flavors.PyFlavorAndData
-import com.intellij.openapi.util.io.toNioPathOrNull
-import com.intellij.python.sdk.backend.evolution.PyEvoEnvironmentProvider
-import com.intellij.python.sdk.common.PyEnvRef
-import com.intellij.openapi.vfs.VirtualFileManager
-import com.jetbrains.python.sdk.PySdkDataProvider
-import com.intellij.python.sdk.common.PyInterpreterRef
-import com.jetbrains.python.project.PyProject
-import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.execution.target.BrowsableTargetEnvironmentType
 import com.intellij.execution.target.TargetBrowserHints
 import com.intellij.execution.target.TargetEnvironmentConfiguration
-import com.intellij.execution.target.TargetEnvironmentRequest
 import com.intellij.execution.target.getTargetType
 import com.intellij.execution.target.joinTargetPaths
-import com.intellij.execution.target.local.LocalTargetEnvironmentRequest
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.fileLogger
-import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
+import com.intellij.openapi.fileChooser.NioFileChooserBuilder
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.ComponentWithBrowseButton
 import com.intellij.openapi.ui.TextComponentAccessor
@@ -33,13 +21,15 @@ import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.openapi.util.UserDataHolder
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.eel.EelApi
 import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelExecApi
 import com.intellij.platform.eel.environmentVariables
-import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.fs.getRoots
+import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.equalsMayBeUsingMachine
@@ -47,11 +37,16 @@ import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.localEel
 import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.eel.provider.utils.Path
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.platform.util.annotations.paths.OsPath
 import com.intellij.python.community.execService.Args
 import com.intellij.python.community.execService.BinOnEel
 import com.intellij.python.community.execService.BinOnTarget
 import com.intellij.python.community.execService.BinaryToExec
+import com.intellij.python.community.execService.ExecOptions
 import com.intellij.python.community.execService.ExecService
+import com.intellij.python.community.execService.UploadConfig
 import com.intellij.python.community.execService.execGetStdout
 import com.intellij.python.community.execService.python.getLanguageLevelFromVersionStringSafe
 import com.intellij.python.community.execService.python.getVersionFromVersionStringSafe
@@ -66,42 +61,55 @@ import com.intellij.python.pytools.backend.ToolCommandSpec
 import com.intellij.python.pytools.backend.ToolSearchPath
 import com.intellij.python.pytools.backend.impl.detectExecutableOnEel
 import com.intellij.python.pytools.backend.setCustomExecutablePath
+import com.intellij.python.sdk.backend.NativePythonInterpreter
 import com.intellij.python.sdk.backend.PySdkBundle
 import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
+import com.intellij.python.sdk.backend.TargetPythonInterpreter
+import com.intellij.python.sdk.backend.binaryPathString
 import com.intellij.python.sdk.backend.detectPythonEnvironment
+import com.intellij.python.sdk.backend.evolution.PyEvoEnvironmentProvider
+import com.intellij.python.sdk.backend.flavor
 import com.intellij.python.sdk.backend.getPythonInfo
-import com.intellij.python.sdk.backend.getSdkAPI
-import com.intellij.python.sdk.backend.pythonInterpreterAsync
 import com.intellij.python.sdk.backend.resolvePythonBinary
+import com.intellij.python.sdk.common.PyEnvRef
+import com.intellij.python.sdk.common.PyInterpreterRef
 import com.intellij.python.venv.sdk.flavors.VirtualEnvSdkFlavor
-import com.intellij.util.SlowOperations
+import com.intellij.util.PathMappingSettings
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.PyToolUIInfo
 import com.jetbrains.python.PythonInfo
 import com.jetbrains.python.Result
+import com.jetbrains.python.debugger.PyEelPathMapper
 import com.jetbrains.python.errorProcessing.MessageError
 import com.jetbrains.python.errorProcessing.PyResult
-import com.jetbrains.python.isCondaVirtualEnv
 import com.jetbrains.python.isSuccess
 import com.jetbrains.python.orLogException
 import com.jetbrains.python.pathValidation.PlatformAndRoot
 import com.jetbrains.python.pathValidation.PlatformAndRoot.Companion.getPlatformAndRoot
 import com.jetbrains.python.pathValidation.ValidationRequest
 import com.jetbrains.python.pathValidation.validateEmptyDir
+import com.jetbrains.python.project.PyProject
 import com.jetbrains.python.psi.LanguageLevel
+import com.jetbrains.python.remote.PyRemotePathMapper
 import com.jetbrains.python.run.PythonInterpreterTargetEnvironmentFactory
 import com.jetbrains.python.sdk.BASE_DIR
-import com.jetbrains.python.sdk.PyRemoteSdkAdditionalDataMarker
+import com.jetbrains.python.sdk.ModuleOrProject
+import com.jetbrains.python.sdk.PySdkDataProvider
 import com.jetbrains.python.sdk.PySdkSettings
 import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.sdk.PythonSdkType
 import com.jetbrains.python.sdk.ToolProbeResult
-import com.jetbrains.python.sdk.associatedModulePath
 import com.jetbrains.python.sdk.createSdk
+import com.jetbrains.python.sdk.flavors.PyFlavorAndData
+import com.jetbrains.python.sdk.flavors.PyFlavorData
+import com.jetbrains.python.sdk.flavors.UnixPythonSdkFlavor
+import com.jetbrains.python.sdk.flavors.conda.CondaEnvSdkFlavor
 import com.jetbrains.python.sdk.getSdksToInstall
-import com.jetbrains.python.sdk.isSystemWide
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import com.jetbrains.python.sdk.guessLocalFlavorAndData
+import com.jetbrains.python.sdk.targetAdditionalData
 import com.jetbrains.python.target.PyTargetAwareAdditionalData
 import com.jetbrains.python.target.PythonLanguageRuntimeConfiguration
 import com.jetbrains.python.target.ui.TargetPanelExtension
@@ -113,7 +121,6 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.NonNls
 import java.awt.event.ActionListener
-import java.nio.file.FileSystems
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import javax.swing.JComponent
@@ -141,26 +148,42 @@ data class EelFileSystem(
   override val userReadableName: @NonNls String = eelApi.descriptor.name
   override val platformAndRoot: PlatformAndRoot = eelApi.getPlatformAndRoot()
   override val eelOrTarget: EelOrTarget.IsEel = EelOrTarget.IsEel(eelApi.descriptor)
+
+  @RequiresEdt
   override fun createBrowseFolderListener(
     textField: TextFieldWithBrowseButton,
     descriptor: FileChooserDescriptor,
     fieldAccessor: TextComponentAccessor<JTextField>,
     targetHints: TargetBrowserHints,
     title: String,
-  ): ActionListener =
-    ComponentWithBrowseButton.BrowseFolderActionListener(textField, null, descriptor.withRoots(getRootsForBrowsing()), fieldAccessor)
-
-  private fun getRootsForBrowsing(): List<VirtualFile> {
-    val vfs = LocalFileSystem.getInstance()
-    return if (eelDescriptor == LocalEelDescriptor) {
-      FileSystems.getDefault().rootDirectories
+  ): ActionListener = ActionListener { event ->
+    // The roots are read on a click, not when the form is built: a form that is never browsed does no VFS lookup.
+    val browseDescriptor = runWithModalProgressBlocking(
+      owner = ModalTaskOwner.component(textField),
+      title = message("sdk.create.custom.browse.roots.progress")
+    ) {
+      descriptor.withEelRoots()
     }
-    else {
-      listOf(eelApi.userInfo.home.root.asNioPath())
-    }.mapNotNull {
-      vfs.findFileByNioFile(it) ?: vfs.refreshAndFindFileByNioFile(it)
-    }
+    ComponentWithBrowseButton.BrowseFolderActionListener(textField, null, browseDescriptor, fieldAccessor).actionPerformed(event)
   }
+
+  @RequiresBackgroundThread
+  override fun createMapper(
+    project: Project,
+    console: PathMappingSettings,
+    sdk: Sdk,
+  ): PyRemotePathMapper = PyEelPathMapper(eelApi.descriptor)
+
+  /**
+   * Limits the chooser to the roots of the file system of this eel, see [getRoots].
+   * The chooser does not show a root that the VFS cannot find.
+   */
+  private suspend fun FileChooserDescriptor.withEelRoots(): FileChooserDescriptor =
+    withContext(Dispatchers.IO) {
+      val roots = eelApi.fs.getRoots().map { it.asNioPath() }
+      val vfs = LocalFileSystem.getInstance()
+      withRoots(roots.mapNotNull { vfs.findFileByNioFile(it) ?: vfs.refreshAndFindFileByNioFile(it) })
+    }
 
   override fun getBinaryToExec(path: PathHolder.Eel, workingDir: Path?): BinaryToExec {
     // Only an absolute path names a directory on the eel. A relative one would resolve against the current directory
@@ -170,32 +193,47 @@ data class EelFileSystem(
         it.asEelPath()
       }
       else {
-        LOG.warn("Dropped the relative work directory '$it' of ${path.toStringForUI()}")
+        LOG.warn("Dropped the relative work directory '$it' of ${path.toStringPossiblyMRFS()}")
         null
       }
     }
     return BinOnEel(path.path, eelWorkingDir)
   }
 
-  override fun createTargetRequest(): TargetEnvironmentRequest = LocalTargetEnvironmentRequest()
-
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun <T> configureFileBrowseEditor(
     fieldAccessor: TextComponentAccessor<ComboBox<T>>,
     comboBox: ComboBox<T>,
     browseTitle: @Nls String,
     parentComponent: JComponent,
+    initialDir: Path?,
   ) {
-    SlowOperations.knownIssue("PY-666").use { // TODO FIX ME PLEASE if you know how
-      val descriptor = PythonSdkType.getInstance().homeChooserDescriptor.withTitle(browseTitle).withRoots(getRootsForBrowsing())
-      val home = LocalFileSystem.getInstance().findFileByNioFile(eelApi.userInfo.home.asNioPath())
-      FileChooser.chooseFile(descriptor, null, parentComponent, home) { file ->
-        val path = file?.toNioPath()
-        path?.toString()?.let {
-          fieldAccessor.setText(comboBox, it)
-        }
+    val [startDir, roots] = runWithModalProgressBlocking(
+      owner = ModalTaskOwner.component(parentComponent),
+      title = message("sdk.create.custom.browse.roots.progress")
+    ) {
+      withContext(Dispatchers.IO) {
+        findBrowseStartDir(initialDir) to eelApi.fs.getRoots().map { it.asNioPath() }
       }
     }
+
+    val path = NioFileChooserBuilder(PythonSdkType.getInstance().homeChooserDescriptor)
+      .withTitle(browseTitle)
+      .withPathRoots(roots)
+      .chooseFile(null, startDir, parentComponent)
+    if (path != null) {
+      fieldAccessor.setText(comboBox, path.toString())
+    }
+  }
+
+  /**
+   * The directory where the chooser of [configureFileBrowseEditor] opens: [initialDir] when it exists on this eel,
+   * else the home directory of the user. A directory of another eel is not used.
+   */
+  @RequiresBackgroundThread
+  internal fun findBrowseStartDir(initialDir: Path?): Path {
+    val dirOnThisEel = initialDir?.takeIf { it.getEelDescriptor().equalsMayBeUsingMachine(eelApi.descriptor) }
+    return dirOnThisEel?.takeIf { it.isDirectory() } ?: eelApi.userInfo.home.asNioPath()
   }
 
   override suspend fun setupSdk(
@@ -210,34 +248,21 @@ data class EelFileSystem(
   }
 
   override suspend fun getExistingSelectableInterpreters(
+    project: Project?,
     projectPathPrefix: Path,
   ): List<ExistingSelectableInterpreter<PathHolder.Eel>> = withContext(Dispatchers.IO) {
-    if (!isLocal) return@withContext emptyList()
+    if (!isLocal || project == null) return@withContext emptyList()
 
-    val allValidSdks = PythonSdkUtil
-      .getAllSdksOn(eelApi.descriptor)
-      .filter { sdk ->
-        if (sdk.isCondaVirtualEnv) return@filter false
-        if (sdk.sdkAdditionalData is PyRemoteSdkAdditionalDataMarker) return@filter false
-
-        try {
-          val associatedModulePath = sdk.associatedModulePath?.let { Path(it) } ?: return@filter true
-          associatedModulePath.startsWith(projectPathPrefix)
-        }
-        catch (e: InvalidPathException) {
-          LOG.warn("Skipping bad association ${sdk.associatedModulePath}", e)
-          false
-        }
-      }.mapNotNull { sdk ->
-        val pythonInterpreter = sdk.pythonInterpreterAsync()
-        val pythonInfo = pythonInterpreter.getPythonInfo()
-        val languageLevel = pythonInfo.successOrNull?.languageLevel
-
-        languageLevel?.let {
-          ExistingSelectableInterpreter(wrapSdk(pythonInterpreter), PythonInfo(it), sdk.isSystemWide)
-        }
+    PythonInterpreterRegistry.getInstance(project).allInterpreters().mapNotNull { interpreter ->
+      val native = when (interpreter) {
+        is NativePythonInterpreter -> interpreter
+        is TargetPythonInterpreter -> return@mapNotNull null
       }
-    allValidSdks
+      val flavor = native.flavor
+      if (flavor is CondaEnvSdkFlavor || !native.ownerDir.startsWith(projectPathPrefix)) return@mapNotNull null
+      val languageLevel = native.getPythonInfo().successOrNull?.languageLevel ?: return@mapNotNull null
+      ExistingSelectableInterpreter(wrapSdk(native), PythonInfo(languageLevel), isSystemWide = flavor !is VirtualEnvSdkFlavor)
+    }
   }
 
   override fun parsePath(raw: String): PyResult<PathHolder.Eel> {
@@ -255,6 +280,10 @@ data class EelFileSystem(
         return PyResult.success(PathHolder.Eel(Path(raw, eelDescriptor)))
       }
       catch (_: InvalidPathException) {
+        return PyResult.localizedError(PySdkBundle.message("path.validation.invalid", raw))
+      }
+      // The parse of a path of the machine of the eel declares it, for a string that is no path there.
+      catch (_: EelPathException) {
         return PyResult.localizedError(PySdkBundle.message("path.validation.invalid", raw))
       }
     }
@@ -336,7 +365,7 @@ data class EelFileSystem(
 
   override suspend fun wrapSdk(pythonInterpreter: PythonInterpreter): PythonInterpreterWrapper<PathHolder.Eel> =
     withContext(Dispatchers.IO) {
-      val adjustedHomePath = PythonSdkType.getInstance().adjustSelectedSdkHome(pythonInterpreter.getSdkAPI().homePath!!)
+      val adjustedHomePath = PythonSdkType.getInstance().adjustSelectedSdkHome(pythonInterpreter.binaryPathString)
       PythonInterpreterWrapper(pythonInterpreter, PathHolder.Eel(Path.of(adjustedHomePath)))
     }
 
@@ -492,7 +521,16 @@ internal data class TargetFileSystem(
 ) : FileSystem<PathHolder.Target> {
   override val eelOrTarget: EelOrTarget.IsTarget = EelOrTarget.IsTarget(targetEnvironmentConfiguration)
 
-  override suspend fun getExistingSelectableInterpreters(projectPathPrefix: Path): List<ExistingSelectableInterpreter<PathHolder.Target>> = emptyList()
+  override suspend fun getExistingSelectableInterpreters(project: Project?, projectPathPrefix: Path): List<ExistingSelectableInterpreter<PathHolder.Target>> =
+    emptyList()
+
+  @RequiresBackgroundThread
+  override fun createMapper(
+    project: Project,
+    console: PathMappingSettings,
+    sdk: Sdk,
+    // Target SDK has this data
+  ): PyRemotePathMapper = createTargetPathMapperImpl(project, console, sdk.targetAdditionalData!!)
 
   override fun createBrowseFolderListener(
     textField: TextFieldWithBrowseButton,
@@ -533,19 +571,17 @@ internal data class TargetFileSystem(
   private val targetUserInfoLock = Mutex()
   private var detectedEnvironments: List<TargetEnvironmentProbe>? = null
 
-  override fun parsePath(raw: String): PyResult<PathHolder.Target> {
+  override fun parsePath(raw: @OsPath String): PyResult<PathHolder.Target> {
     return PyResult.success(PathHolder.Target(raw))
   }
 
-  override fun createTargetRequest(): TargetEnvironmentRequest =
-    targetEnvironmentConfiguration.createEnvironmentRequest(project = null)
-
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun <T> configureFileBrowseEditor(
     fieldAccessor: TextComponentAccessor<ComboBox<T>>,
     comboBox: ComboBox<T>,
     browseTitle: @Nls String,
     parentComponent: JComponent,
+    initialDir: Path?,
   ) {
     val targetType = targetEnvironmentConfiguration.getTargetType()
     if (targetType is BrowsableTargetEnvironmentType) {
@@ -583,14 +619,15 @@ internal data class TargetFileSystem(
 
     val (additionalData, customSdkSuggestedName) = run {
       val data = PyTargetAwareAdditionalData(sdkAdditionalData, targetEnvironmentConfiguration).also {
-        it.interpreterPath = pythonBinaryPath.toStringForExecution()
+        it.interpreterPath = pythonBinaryPath.toStringOnRemoteMachine()
         it.targetEnvironmentConfiguration = targetEnvironmentConfiguration
       }
       targetPanelExtension?.let {
         it.applyToTargetConfiguration()
         it.applyToAdditionalData(data)
       }
-      val name = PythonInterpreterTargetEnvironmentFactory.findDefaultSdkName(moduleOrProject.project, data, languageLevel.toPythonVersion())
+      val name =
+        PythonInterpreterTargetEnvironmentFactory.findDefaultSdkName(moduleOrProject.project, data, languageLevel.toPythonVersion())
       data to name
     }
 
@@ -618,7 +655,8 @@ internal data class TargetFileSystem(
   override suspend fun directoryExists(path: PathHolder.Target): Boolean = executeCommand("test -d ${path.pathString}").isSuccess
 
   /** A target is always Unix, see [platformAndRoot]. */
-  override fun resolveChild(dir: PathHolder.Target, name: String): PathHolder.Target = PathHolder.Target("${dir.pathString.trimEnd('/')}/$name")
+  override fun resolveChild(dir: PathHolder.Target, name: String): PathHolder.Target =
+    PathHolder.Target("${dir.pathString.trimEnd('/')}/$name")
 
   override suspend fun validateVenv(homePath: PathHolder.Target): PyResult<Unit> = withContext(Dispatchers.IO) {
     val pythonBinaryPath = resolvePythonBinary(homePath)
@@ -682,7 +720,7 @@ internal data class TargetFileSystem(
   }
 
   override suspend fun wrapSdk(pythonInterpreter: PythonInterpreter): PythonInterpreterWrapper<PathHolder.Target> {
-    return PythonInterpreterWrapper(pythonInterpreter, PathHolder.Target(pythonInterpreter.getSdkAPI().homePath!!))
+    return PythonInterpreterWrapper(pythonInterpreter, PathHolder.Target(pythonInterpreter.binaryPathString))
   }
 
   override fun getBinaryToExec(path: PathHolder.Target, workingDir: Path?): BinaryToExec {
@@ -897,7 +935,8 @@ internal data class TargetFileSystem(
   private suspend fun executeCommand(cmd: String, workingDir: Path? = null): PyResult<String> {
     val shell = getShell()
     val bin = getBinaryToExec(PathHolder.Target(shell), workingDir)
-    return ExecService().execGetStdout(bin, Args("-l", "-c", cmd))
+    // The command reads no local file. The empty upload list maps workingDir to the target and uploads none of its files.
+    return ExecService().execGetStdout(bin, Args("-l", "-c", cmd), ExecOptions(uploadBeforeExecution = UploadConfig()))
   }
 
   private suspend fun getEnvVar(envVarName: String): PyResult<String> = executeCommand("printenv ${envVarName}")
@@ -945,16 +984,23 @@ internal suspend fun Path.toEelFileSystem(): EelFileSystem = getEelDescriptor().
  */
 internal suspend fun EelDescriptor.toEelFileSystem(): EelFileSystem = EelFileSystem(toEelApi())
 
-internal fun <P : PathHolder> FileSystem<P>.getInstallableInterpreters(): List<InstallableSelectableInterpreter<P>> =
+/**
+ * The Python versions that the IDE can install on this file system. Only a local file system has them.
+ *
+ * The first call parses `sdks.json`, so the list is read on [Dispatchers.IO].
+ */
+internal suspend fun <P : PathHolder> FileSystem<P>.getInstallableInterpreters(): List<InstallableSelectableInterpreter<P>> =
   if (isLocal) {
-    getSdksToInstall()
-      .mapNotNull { sdk ->
-        LanguageLevel.fromPythonVersionSafe(sdk.installation.release.version)?.let { it to sdk }
-      }
-      .sortedByDescending { it.first }
-      .map { (languageLevel, sdk) ->
-        InstallableSelectableInterpreter(PythonInfo(languageLevel), sdk)
-      }
+    withContext(Dispatchers.IO) {
+      getSdksToInstall()
+        .mapNotNull { sdk ->
+          LanguageLevel.fromPythonVersionSafe(sdk.installation.release.version)?.let { it to sdk }
+        }
+        .sortedByDescending { it.first }
+        .map { (languageLevel, sdk) ->
+          InstallableSelectableInterpreter(PythonInfo(languageLevel), sdk)
+        }
+    }
   }
   else emptyList()
 

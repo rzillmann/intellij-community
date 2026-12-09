@@ -12,9 +12,10 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.OoChil
 
 @GeneratedCodeApiVersion(3)
 interface OoChildWithPidEntityBuilder : WorkspaceEntityBuilder<OoChildWithPidEntity> {
-  override var entitySource: EntitySource
   var childProperty: String
   var parentEntity: OoParentWithoutPidEntityBuilder
+  val symbolicId: OoChildEntityId
+    get() = OoChildEntityId(childProperty)
 }
 
 internal object OoChildWithPidEntityType : EntityType<OoChildWithPidEntity, OoChildWithPidEntityBuilder>() {

@@ -10,10 +10,14 @@ import com.intellij.openapi.application.WriteIntentReadAction
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.editor.impl.awaitEditorClassesPreparation
 import com.intellij.openapi.extensions.PluginDescriptor
+import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.toolWindow.InternalDecoratorImpl
+import com.intellij.ui.ClientProperty
 import com.intellij.ui.ComponentUtil
+import com.intellij.util.StartupUiGate
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.CancellationException
@@ -139,6 +143,11 @@ internal class EditorEmptyStateComponentController(
   fun isCreationPending(): Boolean = creationJob != null
 
   fun isVisible(): Boolean = componentHost != null
+
+  /** The mounted component with a [FileEditorManagerKeys.STARTUP_CONTENT] marker, or `null` when no mounted component has one. */
+  fun startupContentComponent(): JComponent? {
+    return componentEntries.firstOrNull { ClientProperty.get(it.component, FileEditorManagerKeys.STARTUP_CONTENT) != null }?.component
+  }
 
   /**
    * Whether the empty state of this area is a focus target: a mounted component whose provider claims focus, or — before anything is
@@ -346,6 +355,13 @@ internal class EditorEmptyStateComponentController(
   }
 
   fun update() {
+    if (!StartupUiGate.isReady) {
+      coroutineScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        StartupUiGate.awaitEditorsShown()
+        update()
+      }
+      return
+    }
     if (showEmptyState()) {
       showComponents()
     }
@@ -471,6 +487,8 @@ internal class EditorEmptyStateComponentController(
           }
           // the gate may also have been closed after this creation started, so it is awaited whether it was held at that point or not
           awaitPresentationAllowed()
+          // component can create an editor during mount, let's avoid doing it from EDT
+          awaitEditorClassesPreparation()
         }
         // `Dispatchers.EDT`, not `Dispatchers.UI`: mounting takes the write-intent lock (see [mount]), and the strict UI dispatcher
         // forbids taking it outright. `ModalityState.any()`, like the hold hops in `IdeProjectFrameAllocator`, so a modal dialog

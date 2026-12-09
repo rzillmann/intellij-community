@@ -15,38 +15,46 @@
  */
 package com.siyeh.ig.bugs;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class SuspiciousComparatorCompareInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class SuspiciousComparatorCompareInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new SuspiciousComparatorCompareInspection());
 
+  @Test
   public void testComparatorMethodParameterNotUsed() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testComparatorIsNotReflexive() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
   
+  @Test
   public void testComparatorReturnValue() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testComparable() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testMinValue() {
-    doTest();
-  }
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new SuspiciousComparatorCompareInspection();
+    inspectionFixture.get().doTest();
   }
 }

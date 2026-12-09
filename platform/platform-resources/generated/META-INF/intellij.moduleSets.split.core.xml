@@ -6,9 +6,6 @@
   <content namespace="jetbrains">
     <!-- region nested: rpc.backend.extended -->
     <module name="intellij.platform.rpc.backend"/>
-    <module name="intellij.platform.kernel.backend.baseline"/>
-    <module name="intellij.platform.kernel.backend"/>
-    <module name="intellij.platform.kernel.impl"/>
     <module name="intellij.platform.rpc.topics"/>
     <module name="intellij.platform.rpc.topics.backend"/>
     <module name="intellij.platform.rpc.topics.frontend"/>

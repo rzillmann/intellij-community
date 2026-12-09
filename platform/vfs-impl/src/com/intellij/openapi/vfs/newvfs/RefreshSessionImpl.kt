@@ -31,9 +31,9 @@ import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
 import com.intellij.util.progress.waitForMaybeCancellable
-import java.util.Objects
 import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
+import java.util.function.Predicate
 import kotlin.concurrent.Volatile
 import kotlin.math.min
 
@@ -42,6 +42,10 @@ private val RETRY_LIMIT = SystemProperties.getIntProperty("refresh.session.retry
 private val DURATION_REPORT_THRESHOLD_MS = SystemProperties.getIntProperty("refresh.session.duration.report.threshold.seconds", -1) * 1000L
 private const val PROGRESS_THRESHOLD_MILLIS = 5000
 
+internal enum class RefreshScanPriority { NORMAL, HIGH, EDT }
+
+internal data class ScanSessionStats(val timeInQueue: Long, val priority: RefreshScanPriority)
+
 @ConsistentCopyVisibility
 internal data class NewChildren internal constructor(
   val requestor: Any?,
@@ -49,7 +53,7 @@ internal data class NewChildren internal constructor(
   val children: MutableList<String>,
 )
 
-
+@Suppress("SplitModeApiUsage")
 internal class RefreshSessionImpl internal constructor(
   val isAsynchronous: Boolean,
   private val myIsRecursive: Boolean,
@@ -71,6 +75,12 @@ internal class RefreshSessionImpl internal constructor(
   @Volatile private var myLaunched = false
   @Volatile private var myEventCount = 0
 
+  /**
+   * Files are kept in this batch from the moment this session's scan detected on-disk changes, and until the change events
+   * are applied to VFS; I.e. these are files in 'actualizing' state.
+   */
+  @Volatile private var actualizingFiles: InFlightScans.Batch? = null
+
   init {
     TransactionGuard.getInstance().assertWriteSafeContext(this.modality)
     val app = ApplicationManager.getApplication()
@@ -85,9 +95,7 @@ internal class RefreshSessionImpl internal constructor(
   }
 
   internal constructor(async: Boolean, events: List<VFileEvent>) : this(async, false, false, null, ModalityState.defaultModalityState()) {
-    val filtered: List<VFileEvent> = events.filter { obj: Any? -> Objects.nonNull(obj) }
-    if (filtered.size < events.size) LOG.error("The list of events must not contain null elements")
-    addEvents(filtered)
+    addEvents(events)
   }
 
   override fun addFile(file: VirtualFile) {
@@ -100,8 +108,8 @@ internal class RefreshSessionImpl internal constructor(
     for (file in files) doAddFile(file)
   }
 
-  override fun addNewChildren(parent: VirtualFile, childrenNames: Collection<String>) {
-    addNewChildren(parent, childrenNames, null, VFileEvent.REFRESH_REQUESTOR)
+  override fun addNewChildren(parent: VirtualFile, childrenNames: Collection<String>, requestor: Any?) {
+    addNewChildren(parent, childrenNames, null, requestor)
   }
 
   override fun addCopyFile(newParent: VirtualFile, newName: String, file: VirtualFile, requestor: Any?) {
@@ -124,7 +132,7 @@ internal class RefreshSessionImpl internal constructor(
     require(file == null || childrenNames.size == 1) { "A copy request must have exactly one child name" }
     if (childrenNames.isEmpty()) return
     if (parent !is NewVirtualFile) {
-      LOG.debug("skipped: $parent / ${parent.javaClass}")
+      LOG.debug("skipped parent: $parent / ${parent.javaClass}")
       return
     }
     val newChildren = myNewFilesCaseSensitive[parent]
@@ -184,12 +192,30 @@ internal class RefreshSessionImpl internal constructor(
   val isEventSession: Boolean
     get() = myWorkQueue.isEmpty() && myNewFilesCaseSensitive.isEmpty() && !myEvents.isEmpty()
 
-  fun scan(timeInQueue: Long): Collection<VFileEvent> {
+  fun scan(stats: ScanSessionStats): Collection<VFileEvent> {
     val workQueue = myWorkQueue
     myWorkQueue = mutableListOf()
     val newFilesCaseSensitive = myNewFilesCaseSensitive
     myNewFilesCaseSensitive = LinkedHashMap()
     if (workQueue.isEmpty() && newFilesCaseSensitive.isEmpty()) return myEvents
+
+    // scan cleans 'file.dirty' mark, but adds the cleaned files to the 'actualizing' (=in-flight) batch until the
+    // events are applied (see [terminate]):
+    val inFlightScans = (RefreshQueue.getInstance() as RefreshQueueImpl).inFlightScans
+    val scanBatch = inFlightScans.begin()
+    actualizingFiles = scanBatch
+
+    val fileNeedsScan = Predicate<NewVirtualFile> { file ->
+      //Order is important: read .dirty flag before the accessing the inFlightScans, because a scan
+      // adds the file to the inFlightScans before it cleans the .dirty flag on the file
+      if (file.isDirty()) return@Predicate true
+
+      if (isAsynchronous) return@Predicate false
+
+      // A synchronous refresh promises an up-to-date VFS on return, so it does not trust the files that another session has
+      // scanned and has not applied yet: it re-scans them
+      return@Predicate inFlightScans.isActualizingElsewhere(file.id, scanBatch)
+    }
     val forceRefresh = !myIsRecursive && !this.isAsynchronous // shallow sync refresh (e.g., project config files on open)
 
     val fs = LocalFileSystem.getInstance()
@@ -215,7 +241,7 @@ internal class RefreshSessionImpl internal constructor(
       if (forceRefresh) {
         nvf.markDirty()
       }
-      if (!nvf.isDirty()) {
+      if (!fileNeedsScan.test(nvf)) {
         continue
       }
       refreshRoots.add(nvf)
@@ -228,12 +254,14 @@ internal class RefreshSessionImpl internal constructor(
 
     var count = 0
     val events = ArrayList<VFileEvent?>()
-    withPrefetchForRemoteRoots(refreshRoots) {
+    // a shallow scan lists only the roots, one request each; a tree prefetch would walk the whole remote tree under them
+    val prefetchRoots = if (myIsRecursive) refreshRoots else emptyList()
+    withPrefetchForRemoteRoots(prefetchRoots) {
       do {
         if (myCanceled) break
         if (LOG.isTraceEnabled) LOG.trace("try=${count}")
 
-        val worker = RefreshWorker(refreshRoots, myIsRecursive)
+        val worker = RefreshWorker(refreshRoots, myIsRecursive, scanBatch, fileNeedsScan)
         myWorker = worker
         events.addAll(worker.scanNewFiles(newFilesCaseSensitive))
         if (refreshRoots.isNotEmpty()) {
@@ -256,7 +284,15 @@ internal class RefreshSessionImpl internal constructor(
       else if (file.getFileSystem() is ArchiveFileSystem) archiveRoots++
       else otherRoots++
     }
-    VfsUsageCollector.logRefreshSession(myIsRecursive, localRoots, archiveRoots, otherRoots, myCanceled, timeInQueue, t, count)
+    VfsUsageCollector.logRefreshSession(myIsRecursive,
+                                        localRoots,
+                                        archiveRoots,
+                                        otherRoots,
+                                        myCanceled,
+                                        stats.timeInQueue,
+                                        t,
+                                        count,
+                                        stats.priority)
     if (LOG.isTraceEnabled) {
       LOG.trace("${if (myCanceled) "cancelled" else "done"}, ${t} ms, tries ${count}, events ${events}")
     }
@@ -283,7 +319,7 @@ internal class RefreshSessionImpl internal constructor(
     worker?.cancel()
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
   fun fireEvents(events: List<CompoundVFileEvent>, appliers: AsyncEventSupport.ChangeAppliers, excludeAsyncListeners: Boolean) {
     try {
@@ -307,7 +343,7 @@ internal class RefreshSessionImpl internal constructor(
   /**
    * Can work in both EDT and BGT
    */
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   private fun fireEventsInWriteAction(events: List<CompoundVFileEvent>, appliers: AsyncEventSupport.ChangeAppliers, excludeAsyncListeners: Boolean) {
     val manager = VirtualFileManager.getInstance() as VirtualFileManagerImpl
 
@@ -347,7 +383,7 @@ internal class RefreshSessionImpl internal constructor(
   }
 
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun fireEventsInBackgroundWriteAction(events: List<CompoundVFileEvent>, appliers: AsyncEventSupport.ChangeAppliers, excludeAsyncListeners: Boolean) {
     try {
@@ -365,10 +401,16 @@ internal class RefreshSessionImpl internal constructor(
   }
 
   fun terminate() {
+    releaseScannedFiles()
     mySemaphore.up()
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  /** The events are applied, or the scan has failed: the scanned files are no longer in flight */
+  fun releaseScannedFiles() {
+    actualizingFiles?.release()
+  }
+
+  @RequiresWriteLock
   private fun doFireEvents(events: List<CompoundVFileEvent>, appliers: AsyncEventSupport.ChangeAppliers, excludeAsyncListeners: Boolean) {
     var t = System.nanoTime()
     fireEventsInWriteAction(events, appliers, excludeAsyncListeners)

@@ -357,6 +357,10 @@ com.intellij.lang.LighterASTNode
 - a:getStartOffset():I
 - getTextLength():I
 - a:getTokenType():com.intellij.psi.tree.IElementType
+com.intellij.lang.LighterASTNodeVisitor
+- visitLazyParseableNode(com.intellij.lang.LighterLazyParseableNode):V
+- a:visitNode(com.intellij.lang.LighterASTNode):V
+- visitTokenNode(com.intellij.lang.LighterASTTokenNode):V
 com.intellij.lang.LighterASTTokenNode
 - com.intellij.lang.LighterASTNode
 - a:getText():java.lang.CharSequence
@@ -602,6 +606,65 @@ a:com.intellij.model.SingleTargetReference
 - <init>():V
 - f:resolveReference():java.util.Collection
 - pa:resolveSingleTarget():com.intellij.model.Symbol
+com.intellij.model.Symbol
+- a:createPointer():com.intellij.model.Pointer
+- a:equals(java.lang.Object):Z
+- a:hashCode():I
+com.intellij.model.psi.ImplicitReferenceProvider
+- getImplicitReference(com.intellij.psi.PsiElement,I):com.intellij.model.psi.PsiSymbolReference
+- resolveAsReference(com.intellij.psi.PsiElement):java.util.Collection
+com.intellij.model.psi.PsiExternalReferenceHost
+- com.intellij.psi.PsiElement
+com.intellij.model.psi.PsiSymbolDeclaration
+- getAbsoluteRange():com.intellij.openapi.util.TextRange
+- a:getDeclaringElement():com.intellij.psi.PsiElement
+- a:getRangeInDeclaringElement():com.intellij.openapi.util.TextRange
+- a:getSymbol():com.intellij.model.Symbol
+com.intellij.model.psi.PsiSymbolDeclarationProvider
+- a:getDeclarations(com.intellij.psi.PsiElement,I):java.util.Collection
+com.intellij.model.psi.PsiSymbolReference
+- getAbsoluteRange():com.intellij.openapi.util.TextRange
+- a:getElement():com.intellij.psi.PsiElement
+- a:getRangeInElement():com.intellij.openapi.util.TextRange
+- s:getReferenceText(com.intellij.model.psi.PsiSymbolReference):java.lang.String
+- a:resolveReference():java.util.Collection
+- resolvesTo(com.intellij.model.Symbol):Z
+com.intellij.model.psi.PsiSymbolReferenceHints
+- getOffsetInElement():I
+- getReferenceClass():java.lang.Class
+- getTarget():com.intellij.model.Symbol
+- getTargetClass():java.lang.Class
+- s:offsetHint(I):com.intellij.model.psi.PsiSymbolReferenceHints
+- s:referenceClassHint(java.lang.Class):com.intellij.model.psi.PsiSymbolReferenceHints
+com.intellij.model.psi.PsiSymbolReferenceProvider
+- a:getReferences(com.intellij.model.psi.PsiExternalReferenceHost,com.intellij.model.psi.PsiSymbolReferenceHints):java.util.Collection
+- a:getSearchRequests(com.intellij.openapi.project.Project,com.intellij.model.Symbol):java.util.Collection
+f:com.intellij.model.psi.PsiSymbolReferenceProviderBean
+- com.intellij.openapi.extensions.CustomLoadingExtensionPointBean
+- anyReferenceClass:Z
+- hostElementClass:java.lang.String
+- hostLanguage:java.lang.String
+- implementationClass:java.lang.String
+- referenceClass:java.lang.String
+- targetClass:java.lang.String
+- <init>():V
+- getHostElementClass():java.lang.Class
+- getHostLanguage():com.intellij.lang.Language
+- getReferenceClass():java.lang.Class
+- getResolveTargetClass():java.lang.Class
+com.intellij.model.psi.PsiSymbolReferenceService
+- a:getExternalReferences(com.intellij.model.psi.PsiExternalReferenceHost,com.intellij.model.psi.PsiSymbolReferenceHints):java.util.Collection
+- a:getReferences(com.intellij.psi.PsiElement):java.util.Collection
+- a:getReferences(com.intellij.psi.PsiElement,com.intellij.model.psi.PsiSymbolReferenceHints):java.util.Collection
+- a:getReferences(com.intellij.psi.PsiElement,java.lang.Class):java.util.Collection
+- s:getService():com.intellij.model.psi.PsiSymbolReferenceService
+com.intellij.model.psi.PsiSymbolService
+- a:asSymbol(com.intellij.psi.PsiElement):com.intellij.model.Symbol
+- a:asSymbolReference(com.intellij.psi.PsiReference):com.intellij.model.psi.PsiSymbolReference
+- a:extractElementFromSymbol(com.intellij.model.Symbol):com.intellij.psi.PsiElement
+- s:getInstance():com.intellij.model.psi.PsiSymbolService
+com.intellij.model.psi.UrlReferenceHost
+- com.intellij.model.psi.PsiExternalReferenceHost
 com.intellij.model.search.SearchRequest
 - s:of(java.lang.String):com.intellij.model.search.SearchRequest
 - s:of(java.lang.String,com.intellij.psi.search.SearchScope):com.intellij.model.search.SearchRequest
@@ -1503,6 +1566,7 @@ com.intellij.openapi.project.Project
 - isDefault():Z
 - a:isInitialized():Z
 - a:isOpen():Z
+- isWelcomeProject():Z
 - a:save():V
 - scheduleSave():V
 f:com.intellij.openapi.project.ProjectCoreUtil
@@ -1653,13 +1717,15 @@ a:com.intellij.openapi.vfs.DeprecatedVirtualFileSystem
 - com.intellij.openapi.vfs.VirtualFileSystem
 - <init>():V
 - addVirtualFileListener(com.intellij.openapi.vfs.VirtualFileListener):V
+- addVirtualFileListenerBackgroundable(com.intellij.openapi.vfs.VirtualFileListener,com.intellij.openapi.Disposable):V
 - isReadOnly():Z
 - removeVirtualFileListener(com.intellij.openapi.vfs.VirtualFileListener):V
 - p:startEventPropagation():V
 f:com.intellij.openapi.vfs.DiskQueryRelay
+- com.intellij.openapi.vfs.CheckedDiskQueryRelay
 - <init>(java.util.function.Function):V
 - <init>(java.util.function.Function,java.util.concurrent.ExecutorService):V
-- f:accessDiskWithCheckCanceled(java.lang.Object):java.lang.Object
+- accessDiskWithCheckCanceled(java.lang.Object):java.lang.Object
 c:com.intellij.openapi.vfs.InvalidVirtualFileAccessException
 - java.lang.RuntimeException
 - <init>(com.intellij.openapi.vfs.VirtualFile):V
@@ -1795,6 +1861,7 @@ a:com.intellij.openapi.vfs.VirtualFileManager
 - s:extractProtocol(java.lang.String):java.lang.String
 - findFileByNioPath(java.nio.file.Path):com.intellij.openapi.vfs.VirtualFile
 - findFileByUrl(java.lang.String):com.intellij.openapi.vfs.VirtualFile
+- a:fireEvents(java.util.List,java.lang.Runnable):V
 - a:getFileSystem(java.lang.String):com.intellij.openapi.vfs.VirtualFileSystem
 - s:getInstance():com.intellij.openapi.vfs.VirtualFileManager
 - refreshAndFindFileByNioPath(java.nio.file.Path):com.intellij.openapi.vfs.VirtualFile
@@ -1828,6 +1895,7 @@ com.intellij.openapi.vfs.VirtualFileSet
 a:com.intellij.openapi.vfs.VirtualFileSystem
 - p:<init>():V
 - a:addVirtualFileListener(com.intellij.openapi.vfs.VirtualFileListener):V
+- addVirtualFileListenerBackgroundable(com.intellij.openapi.vfs.VirtualFileListener,com.intellij.openapi.Disposable):V
 - extractPresentableUrl(java.lang.String):java.lang.String
 - a:findFileByPath(java.lang.String):com.intellij.openapi.vfs.VirtualFile
 - getNioPath(com.intellij.openapi.vfs.VirtualFile):java.nio.file.Path
@@ -3154,6 +3222,7 @@ com.intellij.psi.stubs.BinaryFileStubBuilder$CompositeBinaryFileStubBuilder
 - a:getSubBuilderVersion(java.lang.Object):java.lang.String
 f:com.intellij.psi.stubs.EmptyStub
 - com.intellij.psi.stubs.StubBase
+- <init>(com.intellij.psi.stubs.StubElement,com.intellij.psi.tree.IElementType):V
 a:com.intellij.psi.stubs.EmptyStubElementType
 - com.intellij.psi.stubs.IStubElementType
 a:com.intellij.psi.stubs.ILightStubElementType
@@ -3475,14 +3544,15 @@ f:com.intellij.serviceContainer.AlreadyDisposedException
 - com.intellij.openapi.progress.ProcessCanceledException
 - <init>(java.lang.String):V
 a:com.intellij.serviceContainer.BaseKeyedLazyInstance
-- com.intellij.serviceContainer.LazyExtensionInstance
 - com.intellij.openapi.extensions.PluginAware
+- com.intellij.serviceContainer.LazyExtensionInstance
 - p:<init>():V
 - f:getInstance():java.lang.Object
 - getLoaderForClass():java.lang.ClassLoader
 - f:getPluginDescriptor():com.intellij.openapi.extensions.PluginDescriptor
 a:com.intellij.serviceContainer.LazyExtensionInstance
 - p:<init>():V
+- f:getInstanceIfCreated():java.lang.Object
 @:com.intellij.serviceContainer.NonInjectable
 - java.lang.annotation.Annotation
 c:com.intellij.testFramework.BinaryLightVirtualFile
@@ -3634,10 +3704,6 @@ f:com.intellij.util.PathsList
 - remove(java.lang.String):V
 f:com.intellij.util.Processors
 - s:cancelableCollectProcessor(java.util.Collection):com.intellij.util.Processor
-f:com.intellij.util.QueriesKt$sam$i$java_util_function_Predicate$0
-- java.util.function.Predicate
-- <init>(kotlin.jvm.functions.Function1):V
-- bf:test(java.lang.Object):Z
 com.intellij.util.Query
 - java.lang.Iterable
 - kotlin.jvm.internal.markers.KMappedMarker

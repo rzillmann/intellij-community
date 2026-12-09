@@ -8,7 +8,6 @@ import com.intellij.openapi.application.impl.NonBlockingReadActionImpl
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.platform.lsp.api.customization.LspCustomization
 import com.intellij.platform.lsp.api.customization.LspRenameSupport
-import com.intellij.platform.lsp.common.configureServerSession
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
 import com.intellij.psi.PsiFile
@@ -25,6 +24,8 @@ import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.PrepareRenameDefaultBehavior
 import org.eclipse.lsp4j.PrepareRenameResult
 import org.eclipse.lsp4j.Range
+import org.eclipse.lsp4j.Registration
+import org.eclipse.lsp4j.RegistrationParams
 import org.eclipse.lsp4j.RenameFile
 import org.eclipse.lsp4j.RenameOptions
 import org.eclipse.lsp4j.TextDocumentEdit
@@ -73,7 +74,6 @@ internal class LspRenameTest {
 
   @Nested
   inner class PrepareRename {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = object : LspCustomization() {
         override val renameCustomizer = object : LspRenameSupport() {
@@ -92,7 +92,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -118,7 +118,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -144,7 +144,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -168,7 +168,6 @@ internal class LspRenameTest {
 
   @Nested
   inner class PrepareRenameDisabled {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = object : LspCustomization() {
         override val renameCustomizer = object : LspRenameSupport() {
@@ -187,7 +186,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      configureServerSession(project, virtualFile)
+      fakeLspIntegration.serverSession(virtualFile)
 
       triggerRename()
 
@@ -204,8 +203,44 @@ internal class LspRenameTest {
   }
 
   @Nested
+  inner class DynamicRegistration {
+    private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
+      lspCustomization = object : LspCustomization() {
+        override val renameCustomizer = object : LspRenameSupport() {
+          override fun shouldRunRename(psiFile: PsiFile): Boolean = true
+        }
+      },
+    )
+
+    @Test
+    fun `prepareRename is sent when any matching dynamic registration has a prepare provider`() = timeoutRunBlocking {
+      TemplateManagerImpl.setTemplateTesting(project)
+
+      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+      val fileUri = serverSession.fileUri(virtualFile)
+      serverSession.sendRequest(serverSession.REGISTER_CAPABILITY) {
+        RegistrationParams(listOf(
+          Registration("rename-1", "textDocument/rename", RenameOptions()),
+          Registration("rename-2", "textDocument/rename", RenameOptions().apply {
+            prepareProvider = true
+          }),
+          Registration("rename-3", "textDocument/rename", RenameOptions()),
+        ))
+      }
+
+      serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
+        Either3.forSecond(PrepareRenameResult(Range(Position(0, 0), Position(0, 5)), "hello"))
+      }
+
+      triggerRename()
+
+      serverSession.awaitExpected()
+    }
+  }
+
+  @Nested
   inner class PerformRename {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = object : LspCustomization() {
         override val renameCustomizer = object : LspRenameSupport() {
@@ -224,7 +259,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -249,7 +284,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -269,7 +304,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -296,7 +331,7 @@ internal class LspRenameTest {
         """.trimIndent()
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", text).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {
@@ -331,7 +366,7 @@ internal class LspRenameTest {
 
       // The scenario emulates the rename of a top-level class: the server edits the text and renames the file
       val virtualFile = codeInsightFixture.configureByText("Foo.txt", "class <caret>Foo").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
       val newFileUri = fileUri.removeSuffix("Foo.txt") + "Bar.txt"
 
@@ -366,7 +401,7 @@ internal class LspRenameTest {
       // The scenario emulates a rename that makes another file obsolete: the server edits the text and deletes that file
       val virtualFile = codeInsightFixture.configureByText("Baz.txt", "class <caret>Baz").virtualFile
       val obsoleteFile = codeInsightFixture.addFileToProject("Obsolete.txt", "obsolete content").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
       val obsoleteFileUri = serverSession.fileUri(obsoleteFile)
 
@@ -399,7 +434,7 @@ internal class LspRenameTest {
       TemplateManagerImpl.setTemplateTesting(project)
 
       val virtualFile = codeInsightFixture.configureByText("test.xml", "<tag>text</tag>").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.PREPARE_RENAME, { it.textDocument.uri == fileUri }) {

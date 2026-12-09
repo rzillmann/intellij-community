@@ -2,6 +2,9 @@
 package com.jetbrains.python.run;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.python.sdk.backend.PythonInterpreterDetails;
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.collect.Streams;
@@ -34,11 +37,8 @@ import com.intellij.execution.target.TargetedCommandLine;
 import com.intellij.execution.target.local.LocalTargetEnvironment;
 import com.intellij.execution.target.value.TargetEnvironmentFunctions;
 import com.intellij.execution.ui.ConsoleView;
-import com.intellij.facet.Facet;
-import com.intellij.facet.FacetManager;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.module.ModuleUtilCore;
 import com.intellij.openapi.progress.EmptyProgressIndicator;
 import com.intellij.openapi.progress.ProgressIndicator;
@@ -64,7 +64,6 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.encoding.EncodingProjectManager;
 import com.intellij.platform.eel.EelDescriptor;
 import com.intellij.remote.ProcessControlWithMappings;
-import com.intellij.remote.RemoteSdkProperties;
 import com.intellij.remote.TargetAwarePathMappingProvider;
 import com.intellij.util.ExceptionUtil;
 import com.intellij.util.PathMappingSettings;
@@ -73,32 +72,29 @@ import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.execution.ParametersListUtil;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
 import com.jetbrains.python.PyBundle;
+import com.jetbrains.python.PyInternalExecApi;
+import com.jetbrains.python.configuration.PyModuleInterpreterReader;
 import com.jetbrains.python.console.PyDebugConsoleBuilder;
 import com.jetbrains.python.debugger.PyDebuggerOptionsProvider;
 import com.jetbrains.python.debugger.PyEelSdkKt;
 import com.jetbrains.python.debugger.PyTargetPathMapper;
 import com.jetbrains.python.facet.LibraryContributingFacet;
-import com.jetbrains.python.facet.PythonPathContributingFacet;
 import com.jetbrains.python.library.PythonLibraryType;
 import com.jetbrains.python.packaging.PyExecutionException;
+import com.jetbrains.python.project.PyProject;
+import com.jetbrains.python.project.PyProjectRootsKt;
 import com.jetbrains.python.remote.PyRemotePathMapper;
-import com.jetbrains.python.run.features.PyRunToolIds;
 import com.jetbrains.python.run.features.PyRunToolParameters;
-import com.jetbrains.python.run.features.PyRunToolProvider;
-import com.jetbrains.python.run.features.PyRunToolUsageCollector;
 import com.jetbrains.python.run.target.HelpersAwareTargetEnvironmentRequest;
 import com.jetbrains.python.run.target.PySdkTargetPaths;
 import com.jetbrains.python.run.target.PythonCommandLineTargetEnvironmentProvider;
-import com.jetbrains.python.sdk.PySdkExtKt;
 import com.jetbrains.python.sdk.PythonEnvUtil;
-import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.python.sdk.backend.PythonInterpreterKt;
 import com.jetbrains.python.sdk.PythonSdkAdditionalData;
-import com.jetbrains.python.sdk.SdkExtKt;
 import com.jetbrains.python.sdk.flavors.PythonSdkFlavor;
 import com.jetbrains.python.sdk.flavors.conda.CondaPythonExecKt;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import com.jetbrains.python.target.PyTargetAwareAdditionalData;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -123,8 +119,6 @@ import java.util.function.Function;
 import static com.intellij.execution.util.EnvFilesUtilKt.configureEnvsFromFiles;
 import static com.jetbrains.python.PyEnvConstKt.PYTHONIOENCODING;
 import static com.jetbrains.python.run.PythonScriptCommandLineState.getExpandedWorkingDir;
-import static com.jetbrains.python.run.features.PyRunToolExtKt.useRunTool;
-import static com.jetbrains.python.run.features.PyRunToolProviderKt.getEnableRunTool;
 
 /**
  * Since this state is async, any method could be called on any thread
@@ -194,8 +188,10 @@ public abstract class PythonCommandLineState extends CommandLineState {
     return PythonSdkFlavor.getFlavor(myConfig.getInterpreterPath());
   }
 
-  public @Nullable Sdk getSdk() {
-    return myConfig.getSdk();
+  /** The interpreter that this state runs, see {@link #getPythonInterpreter(Project, PythonRunParams)}. */
+  @ApiStatus.Internal
+  public @Nullable PythonInterpreter getPythonInterpreter() {
+    return getPythonInterpreter(myConfig.getProject(), myConfig);
   }
 
   public AbstractPythonRunConfiguration<?> getConfig() {
@@ -231,6 +227,19 @@ public abstract class PythonCommandLineState extends CommandLineState {
     else {
       return Collections.emptyList();
     }
+  }
+
+  /**
+   * Puts the parameters that the IDE adds before the parameters that the user configured.
+   * <p>
+   * The configured parameters can end with a script that wraps the interpreter. Each parameter after that script goes to the script.
+   */
+  @ApiStatus.Internal
+  @PyInternalExecApi
+  @VisibleForTesting
+  public static @NotNull List<String> joinInterpreterParameters(@NotNull List<String> configuredParameters,
+                                                                @NotNull List<String> additionalParameters) {
+    return Streams.concat(additionalParameters.stream(), configuredParameters.stream()).toList();
   }
 
   private @NotNull ExecutionResult executeWithoutStartProcess(@NotNull Executor executor) throws ExecutionException {
@@ -294,6 +303,7 @@ public abstract class PythonCommandLineState extends CommandLineState {
    * Python run configurations with "Run with Python Console" flag. It is more a workaround, so please annotate the overridden methods with
    * {@link NotNull} where possible.
    */
+  @RequiresBackgroundThread
   public @Nullable ExecutionResult execute(@NotNull Executor executor,
                                            @NotNull PythonScriptTargetedCommandLineBuilder converter) throws ExecutionException {
     final ProcessHandler processHandler = startProcess(converter);
@@ -315,7 +325,8 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
   protected void addTracebackFilter(@NotNull Project project, @NotNull ConsoleView consoleView, @NotNull ProcessHandler processHandler) {
     // TODO workaround
-    if (PythonSdkUtil.isRemote(myConfig.getSdk()) && processHandler instanceof ProcessControlWithMappings) {
+    PythonInterpreter interpreter = getPythonInterpreter();
+    if (interpreter != null && PythonInterpreterExtKt.isOnTarget(interpreter) && processHandler instanceof ProcessControlWithMappings) {
       consoleView
         .addMessageFilter(
           new PyRemoteTracebackFilter(project, getExpandedWorkingDir(myConfig), (ProcessControlWithMappings)processHandler));
@@ -328,7 +339,7 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
   private TextConsoleBuilder createConsoleBuilder(Project project) {
     if (isDebug()) {
-      return new PyDebugConsoleBuilder(project, PythonSdkUtil.findSdkByPath(myConfig.getInterpreterPath()));
+      return new PyDebugConsoleBuilder(project, getPythonInterpreter());
     }
     else {
       return TextConsoleBuilderFactory.getInstance().createBuilder(project);
@@ -381,17 +392,17 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
     HelpersAwareTargetEnvironmentRequest helpersAwareTargetRequest = getPythonTargetInterpreter();
 
-    Sdk sdk = getSdk();
-    if (sdk != null) {
-      RunConfigurationTargetEnvironmentAdjuster adjuster =
-        RunConfigurationTargetEnvironmentAdjuster.Factory.findTargetEnvironmentRequestAdjuster(sdk);
-      if (adjuster != null) {
-        adjuster.adjust(helpersAwareTargetRequest.getTargetEnvironmentRequest(), myConfig);
-      }
+    PythonInterpreter interpreter = getPythonInterpreter();
+    if (interpreter == null) {
+      throw new ExecutionException(PyBundle.message("runcfg.unittest.no_valid_sdk"));
+    }
+    RunConfigurationTargetEnvironmentAdjuster adjuster = PythonInterpreterExtKt.runConfigurationTargetAdjuster(interpreter);
+    if (adjuster != null) {
+      adjuster.adjust(helpersAwareTargetRequest.getTargetEnvironmentRequest(), myConfig);
     }
 
     // The original Python script to be executed
-    PythonExecution pythonScript = buildPythonExecutionFinal(helpersAwareTargetRequest, getSdk());
+    PythonExecution pythonScript = buildPythonExecutionFinal(helpersAwareTargetRequest, interpreter);
 
     // Python script that may be the debugger script that runs the original script
     PythonExecution realPythonExecution = builder.build(helpersAwareTargetRequest, pythonScript);
@@ -410,23 +421,12 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
     // TODO Detect and discard existing overrides of configured parameters.
     List<String> allInterpreterParameters =
-      Streams.concat(getConfiguredInterpreterParameters().stream(), realPythonExecution.getAdditionalInterpreterParameters().stream())
-        .toList();
+      joinInterpreterParameters(getConfiguredInterpreterParameters(), realPythonExecution.getAdditionalInterpreterParameters());
 
-    PyRunToolParameters runToolParameters = null;
-    if (sdk != null && getEnableRunTool()) {
-      PyRunToolProvider runToolProvider = PyRunToolProvider.forSdk(sdk);
-      if (runToolProvider != null && useRunTool(myConfig, sdk)) {
-        // Resolved here rather than in the tool: only the configuration knows whether it runs a bare script.
-        PyBareScriptConfiguration bareScript = myConfig.asBareScriptConfiguration();
-        Path scriptModeTarget = bareScript == null ? null : bareScript.getInlineScriptTarget();
-        runToolParameters = PythonCommandLineStateExKt.getRunToolParametersForJvm(runToolProvider, sdk, scriptModeTarget);
-        PyRunToolUsageCollector.logRun(myConfig.getProject(), PyRunToolIds.idOf(runToolProvider), scriptModeTarget != null);
-      }
-    }
+    PyRunToolParameters runToolParameters = PythonCommandLineStateExKt.resolveRunToolParametersForJvm(myConfig, interpreter);
 
     TargetedCommandLine targetedCommandLine =
-      PythonScripts.buildTargetedCommandLine(realPythonExecution, targetEnvironment, sdk, allInterpreterParameters, myRunWithPty,
+      PythonScripts.buildTargetedCommandLine(realPythonExecution, targetEnvironment, interpreter, allInterpreterParameters, myRunWithPty,
                                              runToolParameters);
 
     // TODO [Targets API] `myConfig.isPassParentEnvs` must be handled (at least for the local case)
@@ -447,17 +447,20 @@ public abstract class PythonCommandLineState extends CommandLineState {
   }
 
   private @NotNull PythonExecution buildPythonExecutionFinal(HelpersAwareTargetEnvironmentRequest helpersAwareTargetRequest,
-                                                             @Nullable Sdk sdk) {
+                                                             @NotNull PythonInterpreter interpreter) {
     TargetEnvironmentRequest targetEnvironmentRequest = helpersAwareTargetRequest.getTargetEnvironmentRequest();
     PythonExecution pythonExecution = buildPythonExecution(helpersAwareTargetRequest);
     pythonExecution.setWorkingDir(getPythonExecutionWorkingDir(targetEnvironmentRequest));
-    initEnvironment(myConfig.getProject(), pythonExecution, myConfig, createRemotePathMapper(), isDebug(), helpersAwareTargetRequest, sdk);
+    initEnvironment(myConfig.getProject(), pythonExecution, myConfig, createRemotePathMapper(), isDebug(), helpersAwareTargetRequest,
+                    shouldAddPyCharmHosted(interpreter));
     customizePythonExecutionEnvironmentVars(helpersAwareTargetRequest, pythonExecution.getEnvs(), myConfig.isPassParentEnvs());
+    Module module = myConfig.getModule();
+    PyProject pyProject = module != null ? PyProjectRootsKt.getPyProject(module) : null;
     PythonScripts.ensureProjectSdkAndModuleDirsAreOnTarget(targetEnvironmentRequest,
                                                            myConfig.getProject(),
-                                                           myConfig.getModule() != null
-                                                           ? new Module[]{myConfig.getModule()}
-                                                           : Module.EMPTY_ARRAY);
+                                                           pyProject != null
+                                                           ? new PyProject[]{pyProject}
+                                                           : new PyProject[0]);
     return pythonExecution;
   }
 
@@ -484,8 +487,7 @@ public abstract class PythonCommandLineState extends CommandLineState {
    */
   protected final @NotNull PythonProcessStarter getDefaultPythonProcessStarter() {
     return (config, commandLine) -> {
-      Sdk sdk = PythonSdkUtil.findSdkByPath(myConfig.getInterpreterPath());
-      assert sdk != null : "No SDK For " + myConfig.getInterpreterPath();
+      assert getPythonInterpreter() != null : "No interpreter for " + myConfig.getName();
       final ProcessHandler processHandler;
       processHandler = doCreateProcess(commandLine);
       ProcessTerminatedListener.attach(processHandler);
@@ -499,7 +501,11 @@ public abstract class PythonCommandLineState extends CommandLineState {
     final ProcessHandler processHandler;
     Process process = targetEnvironment.createProcess(commandLine, progressIndicator);
     // TODO [Targets API] [major] The command line should be prefixed with the interpreter identifier (f.e. Docker container id)
-    String commandLineString = StringUtil.join(commandLine.getCommandPresentation(targetEnvironment), " ");
+    PythonInterpreter interpreter = getPythonInterpreter();
+    EelDescriptor eel = interpreter != null ? PyEelSdkKt.remoteEelOrNull(interpreter) : null;
+    String commandLineString = eel != null
+                               ? PyEelSdkKt.commandPresentationOnEel(commandLine.collectCommandsSynchronously(), eel)
+                               : StringUtil.join(commandLine.getCommandPresentation(targetEnvironment), " ");
     processHandler = createPtyAwaredProcessHandler(process, commandLineString, targetEnvironment, commandLine);
     ProcessTerminatedListener.attach(processHandler);
     return processHandler;
@@ -574,8 +580,8 @@ public abstract class PythonCommandLineState extends CommandLineState {
       // TODO This special treatment of local target must be replaced with a generalized approach
       //  (f.e. with an ability of a target environment to match arbitrary local path to a target one)
       if (isDebug()) {
-        Sdk sdk = myConfig.getSdk();
-        EelDescriptor eel = sdk != null ? PyEelSdkKt.remoteEelOrNull(sdk) : null;
+        PythonInterpreter interpreter = getPythonInterpreter();
+        EelDescriptor eel = interpreter != null ? PyEelSdkKt.remoteEelOrNull(interpreter) : null;
         if (eel != null) {
           return new PyEelDebugProcessHandler(process, commandLineString, commandLine.getCharset(), eel);
         }
@@ -589,8 +595,8 @@ public abstract class PythonCommandLineState extends CommandLineState {
     if (runConfigurationPathMappings != null) {
       pathMappingSettings.addAll(runConfigurationPathMappings);
     }
-    // add path mappings configured in SDK, they will be handled in second place
-    PathMappingSettings sdkPathMappings = getSdkPathMappings();
+    // add the path mappings of the interpreter, they will be handled in second place
+    PathMappingSettings sdkPathMappings = getInterpreterPathMappings();
     if (sdkPathMappings != null) {
       // filter out any deployment paths, as we want to resolve sources to their local counterparts when possible rather
       // than the files copied from the remote end
@@ -604,23 +610,25 @@ public abstract class PythonCommandLineState extends CommandLineState {
     }
     final boolean isMostlySilentProcess = false;
     PyTargetPathMapper consolidatedPathMappings = new PyTargetPathMapper(targetEnvironment, pathMappingSettings);
-    return PyCustomProcessHandlerProvider.createProcessHandler(process, targetEnvironment, commandLineString, commandLine.getCharset(),
-                                                               consolidatedPathMappings, isMostlySilentProcess, myRunWithPty);
+    return ProcessHandlerWithPyPositionConverterKt.createPyProcessHandler(process, targetEnvironment, commandLineString,
+                                                                          commandLine.getCharset(), consolidatedPathMappings,
+                                                                          isMostlySilentProcess);
   }
 
   /**
    * Collects deployment paths from suitable mapping providers.
    * <p>
-   * If the current SDK additional data is not a {@code PyTargetAwareAdditionalData}, then an empty set is returned.
+   * An interpreter that runs on no target has none, so the set is empty for it.
    *
    * @return a set of paths on remote file systems
    */
   private @NotNull Set<String> getDeploymentPaths() {
-    Sdk sdk = myConfig.getSdk();
+    PythonInterpreter interpreter = getPythonInterpreter();
     Set<String> deploymentPaths = new HashSet<>();
-    if (sdk != null) {
-      SdkAdditionalData sdkAdditionalData = sdk.getSdkAdditionalData();
-      if (sdkAdditionalData instanceof PyTargetAwareAdditionalData data) {
+    if (interpreter != null) {
+      // The platform providers take the data of the target.
+      PyTargetAwareAdditionalData data = PythonInterpreterExtKt.getTargetAdditionalData(interpreter);
+      if (data != null) {
         var providers = TargetAwarePathMappingProvider.Companion.getSuitableMappingProviders(data);
         for (TargetAwarePathMappingProvider provider : providers) {
           var pathMappings = provider.getPathMappingSettings(myConfig.getProject(), data).getPathMappings();
@@ -633,15 +641,9 @@ public abstract class PythonCommandLineState extends CommandLineState {
     return deploymentPaths;
   }
 
-  private @Nullable PathMappingSettings getSdkPathMappings() {
-    Sdk sdk = myConfig.getSdk();
-    if (sdk != null) {
-      SdkAdditionalData sdkAdditionalData = sdk.getSdkAdditionalData();
-      if (sdkAdditionalData instanceof RemoteSdkProperties) {
-        return ((RemoteSdkProperties)sdkAdditionalData).getPathMappings();
-      }
-    }
-    return null;
+  private @Nullable PathMappingSettings getInterpreterPathMappings() {
+    PythonInterpreter interpreter = getPythonInterpreter();
+    return interpreter != null ? PythonInterpreterExtKt.getPathMappings(interpreter) : null;
   }
 
   /**
@@ -655,11 +657,7 @@ public abstract class PythonCommandLineState extends CommandLineState {
    * @return generated command line
    */
   public @NotNull GeneralCommandLine generateCommandLine() {
-    SdkAdditionalData data = null;
-    if (myConfig.getSdk() != null) {
-      data = myConfig.getSdk().getSdkAdditionalData();
-    }
-    GeneralCommandLine commandLine = createPythonCommandLine(myConfig.getProject(), data, myConfig, isDebug(), myRunWithPty);
+    GeneralCommandLine commandLine = createPythonCommandLine(myConfig.getProject(), myConfig, isDebug(), myRunWithPty);
 
     buildCommandLineParameters(commandLine);
 
@@ -689,7 +687,6 @@ public abstract class PythonCommandLineState extends CommandLineState {
    * {@link GeneralCommandLine}.</i>
    */
   public static @NotNull GeneralCommandLine createPythonCommandLine(Project project,
-                                                                    @Nullable SdkAdditionalData data,
                                                                     PythonRunParams config,
                                                                     boolean isDebug,
                                                                     boolean runWithPty) {
@@ -699,7 +696,7 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
     createStandardGroups(commandLine);
 
-    initEnvironment(project, data, commandLine, config, isDebug);
+    initEnvironment(project, commandLine, config, isDebug);
 
     setRunnerPath(project, commandLine, config);
 
@@ -734,7 +731,6 @@ public abstract class PythonCommandLineState extends CommandLineState {
    * {@link GeneralCommandLine}.</i>
    */
   protected static void initEnvironment(Project project,
-                                        SdkAdditionalData data,
                                         @NotNull GeneralCommandLine commandLine,
                                         @NotNull PythonRunParams runParams,
                                         boolean isDebug) {
@@ -747,17 +743,19 @@ public abstract class PythonCommandLineState extends CommandLineState {
     buildPythonPath(project, commandLine, runParams, isDebug);
 
     for (PythonCommandLineEnvironmentProvider envProvider : PythonCommandLineEnvironmentProvider.EP_NAME.getExtensionList()) {
-      envProvider.extendEnvironment(project, data, commandLine, runParams);
+      envProvider.extendEnvironment(project, commandLine, runParams);
     }
   }
 
+  @ApiStatus.Internal
   public static void initEnvironment(@NotNull Project project,
                                      @NotNull PythonExecution commandLine,
                                      @NotNull PythonRunParams runParams,
                                      @NotNull HelpersAwareTargetEnvironmentRequest helpersAwareTargetRequest,
                                      @Nullable PyRemotePathMapper pathMapper,
-                                     @Nullable Sdk sdk) {
-    initEnvironment(project, commandLine, runParams, pathMapper, false, helpersAwareTargetRequest, sdk);
+                                     @Nullable PythonInterpreter interpreter) {
+    boolean addPyCharmHosted = interpreter == null || shouldAddPyCharmHosted(interpreter);
+    initEnvironment(project, commandLine, runParams, pathMapper, false, helpersAwareTargetRequest, addPyCharmHosted);
   }
 
   /**
@@ -770,8 +768,8 @@ public abstract class PythonCommandLineState extends CommandLineState {
                                       @Nullable PyRemotePathMapper pathMapper,
                                       boolean isDebug,
                                       @NotNull HelpersAwareTargetEnvironmentRequest helpersAwareTargetRequest,
-                                      @Nullable Sdk sdk) {
-    final Map<String, String> env = prepareEnv(project, runParams, shouldAddPyCharmHosted(sdk));
+                                      boolean addPyCharmHosted) {
+    final Map<String, String> env = prepareEnv(project, runParams, addPyCharmHosted);
 
     setupEncodingEnvs(commandLine, commandLine.getCharset());
 
@@ -804,15 +802,15 @@ public abstract class PythonCommandLineState extends CommandLineState {
    * @see PythonSdkFlavor#providePyCharmHosted()
    */
   @ApiStatus.Internal
-  public static boolean shouldAddPyCharmHosted(@Nullable Sdk sdk) {
-    if (sdk == null || CondaPythonExecKt.getUsePythonForLocalConda()) return true;
-    return PySdkExtKt.getOrCreateAdditionalData(sdk).getFlavor().providePyCharmHosted();
+  public static boolean shouldAddPyCharmHosted(@NotNull PythonInterpreter interpreter) {
+    if (CondaPythonExecKt.getUsePythonForLocalConda()) return true;
+    return PythonInterpreterExtKt.getFlavor(interpreter).providePyCharmHosted();
   }
 
   /**
    * Adds the environment variables every launched Python process is expected to have: the common ones
    * ({@code PYTHONUNBUFFERED}, {@code PYCHARM_HOSTED}, …) and the ones produced by activating the
-   * virtualenv of {@link PythonRunParams#getSdk()}.
+   * virtualenv of {@link PythonRunParams#getPythonInterpreter()}.
    * <p>
    * {@code env} is expected to already contain the environment variables from the run configuration
    * (env files and {@link PythonRunParams#getEnvs()}), because the user-specified ones win over the
@@ -831,15 +829,13 @@ public abstract class PythonCommandLineState extends CommandLineState {
   }
 
   private static void setupVirtualEnvVariables(PythonRunParams runParams, Map<String, String> env) {
-    Sdk sdk = runParams.getSdk();
-    if (sdk == null) return;
-
-    PythonInterpreter pythonInterpreter = PythonInterpreterKt.pythonInterpreter(sdk, false);
-    boolean shouldActivate = (Registry.is("python.activate.virtualenv.on.run") && pythonInterpreter.isActivatable());
+    PythonInterpreter pythonInterpreter = runParams.getPythonInterpreter();
+    boolean shouldActivate = Registry.is("python.activate.virtualenv.on.run") && pythonInterpreter != null &&
+                             PythonInterpreterKt.isDetectedActivatable(pythonInterpreter);
     if (!shouldActivate) return;
 
     // A failed activation read is already logged by ActivatableEnvironmentService; fall back to no extra vars here.
-    Map<String, String> activated = SdkExtKt.activationEnvironmentBlocking(sdk).getSuccessOrNull();
+    Map<String, String> activated = PythonInterpreterExtKt.activationEnvironmentBlocking(pythonInterpreter).getSuccessOrNull();
     if (activated == null) activated = Map.of();
     env.putAll(activated);
 
@@ -903,8 +899,11 @@ public abstract class PythonCommandLineState extends CommandLineState {
                               @NotNull PythonRunParams config,
                               boolean isDebug) {
     Module module = getModule(project, config);
-    buildPythonPath(module, commandLine, config.getSdkHome(), config.isPassParentEnvs(), config.shouldAddContentRoots(),
-                    config.shouldAddSourceRoots());
+    PythonInterpreter interpreter = getPythonInterpreter(project, config);
+    if (interpreter == null) return;
+    List<String> pathList = new ArrayList<>(getAddedPaths(interpreter));
+    pathList.addAll(collectPythonPath(module, config.shouldAddContentRoots(), config.shouldAddSourceRoots()));
+    initPythonPath(commandLine, config.isPassParentEnvs(), pathList, PythonInterpreterExtKt.getBinaryPathString(interpreter));
   }
 
   @ApiStatus.Internal
@@ -914,47 +913,28 @@ public abstract class PythonCommandLineState extends CommandLineState {
                               @Nullable PyRemotePathMapper pathMapper,
                               boolean isDebug,
                               @NotNull TargetEnvironmentRequest targetEnvironmentRequest) {
-    Sdk sdk = config.getSdk();
-    if (sdk != null) {
+    PythonInterpreter interpreter = getPythonInterpreter(project, config);
+    if (interpreter != null) {
       Module module = getModule(project, config);
-      buildPythonPath(project, module, pythonScript, sdk, pathMapper, config.isPassParentEnvs(),
+      buildPythonPath(module, pythonScript, interpreter, pathMapper, config.isPassParentEnvs(),
                       config.shouldAddContentRoots(), config.shouldAddSourceRoots(), isDebug, targetEnvironmentRequest);
     }
   }
 
-  @ApiStatus.Internal
-  static void buildPythonPath(@Nullable Module module,
-                              @NotNull GeneralCommandLine commandLine,
-                              @Nullable String sdkHome,
-                              boolean passParentEnvs,
-                              boolean shouldAddContentRoots,
-                              boolean shouldAddSourceRoots) {
-    Sdk pythonSdk = PythonSdkUtil.findSdkByPath(sdkHome);
-    if (pythonSdk != null) {
-      List<String> pathList = new ArrayList<>();
-      pathList.addAll(getAddedPaths(pythonSdk));
-      pathList.addAll(collectPythonPath(module, shouldAddContentRoots, shouldAddSourceRoots));
-      initPythonPath(commandLine, passParentEnvs, pathList, sdkHome);
-    }
-  }
 
+  @PyInternalExecApi
   @ApiStatus.Internal
-  public static void buildPythonPath(@NotNull Project project,
-                                     @Nullable Module module,
+  public static void buildPythonPath(@Nullable Module module,
                                      @NotNull PythonExecution pythonScript,
-                                     @NotNull Sdk pythonSdk,
+                                     @NotNull PythonInterpreter interpreter,
                                      @Nullable PyRemotePathMapper pathMapper,
                                      boolean passParentEnvs,
                                      boolean shouldAddContentRoots,
                                      boolean shouldAddSourceRoots,
                                      boolean isDebug,
                                      @NotNull TargetEnvironmentRequest targetEnvironmentRequest) {
-    List<Function<TargetEnvironment, String>> pathList = new ArrayList<>();
-    var data = pythonSdk.getSdkAdditionalData();
-    if (data != null) {
-      pathList.addAll(TargetedPythonPaths.getAddedPaths(data));
-    }
-    pathList.addAll(TargetedPythonPaths.collectPythonPath(project, module, pythonSdk, pathMapper,
+    List<Function<TargetEnvironment, String>> pathList = new ArrayList<>(TargetedPythonPaths.getAddedPaths(interpreter));
+    pathList.addAll(TargetedPythonPaths.collectPythonPath(interpreter.getProject(), module, interpreter, pathMapper,
                                                           shouldAddContentRoots, shouldAddSourceRoots));
     initPythonPath(pythonScript, passParentEnvs, pathList, targetEnvironmentRequest);
   }
@@ -991,6 +971,20 @@ public abstract class PythonCommandLineState extends CommandLineState {
       return getAddedPaths(((PythonSdkAdditionalData)sdkAdditionalData).getAddedPathFiles());
     }
     return new ArrayList<>();
+  }
+
+  /**
+   * The paths that the user added to the {@code sys.path} of the interpreter of {@code interpreter}, for the
+   * {@code PYTHONPATH}. They are facts of the project, see {@link PythonInterpreterDetails}.
+   */
+  @ApiStatus.Internal
+  public static @NotNull List<String> getAddedPaths(@NotNull PythonInterpreter interpreter) {
+    List<VirtualFile> files = new ArrayList<>();
+    for (Path path : PythonInterpreterDetails.getInstance(interpreter.getProject()).facts(interpreter).getAddedPaths()) {
+      VirtualFile file = LocalFileSystem.getInstance().findFileByNioFile(path);
+      if (file != null) files.add(file);
+    }
+    return getAddedPaths(files);
   }
 
   /**
@@ -1039,7 +1033,9 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
   private static @Nullable Module getModule(Project project, PythonRunParams config) {
     String name = config.getModuleName();
-    return StringUtil.isEmpty(name) ? null : ModuleManager.getInstance(project).findModuleByName(name);
+    PyProject pyProject = StringUtil.isEmpty(name) ? null : PyProjectRootsKt.findPyProjectByName(project, name);
+    @SuppressWarnings("deprecation") Module module = pyProject == null ? null : pyProject.getResidesOnModule();
+    return module;
   }
 
   @ApiStatus.Internal
@@ -1053,15 +1049,20 @@ public abstract class PythonCommandLineState extends CommandLineState {
     if (module != null) {
       Set<Module> dependencies = new HashSet<>();
       ModuleUtilCore.getDependencies(module, dependencies);
+      PyProject pyProject = PyProjectRootsKt.getPyProject(module);
 
       if (addContentRoots) {
-        addRoots(pythonPathList, ModuleRootManager.getInstance(module).getContentRoots());
+        if (pyProject != null) {
+          addRoots(pythonPathList, PyProjectRootsKt.getContentRoots(pyProject).toArray(VirtualFile.EMPTY_ARRAY));
+        }
         for (Module dependency : dependencies) {
           addRoots(pythonPathList, ModuleRootManager.getInstance(dependency).getContentRoots());
         }
       }
       if (addSourceRoots) {
-        addRoots(pythonPathList, ModuleRootManager.getInstance(module).getSourceRoots());
+        if (pyProject != null) {
+          addRoots(pythonPathList, PyProjectRootsKt.sourceRoots(pyProject, true).toArray(VirtualFile.EMPTY_ARRAY));
+        }
         for (Module dependency : dependencies) {
           addRoots(pythonPathList, ModuleRootManager.getInstance(dependency).getSourceRoots());
         }
@@ -1116,15 +1117,6 @@ public abstract class PythonCommandLineState extends CommandLineState {
         pythonPathList.add(pathForTests.getPath());
       }
     }
-
-    //additional paths from facets (f.e. buildout)
-    final Facet<?>[] facets = FacetManager.getInstance(module).getAllFacets();
-    for (Facet<?> facet : facets) {
-      if (facet instanceof PythonPathContributingFacet) {
-        List<String> more_paths = ((PythonPathContributingFacet)facet).getAdditionalPythonPath();
-        if (more_paths != null) pythonPathList.addAll(more_paths);
-      }
-    }
   }
 
   private static void addRoots(Collection<String> pythonPathList, VirtualFile[] roots) {
@@ -1145,35 +1137,26 @@ public abstract class PythonCommandLineState extends CommandLineState {
   }
 
   public static @Nullable String getInterpreterPath(Project project, PythonRunParams config) {
-    String sdkHome = config.getSdkHome();
-    if (config.isUseModuleSdk() || StringUtil.isEmpty(sdkHome)) {
-      Module module = getModule(project, config);
+    PythonInterpreter interpreter = getPythonInterpreter(project, config);
+    return interpreter != null ? PythonInterpreterExtKt.getBinaryPathString(interpreter) : null;
+  }
 
-      Sdk sdk = PythonSdkUtil.findPythonSdk(module);
-
-      if (sdk != null) {
-        sdkHome = sdk.getHomePath();
-      }
-    }
-
-    return sdkHome;
+  /**
+   * The interpreter that {@code config} runs: the interpreter of its module when {@link PythonRunParams#isUseModuleSdk()}
+   * is set or when {@code config} names none, and otherwise the one it names.
+   */
+  @ApiStatus.Internal
+  public static @Nullable PythonInterpreter getPythonInterpreter(Project project, PythonRunParams config) {
+    PythonInterpreter interpreter = config.isUseModuleSdk() ? null : config.getPythonInterpreter();
+    return interpreter != null ? interpreter : PyModuleInterpreterReader.findModuleInterpreterIfReady(getModule(project, config));
   }
 
   private @NotNull HelpersAwareTargetEnvironmentRequest getPythonTargetInterpreter() throws ExecutionException {
-    Sdk sdk = getSdk();
-    if (sdk == null) {
+    PythonInterpreter interpreter = getPythonInterpreter();
+    if (interpreter == null) {
       throw new PyExecutionException(PyBundle.message("runcfg.error.message.cannot.find.python.interpreter"));
     }
-    return getPythonTargetInterpreter(myConfig.getProject(), sdk);
-  }
-
-  public static @NotNull HelpersAwareTargetEnvironmentRequest getPythonTargetInterpreter(@NotNull Project project, @NotNull Sdk sdk) {
-    HelpersAwareTargetEnvironmentRequest helpersAwareTargetRequest =
-      PythonInterpreterTargetEnvironmentFactory.findPythonTargetInterpreter(sdk, project);
-    if (helpersAwareTargetRequest == null) {
-      throw new IllegalStateException("Cannot find execution environment for SDK " + sdk);
-    }
-    return helpersAwareTargetRequest;
+    return PythonInterpreterExtKt.targetEnvironmentRequest(interpreter);
   }
 
   /**
@@ -1202,8 +1185,7 @@ public abstract class PythonCommandLineState extends CommandLineState {
 
   protected @NotNull Function<TargetEnvironment, String> getTargetPath(@NotNull TargetEnvironmentRequest targetEnvironmentRequest,
                                                                        @NotNull Path scriptPath) {
-    return PySdkTargetPaths.getTargetPathForPythonScriptExecution(myConfig.getProject(), myConfig.getSdk(), createRemotePathMapper(),
-                                                                  scriptPath);
+    return PySdkTargetPaths.getTargetPathForPythonScriptExecution(createRemotePathMapper(), scriptPath);
   }
 
   /**

@@ -2,9 +2,13 @@
 package com.intellij.markdown.jcef.preview;
 
 import com.intellij.idea.AppMode;
+import com.intellij.openapi.client.ClientKind;
+import com.intellij.openapi.client.ClientSessionsManager;
+import com.intellij.openapi.progress.Cancellation;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.jcef.JBCefApp;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanel;
 import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanelProvider;
 import org.intellij.plugins.markdown.ui.preview.SourceTextPreprocessor;
@@ -26,6 +30,24 @@ public final class JCEFHtmlPanelProvider extends MarkdownHtmlPanelProvider {
   }
 
   @Override
+  @RequiresBackgroundThread
+  public void prepare() {
+    if (!canBeUsed()) {
+      return;
+    }
+    // TODO IJPL-262437 remove the guard when JBCefApp.getInstance() is safe to cancel.
+    // A cancellation inside the JCEF startup fails a class initializer, and JCEF stays broken until the IDE restarts.
+    Cancellation.executeInNonCancelableSection(() -> {
+      try {
+        JBCefApp.getInstance();
+      }
+      catch (IllegalStateException ignored) {
+        // createHtmlPanel calls JBCefApp.getInstance() again and reports the failure.
+      }
+    });
+  }
+
+  @Override
   public @NotNull AvailabilityInfo isAvailable() {
     return canBeUsed() ? AvailabilityInfo.AVAILABLE : AvailabilityInfo.UNAVAILABLE;
   }
@@ -42,5 +64,16 @@ public final class JCEFHtmlPanelProvider extends MarkdownHtmlPanelProvider {
 
   public static boolean canBeUsed() {
     return !AppMode.isRemoteDevHost() && JBCefApp.isSupported();
+  }
+
+  /**
+   * Tells whether an offscreen panel can render a file for an export.
+   * On the remote development host, the panel forwards the rendering to the frontend, so a controller client must be connected.
+   */
+  public static boolean canBeUsedForExport() {
+    if (AppMode.isRemoteDevHost() && ClientSessionsManager.getAppSessions(ClientKind.CONTROLLER).isEmpty()) {
+      return false;
+    }
+    return JBCefApp.isSupported();
   }
 }

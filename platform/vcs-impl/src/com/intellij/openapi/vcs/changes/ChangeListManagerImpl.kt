@@ -218,6 +218,9 @@ class ChangeListManagerImpl(
             @Suppress("TestOnlyProblems")
             waitEverythingDoneInTestMode()
           }
+          // Stop the queue before we cancel the refresh.
+          // A refresh cancelled while the queue is not yet stopped logs a spurious error for its waiters.
+          updateRequestsQueue.stop()
           // Can't use Project disposable - it will be called after pending tasks are finished
           Disposer.dispose(updateDisposable)
         }
@@ -253,7 +256,7 @@ class ChangeListManagerImpl(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun deleteEmptyChangeLists() {
     val config = VcsConfiguration.getInstance(project)
 
@@ -300,12 +303,12 @@ class ChangeListManagerImpl(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun blockModalNotifications() {
     modalNotificationsBlocked = true
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun unblockModalNotifications() {
     modalNotificationsBlocked = false
     deleteEmptyChangeLists()
@@ -324,15 +327,34 @@ class ChangeListManagerImpl(
     }
   }
 
-  fun registerChangeTracker(filePath: FilePath, tracker: PartialChangeTracker) {
+  /**
+   * Registers the [tracker] under the current path of the [file].
+   *
+   * The function reads the path under the data lock, and [updateChangeTrackerPath] does the same.
+   * A background write action can rename the file at the same moment. The later of the two calls then reads the new path.
+   */
+  fun registerChangeTracker(file: VirtualFile, tracker: PartialChangeTracker) {
     executeUnderDataLock {
-      worker.registerChangeTracker(filePath, tracker)
+      worker.registerChangeTracker(VcsUtil.getFilePath(file), tracker)
     }
   }
 
-  fun unregisterChangeTracker(filePath: FilePath, tracker: PartialChangeTracker) {
+  /**
+   * Does nothing when the [tracker] is not registered.
+   */
+  fun unregisterChangeTracker(tracker: PartialChangeTracker) {
     executeUnderDataLock {
-      worker.unregisterChangeTracker(filePath, tracker)
+      worker.unregisterChangeTracker(tracker)
+    }
+  }
+
+  /**
+   * Moves the registration of the [tracker] to the current path of the [file]. Call it after a rename or a move of the file.
+   * Does nothing when the [tracker] is not registered.
+   */
+  fun updateChangeTrackerPath(file: VirtualFile, tracker: PartialChangeTracker) {
+    executeUnderDataLock {
+      worker.changeTrackerPath(tracker, VcsUtil.getFilePath(file))
     }
   }
 
@@ -409,7 +431,7 @@ class ChangeListManagerImpl(
    *
    * @throws com.intellij.openapi.application.ThreadingSupport.LockAccessDisallowed if [operation] tries to take a read/write action.
    */
-  fun <T> executeUnderDataLock(operation: () -> T): T {
+  private fun <T> executeUnderDataLock(operation: () -> T): T {
     return synchronized(dataLock) {
       ApplicationManagerEx.getApplicationEx().withLocksProhibited(DEADLOCK_ADVICE) {
         operation()
@@ -1125,7 +1147,7 @@ class ChangeListManagerImpl(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun updateChangeListAvailability() {
     if (project.isDisposed()) return
 

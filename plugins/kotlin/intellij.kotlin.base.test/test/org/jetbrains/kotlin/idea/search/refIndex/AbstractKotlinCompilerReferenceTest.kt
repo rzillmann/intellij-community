@@ -5,7 +5,8 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.compiler.impl.CompileDriver
 import com.intellij.testFramework.assertEqualsToFile
-import org.jetbrains.kotlin.utils.addToStdlib.ifNotEmpty
+import org.jetbrains.kotlin.idea.test.KotlinTestUtils
+import org.junit.jupiter.api.BeforeEach
 import kotlin.io.path.Path
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.exists
@@ -15,9 +16,13 @@ import kotlin.io.path.readText
 import kotlin.io.path.reader
 
 abstract class AbstractKotlinCompilerReferenceTest : KotlinCompilerReferenceTestBase() {
-    override fun setUp() {
-        super.setUp()
+    @BeforeEach
+    fun setUpKotlinCompilerReferenceTest() {
         installCompiler()
+    }
+
+    protected fun runTest(testDataFilePath: String) {
+        KotlinTestUtils.runTest({ doTest(it) }, javaClass, testDataFilePath)
     }
 
     protected fun doTest(testDataFilePath: String) {
@@ -37,8 +42,8 @@ abstract class AbstractKotlinCompilerReferenceTest : KotlinCompilerReferenceTest
         val isTestEnabled = isCompatibleVersions && (ignoreK2Compiler == null)
 
         runCatching {
-            val allFiles = listOf(mainFile) + Path(testDataFilePath).listDirectoryEntries().map { it.name }.minus(mainFile)
-            myFixture.configureByFiles(*allFiles.toTypedArray())
+            Path(testDataFilePath).listDirectoryEntries().map { it.name }.minus(mainFile).forEach(myFixture::copyFileToProject)
+            myFixture.configureByFile(mainFile)
             project.putUserData(CompileDriver.TIMEOUT, 100_000)
             try {
                 rebuildProject()
@@ -76,8 +81,8 @@ abstract class AbstractKotlinCompilerReferenceTest : KotlinCompilerReferenceTest
             ignoreK2Compiler: String?,
         ): String {
             val mainFileText = createPair(MAIN_FILE, "\"$mainFile\"")
-            val actualUsagesText = actualUsages?.ifNotEmpty { createPair(USAGES, createArray(this)) }
-            val shouldBeFixedText = shouldBeUsage.minus(actualUsages.orEmpty()).ifNotEmpty {
+            val actualUsagesText = actualUsages?.takeIf { it.isNotEmpty() }?.run { createPair(USAGES, createArray(this)) }
+            val shouldBeFixedText = shouldBeUsage.minus(actualUsages.orEmpty()).takeIf { it.isNotEmpty() }?.run {
                 createPair(SHOULD_BE_USAGE, createArray(this))
             }
 

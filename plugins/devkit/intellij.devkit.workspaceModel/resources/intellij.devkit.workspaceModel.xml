@@ -16,10 +16,13 @@
     <module name="intellij.kotlin.base.plugin"/>
     <module name="intellij.kotlin.base.projectStructure"/>
     <module name="intellij.kotlin.base.psi"/>
+    <module name="intellij.kotlin.jps.util.runtime"/>
     <module name="intellij.kotlin.references"/>
     <module name="intellij.libraries.kotlin.reflect"/>
-    <module name="intellij.libraries.kotlinc.analysis.api"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.implementation"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation"/>
     <module name="intellij.libraries.kotlinx.collections.immutable"/>
     <module name="intellij.libraries.kotlinx.serialization.core"/>
     <module name="intellij.libraries.kotlinx.serialization.json"/>
@@ -61,7 +64,6 @@
     <registryKey key="devkit.workspaceModel.code.generation" defaultValue="false" restartRequired="false"
                  description="Enable code generation for workspace model entities"/>
     <localInspection language="kotlin"
-                     projectType="INTELLIJ_PLUGIN"
                      groupBundle="messages.DevKitWorkspaceModelBundle"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.workspace.model"
                      runForWholeFile="true"
@@ -69,7 +71,6 @@
                      implementationClass="com.intellij.devkit.workspaceModel.inspections.WorkspaceEntityMutableFieldInspection"
                      key="inspection.workspace.mutable.field.display.name"/>
     <localInspection language="kotlin"
-                     projectType="INTELLIJ_PLUGIN"
                      groupBundle="messages.DevKitWorkspaceModelBundle"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.workspace.model"
                      runForWholeFile="true"
@@ -78,7 +79,6 @@
                      key="inspection.workspace.inheritance.display.name"/>
     <localInspection language="kotlin"
                      shortName="WorkspaceImplAbsent"
-                     projectType="INTELLIJ_PLUGIN"
                      groupBundle="messages.DevKitWorkspaceModelBundle"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.workspace.model"
                      runForWholeFile="true"
@@ -86,7 +86,6 @@
                      implementationClass="com.intellij.devkit.workspaceModel.inspections.WorkspaceCodeAbsentInspection"
                      key="inspection.workspace.impl.generation.display.name"/>
     <localInspection language="kotlin"
-                     projectType="INTELLIJ_PLUGIN"
                      groupBundle="messages.DevKitWorkspaceModelBundle"
                      groupPathKey="inspections.group.path" groupKey="inspections.group.workspace.model"
                      runForWholeFile="true"

@@ -68,6 +68,7 @@ import os
 
 from _pydev_bundle.pydev_imports import _queue
 from _pydev_bundle._pydev_saved_modules import time, ThreadingEvent
+from _pydev_bundle._pydev_saved_modules import threading
 from _pydev_bundle._pydev_saved_modules import socket as socket_module
 from _pydevd_bundle.pydevd_constants import (
     DebugInfoHolder,
@@ -83,6 +84,7 @@ from _pydevd_bundle.pydevd_constants import (
     silence_warnings_decorator,
     filter_all_warnings,
     IS_PY311_OR_GREATER,
+    PYDEVD_UNBLOCK_THREADS_ON_VARIABLES_TIMEOUT,
 )
 from _pydev_bundle.pydev_override import overrides
 import weakref
@@ -137,6 +139,7 @@ from io import StringIO
 # CMD_XXX constants imported for backward compatibility
 from _pydevd_bundle.pydevd_comm_constants import *  # @UnusedWildImport
 from _pydevd_bundle.custom import pydevd_vars as pydevd_custom_vars
+from _pydevd_bundle.custom import pydevd_ipython_console
 
 # Socket import aliases:
 AF_INET, AF_INET6, SOCK_STREAM, SHUT_WR, SOL_SOCKET, IPPROTO_TCP, socket = (
@@ -801,8 +804,22 @@ def internal_get_variable_json(py_db, request):
         except KeyError:
             pass
         else:
-            for child_var in variable.get_children_variables(fmt=fmt, scope=scope):
-                variables.append(child_var.get_var_data(fmt=fmt))
+            # Resolving the children of a variable may block on another (suspended) thread -- e.g. a
+            # property getter that dispatches work to a background event loop thread. Since all
+            # threads are suspended at a breakpoint, that would deadlock the debugger. If it takes
+            # too long, resume the other threads until it completes (and re-suspend afterwards).
+            timeout_message = (
+                "pydevd: Resolving variable children is taking too long (it may be waiting on another "
+                "thread). Resuming other threads until it finishes so the debugger doesn't hang."
+            )
+            with pydevd_vars.unblock_threads_on_timeout(
+                py_db,
+                threading.current_thread(),
+                PYDEVD_UNBLOCK_THREADS_ON_VARIABLES_TIMEOUT,
+                on_timeout_message=timeout_message,
+            ):
+                for child_var in variable.get_children_variables(fmt=fmt, scope=scope):
+                    variables.append(child_var.get_var_data(fmt=fmt, allow_on_demand=True))
     except:
         try:
             exc, exc_type, tb = sys.exc_info()
@@ -884,7 +901,7 @@ class InternalGetArray(InternalThreadCommand):
             cmd = dbg.cmd_factory.make_get_array_message(self.sequence, xml)
             dbg.writer.add_command(cmd)
         except:
-            cmd = dbg.cmd_factory.make_error_message(self.sequence, "Error resolving array: " + get_exception_traceback_str())
+            cmd = dbg.cmd_factory.make_request_error_message(self.sequence, "getArray", "Error resolving array: " + get_exception_traceback_str())
             dbg.writer.add_command(cmd)
 
 
@@ -1054,6 +1071,65 @@ def internal_get_smart_step_into_variants(dbg, seq, thread_id, frame_id, start_l
         dbg.writer.add_command(cmd)
 
 
+def _get_statement_line_range(frame):
+    """
+    JetBrains extension: gives the lines of the statement that the frame executes, so that the step-in targets
+    contain only the calls of that statement. For a compound statement, the lines stop at the start of its body.
+
+    :return: the first and the last line, both 1-based and inclusive. The current line only, when the source of
+        the frame is not available.
+    """
+    import ast
+
+    line = frame.f_lineno
+    try:
+        tree = ast.parse("".join(linecache.getlines(frame.f_code.co_filename)))
+    except (SyntaxError, ValueError):
+        return line, line
+
+    innermost = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.stmt) and node.lineno <= line <= node.end_lineno:
+            if innermost is None or (node.lineno, -node.end_lineno) > (innermost.lineno, -innermost.end_lineno):
+                innermost = node
+    if innermost is None:
+        return line, line
+
+    start_line, end_line = innermost.lineno, innermost.end_lineno
+    for node in ast.walk(innermost):
+        if node is not innermost and isinstance(node, ast.stmt):
+            # The nested statements of a compound statement are not a part of its header.
+            if node.lineno > line:
+                end_line = min(end_line, node.lineno - 1)
+            elif node.end_lineno < line:
+                start_line = max(start_line, node.end_lineno + 1)
+    return start_line, end_line
+
+
+def _get_step_in_target_range(filename, variant):
+    """
+    JetBrains extension: gives the source range of the call of a smart step into variant, so that the IDE can
+    highlight the targets in the editor.
+
+    :return: the `line`, `column`, `endLine` and `endColumn` keyword arguments of `StepInTarget`, or an empty dict
+        when the variant has no complete range (Python < 3.11).
+    """
+    if variant.line < 1 or variant.endlineno < 1 or variant.startcol < 0 or variant.endcol < 0:
+        return {}
+
+    def to_column(line, utf8_offset):
+        # `dis` gives the offsets in UTF-8 bytes. DAP measures the columns in UTF-16 code units, from 1.
+        prefix = linecache.getline(filename, line).encode("utf-8")[:utf8_offset].decode("utf-8", "replace")
+        return len(prefix.encode("utf-16-le")) // 2 + 1
+
+    return {
+        "line": variant.line,
+        "column": to_column(variant.line, variant.startcol),
+        "endLine": variant.endlineno,
+        "endColumn": to_column(variant.endlineno, variant.endcol),
+    }
+
+
 def internal_get_step_in_targets_json(dbg, seq, thread_id, frame_id, request, set_additional_thread_info):
     try:
         thread = pydevd_find_thread_by_id(thread_id)
@@ -1068,8 +1144,7 @@ def internal_get_step_in_targets_json(dbg, seq, thread_id, frame_id, request, se
             dbg.writer.add_command(cmd)
             return
 
-        start_line = 0
-        end_line = 99999999
+        start_line, end_line = _get_statement_line_range(frame)
         if pydevd_bytecode_utils is None:
             variants = []
         else:
@@ -1079,6 +1154,7 @@ def internal_get_step_in_targets_json(dbg, seq, thread_id, frame_id, request, se
         targets = []
         counter = itertools.count(0)
         target_id_to_variant = {}
+        # JetBrains extension: no limit on the number of targets. The targets are the calls of one statement.
         for variant in variants:
             if not variant.is_visited:
                 if variant.children_variants:
@@ -1090,14 +1166,18 @@ def internal_get_step_in_targets_json(dbg, seq, thread_id, frame_id, request, se
                                 StepInTarget(
                                     id=target_id,
                                     label="%s (call %s)" % (child_variant.name, child_variant.call_order),
+                                    **_get_step_in_target_range(frame.f_code.co_filename, child_variant)
                                 )
                             )
                         else:
-                            targets.append(StepInTarget(id=target_id, label=child_variant.name))
+                            targets.append(
+                                StepInTarget(
+                                    id=target_id,
+                                    label=child_variant.name,
+                                    **_get_step_in_target_range(frame.f_code.co_filename, child_variant)
+                                )
+                            )
                         target_id_to_variant[target_id] = child_variant
-
-                        if len(targets) >= 15:  # Show at most 15 targets.
-                            break
                 else:
                     target_id = next(counter)
                     if variant.call_order > 1:
@@ -1105,14 +1185,18 @@ def internal_get_step_in_targets_json(dbg, seq, thread_id, frame_id, request, se
                             StepInTarget(
                                 id=target_id,
                                 label="%s (call %s)" % (variant.name, variant.call_order),
+                                **_get_step_in_target_range(frame.f_code.co_filename, variant)
                             )
                         )
                     else:
-                        targets.append(StepInTarget(id=target_id, label=variant.name))
+                        targets.append(
+                            StepInTarget(
+                                id=target_id,
+                                label=variant.name,
+                                **_get_step_in_target_range(frame.f_code.co_filename, variant)
+                            )
+                        )
                     target_id_to_variant[target_id] = variant
-
-                    if len(targets) >= 15:  # Show at most 15 targets.
-                        break
 
         # Store the last request (may be used afterwards when stepping).
         info.pydev_smart_step_into_variants = tuple(variants)
@@ -1235,6 +1319,11 @@ def internal_evaluate_expression_json(py_db, request, thread_id):
     expression = arguments.expression
     frame_id = arguments.frameId
     context = arguments.context
+    # The Debug Console sends its own context, so that the IPython cells do not take the evaluations
+    # of the IDE, which use the context "repl" too. Everything else treats it as "repl".
+    is_console_command = context == pydevd_ipython_console.CONSOLE_CONTEXT
+    if is_console_command:
+        context = "repl"
     fmt = arguments.format
     if hasattr(fmt, "to_dict"):
         fmt = fmt.to_dict()
@@ -1263,6 +1352,23 @@ def internal_evaluate_expression_json(py_db, request, thread_id):
             eval_result = None
         else:
             frame = py_db.find_frame(thread_id, frame_id)
+
+            if is_console_command and frame is not None and pydevd_ipython_console.is_enabled():
+                # IPython answers the whole cell, so the result is not sent as the value of the response.
+                try:
+                    needs_more = pydevd_ipython_console.run_cell(frame, expression)
+                except (Exception, KeyboardInterrupt):
+                    pydevd_ipython_console.reset_pending()
+                    _evaluate_response_return_exception(py_db, request, *sys.exc_info())
+                    return
+                if needs_more is not None:
+                    body = pydevd_schema.EvaluateResponseBody(
+                        result="",
+                        variablesReference=0,
+                        type=pydevd_ipython_console.MORE_RESPONSE_TYPE if needs_more else None,
+                    )
+                    _send_evaluate_response(py_db, request, pydevd_base_schema.build_response(request, kwargs={"body": body}))
+                    return
 
             eval_result = pydevd_vars.evaluate_expression(py_db, frame, expression, is_exec=False)
             is_error = isinstance_checked(eval_result, ExceptionOnEvaluate)
@@ -2012,10 +2118,10 @@ class InternalTableCommand(InternalThreadCommand):
                 cmd = dbg.cmd_factory.make_get_table_message(self.sequence, res)
                 dbg.writer.add_command(cmd)
             else:
-                cmd = dbg.cmd_factory.make_error_message(self.sequence, str(res))
+                cmd = dbg.cmd_factory.make_request_error_message(self.sequence, "getTable", str(res))
                 dbg.writer.add_command(cmd)
         except Exception as e:
-            cmd = dbg.cmd_factory.make_error_message(self.sequence, get_exception_traceback_str())
+            cmd = dbg.cmd_factory.make_request_error_message(self.sequence, "getTable", get_exception_traceback_str())
             dbg.writer.add_command(cmd)
 
     def exec_command(self, frame):
@@ -2044,10 +2150,10 @@ class InternalTableImageCommandBase(InternalThreadCommand):
                 cmd = dbg.cmd_factory.make_get_table_image_message(self.sequence, res, self.get_command_id())
                 dbg.writer.add_command(cmd)
             else:
-                cmd = dbg.cmd_factory.make_error_message(self.sequence, str(res))
+                cmd = dbg.cmd_factory.make_request_error_message(self.sequence, "getTableImage", str(res))
                 dbg.writer.add_command(cmd)
         except Exception as e:
-            cmd = dbg.cmd_factory.make_error_message(self.sequence, get_exception_traceback_str())
+            cmd = dbg.cmd_factory.make_request_error_message(self.sequence, "getTableImage", get_exception_traceback_str())
             dbg.writer.add_command(cmd)
 
     def get_command_id(self):

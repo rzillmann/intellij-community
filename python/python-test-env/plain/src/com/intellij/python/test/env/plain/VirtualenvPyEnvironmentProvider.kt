@@ -2,6 +2,7 @@
 package com.intellij.python.test.env.plain
 
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.platform.eel.provider.asPathOnEel
 import com.intellij.python.community.execService.asBinToExec
 import com.intellij.python.test.env.core.PyEnvironment
 import com.intellij.python.test.env.core.PyEnvironmentProvider
@@ -29,7 +30,8 @@ import kotlin.io.path.deleteRecursively
  * 
  */
 @ApiStatus.Internal
-class VirtualenvPyEnvironmentProvider : PyEnvironmentProvider<VirtualenvPyEnvironmentSpec>("venv") {
+class VirtualenvPyEnvironmentProvider :
+  PyEnvironmentProvider<VirtualenvPyEnvironmentSpec>("venv", VirtualenvPyEnvironmentSpec::class.java) {
 
   override suspend fun setupEnvironment(context: Context, spec: VirtualenvPyEnvironmentSpec): PyEnvironment {
     val logger = thisLogger()
@@ -45,7 +47,7 @@ class VirtualenvPyEnvironmentProvider : PyEnvironmentProvider<VirtualenvPyEnviro
     logger.info("Creating virtual environment")
     createVenv(
       python = basePythonEnvironment.pythonPath.asBinToExec(),
-      venvDir = targetPath.toString(),
+      venvDir = targetPath.asPathOnEel(),
       inheritSitePackages = false
     ).getOrThrow()
     

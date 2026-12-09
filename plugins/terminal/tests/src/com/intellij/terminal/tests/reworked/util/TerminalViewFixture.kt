@@ -11,13 +11,13 @@ import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.platform.util.coroutines.childScope
-import com.intellij.terminal.actions.TerminalActionUtil
+import com.intellij.terminal.actions.TerminalPlatformDataKeys
 import com.intellij.terminal.frontend.view.TerminalView
 import com.intellij.terminal.frontend.view.activeOutputModel
 import com.intellij.terminal.frontend.view.impl.TerminalInput
 import com.intellij.terminal.frontend.view.impl.TerminalViewImpl
 import com.intellij.terminal.tests.reworked.util.TerminalTestUtil.text
-import com.intellij.terminal.tests.reworked.util.TerminalViewFixture.Companion.BLOCKS_MODEL_POLL_INTERVAL
+import com.intellij.terminal.tests.reworked.util.TerminalViewFixture.Companion.POLL_INTERVAL
 import com.intellij.testFramework.EditorTestUtil
 import com.intellij.testFramework.dispatchAllEventsInIdeEventQueue
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -82,7 +82,7 @@ internal class TerminalViewFixture(private val project: Project, emulatorType: T
    *
    * Does not wait for the session to apply it. Use [resizeAndAwait] to assert a model state afterward.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun resize(columns: Int, rows: Int) {
     val editor = activeEditor
     val characterGrid = checkNotNull(editor.characterGrid) { "Character grid is not initialized" }
@@ -92,21 +92,21 @@ internal class TerminalViewFixture(private val project: Project, emulatorType: T
       rows * editor.lineHeight
     )
 
-    // The viewport change above isn't a resize of the top component TerminalViewImpl listens on, so nudge that
-    // separately; its listener re-reads the (already correct) grid size from the editor and reports it, exactly
+    // The viewport change above isn't a resize of the editor's container that TerminalViewImpl listens on, so nudge
+    // that separately; its listener re-reads the (already correct) grid size from the editor and reports it, exactly
     // as it would for a real window resize.
-    val panel = view.component
-    panel.setSize(panel.width + 1, panel.height + 1)
+    val container = checkNotNull(editor.component.parent) { "The editor is not added to the terminal view" }
+    container.setSize(container.width + 1, container.height + 1)
     dispatchAllEventsInIdeEventQueue()
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun invokeAction(actionId: String) {
     val action = ActionManager.getInstance().getAction(actionId) ?: error("Unknown action: $actionId")
     val editor = activeEditor
     val context = SimpleDataContext.builder()
       .add(CommonDataKeys.PROJECT, project)
-      .add(TerminalActionUtil.EDITOR_KEY, editor)
+      .add(TerminalPlatformDataKeys.EDITOR_KEY, editor)
       .add(TerminalOutputModel.DATA_KEY, view.activeOutputModel())
       .add(TerminalView.DATA_KEY, view)
       .add(TerminalInput.DATA_KEY, editor.getUserData(TerminalInput.KEY))
@@ -141,6 +141,16 @@ internal class TerminalViewFixture(private val project: Project, emulatorType: T
     finally {
       Disposer.dispose(listenerDisposable)
     }
+  }
+
+  /**
+   * Resizes to [columns] by [rows], then waits until the session reports the new size to the pty.
+   * Unlike [resizeAndAwait], it does not wait for a content update.
+   * The JediTerm session reports the size only after it resizes its text buffer.
+   */
+  suspend fun resizeAndAwaitReportedSize(columns: Int, rows: Int, timeout: Duration = 5.seconds) {
+    resize(columns, rows)
+    awaitReportedSize(TermSize(columns, rows), timeout)
   }
 
   /**
@@ -237,7 +247,7 @@ internal class TerminalViewFixture(private val project: Project, emulatorType: T
 
   /**
    * Suspends until [condition] holds for [model], checking immediately and then again every
-   * [BLOCKS_MODEL_POLL_INTERVAL]. Returns `false` if [timeout] elapses first.
+   * [POLL_INTERVAL]. Returns `false` if [timeout] elapses first.
    *
    * This polls on purpose. [org.jetbrains.plugins.terminal.view.shellIntegration.TerminalBlocksModelListener]
    * reports an added, a removed and a replaced block, but never an offset update - so a listener never sees
@@ -248,9 +258,19 @@ internal class TerminalViewFixture(private val project: Project, emulatorType: T
     timeout: Duration = 10.seconds,
     condition: (TerminalBlocksModel) -> Boolean,
   ): Boolean {
+    return awaitCondition(timeout) { condition(model) }
+  }
+
+  /**
+   * Suspends until [condition] holds, checking immediately and then again every [POLL_INTERVAL].
+   * Returns `false` if [timeout] elapses first.
+   *
+   * Use it for a state that has no listener, for example the markup of the editor.
+   */
+  suspend fun awaitCondition(timeout: Duration = 10.seconds, condition: () -> Boolean): Boolean {
     val result = withTimeoutOrNull(timeout) {
-      while (!condition(model)) {
-        delay(BLOCKS_MODEL_POLL_INTERVAL)
+      while (!condition()) {
+        delay(POLL_INTERVAL)
       }
     }
     return result != null
@@ -273,8 +293,8 @@ internal class TerminalViewFixture(private val project: Project, emulatorType: T
   }
 
   companion object {
-    /** How often [awaitBlocksModelState] re-checks its condition. */
-    private val BLOCKS_MODEL_POLL_INTERVAL: Duration = 10.milliseconds
+    /** How often [awaitCondition] re-checks its condition. */
+    private val POLL_INTERVAL: Duration = 10.milliseconds
 
     /** How long [awaitReportedSize] waits on the connector queue before it checks the overall timeout. */
     private val REPORTED_SIZE_POLL_INTERVAL: Duration = 10.milliseconds

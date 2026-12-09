@@ -1,31 +1,30 @@
 // Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.siyeh.ig.portability;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class HardcodedFileSeparatorsInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class HardcodedFileSeparatorsInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_LATEST_WITH_LATEST_JDK);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new HardcodedFileSeparatorsInspection());
 
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_LATEST_WITH_LATEST_JDK;
-  }
-
+  @Test
   public void testHardcodedFileSeparators() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
-  public void testNoCrashOnUnclosedLiteral() { doTest();}
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new HardcodedFileSeparatorsInspection();
-  }
+  @Test
+  public void testNoCrashOnUnclosedLiteral() { inspectionFixture.get().doTest();}
 }

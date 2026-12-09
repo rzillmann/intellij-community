@@ -53,7 +53,7 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
   /**
    * Open a new log tab with the given filters applied.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   open fun openLogTab(filters: VcsLogFilterCollection): MainVcsLogUi? = null
 
   /**
@@ -62,6 +62,13 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
    */
   @Internal
   abstract fun showRevisionAsync(root: VirtualFile, hash: Hash, filePath: FilePath?): Deferred<Boolean>
+
+  /**
+   * Shows the [hash] under [root] like [showRevisionAsync], and waits for the log to load.
+   * It shows no progress of its own, so the caller can show one progress for a longer task.
+   */
+  @Internal
+  abstract suspend fun showRevision(root: VirtualFile, hash: Hash, filePath: FilePath?): Boolean
 
   abstract fun showRevisionInMainLog(root: VirtualFile, hash: Hash)
 
@@ -109,10 +116,10 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
   internal abstract suspend fun invalidateCaches()
 
   interface ProjectLogListener {
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun logCreated(manager: VcsLogManager)
 
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun logDisposed(manager: VcsLogManager)
   }
 
@@ -142,7 +149,7 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
     /**
      * @see VcsProjectLog.runWhenLogIsReady
      */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun runWhenLogIsReady(project: Project, action: (VcsLogManager) -> Unit) {
       getInstance(project).runWhenLogIsReady(action)
     }
@@ -151,7 +158,7 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
      * @see VcsProjectLog.runInMainUi
      */
     @JvmStatic
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun runInMainLog(project: Project, @RequiresEdt consumer: (MainVcsLogUi) -> Unit) {
       if (!isAvailable(project)) {
         VcsLogContentUtil.showLogIsNotAvailableMessage(project)
@@ -162,7 +169,7 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
     }
 
     @JvmStatic
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun showRevisionInMainLog(project: Project, root: VirtualFile, hash: Hash) {
       if (!isAvailable(project)) return
       getInstance(project).showRevisionInMainLog(root, hash)
@@ -171,7 +178,7 @@ abstract class VcsProjectLog internal constructor() { // not an interface due to
     /**
      * Consider using [showRevisionInMainLog] when the root is known
      */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     @JvmStatic
     fun showRevisionInMainLog(project: Project, hash: Hash) {
       if (!isAvailable(project)) return

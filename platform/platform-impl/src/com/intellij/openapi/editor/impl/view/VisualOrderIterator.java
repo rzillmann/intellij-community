@@ -8,24 +8,27 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 
-final class VisualOrderIterator implements Iterator<LineVisualFragment> {
-  // optional params
-  private final @Nullable EditorView view;
-  private final @Nullable CharSequence text;
+final class VisualOrderIterator implements Iterator<PositionedLineFragment> {
+  private final EditorView view;
+  private final EditorViewSnapshot viewSnapshot;
   private final int line;
   private final int lineStartOffset;
-
-  // mandatory param
   private final LineBidiRun[] runs;
 
-  private final LineVisualFragment current;
+  private final PositionedLineFragment current;
   private int runIndex;
   private int chunkIndex;
   private int fragmentIndex;
   private int offsetInsideRun;
+  private int runChunkCount;
+  /**
+   * The fragments of the chunk at the current position, or null before the iteration reaches the chunk.
+   */
+  private LineFragment @Nullable [] chunkFragments;
 
   VisualOrderIterator(
-    @Nullable EditorView view,
+    @NotNull EditorView view,
+    @NotNull EditorViewSnapshot viewSnapshot,
     int line,
     int startOffset,
     int startVisualColumn,
@@ -33,57 +36,67 @@ final class VisualOrderIterator implements Iterator<LineVisualFragment> {
     LineBidiRun @NotNull [] runsInVisualOrder
   ) {
     this.view = view;
-    this.text = view == null ? null : view.getDocument().getImmutableCharSequence();
+    this.viewSnapshot = viewSnapshot;
     this.line = line;
-    this.lineStartOffset = view == null ? 0 : view.getDocument().getLineStartOffset(line);
+    this.lineStartOffset = viewSnapshot.document().lineStartOffset(line);
     this.runs = runsInVisualOrder;
-    this.current = new LineVisualFragment(startOffset, startVisualColumn, startX);
+    this.current = new PositionedLineFragment(startOffset, startVisualColumn, startX);
   }
 
   @Override
   public boolean hasNext() {
-    // run -> chunk -> fragment
-    if (runIndex < runs.length) {
-      LineBidiRun run = runs[runIndex];
-      List<LineChunk> chunks = run.getChunks(text, lineStartOffset);
-      if (chunkIndex < chunks.size()) {
-        int chunkIndexRtl = run.isRtl() ? (chunks.size() - chunkIndex - 1) : chunkIndex;
-        LineChunk chunk = chunks.get(chunkIndexRtl);
-        if (view != null) {
-          chunk.ensureLayout(view, line, run.getLevel());
-        }
-        if (fragmentIndex < chunk.fragmentCount()) {
-          return true;
-        }
-      }
-    }
-    return false;
+    LineFragment[] fragments = currentChunkFragments();
+    return fragments != null && fragmentIndex < fragments.length;
   }
 
   @Override
-  public LineVisualFragment next() {
-    if (!hasNext()) {
+  public PositionedLineFragment next() {
+    LineFragment[] fragments = currentChunkFragments();
+    if (fragments == null || fragmentIndex >= fragments.length) {
       throw new NoSuchElementException();
     }
     LineBidiRun run = runs[runIndex];
-    List<LineChunk> chunks = run.getChunks(text, lineStartOffset);
-    int chunkIndexRtl = run.isRtl() ? (chunks.size() - chunkIndex - 1) : chunkIndex;
-    LineChunk chunk = chunks.get(chunkIndexRtl);
-    int fragmentIndexRtl = run.isRtl() ? (chunk.fragmentCount() - fragmentIndex - 1) : fragmentIndex;
-    LineFragment fragment = chunk.getFragment(fragmentIndexRtl);
+    int fragmentIndexRtl = run.isRtl() ? (fragments.length - fragmentIndex - 1) : fragmentIndex;
+    LineFragment fragment = fragments[fragmentIndexRtl];
     setCurrentFragment(run, fragment);
     offsetInsideRun += fragment.getLength();
     fragmentIndex++;
-    if (fragmentIndex >= chunk.fragmentCount()) {
+    if (fragmentIndex >= fragments.length) {
       fragmentIndex = 0;
       chunkIndex++;
-      if (chunkIndex >= chunks.size()) {
+      chunkFragments = null;
+      if (chunkIndex >= runChunkCount) {
         chunkIndex = 0;
         offsetInsideRun = 0;
         runIndex++;
       }
     }
     return current;
+  }
+
+  /**
+   * Gives the fragments of the chunk at the current position, or null after the last run.
+   * It lays the chunk out once and keeps its fragments, also when the layout cache drops the layout of the chunk.
+   */
+  private LineFragment @Nullable [] currentChunkFragments() {
+    LineFragment[] known = chunkFragments;
+    if (known != null) {
+      return known;
+    }
+    if (runIndex >= runs.length) {
+      return null;
+    }
+    // run -> chunk -> fragment
+    LineBidiRun run = runs[runIndex];
+    List<LineChunk> chunks = run.getChunks(viewSnapshot.document().luckyChars(), lineStartOffset);
+    if (chunkIndex >= chunks.size()) {
+      return null;
+    }
+    int chunkIndexRtl = run.isRtl() ? (chunks.size() - chunkIndex - 1) : chunkIndex;
+    LineFragment[] fragments = chunks.get(chunkIndexRtl).ensureLayout(view, viewSnapshot, line, run.getLevel());
+    runChunkCount = chunks.size();
+    chunkFragments = fragments;
+    return fragments;
   }
 
   private void setCurrentFragment(@NotNull LineBidiRun run, @NotNull LineFragment fragment) {

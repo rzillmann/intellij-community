@@ -1,6 +1,4 @@
-<fold text='front matter: ---
-Some front matter
----' expand='true'>---
+<fold text='--- Some front matter ---' expand='true'>---
 Some front matter
 ---</fold>
 
@@ -19,6 +17,8 @@ Simple code fe...d
 Simple code fence
 to be collapsed
 ```</fold>
+
+<details<fold text='▶ The summary' expand='true'>><summary>The summary</summary>Content.</details</fold>>
 
 <fold text='h1: # Some primary header' expand='true'># Some primary header
 

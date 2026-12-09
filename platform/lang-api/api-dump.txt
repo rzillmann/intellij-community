@@ -58,6 +58,9 @@ a:com.intellij.codeInsight.codeVision.CodeVisionEntry
 - f:getProviderId():java.lang.String
 - f:getTooltip():java.lang.String
 - f:setShowInMorePopup(Z):V
+f:com.intellij.codeInsight.codeVision.CodeVisionEntryExtraActionModel
+- <init>(java.lang.String,java.util.List):V
+- f:getChildren():java.util.List
 a:com.intellij.codeInsight.codeVision.CodeVisionRelativeOrdering
 f:com.intellij.codeInsight.codeVision.CodeVisionRelativeOrdering$CodeVisionRelativeOrderingAfter
 - com.intellij.codeInsight.codeVision.CodeVisionRelativeOrdering
@@ -167,6 +170,7 @@ f:com.intellij.codeInsight.daemon.impl.analysis.DaemonTooltipsUtil
 a:com.intellij.codeInsight.daemon.impl.analysis.DefaultHighlightingSettingProvider
 - com.intellij.openapi.project.PossiblyDumbAware
 - <init>():V
+- s:getDeclaredDefaultSetting(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.codeInsight.daemon.impl.analysis.FileHighlightingSetting
 e:com.intellij.codeInsight.daemon.impl.analysis.FileHighlightingSetting
 - java.lang.Enum
 - s:fromInspectionsLevel(com.intellij.openapi.editor.markup.InspectionsLevel):com.intellij.codeInsight.daemon.impl.analysis.FileHighlightingSetting
@@ -228,6 +232,7 @@ com.intellij.codeInsight.generation.ClassMember
 - com.intellij.codeInspection.options.OptMultiSelector$OptElement
 - sf:EMPTY_ARRAY:com.intellij.codeInsight.generation.ClassMember[]
 - s:from(com.intellij.codeInspection.options.OptMultiSelector$OptElement):com.intellij.codeInsight.generation.ClassMember
+- getGroupName():java.lang.String
 - a:getParentNodeDelegate():com.intellij.codeInsight.generation.MemberChooserObject
 com.intellij.codeInsight.generation.MemberChooserObject
 - com.intellij.codeInspection.options.OptMultiSelector$OptElement
@@ -308,11 +313,13 @@ f:com.intellij.codeInsight.hints.declarative.InlayHintsProviderExtensionBean
 - f:isEnabledByDefault():Z
 f:com.intellij.codeInsight.hints.declarative.InlayHintsProviderExtensionBean$Companion
 - f:getEP():com.intellij.openapi.extensions.ExtensionPointName
+- f:getTECHNOLOGY_AWARE_EP():com.intellij.openapi.extensions.TechnologyAwareExtensionPointName
 com.intellij.codeInsight.hints.declarative.InlayHintsProviderFactory
 - sf:Companion:com.intellij.codeInsight.hints.declarative.InlayHintsProviderFactory$Companion
 - a:getProviderInfo(com.intellij.lang.Language,java.lang.String):com.intellij.codeInsight.hints.declarative.InlayProviderInfo
 - a:getProvidersForLanguage(com.intellij.lang.Language):java.util.List
 - a:getSupportedLanguages():java.util.Set
+f:com.intellij.codeInsight.hints.declarative.InlayHintsProviderFactory$DefaultImpls
 com.intellij.codeInsight.hints.declarative.InlayPosition
 f:com.intellij.codeInsight.hints.declarative.InlayProviderInfo
 - f:getProviderId():java.lang.String
@@ -702,9 +709,10 @@ a:com.intellij.ide.actions.CreateElementActionBase
 - s:filterMessage(java.lang.String):java.lang.String
 - p:getCommandName():java.lang.String
 - pa:getErrorTitle():java.lang.String
-pc:com.intellij.ide.actions.CreateElementActionBase$MyInputValidator
+c:com.intellij.ide.actions.CreateElementActionBase$MyInputValidator
 - com.intellij.ide.actions.ElementCreator
 - com.intellij.openapi.ui.InputValidator
+- <init>(com.intellij.ide.actions.CreateElementActionBase,com.intellij.openapi.project.Project,com.intellij.psi.PsiDirectory):V
 - canClose(java.lang.String):Z
 - checkInput(java.lang.String):Z
 - create(java.lang.String):com.intellij.psi.PsiElement[]
@@ -907,6 +915,7 @@ a:com.intellij.ide.projectView.ProjectViewNode
 - getSortOrder(com.intellij.ide.projectView.NodeSortSettings):com.intellij.ide.projectView.NodeSortOrder
 - getTitle():java.lang.String
 - getVirtualFile():com.intellij.openapi.vfs.VirtualFile
+- isSynthetic():Z
 - someChildContainsFile(com.intellij.openapi.vfs.VirtualFile):Z
 com.intellij.ide.projectView.SelectableTreeStructureProvider
 - com.intellij.ide.projectView.TreeStructureProvider

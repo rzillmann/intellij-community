@@ -5,25 +5,26 @@ import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.GeneralSettings
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.lightEdit.LightEditService
+import com.intellij.ide.welcomeScreen.WelcomeAccessPoint
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.WriteIntentReadAction
-import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.wm.WindowManager
-import com.intellij.openapi.wm.ex.findProjectClosingTransitionHandler
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
+import com.intellij.openapi.wm.ex.WindowManagerEx
+import com.intellij.openapi.wm.ex.getWelcomeScreenProjectProvider
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
-import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.ui.mac.MacMenuSettings
-import com.intellij.ui.mac.MergeAllWindowsAction
-import com.intellij.ui.mac.WindowTabsComponent
+import com.intellij.ui.tabs.ProjectTabsComponent
+import com.intellij.ui.tabs.ProjectTabsManager
+import com.intellij.ui.tabs.WindowTabsManager
 import com.intellij.util.PlatformUtils
 import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Internal
@@ -54,7 +55,7 @@ open class CloseProjectWindowHelper {
       return false
     }
     val projectFrame = WindowManager.getInstance().getFrame(project) ?: return false
-    return MergeAllWindowsAction.isTabbedWindow(projectFrame)
+    return ProjectTabsManager.isTabbedWindow(projectFrame)
   }
 
   @ApiStatus.Internal
@@ -62,12 +63,29 @@ open class CloseProjectWindowHelper {
     project ?: return false
 
     val frame = WindowManager.getInstance().getFrame(project) ?: return false
-    return frame.rootPane.getClientProperty(WindowTabsComponent.CLOSE_TAB_KEY) == true
+    return frame.rootPane.getClientProperty(ProjectTabsComponent.CLOSE_TAB_KEY) == true
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  /**
+   * Returns `true` when the frame of [project] is in a [WindowTabsManager] tab group, and the close of the frame closes the whole group.
+   * Returns `false` when the frame closes only its own tab.
+   */
+  @ApiStatus.Internal
+  protected open fun isCloseTabGroup(project: Project?): Boolean {
+    if (project == null || !WindowTabsManager.enabled || isCloseTab(project)) {
+      return false
+    }
+    val frame = WindowManager.getInstance().getFrame(project) ?: return false
+    return WindowTabsManager.isTabbedWindow(frame)
+  }
+
+  @RequiresEdt
   open fun windowClosing(project: Project?) {
     WriteIntentReadAction.run {
+      if (isCloseTabGroup(project)) {
+        quitApp()
+        return@run
+      }
 
       val numberOfOpenedProjects = getNumberOfOpenedProjects()
       val isMacOsTabbedProjectView = isMacOsTabbedProjectView(project)
@@ -89,24 +107,16 @@ open class CloseProjectWindowHelper {
     }
   }
 
-  protected open fun getNumberOfOpenedProjects(): Int = ProjectManager.getInstance().openProjects.size
+  /** The open projects that have a frame of their own. A frame guest shows in the frame of another project. */
+  protected open fun getNumberOfOpenedProjects(): Int = IdeFrameGuests.openFrameOwners().size
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected open fun closeProjectAndShowWelcomeFrameIfNoProjectOpened(project: Project?) {
-    if (project != null && project.isOpen && getNumberOfOpenedProjects() == 1) {
-      val transitionHandler = findProjectClosingTransitionHandler(project)
-      if (transitionHandler != null) {
-        // The handler closes [project] as part of opening the welcome project so the frame is reused.
-        service<CoreUiCoroutineScopeHolder>().coroutineScope.launch {
-          transitionHandler()
-        }
-        return
-      }
-    }
-
     SaveAndSyncHandler.getInstance().withDisabledAutoSaveBlocking {
       if (project != null && project.isOpen) {
-        ProjectManager.getInstance().closeAndDispose(project)
+        // the welcome screen project opens in the frame of the last closed project
+        val keepFrame = getNumberOfOpenedProjects() == 1 && opensWelcomeScreenProjectAfterClose(project)
+        closeAndDisposeProject(project, keepFrame)
       }
       ApplicationManager.getApplication().messageBus.syncPublisher(AppLifecycleListener.TOPIC).projectFrameClosed()
       SaveAndSyncHandler.getInstance().scheduleSave(task = SaveAndSyncHandler.SaveTask(forceSavingAllSettings = true),
@@ -124,4 +134,34 @@ open class CloseProjectWindowHelper {
            ?: (isShowWelcomeScreen && !PlatformUtils.isDataGrip())
   }
 
+}
+
+/**
+ * Returns `true` if closing [projectToClose] as the last open project
+ * opens the welcome screen project, or `false` if no welcome screen project opens.
+ */
+internal fun opensWelcomeScreenProjectAfterClose(projectToClose: Project): Boolean {
+  return opensWelcomeScreenProject() && !WelcomeScreenProjectProvider.isWelcomeScreenProject(projectToClose)
+}
+
+/** Returns `true` if the product opens the welcome screen project when no project is open. */
+internal fun opensWelcomeScreenProject(): Boolean {
+  // JetBrains Client doesn't have its own non-modal welcome screen.
+  return !PlatformUtils.isJetBrainsClient() && WelcomeAccessPoint.isAvailable() && getWelcomeScreenProjectProvider() != null
+}
+
+/**
+ * Closes [project] with the regular close flow.
+ * When [keepFrame] is `true`, the frame of [project] stays open, and the next project that opens reuses it.
+ *
+ * @return true on success. Returns `false` when a listener vetoes the close.
+ */
+@RequiresEdt
+internal fun closeAndDisposeProject(project: Project, keepFrame: Boolean): Boolean {
+  if (!keepFrame) {
+    return ProjectManager.getInstance().closeAndDispose(project)
+  }
+  return WindowManagerEx.getInstanceEx().withFrameReuseEnabled().use {
+    ProjectManager.getInstance().closeAndDispose(project)
+  }
 }

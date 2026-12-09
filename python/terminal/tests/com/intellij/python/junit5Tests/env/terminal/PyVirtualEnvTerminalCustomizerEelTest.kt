@@ -1,20 +1,18 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.junit5Tests.env.terminal
 
-import com.intellij.openapi.application.edtWriteAction
-import com.intellij.openapi.projectRoots.ProjectJdkTable
+import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
 import com.intellij.platform.eel.getShell
 import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.asEelPath
-import com.intellij.platform.eel.provider.asNioPath
-import com.intellij.platform.eel.where
 import com.intellij.platform.testFramework.junit5.eel.params.api.DockerTest
 import com.intellij.platform.testFramework.junit5.eel.params.api.EelHolder
 import com.intellij.platform.testFramework.junit5.eel.params.api.EelSource
 import com.intellij.platform.testFramework.junit5.eel.params.api.TestApplicationWithEel
 import com.intellij.platform.testFramework.junit5.eel.params.api.WslTest
+import com.intellij.python.community.services.systemPython.SystemPythonService
 import com.intellij.python.junit5Tests.framework.pyProjectFixture
-import com.intellij.python.sdk.backend.getSdkAPI
 import com.intellij.python.terminal.PyVirtualEnvTerminalCustomizer
 import com.intellij.python.venv.createVenv
 import com.intellij.python.venv.createVenvAdditionalData
@@ -24,7 +22,7 @@ import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.jetbrains.python.getOrThrow
 import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.createSdk
-import com.jetbrains.python.sdk.pythonSdk
+import com.jetbrains.python.sdk.createSdk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.plugins.terminal.startup.MutableShellExecOptionsImpl
@@ -54,7 +52,7 @@ internal class PyVirtualEnvTerminalCustomizerEelTest {
   fun activationScriptPathIsEelPath(eelHolder: EelHolder): Unit = timeoutRunBlocking(5.minutes) {
     val eel = eelHolder.eel
     // The local eel may have no python. A remote eel must have it: the WSL and Docker images do
-    val python = eel.exec.where("python3")?.asNioPath()
+    val python = SystemPythonService().findSystemPythons(eel).firstOrNull()?.pythonBinary
     if (python == null && eel.descriptor == LocalEelDescriptor) {
       throw TestAbortedException("No local python")
     }
@@ -63,13 +61,11 @@ internal class PyVirtualEnvTerminalCustomizerEelTest {
     val workingDirectory = tempDirFixture.get()
     val venvDir = workingDirectory.resolve(".venv")
     val venvPython = createVenv(python, venvDir).getOrThrow()
-    val sdk = createSdk(
-      pyProjectFixture.get().residesOnModule.project,
-      PathHolder.Eel(venvPython),
-      createVenvAdditionalData(workingDirectory),
-    ).orThrow().getSdkAPI()
+    val pyProject = pyProjectFixture.get()
+    val interpreter = checkNotNull(pyProject.setPythonInterpreter(
+      createSdk(pyProject, PathHolder.Eel(venvPython), createVenvAdditionalData(workingDirectory)).orThrow()
+    ).orThrow())
     try {
-      pyProjectFixture.get().residesOnModule.pythonSdk = sdk
 
       val (shell, _) = eel.exec.getShell()
       val execOptions = MutableShellExecOptionsImpl(
@@ -90,9 +86,8 @@ internal class PyVirtualEnvTerminalCustomizerEelTest {
                             "Activation script must be inside $venvDirOnEel (the path inside the eel), but it is $source")
     }
     finally {
-      edtWriteAction {
-        ProjectJdkTable.getInstance().removeJdk(sdk)
-      }
+      pyProject.setPythonInterpreter(null).orThrow()
+      PythonInterpreterRegistry.getInstance(projectFixture.get()).remove(interpreter)
     }
   }
 }

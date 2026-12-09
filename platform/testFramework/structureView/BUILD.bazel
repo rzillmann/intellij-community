@@ -1,0 +1,55 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
+
+### auto-generated section `build intellij.platform.testFramework.structureView` start
+jvm_provided_library(
+    name = "libraries_junit4_provided",
+    lib = "//libraries/junit4",
+)
+
+jvm_library(
+    name = "structureView",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.platform.testFramework.structureView",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/structure-view-impl/rpc.backend"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//platform/analysis-api:analysis",
+        "//platform/util/concurrency",
+        "//platform/core-api:core",
+        "//platform/core-ui",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/platform-api:ide",
+        "//platform/ide-core",
+        "//platform/platform-impl:ide-impl",
+        "//platform/lang-impl",
+        "//platform/structure-view-impl:structureView",
+        "//platform/testFramework",
+        "//platform/testFramework/common",
+        "//platform/util",
+        "//platform/util:util-ui",
+        ":libraries_junit4_provided",
+    ],
+)
+### auto-generated section `build intellij.platform.testFramework.structureView` end
+
+### auto-generated section `iml intellij.platform.testFramework.structureView` start
+jps_module(
+    name = "intellij.platform.testFramework.structureView",
+    descriptors = ["resources/intellij.platform.testFramework.structureView.xml"],
+    target = "structureView",
+)
+### auto-generated section `iml intellij.platform.testFramework.structureView` end

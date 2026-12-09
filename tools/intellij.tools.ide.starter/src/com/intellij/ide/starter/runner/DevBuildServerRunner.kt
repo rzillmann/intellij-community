@@ -26,6 +26,15 @@ interface DevBuildServerRunner {
   /** Blocks the caller until the distribution is ready. An interrupt stops the wait. */
   fun startDevBuild(ideInfo: IdeInfo): Path
 
+  /**
+   * Returns the plugin directories of the context plugins that the IDE of [ideInfo] needs. The IDE loads each of them in
+   * place through `-Dplugin.path`, see [TestContainer.applyContextPlugins].
+   *
+   * [ideInfo] holds the requested modules, see [AdditionalModulesForDevBuildServer.withRequestedModules]. A runner that
+   * builds each requested module into the distribution returns an empty list.
+   */
+  fun contextPluginPaths(ideInfo: IdeInfo): List<Path> = emptyList()
+
   companion object {
     val instance: DevBuildServerRunner
       get() = di.direct.instance<DevBuildServerRunner>()

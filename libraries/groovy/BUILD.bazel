@@ -1,5 +1,5 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
-load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.groovy` start
 ij_plugin_module(
@@ -18,28 +18,12 @@ ij_plugin_module(
     exports = ["@lib//:libraries-groovy-groovy"],
     runtime_deps = ["@lib//:libraries-groovy-groovy"],
 )
-
-jvm_library(
-    name = "groovy_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.groovy",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-groovy-groovy"],
-    runtime_deps = [":groovy"],
-)
 ### auto-generated section `build intellij.libraries.groovy` end
 
 ### auto-generated section `iml intellij.libraries.groovy` start
-exports_files(
-    [
-        "intellij.libraries.groovy.iml",
-        "resources/intellij.libraries.groovy.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.groovy",
+    descriptors = ["resources/intellij.libraries.groovy.xml"],
+    target = "groovy",
 )
 ### auto-generated section `iml intellij.libraries.groovy` end

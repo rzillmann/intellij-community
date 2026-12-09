@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.processor.clazz.builder;
 
 import com.intellij.psi.PsiAnnotation;
@@ -26,7 +27,7 @@ import java.util.Optional;
 public final class SuperBuilderClassProcessor extends AbstractClassProcessor {
 
   public SuperBuilderClassProcessor() {
-    super(PsiClass.class, LombokClassNames.SUPER_BUILDER);
+    super(PsiClass.class, LombokClassNames.SUPER_BUILDER, LombokClassNames.EXPERIMENTAL_SUPER_BUILDER);
   }
 
   private static SuperBuilderHandler getBuilderHandler() {

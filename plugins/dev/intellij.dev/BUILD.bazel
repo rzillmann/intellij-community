@@ -1,24 +1,26 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.dev` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.platform.statistics.devkit",
-        "intellij.platform.statistics.devkit.backend",
-        "intellij.platform.statistics.devkit.frontend",
-        "intellij.platform.ide.ui.inspector",
-        "intellij.dev.psiViewer",
-        "intellij.dev.codeInsight",
-        "intellij.dev.leakDetection",
-        "intellij.dev.pluginLoading",
-        "intellij.java.dev",
-        "intellij.groovy.dev",
-        "intellij.kotlin.dev",
-        "intellij.dev.core",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.platform.statistics.devkit": "//platform/statistics/devkit",
+        "intellij.platform.statistics.devkit.backend": "//platform/statistics/devkit/backend",
+        "intellij.platform.statistics.devkit.frontend": "//platform/statistics/devkit/frontend",
+        "intellij.platform.ide.ui.inspector": "//platform/platform-impl/ui-inspector:ide-ui-inspector",
+        "intellij.dev.psiViewer": "//plugins/dev/intellij.dev.psiViewer:psiViewer",
+        "intellij.dev.codeInsight": "//plugins/dev/intellij.dev.codeInsight:codeInsight",
+        "intellij.dev.pluginLoading": "//plugins/dev/intellij.dev.pluginLoading:pluginLoading",
+        "intellij.java.dev": "//plugins/dev/intellij.java.dev:java-dev",
+        "intellij.groovy.dev": "//plugins/dev/intellij.groovy.dev:groovy-dev",
+        "intellij.kotlin.dev": "//plugins/dev/intellij.kotlin.dev:kotlin-dev",
+        "intellij.dev.core": "//plugins/dev/intellij.dev.core:core",
+        "intellij.dev.shared": "//plugins/dev/intellij.dev.shared:shared",
+    },
     main_module = "intellij.dev",
+    module_labels = {"intellij.dev": "//plugins/dev/intellij.dev:dev"},
 )
 ### auto-generated section `dev intellij.dev` end
 
@@ -36,26 +38,41 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "dev_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.dev",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":dev"],
-)
 ### auto-generated section `build intellij.dev` end
 
-### auto-generated section `iml intellij.dev` start
-exports_files(
-    [
-        "intellij.dev.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.dev` start
+ij_plugin(
+    name = "dev_plugin",
+    descriptor_module = ":dev",
+    content_modules = [
+        # do not sort,
+        "//platform/statistics/devkit",
+        "//platform/statistics/devkit/backend",
+        "//platform/statistics/devkit/frontend",
+        "//platform/platform-impl/ui-inspector:ide-ui-inspector",
+        "//plugins/dev/intellij.dev.psiViewer:psiViewer",
+        "//plugins/dev/intellij.dev.codeInsight:codeInsight",
+        "//plugins/dev/intellij.dev.pluginLoading:pluginLoading",
+        "//plugins/dev/intellij.java.dev:java-dev",
+        "//plugins/dev/intellij.groovy.dev:groovy-dev",
+        "//plugins/dev/intellij.kotlin.dev:kotlin-dev",
+        "//plugins/dev/intellij.dev.core:core",
+        "//plugins/dev/intellij.dev.shared:shared",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//phpstorm/dev",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.dev` end
+
+### auto-generated section `iml intellij.dev` start
+jps_module(
+    name = "intellij.dev",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "dev",
 )
 ### auto-generated section `iml intellij.dev` end

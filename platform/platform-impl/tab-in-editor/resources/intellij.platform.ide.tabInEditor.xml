@@ -11,6 +11,7 @@
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.core.impl"/>
     <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.rpc"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.resources.en"/>
     <module name="intellij.platform.statistics"/>
@@ -45,12 +46,18 @@
               topic="com.intellij.openapi.project.ProjectCloseListener"/>
   </applicationListeners>
 
+  <projectListeners>
+    <listener class="com.intellij.openapi.wm.impl.tabInEditor.ToolWindowEditorTabSplitCopyCloseListener"
+              topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
+  </projectListeners>
+
   <actions resource-bundle="messages.ActionsBundle">
     <action id="MoveToolWindowTabToEditorAction" class="com.intellij.openapi.wm.impl.tabInEditor.MoveToolWindowTabToEditorAction"
             icon="AllIcons.Actions.OpenNewTab">
       <add-to-group group-id="ToolWindowTabContextMenu"/>
     </action>
     <action id="MoveToolWindowTabFromEditorToToolWindowAction" class="com.intellij.openapi.wm.impl.tabInEditor.MoveToolWindowTabFromEditorToToolWindowAction"
+            use-shortcut-of="MoveToolWindowTabToEditorAction"
             icon="AllIcons.General.OpenInToolWindow">
       <add-to-group group-id="EditorTabPopupMenu" anchor="first"/>
     </action>

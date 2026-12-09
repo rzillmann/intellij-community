@@ -8,21 +8,26 @@ import com.jetbrains.python.project.PyProject
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.execution.target.TargetBrowserHints
 import com.intellij.execution.target.TargetEnvironmentConfiguration
-import com.intellij.execution.target.TargetEnvironmentRequest
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.TextComponentAccessor
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.platform.eel.EelDescriptor
+import com.intellij.platform.util.annotations.paths.OsPath
 import com.intellij.python.community.execService.BinaryToExec
 import com.intellij.python.pytools.backend.PyExecutable
 import com.intellij.python.pytools.backend.ToolCommandSpec
 import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.util.PathMappingSettings
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.jetbrains.python.PyInternalExecApi
 import com.jetbrains.python.PyToolUIInfo
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.pathValidation.PlatformAndRoot
+import com.jetbrains.python.remote.PyRemotePathMapper
 import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.sdk.ToolProbeResult
 import com.jetbrains.python.target.ui.TargetPanelExtension
@@ -49,10 +54,12 @@ interface FileSystem<P : PathHolder> {
    */
   val eelOrTarget: EelOrTarget
 
+  @RequiresBackgroundThread
+  fun createMapper(project: Project, console: PathMappingSettings, sdk: Sdk): PyRemotePathMapper
   /**
    * Path on remote machine. As an exception, MRFS path is also supported by Eel impl.
    */
-  fun parsePath(raw: String): PyResult<P>
+  fun parsePath(raw: @OsPath String): PyResult<P>
   suspend fun validateExecutable(path: P): PyResult<Unit>
   suspend fun fileExists(path: P): Boolean
 
@@ -61,12 +68,17 @@ interface FileSystem<P : PathHolder> {
 
   /** The child [name] of the directory [dir] on this machine. It reads only the path. */
   fun resolveChild(dir: P, name: String): P
+  /**
+   * The interpreters of [project] that this machine runs and that a Python project under [projectPathPrefix] owns. Empty
+   * without [project], for example in the new project wizard: an interpreter belongs to one project.
+   */
   suspend fun getExistingSelectableInterpreters(
+    project: Project?,
     projectPathPrefix: Path,
   ): List<ExistingSelectableInterpreter<P>>
 
   // TODO: Almost same as configureFileBrowseEditor, unify
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createBrowseFolderListener(
     textField: TextFieldWithBrowseButton,
     descriptor: FileChooserDescriptor,
@@ -75,13 +87,18 @@ interface FileSystem<P : PathHolder> {
     @Nls title: String,
   ): ActionListener?
 
+  /**
+   * Shows the chooser of a Python path. The chooser opens in [initialDir] when it is a directory of this file system,
+   * else in the home directory of the user.
+   */
   // TODO: Almost same as createBrowseFolderListener, unify
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun <T> configureFileBrowseEditor(
     fieldAccessor: TextComponentAccessor<ComboBox<T>>,
     comboBox: ComboBox<T>,
     browseTitle: @Nls String,
     parentComponent: JComponent,
+    initialDir: Path?,
   )
 
   /**
@@ -106,7 +123,6 @@ interface FileSystem<P : PathHolder> {
     suggestedSdkName: String?,
   ): PyResult<PythonInterpreter>
 
-  fun createTargetRequest(): TargetEnvironmentRequest
   suspend fun validateVenv(homePath: P): PyResult<Unit>
   suspend fun suggestVenv(projectPath: Path): PyResult<P>
   suspend fun wrapSdk(pythonInterpreter: PythonInterpreter): PythonInterpreterWrapper<P>

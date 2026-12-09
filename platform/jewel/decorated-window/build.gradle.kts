@@ -14,9 +14,13 @@ dependencies {
     api("org.jetbrains.compose.foundation:foundation-desktop:$composeVersion")
     api(projects.intUi.intUiStandalone)
     api(libs.jbr.api)
-    implementation(libs.jna.core)
 
     testImplementation(compose.desktop.currentOs) { exclude(group = "org.jetbrains.compose.material") }
     testImplementation(compose.desktop.uiTestJUnit4)
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(kotlin("test"))
 }
+
+tasks.test { useJUnitPlatform() }

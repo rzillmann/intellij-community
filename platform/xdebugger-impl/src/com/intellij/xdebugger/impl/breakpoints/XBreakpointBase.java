@@ -143,6 +143,12 @@ public class XBreakpointBase<Self extends XBreakpoint<P>, P extends XBreakpointP
     return myBreakpointChangedFlow;
   }
 
+  @ApiStatus.Internal
+  @SuppressWarnings("unchecked")
+  public final @Nullable @Nls String getDependencyUnsupportedReason() {
+    return myType.getDependencyUnsupportedReason((Self)this);
+  }
+
   @Override
   public XSourcePosition getSourcePosition() {
     return getType().getSourcePosition(this);
@@ -169,6 +175,19 @@ public class XBreakpointBase<Self extends XBreakpoint<P>, P extends XBreakpointP
 
     boolean requestCompleted = myBreakpointManager.getRequestCounter().setRequestCompleted(myId, requestId);
     if (updateNeeded || requestCompleted) {
+      fireBreakpointChanged();
+    }
+  }
+
+  /**
+   * Same bookkeeping and notification as {@link #updateStateIfNeededAndNotify}, for a caller that
+   * mutates a field outside {@link #myState} (e.g. a plugin-owned {@link XBreakpointProperties}
+   * field) and already knows whether the value actually changed.
+   */
+  @ApiStatus.Internal
+  public void notifyExternalPropertyUpdateRequested(long requestId, boolean valueChanged) {
+    boolean requestCompleted = myBreakpointManager.getRequestCounter().setRequestCompleted(myId, requestId);
+    if (valueChanged || requestCompleted) {
       fireBreakpointChanged();
     }
   }

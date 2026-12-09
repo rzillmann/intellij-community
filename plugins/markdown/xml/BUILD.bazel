@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,55 +23,34 @@ jvm_library(
         ["src/main/resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/core-ui",
+        "//platform/backend",
+    ],
     deps = [
         # do not sort,
         "//plugins/markdown/core:markdown",
+        "//libraries/markdown",
         "//xml/xml-psi-impl:psi-impl",
-        "//platform/core-ui",
         "//platform/core-api:core",
         "//platform/analysis-api:analysis",
+        "//platform/projectModel-api:projectModel",
         "//xml/xml-parser:parser",
         "//xml/xml-analysis-api:analysis",
+        "//xml/xml-analysis-impl:analysis-impl",
         "//xml/xml-psi-api:psi",
         "//platform/core-impl",
         "//platform/lang-impl",
-    ],
-)
-
-jvm_library(
-    name = "xml_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.markdown.xml",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":xml",
-        "//plugins/markdown/core:markdown_test_lib",
-        "//xml/xml-psi-impl:psi-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//xml/xml-parser:parser_test_lib",
-        "//xml/xml-analysis-api:analysis_test_lib",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/backend:backend_test_lib",
+        "//platform/editor-ui-api:editor-ui",
     ],
 )
 ### auto-generated section `build intellij.markdown.xml` end
 
 ### auto-generated section `iml intellij.markdown.xml` start
-exports_files(
-    [
-        "intellij.markdown.xml.iml",
-        "src/main/resources/intellij.markdown.xml.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.markdown.xml",
+    descriptors = ["src/main/resources/intellij.markdown.xml.xml"],
+    target = "xml",
 )
 ### auto-generated section `iml intellij.markdown.xml` end

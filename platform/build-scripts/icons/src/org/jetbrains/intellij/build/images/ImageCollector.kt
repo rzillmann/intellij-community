@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.ui.icons.ImageDescriptor
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.jps.model.JpsSimpleElement
 import org.jetbrains.jps.model.java.JavaResourceRootType
 import org.jetbrains.jps.model.java.JavaSourceRootProperties
@@ -29,7 +30,19 @@ private const val COMPATIBILITY_RESOURCES_DIR_NAME = "compatibilityResources"
 
 private val EMPTY_IMAGE_FLAGS = ImageFlags(used = false, flat = false, deprecation = null)
 
-internal class ImageInfo(
+/**
+ * [expUIImages] maps a New UI path of [mappings] to its image. It holds only the images of the module.
+ */
+@ApiStatus.Internal
+@JvmRecord
+data class MergedImages(
+  @JvmField val images: Collection<ImageInfo>,
+  @JvmField val mappings: Map<String, String>,
+  @JvmField val expUIImages: Map<String, ImageInfo>,
+)
+
+@ApiStatus.Internal
+class ImageInfo(
   @JvmField val id: String,
   @JvmField val sourceRoot: JpsModuleSourceRoot,
   @JvmField val phantom: Boolean,
@@ -152,18 +165,21 @@ internal class ImageInfo(
   }
 }
 
-internal data class ImageFlags(@JvmField val used: Boolean, @JvmField val flat: Boolean, @JvmField val deprecation: DeprecationData?)
+@ApiStatus.Internal
+data class ImageFlags(@JvmField val used: Boolean, @JvmField val flat: Boolean, @JvmField val deprecation: DeprecationData?)
 
 internal data class ImageSyncFlags(@JvmField val skipSync: Boolean, @JvmField val forceSync: Boolean)
 
-internal data class DeprecationData(
+@ApiStatus.Internal
+data class DeprecationData(
   @JvmField val comment: String?,
   @JvmField val replacement: String?,
   @JvmField val replacementContextClazz: String?,
   @JvmField val replacementReference: String?,
 )
 
-internal class ImageCollector(
+@ApiStatus.Internal
+class ImageCollector(
   private val projectHome: Path,
   private val iconsOnly: Boolean = true,
   private val ignoreSkipTag: Boolean = false,
@@ -432,7 +448,7 @@ internal class ImageCollector(
     }
   }
 
-  fun mergeImages(images: Collection<ImageInfo>, module: JpsModule): Pair<Collection<ImageInfo>, Map<String, String>> {
+  fun mergeImages(images: Collection<ImageInfo>, module: JpsModule): MergedImages {
     val mappings = getMappings()
 
     if (mappings.isEmpty() && mergeRoots.isNotEmpty()) {
@@ -478,9 +494,30 @@ internal class ImageCollector(
         }
       }
 
-      return allImages to mappings
+      return MergedImages(images = allImages, mappings = mappings, expUIImages = collectExpUIImages(images, mappings))
     }
-    return images to mappings
+    return MergedImages(images = images, mappings = mappings, expUIImages = collectExpUIImages(images, mappings))
+  }
+
+  private fun collectExpUIImages(images: Collection<ImageInfo>, mappings: Map<String, String>): Map<String, ImageInfo> {
+    if (mappings.isEmpty()) {
+      return emptyMap()
+    }
+
+    val expUIPaths = HashSet(mappings.values)
+    val result = HashMap<String, ImageInfo>()
+    for (image in images) {
+      // the code parameter of a deprecated image with a replacement is the path of another image
+      if (image.basicFile == null || image.deprecation?.replacement != null) {
+        continue
+      }
+
+      val path = image.sourceCodeParameterName
+      if (expUIPaths.contains(path)) {
+        result.put(path, image)
+      }
+    }
+    return result
   }
 
   private fun getMappings(): HashMap<String, String> {

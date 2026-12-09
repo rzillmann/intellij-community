@@ -3,8 +3,11 @@ package com.intellij.openapi.vcs.changes.ui
 
 import com.intellij.ide.actions.ToolWindowEmptyStateAction
 import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.ide.trustedProjects.TrustedProjectsListener
 import com.intellij.openapi.application.AppUIExecutor
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.ExtensionPointListener
 import com.intellij.openapi.extensions.PluginDescriptor
 import com.intellij.openapi.project.DumbAware
@@ -17,8 +20,8 @@ import com.intellij.openapi.vcs.changes.ui.ChangesViewContentManager.Companion.C
 import com.intellij.openapi.vcs.changes.ui.ChangesViewContentManager.Companion.IS_IN_COMMIT_TOOLWINDOW_KEY
 import com.intellij.openapi.vcs.ex.ProjectLevelVcsManagerEx
 import com.intellij.openapi.vcs.ex.VcsActivationListener
+import com.intellij.openapi.wm.MultiProjectToolWindowFactory
 import com.intellij.openapi.wm.ToolWindow
-import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
 import com.intellij.openapi.wm.ex.ProjectFrameCapability
 import com.intellij.openapi.wm.ex.ToolWindowEx
@@ -28,12 +31,13 @@ import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.StatusText
 import com.intellij.vcs.commit.CommitModeManager
+import kotlinx.coroutines.CoroutineScope
 import javax.swing.JPanel
 
 private val IS_CONTENT_CREATED = Key.create<Boolean>("ToolWindow.IsContentCreated")
 internal val CHANGES_VIEW_EXTENSION = Key.create<ChangesViewContentEP>("Content.ChangesViewExtension")
 
-abstract class VcsToolWindowFactory : ToolWindowFactory, DumbAware {
+abstract class VcsToolWindowFactory : MultiProjectToolWindowFactory, DumbAware {
   override fun init(window: ToolWindow) {
     val connection = window.project.messageBus.connect(window.disposable)
     connection.subscribe(VCS_CONFIGURATION_CHANGED, VcsListener {
@@ -110,10 +114,42 @@ abstract class VcsToolWindowFactory : ToolWindowFactory, DumbAware {
 
   internal companion object {
     fun canBeAvailableInProject(project: Project): Boolean {
-      @Suppress("DEPRECATION")
-      return TrustedProjects.isProjectTrusted(project) &&
+      return isProjectTrustedCached(project) &&
              !ProjectFrameCapabilitiesService.getInstanceSync().has(project, ProjectFrameCapability.SUPPRESS_VCS_UI)
     }
+
+    // Caches a trusted project, invalidated by IsProjectTrustedCacheService's listener on the rare path back to untrusted
+    // (projects do not stay trusted forever, see TrustedModeAction.NoTrustAction and TrustedProjects.clearSavedTrust).
+    // This avoids a repeated, uncached walk of every TrustedProjectsLocator on a hot EDT path (IJPL-262508).
+    private fun isProjectTrustedCached(project: Project): Boolean {
+      return project.service<IsProjectTrustedCacheService>().isTrustedCached()
+    }
+  }
+}
+
+@Service(Service.Level.PROJECT)
+private class IsProjectTrustedCacheService(private val project: Project, coroutineScope: CoroutineScope) {
+  @Volatile
+  private var isTrusted = false
+
+  init {
+    // Registered once, on the first trust check: invalidates isTrusted when this project becomes untrusted again.
+    ApplicationManager.getApplication().messageBus.connect(coroutineScope).subscribe(TrustedProjectsListener.TOPIC, object : TrustedProjectsListener {
+      override fun onProjectUntrusted(untrustedProject: Project) {
+        if (untrustedProject == project) {
+          isTrusted = false
+        }
+      }
+    })
+  }
+
+  fun isTrustedCached(): Boolean {
+    if (isTrusted) return true
+    @Suppress("DEPRECATION")
+    if (TrustedProjects.isProjectTrusted(project)) {
+      isTrusted = true
+    }
+    return isTrusted
   }
 }
 

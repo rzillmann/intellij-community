@@ -18,13 +18,10 @@ import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.BuildPaths
 import org.jetbrains.intellij.build.CompilationContext
 import org.jetbrains.intellij.build.JpsCompilationData
-import org.jetbrains.intellij.build.ModuleOutputProvider
 import org.jetbrains.intellij.build.buildSpan
 import org.jetbrains.intellij.build.dependencies.DependenciesProperties
 import org.jetbrains.jps.model.JpsModel
 import org.jetbrains.jps.model.JpsProject
-import org.jetbrains.jps.model.java.JpsJavaClasspathKind
-import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import org.jetbrains.jps.model.module.JpsModule
 import org.jetbrains.jps.model.module.JpsModuleReference
 import java.net.URI
@@ -43,7 +40,7 @@ class BazelCompilationContext(
     projectHome = computeProjectHomeForModuleOutputs(delegate.paths.projectHome),
   ),
 ) : CompilationContext {
-  override val outputProvider: ModuleOutputProvider by lazy {
+  override val outputProvider: BazelModuleOutputProvider by lazy {
     BazelModuleOutputProvider(
       state = outputProviderState,
       lifetime = lifetime,
@@ -76,29 +73,33 @@ class BazelCompilationContext(
   override val classesOutputDirectory: Path
     get() = delegate.classesOutputDirectory
 
+  /**
+   * Reports every absent jar of the classpath in one error. The error names the labels, and outside Bazel it also gives
+   * the `bazel build` command for them.
+   */
   override fun getModuleRuntimeClasspath(module: JpsModule, forTests: Boolean): Collection<Path> {
-    val enumerator = JpsJavaExtensionService.dependencies(module).recursively()
-      .also {
-        if (forTests) {
-          it.withoutSdk()
-        }
-      }
-      .includedIn(JpsJavaClasspathKind.runtime(forTests))
-
+    val provider = outputProvider
+    val enumerator = moduleRuntimeDependenciesWithoutProvided(module, forTests)
     val result = LinkedHashSet<Path>()
+    val missing = MissingBazelOutputs(outputProviderState.mode)
     enumerator.forEachModuleAndLibrary(
       { depModule ->
-        result.addAll(outputProvider.getModuleOutputRoots(depModule, forTests = forTests))
+        result.addAll(provider.collectModuleOutputRoots(depModule, forTests = forTests, missing = missing))
         if (forTests) {  // incl. production
-          result.addAll(outputProvider.getModuleOutputRoots(depModule, forTests = false))
+          result.addAll(provider.collectModuleOutputRoots(depModule, forTests = false, missing = missing))
         }
       },
       { library ->
         val moduleLibraryModuleName = (library.createReference().parentReference as? JpsModuleReference)?.moduleName
-        for (path in outputProvider.findLibraryRoots(library.name, moduleLibraryModuleName)) {
-          result.add(path)
-        }
+        result.addAll(
+          provider.collectLibraryRoots(libraryName = library.name, moduleLibraryModuleName = moduleLibraryModuleName, missing = missing)
+        )
       }
+    )
+    missing.throwIfAny(
+      subject = (if (forTests) "the test runtime classpath of module '" else "the runtime classpath of module '") + module.name + "'",
+      labelFileDirectory = paths.tempDir,
+      starterHint = true,
     )
     return result
   }
@@ -120,9 +121,12 @@ class BazelCompilationContext(
     delegate.prepareForBuild()
   }
 
+  /**
+   * Does nothing, because Bazel builds the module outputs and this build only reads them. The caller builds them first:
+   * `bazel run` and `bazel test` build the `data` of the target. Outside Bazel, the error about an absent jar names the
+   * labels to build.
+   */
   override fun compileModules(moduleNames: Collection<String>?, includingTestsInModules: List<String>?) {
-    // Be sure to call ./bazel-build-all.cmd
-    // Later we will add all required Bazel dependencies to the build scripts target
   }
 
   override fun withCompilationLock(block: () -> Unit): Unit = delegate.withCompilationLock(block)
@@ -165,8 +169,12 @@ class BazelTargetsInfo {
     @JvmField val productionJars: List<String>,
     @JvmField val testTargets: List<String>,
     @JvmField val testJars: List<String>,
-    @JvmField val exports: List<String>,
     @JvmField val moduleLibraries: Map<String, LibraryDescription>,
+    /**
+     * The label of `<module name>.xml` at the first plain production resource root of the module, or `null`. It is the
+     * conventional descriptor label of the module, which the dist generator writes into the descriptor rows.
+     */
+    @JvmField val moduleDescriptor: String? = null,
   )
 
   @Serializable
@@ -186,6 +194,10 @@ class BazelTargetsInfo {
   @Serializable
   data class PluginDistributionTargetDescription(
     @JvmField val target: String,
+    /**
+     * The project-relative path of the `<target name>_dist` directory, which holds the plugin directory and `packed-modules.yaml`.
+     * The plugin directory is the only directory in it.
+     */
     @JvmField val distributionDirectory: String,
   )
 
@@ -206,12 +218,11 @@ fun isRunningFromBazelOut(): Boolean = bazelOutputRoot != null
  *
  * [isRunningFromBazelOut] alone cannot answer this: it reads the path of the jar this class was loaded from, and
  * that path stops pointing into `bazel-out` as soon as anything copies the jar - the AIR UI test daemon localizes
- * its stable classpath tier onto guest-local storage. The runfiles environment or an explicit Bazel input manifest
- * survives such a copy, so either counts too; the predicates used to disagree and the dev build silently took the
- * JPS branch.
+ * its stable classpath tier onto guest-local storage. The runfiles environment survives such a copy, so it counts
+ * too.
  */
 @Internal
-fun isDevBuildBazelBacked(): Boolean = isRunningFromBazelOut() || BazelRunfiles.isRunningFromBazel || BazelBuildInputs.isConfigured
+fun isDevBuildBazelBacked(): Boolean = isRunningFromBazelOut() || BazelRunfiles.isRunningFromBazel
 
 @get:Internal
 val bazelOutputRoot: Path? by lazy {

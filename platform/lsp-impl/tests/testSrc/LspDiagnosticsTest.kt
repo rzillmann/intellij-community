@@ -1,26 +1,34 @@
 package com.intellij.platform.lsp
 
+import com.intellij.codeHighlighting.TextEditorHighlightingPassRegistrar
+import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl
 import com.intellij.idea.TestFor
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.command.writeCommandAction
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileDocumentManagerListener
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.io.StreamUtil
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClientManager
-import com.intellij.platform.lsp.common.FakeLspIntegrationProvider
+import com.intellij.platform.lsp.common.FakeLspServerSession
 import com.intellij.platform.lsp.common.SpaceTokenizingFileType
+import com.intellij.platform.lsp.common.UnansweredRequest
 import com.intellij.platform.lsp.common.assertCustomPsiTree
-import com.intellij.platform.lsp.common.configureServerSession
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.lsp.common.problemFileHighlightFilterFixture
 import com.intellij.platform.lsp.common.spaceTokenizingLanguageFixture
 import com.intellij.platform.lsp.common.wolfFixture
-import com.intellij.platform.lsp.impl.LspClientManagerImpl
 import com.intellij.platform.lsp.impl.features.highlighting.LspHighlightingApplier
 import com.intellij.platform.lsp.impl.features.highlightingCommon.LspHighlightingCache
 import com.intellij.platform.lsp.testFramework.awaitDiagnosticsFromLspServer
@@ -36,13 +44,17 @@ import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.fixture.moduleFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
+import com.intellij.util.ref.GCWatcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.eclipse.lsp4j.Diagnostic
+import org.eclipse.lsp4j.DiagnosticCodeDescription
 import org.eclipse.lsp4j.DiagnosticRegistrationOptions
 import org.eclipse.lsp4j.DiagnosticSeverity
 import org.eclipse.lsp4j.DocumentDiagnosticReport
@@ -60,11 +72,11 @@ import org.eclipse.lsp4j.jsonrpc.messages.ResponseError
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import java.util.Collections
-import java.util.concurrent.CompletableFuture
 import kotlin.time.Duration.Companion.milliseconds
 
 
@@ -83,8 +95,50 @@ internal class LspDiagnosticsTest {
 
   @Nested
   inner class PublishDiagnostics {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture()
+
+    @Test
+    fun `diagnostic tooltips show the source and link the code`(): Unit = timeoutRunBlocking {
+      val file = codeInsightFixture.configureByText("diagnosticTooltips.txt", "abcdef").virtualFile
+      val server = fakeLspIntegration.serverSession(file)
+      val message = "Expected <T>\n  in this expression"
+      fun diagnostic(offset: Int, text: String, source: String? = null): Diagnostic =
+        Diagnostic(Range(Position(0, offset), Position(0, offset + 1)), text, DiagnosticSeverity.Error, source)
+
+      server.sendNotification(server.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(server.fileUri(file), listOf(
+          diagnostic(0, message, "A&B").apply {
+            setCode("rule<T>")
+            codeDescription = DiagnosticCodeDescription("https://example.org/rules?id=1&lang=en")
+          },
+          diagnostic(1, "Source only", "linter"),
+          diagnostic(2, "Numeric code").apply { setCode(0) },
+          diagnostic(3, "No metadata"),
+          diagnostic(4, "No link", "compiler").apply { setCode("syntax") },
+          diagnostic(5, "Private URI").apply {
+            setCode("rule")
+            codeDescription = DiagnosticCodeDescription("custom:rule")
+          },
+        ))
+      }
+
+      waitUntilAssertSucceeds {
+        val tooltips = codeInsightFixture.doHighlighting().associate { it.description to it.toolTip }
+        assertEquals(setOf(message, "Source only", "Numeric code", "No metadata", "No link", "Private URI"), tooltips.keys)
+        val linkedTooltip = tooltips.getValue(message)!!
+        assertTrue(linkedTooltip.contains("Expected &lt;T&gt;<br/>\u00A0\u00A0in this expression"), linkedTooltip)
+        val linkedCode = """<a href="https://example.org/rules?id=1&amp;lang=en">rule&lt;T&gt;</a>"""
+        assertTrue(linkedTooltip.contains(linkedCode), linkedTooltip)
+        assertTrue(StringUtil.stripHtml(linkedTooltip, false).endsWith("&nbsp;A&amp;B(rule&lt;T&gt;)"), linkedTooltip)
+        fun tooltipText(description: String): String = StringUtil.stripHtml(tooltips.getValue(description)!!, false)
+        assertEquals("Source only&nbsp;linter", tooltipText("Source only"))
+        assertEquals("Numeric code&nbsp;0", tooltipText("Numeric code"))
+        assertEquals("No metadata", tooltipText("No metadata"))
+        assertEquals("No link&nbsp;compiler(syntax)", tooltipText("No link"))
+        assertEquals("Private URI&nbsp;rule", tooltipText("Private URI"))
+        assertTrue(tooltips.getValue("Private URI")!!.contains("""<a href="custom:rule">rule</a>"""))
+      }
+    }
 
     @Test
     fun `publish diagnostics twice for the same document version`() = timeoutRunBlocking {
@@ -93,11 +147,11 @@ internal class LspDiagnosticsTest {
 
       val virtualFile = codeInsightFixture.configureByText("test.txt", """hello world""").virtualFile
       val expectedData = createExpectedDataFromText("""<error descr="foo">!</error>hello world""")
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val uri = serverSession.fileUri(virtualFile)
 
       launch(start = CoroutineStart.UNDISPATCHED) {
-        serverSession.awaitNotification(serverSession.DID_CHANGE) { it.textDocument.uri == uri }
+        serverSession.expectNotification(serverSession.DID_CHANGE) { it.textDocument.uri == uri }.await()
         delay(200)
         serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
           PublishDiagnosticsParams(uri, listOf(
@@ -128,7 +182,7 @@ internal class LspDiagnosticsTest {
       <EOLError descr="EOL error 1"></EOLError>
       line 2<EOLError descr="EOL error 2"></EOLError>
       line 3<EOLError descr="EOF error"></EOLError><EOLError descr="EOL error 3"></EOLError>""".trimIndent()).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
 
       val job = launch(start = CoroutineStart.LAZY) {
         serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
@@ -168,7 +222,7 @@ internal class LspDiagnosticsTest {
       <warning descr="w6">text-7xl</warning> <warning descr="w7">text-8xl</warning>
       <warning descr="w8">text-9xl</warning>
       "></div>""".trimIndent()).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val uri = serverSession.fileUri(virtualFile)
 
       // Phase 1: publish 8 warnings and verify all are shown
@@ -218,11 +272,139 @@ internal class LspDiagnosticsTest {
 
       (codeInsightFixture as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(expectedData)
     }
+
+    /**
+     * A rename keeps the [VirtualFile], but changes its URI. After the rename, a push for the old URI finds no file.
+     */
+    @Test
+    @TestFor(issues = ["IJPL-260427"])
+    fun `diagnostics of the old URI go when the server clears them after a rename`(): Unit = timeoutRunBlocking {
+      (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
+
+      val virtualFile = codeInsightFixture.configureByText("before.txt", "hello world").virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+      val oldUri = serverSession.fileUri(virtualFile)
+
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(oldUri, listOf(
+          Diagnostic(Range(Position(0, 0), Position(0, 5)), "stale", DiagnosticSeverity.Error, null)
+        ))
+      }
+      checkHighlightingByPolling(createExpectedDataFromText("""<error descr="stale">hello</error> world"""))
+
+      val didClose = serverSession.expectNotification(serverSession.DID_CLOSE) { it.textDocument.uri == oldUri }
+      val didOpen = serverSession.expectNotification(serverSession.DID_OPEN) { it.textDocument.uri.endsWith("/after.txt") }
+      writeCommandAction(project, "") {
+        virtualFile.rename(this@LspDiagnosticsTest, "after.txt")
+      }
+      didClose.await()
+      didOpen.await()
+      val newUri = serverSession.fileUri(virtualFile)
+
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(oldUri, emptyList())
+      }
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(newUri, listOf(
+          Diagnostic(Range(Position(0, 6), Position(0, 11)), "fresh", DiagnosticSeverity.Error, null)
+        ))
+      }
+
+      checkHighlightingByPolling(createExpectedDataFromText("""hello <error descr="fresh">world</error>"""))
+    }
+
+    /**
+     * After the rename, a new file takes the old path. So the push that clears the old URI finds the new file, not the renamed one.
+     */
+    @Test
+    @TestFor(issues = ["IJPL-260427"])
+    fun `diagnostics of the old URI go when a new file takes the old path after a rename`(): Unit = timeoutRunBlocking {
+      (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
+
+      val virtualFile = codeInsightFixture.configureByText("reused.txt", "hello world").virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+      val oldUri = serverSession.fileUri(virtualFile)
+
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(oldUri, listOf(
+          Diagnostic(Range(Position(0, 0), Position(0, 5)), "stale", DiagnosticSeverity.Error, null)
+        ))
+      }
+      checkHighlightingByPolling(createExpectedDataFromText("""<error descr="stale">hello</error> world"""))
+
+      val didClose = serverSession.expectNotification(serverSession.DID_CLOSE) { it.textDocument.uri == oldUri }
+      val didOpen = serverSession.expectNotification(serverSession.DID_OPEN) { it.textDocument.uri.endsWith("/moved.txt") }
+      writeCommandAction(project, "") {
+        val dir = virtualFile.parent
+        virtualFile.rename(this@LspDiagnosticsTest, "moved.txt")
+        dir.createChildData(this@LspDiagnosticsTest, "reused.txt")
+      }
+      didClose.await()
+      didOpen.await()
+      val newUri = serverSession.fileUri(virtualFile)
+
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(oldUri, emptyList())
+      }
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(newUri, listOf(
+          Diagnostic(Range(Position(0, 6), Position(0, 11)), "fresh", DiagnosticSeverity.Error, null)
+        ))
+      }
+
+      checkHighlightingByPolling(createExpectedDataFromText("""hello <error descr="fresh">world</error>"""))
+    }
+
+    @Test
+    fun `a push for a file with no loaded document does not load it`(): Unit = timeoutRunBlocking {
+      // No daemon runs in this test: instantiate the pass registrar, so it assigns LspHighlightingApplier.GROUP_ID.
+      TextEditorHighlightingPassRegistrar.getInstance(project)
+      val openFile = codeInsightFixture.configureByText("pushWithoutLoadOpen.txt", "hello world").virtualFile
+      val openDocument = codeInsightFixture.editor.document
+      val serverSession = fakeLspIntegration.serverSession(openFile)
+      // A file written through the VFS has no document.
+      val unopenedFile = edtWriteAction {
+        openFile.parent.createChildData(this@LspDiagnosticsTest, "pushWithoutLoadUnopened.txt").also {
+          it.setBinaryContent("hello world".toByteArray())
+        }
+      }
+      assertNull(FileDocumentManager.getInstance().getCachedDocument(unopenedFile))
+      val loadedFiles = Collections.synchronizedList(mutableListOf<VirtualFile>())
+      ApplicationManager.getApplication().messageBus.connect(codeInsightFixture.testRootDisposable)
+        .subscribe(FileDocumentManagerListener.TOPIC, object : FileDocumentManagerListener {
+          override fun fileContentLoaded(file: VirtualFile, document: Document) {
+            loadedFiles.add(file)
+          }
+        })
+
+      val unopenedPushReceived = async(start = CoroutineStart.UNDISPATCHED) {
+        awaitDiagnosticsFromLspServer(project, unopenedFile)
+      }
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(serverSession.fileUri(unopenedFile), listOf(
+          Diagnostic(Range(Position(0, 0), Position(0, 5)), "unopened", DiagnosticSeverity.Error, null)
+        ))
+      }
+      unopenedPushReceived.await()
+      // The client schedules the refresh of a file before it reports the push, and the applier runs the refreshes
+      // one after the other. So when the push for the open file reaches the markup, the other refresh has run.
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(serverSession.fileUri(openFile), listOf(
+          Diagnostic(Range(Position(0, 0), Position(0, 5)), "marker", DiagnosticSeverity.Error, null)
+        ))
+      }
+      waitUntilAssertSucceeds(message = "the push for the open file must reach the markup") {
+        assertEquals(listOf("marker"), readAction {
+          DaemonCodeAnalyzerImpl.getHighlights(openDocument, HighlightSeverity.ERROR, project).map { it.description }
+        })
+      }
+
+      assertEquals(emptyList<VirtualFile>(), loadedFiles.filter { it == unopenedFile })
+    }
   }
 
   @Nested
   inner class PullDiagnostics {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       configureServerCapabilities = {
         diagnosticProvider = DiagnosticRegistrationOptions()
@@ -233,17 +415,17 @@ internal class LspDiagnosticsTest {
     fun `basic pull diagnostics`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error message">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
+      """.trimIndent())
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error message", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(expectedData)
     }
@@ -252,13 +434,12 @@ internal class LspDiagnosticsTest {
     fun `zero-length pull diagnostics`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error 0"></error>line 0<EOLError descr="EOL error 0"></EOLError>
       <EOLError descr="EOL error 1"></EOLError>
       line 2<EOLError descr="EOL error 2"></EOLError>
-      line 3<EOLError descr="EOF error"></EOLError><EOLError descr="EOL error 3"></EOLError>""".trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
+      line 3<EOLError descr="EOF error"></EOLError><EOLError descr="EOL error 3"></EOLError>""".trimIndent())
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
@@ -271,6 +452,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(5, 0), Position(5, 0)), "out of range -> ignored", DiagnosticSeverity.Error, null),
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(expectedData)
     }
@@ -279,12 +461,11 @@ internal class LspDiagnosticsTest {
     fun `empty pull response clears previously reported errors`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Phase 1: server reports an error.
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
@@ -292,6 +473,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(expectedData)
 
@@ -317,7 +499,8 @@ internal class LspDiagnosticsTest {
     fun `error range update on typing`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, initialData) = addFileWithExpectedHighlighting("test.txt", """
       <div class="
       <warning descr="w1">text-2xl</warning>
       <warning descr="w2">text-3xl</warning>
@@ -325,9 +508,7 @@ internal class LspDiagnosticsTest {
       <warning descr="w5">text-6xl</warning>
       <warning descr="w6">text-7xl</warning> <warning descr="w7">text-8xl</warning>
       <warning descr="w8">text-9xl</warning>
-      "></div>""".trimIndent()).virtualFile
-      val initialData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
+      "></div>""".trimIndent())
 
       // Phase 1: answer the initial pull with 8 warnings and verify all are shown.
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
@@ -342,6 +523,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(6, 0), Position(6, 8)), "w8", DiagnosticSeverity.Warning, null),
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(initialData)
 
@@ -376,16 +558,15 @@ internal class LspDiagnosticsTest {
     fun `failed pull does not block the next pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Phase 1: the server answers the first pull with an error response.
-      serverSession.expectRequestAsync(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
-        CompletableFuture.failedFuture(ResponseErrorException(ResponseError(ResponseErrorCode.InternalError, "simulated server error", null)))
+      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
+        throw ResponseErrorException(ResponseError(ResponseErrorCode.InternalError, "simulated server error", null))
       }
 
       // Phase 2: the next pull must still go out, without any PSI change in between.
@@ -394,6 +575,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
 
       // The PSI never changes in this test, so the daemon runs the LSP pass only once.
       // Re-trigger the cache read the same way the reactive path does.
@@ -409,18 +591,23 @@ internal class LspDiagnosticsTest {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
       val otherFile = codeInsightFixture.addFileToProject("other.txt", "other").virtualFile
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("test.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
-      val pendingResponse = CompletableFuture<DocumentDiagnosticReport>()
-      val requestArrived = serverSession.expectRequestAsync(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { pendingResponse }
+      val pendingResponse = CompletableDeferred<DocumentDiagnosticReport>()
+      val requestArrived = serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { pendingResponse.await() }
+      serverSession.openFile(virtualFile)
 
       // Trigger the pull. No diagnostics are expected while the response is pending.
       (codeInsightFixture as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(createExpectedDataFromText("hello world"))
       requestArrived.await()
 
       // A change in another file bumps the global PSI modification count while the request is in flight.
+      // The edit leaves other.txt unsaved, so the client opens it on the server and pulls its diagnostics too.
+      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(otherFile) }) {
+        DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(emptyList()))
+      }
       writeCommandAction(project, "") {
         val otherDocument = FileDocumentManager.getInstance().getDocument(otherFile)!!
         otherDocument.insertString(0, "x")
@@ -442,12 +629,13 @@ internal class LspDiagnosticsTest {
     fun `superseded pull is cancelled on the server`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("test.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
-      val pendingResponse = CompletableFuture<DocumentDiagnosticReport>()
-      val firstRequestArrived = serverSession.expectRequestAsync(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { pendingResponse }
+      val pendingResponse = UnansweredRequest()
+      val firstRequestArrived = serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { pendingResponse.hold() }
+      serverSession.openFile(virtualFile)
 
       (codeInsightFixture as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(createExpectedDataFromText("hello world"))
       firstRequestArrived.await()
@@ -474,18 +662,18 @@ internal class LspDiagnosticsTest {
     fun `previousResultId is sent on the next pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )).apply { resultId = "r1" })
       }
+      serverSession.openFile(virtualFile)
       checkHighlightingByPolling(expectedData)
 
       // The next pull must carry the resultId of the accepted report.
@@ -503,18 +691,18 @@ internal class LspDiagnosticsTest {
     fun `unchanged report keeps the diagnostics`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )).apply { resultId = "r1" })
       }
+      serverSession.openFile(virtualFile)
       checkHighlightingByPolling(expectedData)
 
       // An edit of this document marks the cache stale, and the server answers "unchanged".
@@ -544,10 +732,9 @@ internal class LspDiagnosticsTest {
     fun `rapid re-triggers with a PSI change in between coalesce into one pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
-      val client = LspClientManagerImpl.getInstanceImpl(project).getClients(FakeLspIntegrationProvider::class.java).first()
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("test.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Phase 1: establish a cached snapshot, so the burst below is not the "first pull" that skips the delay.
       // The test reads the cache directly: collectAndCheckHighlighting bumps the PSI counter on every call
@@ -557,6 +744,8 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "initial", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
+      val client = fakeLspIntegration.client
       withContext(Dispatchers.IO) { readAction { client.getDiagnosticsAndQuickFixes(virtualFile) } }
       waitUntilAssertSucceeds(message = "the initial pull result must reach the cache") {
         assertTrue(readAction { client.getDiagnosticsAndQuickFixes(virtualFile) }.isNotEmpty())
@@ -569,9 +758,7 @@ internal class LspDiagnosticsTest {
         val coalescedPull = serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
           DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(emptyList()))
         }
-        val tripwire = serverSession.expectRequestAsync(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
-          CompletableFuture<DocumentDiagnosticReport>()
-        }
+        val tripwire = serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { awaitCancellation() }
 
         // The burst that used to produce "send, $/cancelRequest, re-send": edit, trigger, edit, trigger.
         writeCommandAction(project, "") {
@@ -599,14 +786,15 @@ internal class LspDiagnosticsTest {
     fun `workspace diagnostic refresh supersedes the in-flight pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
-      val client = LspClientManagerImpl.getInstanceImpl(project).getClients(FakeLspIntegrationProvider::class.java).first()
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("test.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Hold the first pull pending.
-      val pendingResponse = CompletableFuture<DocumentDiagnosticReport>()
-      val firstRequestArrived = serverSession.expectRequestAsync(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { pendingResponse }
+      val pendingResponse = UnansweredRequest()
+      val firstRequestArrived = serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { pendingResponse.hold() }
+      serverSession.openFile(virtualFile)
+      val client = fakeLspIntegration.client
       withContext(Dispatchers.IO) { readAction { client.getDiagnosticsAndQuickFixes(virtualFile) } }
       firstRequestArrived.await()
 
@@ -631,10 +819,9 @@ internal class LspDiagnosticsTest {
     fun `unexpected unchanged report settles the cache`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
-      val client = LspClientManagerImpl.getInstanceImpl(project).getClients(FakeLspIntegrationProvider::class.java).first()
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("test.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Phase 1: a full report without a resultId, so the next pull carries no previousResultId.
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
@@ -642,6 +829,8 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
+      val client = fakeLspIntegration.client
       withContext(Dispatchers.IO) { readAction { client.getDiagnosticsAndQuickFixes(virtualFile) } }
       waitUntilAssertSucceeds(message = "the initial pull result must reach the cache") {
         assertTrue(readAction { client.getDiagnosticsAndQuickFixes(virtualFile) }.isNotEmpty())
@@ -662,9 +851,7 @@ internal class LspDiagnosticsTest {
       delay(500.milliseconds) // let the confirmation reach the cache
 
       // The cache must settle: a further read keeps the diagnostics and sends no new pull.
-      val tripwire = serverSession.expectRequestAsync(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
-        CompletableFuture<DocumentDiagnosticReport>()
-      }
+      val tripwire = serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) { awaitCancellation() }
       assertTrue(withContext(Dispatchers.IO) { readAction { client.getDiagnosticsAndQuickFixes(virtualFile) } }.isNotEmpty())
       delay(500.milliseconds)
       assertFalse(tripwire.isCompleted, "the cache must not re-pull after an accepted unchanged report")
@@ -678,8 +865,12 @@ internal class LspDiagnosticsTest {
     @Test
     fun `file open triggers the initial pull without a highlighting pass`(): Unit = timeoutRunBlocking {
       // The first file only starts the server; its own on-open pull is not interesting here.
-      val firstFile = codeInsightFixture.configureByText("first.txt", "hello").virtualFile
-      val serverSession = configureServerSession(project, firstFile)
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val firstFile = codeInsightFixture.addFileToProject("first.txt", "hello").virtualFile
+      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(firstFile) }) {
+        DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(emptyList()))
+      }
+      serverSession.openFile(firstFile)
 
       val newFile = codeInsightFixture.addFileToProject("new.txt", "hello world").virtualFile
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(newFile) }) {
@@ -696,7 +887,7 @@ internal class LspDiagnosticsTest {
       }
       diagnosticsArrived.await()
 
-      val client = LspClientManagerImpl.getInstanceImpl(project).getClients(FakeLspIntegrationProvider::class.java).first()
+      val client = fakeLspIntegration.client
       assertTrue(
         readAction { client.getDiagnosticsAndQuickFixes(newFile) }.isNotEmpty(),
         "the diagnostics of a just-opened file must be pulled without a highlighting pass",
@@ -707,18 +898,18 @@ internal class LspDiagnosticsTest {
     fun `workspace diagnostic refresh triggers a full re-pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="stale">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "stale", DiagnosticSeverity.Error, null)
         )).apply { resultId = "r1" })
       }
+      serverSession.openFile(virtualFile)
       checkHighlightingByPolling(expectedData)
 
       // The forced re-pull must not send previousResultId, so the server answers with a full report.
@@ -746,18 +937,18 @@ internal class LspDiagnosticsTest {
     fun `re-registering the diagnostic capability triggers a full re-pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="stale">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "stale", DiagnosticSeverity.Error, null)
         )).apply { resultId = "r1" })
       }
+      serverSession.openFile(virtualFile)
       checkHighlightingByPolling(expectedData)
 
       // The re-pull forced by the new registration must not send previousResultId either.
@@ -788,18 +979,18 @@ internal class LspDiagnosticsTest {
     fun `invalidating server results triggers a full re-pull`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="stale">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "stale", DiagnosticSeverity.Error, null)
         )).apply { resultId = "r1" })
       }
+      serverSession.openFile(virtualFile)
       checkHighlightingByPolling(expectedData)
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
@@ -807,10 +998,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "fresh", DiagnosticSeverity.Error, null)
         )))
       }
-      LspClientManager.getInstance(project)
-        .getClients(FakeLspIntegrationProvider::class.java)
-        .single()
-        .invalidateServerResults()
+      fakeLspIntegration.client.invalidateServerResults()
 
       val expected = createExpectedDataFromText("""<error descr="fresh">hello</error> world""")
       waitUntilAssertSucceeds {
@@ -828,15 +1016,16 @@ internal class LspDiagnosticsTest {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
       // No highlighting markup in the file: stripping it would leave the document unsaved, and no didClose is sent for that.
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("test.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri && it.previousResultId == null }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "stale", DiagnosticSeverity.Error, null)
         )).apply { resultId = "r1" })
       }
+      serverSession.openFile(virtualFile)
       checkHighlightingByPolling(createExpectedDataFromText("""<error descr="stale">hello</error> world"""))
 
       val didClose = serverSession.expectNotification(serverSession.DID_CLOSE) { it.textDocument.uri == uri }
@@ -863,7 +1052,6 @@ internal class LspDiagnosticsTest {
 
   @Nested
   inner class WolfTheProblemSolverInterop {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       configureServerCapabilities = {
         diagnosticProvider = DiagnosticRegistrationOptions()
@@ -877,17 +1065,17 @@ internal class LspDiagnosticsTest {
     fun `error diagnostics are reported to WolfTheProblemSolver`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
+      """.trimIndent())
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(expectedData)
 
@@ -901,13 +1089,13 @@ internal class LspDiagnosticsTest {
     fun `no problemsChanged fires when LSP server reports no diagnostics`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", "hello world")
 
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(emptyList()))
       }
+      serverSession.openFile(virtualFile)
 
       val recorder = ProblemEventRecorder().subscribe(project, codeInsightFixture.testRootDisposable)
 
@@ -927,12 +1115,11 @@ internal class LspDiagnosticsTest {
     fun `Wolf reflects errors that appear and then get cleared by a fresh server response`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Phase 1: server reports an error.
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
@@ -940,6 +1127,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(expectedData)
 
@@ -971,12 +1159,11 @@ internal class LspDiagnosticsTest {
     fun `Wolf clears via pending-edit-adjusted snapshot without waiting for new server diagnostics`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val virtualFile = codeInsightFixture.configureByText("test.txt", """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (virtualFile, expectedData) = addFileWithExpectedHighlighting("test.txt", """
       <error descr="error">hello</error> world
-      """.trimIndent()).virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
-      val uri = serverSession.fileUri(virtualFile)
+      """.trimIndent())
+      val uri by lazy { serverSession.fileUri(virtualFile) }
 
       // Phase 1: the server answers a single pull with an error; reactive path writes Wolf and bumps the gen.
       serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
@@ -984,6 +1171,7 @@ internal class LspDiagnosticsTest {
           Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
         )))
       }
+      serverSession.openFile(virtualFile)
 
       checkHighlightingByPolling(expectedData)
 
@@ -1006,6 +1194,44 @@ internal class LspDiagnosticsTest {
         assertFalse(wolf.isProblemFile(virtualFile))
       }
     }
+
+    @Test
+    fun `a push for a closed file with no loaded document clears its problem mark`(): Unit = timeoutRunBlocking {
+      // No daemon runs in this test: instantiate the pass registrar, so it assigns LspHighlightingApplier.GROUP_ID.
+      TextEditorHighlightingPassRegistrar.getInstance(project)
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("closedWithMark.txt", "hello world").virtualFile
+      val uri by lazy { serverSession.fileUri(virtualFile) }
+      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == uri }) {
+        DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
+          Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
+        )))
+      }
+      val didOpen = serverSession.expectNotification(serverSession.DID_OPEN) { it.textDocument.uri == uri }
+      // Not through the fixture: its editor would keep the document after the close.
+      FileEditorManager.getInstance(project).openFile(virtualFile, FileEditorOpenRequest.defaults())
+      didOpen.await()
+      waitUntilAssertSucceeds(message = "Wolf must register the file after the pull") {
+        assertTrue(wolf.isProblemFile(virtualFile))
+      }
+
+      val didClose = serverSession.expectNotification(serverSession.DID_CLOSE) { it.textDocument.uri == uri }
+      withContext(Dispatchers.EDT) {
+        FileEditorManager.getInstance(project).closeFile(virtualFile)
+      }
+      didClose.await()
+      awaitDocumentCollected(virtualFile)
+      assertTrue(wolf.isProblemFile(virtualFile), "the close alone must not clear the mark")
+
+      serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
+        PublishDiagnosticsParams(uri, listOf(
+          Diagnostic(Range(Position(0, 0), Position(0, 5)), "error", DiagnosticSeverity.Error, null)
+        ))
+      }
+      waitUntilAssertSucceeds(message = "Wolf must unregister a file that no client has open") {
+        assertFalse(wolf.isProblemFile(virtualFile))
+      }
+    }
   }
 
   /**
@@ -1017,7 +1243,6 @@ internal class LspDiagnosticsTest {
     @Suppress("unused")
     private val spaceTokenizingLang = spaceTokenizingLanguageFixture()
 
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       configureServerCapabilities = {
         diagnosticProvider = DiagnosticRegistrationOptions()
@@ -1028,20 +1253,20 @@ internal class LspDiagnosticsTest {
     fun `diagnostic range partially covers a single word element`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val psiFile = codeInsightFixture.configureByText(SpaceTokenizingFileType, """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (text, expectedData) = stripHighlightingMarkup("""
       he<error descr="mid-word error">ll</error>o <error descr="boundary error">wor</error>ld foo
       """.trimIndent())
-      assertCustomPsiTree(psiFile)
-      val virtualFile = psiFile.virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
 
-      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
+      // The file exists only once configureByText creates it, so the predicate matches its extension
+      val extension = ".${SpaceTokenizingFileType.defaultExtension}"
+      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri.endsWith(extension) }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 2), Position(0, 4)), "mid-word error", DiagnosticSeverity.Error, null),
           Diagnostic(Range(Position(0, 6), Position(0, 9)), "boundary error", DiagnosticSeverity.Error, null),
         )))
       }
+      assertCustomPsiTree(codeInsightFixture.configureByText(SpaceTokenizingFileType, text))
 
       checkHighlightingByPolling(expectedData)
     }
@@ -1050,20 +1275,20 @@ internal class LspDiagnosticsTest {
     fun `diagnostic range spans across word elements and whitespace`(): Unit = timeoutRunBlocking {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
-      val psiFile = codeInsightFixture.configureByText(SpaceTokenizingFileType, """
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val (text, expectedData) = stripHighlightingMarkup("""
       hel<error descr="cross-boundary error">lo wo</error>rld<error descr="trailing error"> foo</error>
       """.trimIndent())
-      assertCustomPsiTree(psiFile)
-      val virtualFile = psiFile.virtualFile
-      val expectedData = stripHighlightingMarkup()
-      val serverSession = configureServerSession(project, virtualFile)
 
-      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
+      // The file exists only once configureByText creates it, so the predicate matches its extension
+      val extension = ".${SpaceTokenizingFileType.defaultExtension}"
+      serverSession.expectRequest(serverSession.DIAGNOSTIC, { it.textDocument.uri.endsWith(extension) }) {
         DocumentDiagnosticReport(RelatedFullDocumentDiagnosticReport(listOf(
           Diagnostic(Range(Position(0, 3), Position(0, 8)), "cross-boundary error", DiagnosticSeverity.Error, null),
           Diagnostic(Range(Position(0, 11), Position(0, 15)), "trailing error", DiagnosticSeverity.Error, null),
         )))
       }
+      assertCustomPsiTree(codeInsightFixture.configureByText(SpaceTokenizingFileType, text))
 
       checkHighlightingByPolling(expectedData)
     }
@@ -1071,7 +1296,6 @@ internal class LspDiagnosticsTest {
 
   @Nested
   inner class DiagnosticsClearedOnServerStop {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture()
 
     @Test
@@ -1079,7 +1303,7 @@ internal class LspDiagnosticsTest {
       val virtualFile = codeInsightFixture.configureByText("test.txt", """
       <error descr="test error">hello</error> world
       """.trimIndent()).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val uri = serverSession.fileUri(virtualFile)
 
       val publishJob = launch(start = CoroutineStart.LAZY) {
@@ -1096,7 +1320,7 @@ internal class LspDiagnosticsTest {
       publishJob.start()
       verifyDiagnosticsShown.await()
 
-      LspClientManager.getInstance(project).stopClients(FakeLspIntegrationProvider::class.java)
+      LspClientManager.getInstance(project).stopClients(fakeLspIntegration.providerClass)
 
       val expectedClean = createExpectedDataFromText("hello world")
       (codeInsightFixture as CodeInsightTestFixtureImpl).collectAndCheckHighlighting(expectedClean)
@@ -1111,7 +1335,6 @@ internal class LspDiagnosticsTest {
    */
   @Nested
   inner class UncommittedPsiReparse {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture()
 
     @Test
@@ -1122,7 +1345,7 @@ internal class LspDiagnosticsTest {
       val psiFile = fixture.configureByText("test.txt", "hello world")
       val virtualFile = psiFile.virtualFile
       val document = fixture.editor.document
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val uri = serverSession.fileUri(virtualFile)
 
       // Publish a diagnostic on "world" while the PSI is still consistent
@@ -1161,7 +1384,7 @@ internal class LspDiagnosticsTest {
       fixture.canChangeDocumentDuringHighlighting(true)
 
       val virtualFile = fixture.configureByText("test.txt", "hello world").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val uri = serverSession.fileUri(virtualFile)
 
       writeCommandAction(project, "") {
@@ -1180,25 +1403,43 @@ internal class LspDiagnosticsTest {
     }
   }
 
-  private fun createExpectedDataFromText(afterText: String): ExpectedHighlightingData {
-    val document = DocumentImpl(StreamUtil.convertSeparators(afterText))
+  private fun createExpectedDataFromText(afterText: String): ExpectedHighlightingData = stripHighlightingMarkup(afterText).second
+
+  /**
+   * Creates [name] with [markupText] without its expected-highlighting markup, and returns the file and the expected highlighting.
+   * The server gets the text without the markup in didOpen, so the pull right after didOpen is for the final text.
+   */
+  private fun addFileWithExpectedHighlighting(name: String, markupText: String): Pair<VirtualFile, ExpectedHighlightingData> {
+    val (text, data) = stripHighlightingMarkup(markupText)
+    return codeInsightFixture.addFileToProject(name, text).virtualFile to data
+  }
+
+  /** Returns [markupText] without its expected-highlighting markup, and the expected highlighting. */
+  private fun stripHighlightingMarkup(markupText: String): Pair<String, ExpectedHighlightingData> {
+    val document = DocumentImpl(StreamUtil.convertSeparators(markupText))
     val data = ExpectedHighlightingData(document, true, true, false)
     data.init()
-    return data
+    return document.text to data
+  }
+
+  /** Opens [file] in the editor and waits until the server got didOpen for it. */
+  private suspend fun FakeLspServerSession.openFile(file: VirtualFile) {
+    val opened = expectNotification(DID_OPEN) { it.textDocument.uri == fileUri(file) }
+    codeInsightFixture.configureFromExistingVirtualFile(file)
+    opened.await()
   }
 
   /**
-   * Removes the expected-highlighting markup from the editor document.
-   * Call this before the LSP server opens the file. The on-open pull captures the document stamp,
-   * so a later markup-stripping edit would invalidate the pull response,
-   * and the fake server answers each expectation only once.
+   * Waits on another thread until the document of [file] is collected.
+   * Only the non-suspending [documentWatcher] has the document in a local, so no continuation keeps it.
    */
-  private fun stripHighlightingMarkup(): ExpectedHighlightingData {
-    val fixture = codeInsightFixture as CodeInsightTestFixtureImpl
-    val data = ExpectedHighlightingData(fixture.editor.document, true, true, false)
-    data.init()
-    return data
+  private suspend fun awaitDocumentCollected(file: VirtualFile) {
+    val watcher = documentWatcher(file)
+    withContext(Dispatchers.IO) { watcher.ensureCollectedWithinTimeout(10_000) }
   }
+
+  private fun documentWatcher(file: VirtualFile): GCWatcher =
+    GCWatcher.tracking(listOfNotNull(FileDocumentManager.getInstance().getCachedDocument(file)))
 
   private suspend fun checkHighlightingByPolling(data: ExpectedHighlightingData) {
     waitUntilAssertSucceeds {

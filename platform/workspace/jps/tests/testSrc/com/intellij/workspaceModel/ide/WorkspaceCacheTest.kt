@@ -10,7 +10,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.backend.workspace.WorkspaceModelCache
+import com.intellij.platform.workspace.jps.entities.ProjectStoreDirectoryEntity
 import com.intellij.platform.workspace.storage.EntityStorageSerializer
+import com.intellij.platform.workspace.storage.entities
 import com.intellij.platform.workspace.storage.impl.serialization.EntityStorageSerializerImpl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrlManager
 import com.intellij.testFramework.ApplicationRule
@@ -19,6 +21,7 @@ import com.intellij.testFramework.OpenProjectTaskBuilder
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.rules.ProjectModelRule
 import com.intellij.testFramework.useProject
+import com.intellij.workspaceModel.ide.impl.WorkspaceEntityLifecycleSupporterUtils
 import com.intellij.workspaceModel.ide.impl.WorkspaceModelCacheImpl
 import com.intellij.workspaceModel.ide.impl.WorkspaceModelCacheSerializer
 import com.intellij.workspaceModel.ide.impl.jps.serialization.LoadedProjectData
@@ -28,6 +31,7 @@ import org.apache.commons.lang3.RandomStringUtils
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.ClassRule
@@ -81,6 +85,32 @@ class WorkspaceCacheTest {
 
     val modules = ModuleManager.getInstance(project2).modules
     assertEquals(initialModulesSize, modules.size)
+  }
+
+  @Test
+  fun `save a readable cache for a directory-based project`() {
+    val project = loadProject(prepareProject().projectDir)
+    val cache = checkNotNull(WorkspaceModelCache.getInstance(project))
+
+    cache.saveCacheNow()
+
+    assertNotNull("The workspace model cache must be readable after saving", cache.loadCache())
+  }
+
+  @Test
+  fun `save the project store directory in the cache`() {
+    val project = loadProject(prepareProject().projectDir)
+    val cache = checkNotNull(WorkspaceModelCache.getInstance(project))
+    runBlocking {
+      WorkspaceEntityLifecycleSupporterUtils.ensureAllEntitiesInWorkspaceAreAsProvidersDefined(project)
+    }
+    val directory = WorkspaceModel.getInstance(project).currentSnapshot.entities<ProjectStoreDirectoryEntity>().single()
+
+    cache.saveCacheNow()
+
+    val cachedDirectory = checkNotNull(cache.loadCache()).entities<ProjectStoreDirectoryEntity>().single()
+    assertEquals(directory.url.url, cachedDirectory.url.url)
+    assertEquals(directory.entitySource, cachedDirectory.entitySource)
   }
 
   @Test

@@ -34,6 +34,7 @@
     <module name="intellij.libraries.opentelemetry.semconv"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.analysis.impl"/>
+    <module name="intellij.platform.backend.workspace"/>
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.concurrency"/>
     <module name="intellij.platform.core"/>
@@ -81,8 +82,11 @@
     <module name="intellij.performanceTesting.execution"/>
     <module name="intellij.performanceTesting.frontend"/>
     <module name="intellij.performanceTesting.frontend.baseline"/>
+    <module name="intellij.performanceTesting.lsp"/>
     <module name="intellij.performanceTesting.problemsView"/>
+    <module name="intellij.performanceTesting.projectView"/>
     <module name="intellij.performanceTesting.structureView"/>
+    <module name="intellij.performanceTesting.todo"/>
     <module name="intellij.performanceTesting.backend"/>
     <module name="intellij.performanceTesting.frontend.split"/>
     <module name="intellij.performanceTesting.backend.split"/>
@@ -95,6 +99,7 @@
     <module name="intellij.driver.backend.split"/>
     <module name="intellij.performanceTesting.async.core"/>
     <module name="intellij.performanceTesting.freezes"/>
+    <module name="intellij.dev.leakDetection"/>
     <!-- oshi backs HardwareCollector. The platform no longer ships it, so this plugin owns it in a product.
          It stays in the 'jetbrains' namespace because the test tooling content modules of other plugins depend on it -->
     <module name="intellij.libraries.oshi.core" loading="embedded"/>
@@ -131,6 +136,7 @@
     <extensionPoint interface="com.jetbrains.performancePlugin.RunCallbackHandler" name="runCallbackHandler" dynamic="false"/>
     <extensionPoint interface="com.jetbrains.performancePlugin.profilers.SnapshotOpener" name="snapshotOpener" dynamic="true"/>
     <extensionPoint interface="com.jetbrains.performancePlugin.profilers.Profiler" name="profiler" dynamic="true"/>
+    <extensionPoint interface="com.jetbrains.performancePlugin.commands.SplitProjectViewSupport" name="splitProjectViewSupport" dynamic="true"/>
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -138,7 +144,7 @@
     <troubleInfoCollector implementation="com.jetbrains.performancePlugin.utils.HardwareCollector"/>
 
     <initProjectActivity implementation="com.jetbrains.performancePlugin.PerformancePluginInitProjectActivity"/>
-    <postStartupActivity implementation="com.jetbrains.performancePlugin.PerformanceTestTotalTimeTimer" />
+    <applicationInitializedListener implementation="com.jetbrains.performancePlugin.IdeLifetimeTimer"/>
     <applicationInitializedListener implementation="com.jetbrains.performancePlugin.ProjectLoaded"/>
 
     <notificationGroup id="PerformancePlugin" displayType="STICKY_BALLOON"

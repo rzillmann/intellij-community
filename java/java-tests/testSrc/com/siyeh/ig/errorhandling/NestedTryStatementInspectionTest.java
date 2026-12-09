@@ -15,20 +15,26 @@
  */
 package com.siyeh.ig.errorhandling;
 
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
+
+@AnalysisHostTest
 @SuppressWarnings("EmptyFinallyBlock")
-public class NestedTryStatementInspectionTest extends LightJavaInspectionTestCase {
+public class NestedTryStatementInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new NestedTryStatementInspection());
 
-  @Override
-  protected LocalInspectionTool getInspection() {
-    return new NestedTryStatementInspection();
-  }
-
+  @Test
   public void testClassInitializer() {
     //noinspection EmptyTryBlock
-    doTest("""
+    inspectionFixture.get().doTest("""
              class C {
                static {
                  try {
@@ -40,9 +46,10 @@ public class NestedTryStatementInspectionTest extends LightJavaInspectionTestCas
              """);
   }
 
+  @Test
   public void testInsideLambda() {
     //noinspection EmptyTryBlock
-    doTest("""
+    inspectionFixture.get().doTest("""
              class C {
                static void m() {
                 try {

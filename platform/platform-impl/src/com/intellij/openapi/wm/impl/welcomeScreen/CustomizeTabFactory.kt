@@ -15,7 +15,6 @@ import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.LafManagerListener
 import com.intellij.ide.ui.LafReference
 import com.intellij.ide.ui.LanguageAndRegionUi
-import com.intellij.ide.ui.NotRoamableUiSettings
 import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.ide.ui.laf.LafManagerImpl
@@ -142,10 +141,9 @@ private class CustomizeTab(val parentDisposable: Disposable) : DefaultWelcomeScr
     ideFontProperty.afterChange(parentDisposable) {
       if (settings.fontSize2D == it) return@afterChange
       settings.fontFace = getIdeFontName()
-      NotRoamableUiSettings.getInstance().overrideLafFonts = true
+      settings.overrideLafFonts = true
       WelcomeScreenEventCollector.logIdeFontChanged(settings.fontSize2D, it)
       settings.fontSize2D = it
-      updateFontSettingsLater()
     }
     keymapProperty.afterChange(parentDisposable) {
       if (keymapManager.activeKeymap == it) return@afterChange
@@ -192,13 +190,6 @@ private class CustomizeTab(val parentDisposable: Disposable) : DefaultWelcomeScr
     })
   }
 
-  private fun updateFontSettingsLater() {
-    ApplicationManager.getApplication().invokeLater {
-      laf.updateUI()
-      settings.fireUISettingsChanged()
-    }
-  }
-
   private fun <T> updateProperty(property: GraphProperty<T>, settingGetter: () -> T) {
     val value = settingGetter()
     if (property.get() != value) {
@@ -222,11 +213,13 @@ private class CustomizeTab(val parentDisposable: Disposable) : DefaultWelcomeScr
 
       header(IdeBundle.message("welcome.screen.color.theme.header"), true)
       row(IdeBundle.message("combobox.look.and.feel")) {
-        val themeBuilder = comboBox(LafComboBoxModelWrapper { laf.lafComboBoxModel })
+        val lafComboBoxModelWrapper = LafComboBoxModelWrapper { laf.lafComboBoxModel }
+        val themeBuilder = comboBox(lafComboBoxModelWrapper)
           .bindItem(lafProperty)
           .accessibleName(IdeBundle.message("welcome.screen.color.theme.header"))
         themeBuilder.component.isSwingPopup = false
         themeBuilder.component.renderer = laf.getLookAndFeelCellRenderer(themeBuilder.component)
+        lafComboBoxModelWrapper.comboBoxComponent = themeBuilder.component
 
         colorThemeComboBox = themeBuilder.component
         val checkBox = checkBox(IdeBundle.message("preferred.theme.autodetect.selector"))
@@ -305,7 +298,7 @@ private class CustomizeTab(val parentDisposable: Disposable) : DefaultWelcomeScr
       }
 
       row {
-        cell(AnActionLink("WelcomeScreen.Configure.Import", ActionPlaces.WELCOME_SCREEN))
+        cell(AnActionLink("ImportSettings", ActionPlaces.WELCOME_SCREEN))
       }.topGap(TopGap.MEDIUM)
       row {
         link(IdeBundle.message("welcome.screen.all.settings.link")) {
@@ -329,10 +322,7 @@ private class CustomizeTab(val parentDisposable: Disposable) : DefaultWelcomeScr
   }
 
   private fun updateLafs() {
-    colorThemeComboBox?.apply {
-      model = laf.lafComboBoxModel
-      selectedItem = lafProperty.get()
-    }
+    colorThemeComboBox?.selectedItem = lafProperty.get()
   }
 
   private fun Panel.createColorBlindnessSettingBlock() {

@@ -12,9 +12,10 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.HeadAb
 
 @GeneratedCodeApiVersion(3)
 interface HeadAbstractionEntityBuilder : WorkspaceEntityBuilder<HeadAbstractionEntity> {
-  override var entitySource: EntitySource
   var data: String
   var child: CompositeBaseEntityBuilder<out CompositeBaseEntity>?
+  val symbolicId: HeadAbstractionSymbolicId
+    get() = HeadAbstractionSymbolicId(data)
 }
 
 internal object HeadAbstractionEntityType : EntityType<HeadAbstractionEntity, HeadAbstractionEntityBuilder>() {

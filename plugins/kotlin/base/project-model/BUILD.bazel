@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -43,44 +44,19 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
     exports = ["//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core"],
+    runtime_deps = ["//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea",
         "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core",
-    ],
-)
-
-jvm_library(
-    name = "project-model_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_project-model",
-    module_name = "intellij.kotlin.base.projectModel",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core",
-        "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":project-model",
-        "//libraries/kotlin/gradle-plugin-idea:libraries-kotlin-gradle-plugin-idea_test_lib",
-        "//libraries/kotlin/tooling-core:libraries-kotlin-tooling-core_test_lib",
     ],
 )
 ### auto-generated section `build intellij.kotlin.base.projectModel` end
 
 ### auto-generated section `iml intellij.kotlin.base.projectModel` start
-exports_files(
-    [
-        "intellij.kotlin.base.projectModel.iml",
-        "resources/intellij.kotlin.base.projectModel.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.base.projectModel",
+    descriptors = ["resources/intellij.kotlin.base.projectModel.xml"],
+    target = "project-model",
 )
 ### auto-generated section `iml intellij.kotlin.base.projectModel` end

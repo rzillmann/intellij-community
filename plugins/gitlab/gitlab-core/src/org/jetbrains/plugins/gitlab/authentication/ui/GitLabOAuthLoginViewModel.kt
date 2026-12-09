@@ -6,6 +6,7 @@ import com.intellij.collaboration.auth.ui.login.LoginModel.LoginState
 import com.intellij.collaboration.messages.CollaborationToolsBundle
 import com.intellij.collaboration.ui.util.ValidationBinding
 import com.intellij.collaboration.ui.util.validationBinding
+import com.intellij.collaboration.util.SingleCoroutineLauncher
 import com.intellij.collaboration.util.URIUtil
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.project.Project
@@ -18,7 +19,6 @@ import git4idea.repo.GitRepositoryManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.jetbrains.plugins.gitlab.api.GitLabServerPath
 import org.jetbrains.plugins.gitlab.authentication.GitLabGitAuthorizationSignal
+import org.jetbrains.plugins.gitlab.authentication.GitLabLoginUtil
 import org.jetbrains.plugins.gitlab.authentication.GitLabOAuthService
 import org.jetbrains.plugins.gitlab.authentication.GitLabOAuthSettings
 import org.jetbrains.plugins.gitlab.authentication.GitLabSecurityUtil
@@ -46,11 +47,11 @@ internal class GitLabOAuthLoginViewModel(
 ) : GitLabGitAuthorizationSignal {
 
   private val cs = parentCs.childScope(javaClass.name, Dispatchers.Default)
-  private var loginJob: Job? = null
+  private val loginLauncher = SingleCoroutineLauncher(cs)
 
   val servers: List<String> =
     (GitRepositoryManager.getInstance(project).collectRemotes().mapNotNull { getServerPath(it.url) } +
-     GitLabOAuthSettings.getInstance(project).state.clientIds.keys.mapNotNull { getServerPath(it) })
+     GitLabOAuthSettings.getInstance(project).state.customServers.mapNotNull { getServerPath(it.serverUri) })
       .filter { !it.isDefault }
       .map { it.uri }
       .distinct()
@@ -114,14 +115,14 @@ internal class GitLabOAuthLoginViewModel(
   }
 
   fun requestLogin() {
-    if (_loginState.value is LoginState.Connecting) return
-    loginJob?.cancel()
-    loginJob = cs.launch {
+    loginLauncher.launch {
       _loginState.value = LoginState.Connecting
       try {
-        val serverPath = GitLabServerPath(URIUtil.normalizeAndValidateHttpUri(_serverUri.value))
+        val serverUri = _serverUri.value
         val clientId = _clientId.value
-        val credentials = GitLabOAuthService.instance.authorize(serverPath, clientId)
+        val serverPath = GitLabServerPath(URIUtil.normalizeAndValidateHttpUri(serverUri))
+        val rootNamespaceId = GitLabLoginUtil.getStoredRootNamespaceId(project, serverPath.uri)
+        val credentials = GitLabOAuthService.instance.authorize(serverPath, clientId, rootNamespaceId)
         val username =
           GitLabSecurityUtil.validateAndResolveUsername(requiredUsername, serverPath, credentials.accessToken, uniqueAccountPredicate)
         _loginState.value = LoginState.Connected(username)
@@ -134,9 +135,6 @@ internal class GitLabOAuthLoginViewModel(
       catch (e: Throwable) {
         _loginState.value = LoginState.Failed(e)
       }
-      finally {
-        loginJob = null
-      }
     }
   }
 
@@ -146,7 +144,7 @@ internal class GitLabOAuthLoginViewModel(
   }
 
   fun cancelLogin() {
-    loginJob?.cancel()
+    loginLauncher.cancel()
     if (_loginState.value is LoginState.Connecting) {
       _loginState.value = LoginState.Disconnected
       _outcome.value = null
@@ -155,7 +153,7 @@ internal class GitLabOAuthLoginViewModel(
 
   private fun getStoredClientId(serverUri: String): String? {
     val uri = runCatching { URIUtil.normalizeAndValidateHttpUri(serverUri) }.getOrElse { return null }
-    return GitLabOAuthSettings.getInstance(project).state.clientIds[uri]
+    return GitLabOAuthSettings.getInstance(project).state.customServers.find { it.serverUri == uri }?.clientId
   }
 
   private fun getServerPath(remoteUrl: String): GitLabServerPath? {

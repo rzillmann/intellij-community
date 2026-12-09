@@ -1,7 +1,6 @@
 <idea-plugin visibility="public">
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
-    <module name="fleet.rhizomedb"/>
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.kotlinx.serialization.core"/>
     <module name="intellij.libraries.kotlinx.serialization.json"/>
@@ -20,13 +19,14 @@
     <module name="intellij.platform.ide.errorTreeView"/>
     <module name="intellij.platform.ide.impl"/>
     <module name="intellij.platform.ide.rpc"/>
-    <module name="intellij.platform.kernel"/>
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.project"/>
+    <module name="intellij.platform.projectFrame"/>
     <module name="intellij.platform.projectModel"/>
-    <module name="intellij.platform.rpc"/>
+    <module name="intellij.platform.rpc.lite"/>
     <module name="intellij.platform.rpc.topics"/>
     <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.ex"/>
     <module name="intellij.platform.util.ui"/>
     <module name="intellij.platform.vcs.core"/>
     <module name="intellij.platform.vcs.shared"/>
@@ -54,6 +54,9 @@
     <extensionPoint qualifiedName="com.intellij.openapi.vcs.merge.resolveActionProvider"
                     interface="com.intellij.openapi.vcs.merge.MergeResolveActionProvider"
                     dynamic="true"/>
+    <extensionPoint name="vcs.presenter"
+                    interface="com.intellij.platform.vcs.impl.shared.VcsPresenter"
+                    dynamic="true"/>
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -74,6 +77,13 @@
     <registryKey key="vcs.diff.preview.scope.navigation.to.group" defaultValue="true" restartRequired="false"
                  description="Scope diff file navigation ('Go to change' popup and file counter) to the current change's group (e.g. changelist or unversioned files). When disabled, navigation spans all changes."/>
 
+    <registryKey key="vcs.show.structural.changes" defaultValue="false" restartRequired="false"
+                 description="Enables structural changes in the Changes view"/>
+    <registryKey key="vcs.show.structural.changes.max.files" defaultValue="100" restartRequired="false"
+                 description="The Changes view shows no structural changes when it has more changed files"/>
+    <registryKey key="vcs.show.structural.changes.dim" defaultValue="65" restartRequired="false"
+                 description="The strength of the dim around a structural change in its preview, in percent from 0 to 100"/>
+
     <projectService serviceInterface="com.intellij.platform.vcs.impl.shared.changes.ChangesViewSettings"
                     serviceImplementation="com.intellij.platform.vcs.impl.shared.changes.ChangesViewSettingsImpl"/>
 
@@ -89,6 +99,8 @@
 
     <vcs.changes.changesViewModifier implementation="com.intellij.platform.vcs.impl.shared.commit.EditedCommitChangesViewModifier"/>
     <projectSettings service="com.intellij.platform.vcs.impl.shared.changes.ChangesViewSettingsImpl"/>
+
+    <diff.actions.ShowStandaloneDiffAction.ExtensionProvider implementation="com.intellij.openapi.vcs.changes.ui.ChangesBrowserBase$ShowStandaloneDiff"/>
   </extensions>
 
   <actions>
@@ -108,10 +120,14 @@
         <action id="CommitView.ShowOnDoubleClick.EditorPreview"
                 class="com.intellij.openapi.vcs.changes.actions.ShowOnDoubleClickToggleAction$EditorPreview">
           <override-text place="ToolwindowPopup"/>
+          <override-text place="ToolwindowTabPopup" use-text-of-place="ToolwindowPopup"/>
+          <override-text place="ToolwindowHeaderEmptySpacePopup" use-text-of-place="ToolwindowPopup"/>
         </action>
         <action id="CommitView.ShowOnDoubleClick.Source"
                 class="com.intellij.openapi.vcs.changes.actions.ShowOnDoubleClickToggleAction$Source">
           <override-text place="ToolwindowPopup"/>
+          <override-text place="ToolwindowTabPopup" use-text-of-place="ToolwindowPopup"/>
+          <override-text place="ToolwindowHeaderEmptySpacePopup" use-text-of-place="ToolwindowPopup"/>
         </action>
       </group>
 
@@ -130,7 +146,7 @@
 
   <actions resource-bundle="messages.VcsBundle">
     <group id="ChangesViewToolbar.Shared">
-      <group id="ChangesView.ViewOptions" icon="AllIcons.Actions.Show" popup="true">
+      <group id="ChangesView.ViewOptions" searchable="false" icon="AllIcons.Actions.Show" popup="true">
         <reference ref="ChangesView.GroupBy"/>
         <separator key="action.vcs.log.show.separator"/>
         <action id="ChangesView.ShowIgnored"

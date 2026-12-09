@@ -25,8 +25,8 @@ internal class PluginManagerSpecVerifierTest {
     writeFixture("first missing method", "second missing method", declaredMethod = "different behavior")
 
     assertThat(validate()).containsExactlyInAnyOrder(
-      "spec/example.spec.md:16: [@test] '../test/ExampleTest.kt' does not declare 'first missing method'",
-      "spec/example.spec.md:16: [@test] '../test/ExampleTest.kt' does not declare 'second missing method'",
+      "spec/example.spec.md:15: [@test] '../test/ExampleTest.kt' does not declare 'first missing method'",
+      "spec/example.spec.md:15: [@test] '../test/ExampleTest.kt' does not declare 'second missing method'",
     )
   }
 
@@ -36,6 +36,25 @@ internal class PluginManagerSpecVerifierTest {
 
     assertThat(validate(REQUIRED_SECTIONS + "Source Loading")).containsExactly(
       "spec/example.spec.md: required section 'Source Loading' is missing",
+    )
+  }
+
+  @Test
+  fun `backlinks resolve from either configured repository root`() {
+    writeFixture("expected behavior")
+    write("community/spec/shared.spec.md", "# Shared\n")
+    write("src/Shared.kt", "// @spec spec/shared.spec.md\nclass Shared\n")
+
+    assertThat(validate(backlinkRoots = listOf(repositoryRoot, repositoryRoot.resolve("community")))).isEmpty()
+  }
+
+  @Test
+  fun `missing backlinks fail with multiple repository roots`() {
+    writeFixture("expected behavior")
+    write("src/Shared.kt", "// @spec spec/missing.spec.md\nclass Shared\n")
+
+    assertThat(validate(backlinkRoots = listOf(repositoryRoot, repositoryRoot.resolve("community")))).containsExactly(
+      "src/Shared.kt:1: backlink 'spec/missing.spec.md' does not resolve",
     )
   }
 
@@ -61,7 +80,6 @@ internal class PluginManagerSpecVerifierTest {
         # Example
 
         Status: Active
-        Date: 2026-09-17
 
         ## Purpose
         Summary.
@@ -75,13 +93,17 @@ internal class PluginManagerSpecVerifierTest {
     )
   }
 
-  private fun validate(requiredSections: Set<String> = REQUIRED_SECTIONS): List<String> = PluginManagerSpecVerifier(
+  private fun validate(
+    requiredSections: Set<String> = REQUIRED_SECTIONS,
+    backlinkRoots: List<Path> = listOf(repositoryRoot),
+  ): List<String> = PluginManagerSpecVerifier(
     repositoryRoot = repositoryRoot,
     specRoot = repositoryRoot.resolve("spec"),
     scanRoots = listOf(repositoryRoot.resolve("src"), repositoryRoot.resolve("test")),
     sectionRequirements = mapOf(
       "example.spec.md" to requiredSections,
     ),
+    backlinkRoots = backlinkRoots,
   ).validate()
 
   private fun write(relativePath: String, text: String) {

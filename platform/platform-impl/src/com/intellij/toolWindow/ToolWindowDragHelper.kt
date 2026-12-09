@@ -37,7 +37,6 @@ import com.intellij.ui.UIBundle
 import com.intellij.ui.WindowRoundedCornersManager
 import com.intellij.ui.awt.DevicePoint
 import com.intellij.ui.awt.RelativePoint
-import com.intellij.ui.components.panels.NonOpaquePanel
 import com.intellij.ui.drag.DialogDragImageView
 import com.intellij.ui.drag.DialogWithImage
 import com.intellij.ui.drag.DragImageView
@@ -55,7 +54,6 @@ import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.Graphics
 import java.awt.Image
 import java.awt.Point
 import java.awt.Rectangle
@@ -155,38 +153,27 @@ class ToolWindowDragHelper(parent: Disposable, @JvmField val dragSourcePane: Too
      *
      * This does not include the highlight for the stripe button, that is handled by the stripe
      */
-    fun createDropTargetHighlightComponent(): NonOpaquePanel {
-      return object: NonOpaquePanel() {
-        override fun paint(g: Graphics) {
-          if (ExperimentalUI.isNewUI()) {
-            g.color = JBUI.CurrentTheme.ToolWindow.DragAndDrop.AREA_BACKGROUND
-          }
-          else {
-            g.color = JBUI.CurrentTheme.DragAndDrop.Area.BACKGROUND
-          }
-          g.fillRect(0, 0, width, height)
-        }
+    fun createDropTargetHighlightComponent(): DropAreaHighlightComponent {
+      return DropAreaHighlightComponent {
+        if (ExperimentalUI.isNewUI()) JBUI.CurrentTheme.ToolWindow.DragAndDrop.AREA_BACKGROUND else JBUI.CurrentTheme.DragAndDrop.Area.BACKGROUND
       }
     }
 
     /**
      * Create a component to show the rectangle of the tool window possible drop target
      */
-    fun createDropHintHighlightComponent(): NonOpaquePanel {
-      return object : NonOpaquePanel() {
-        override fun paint(g: Graphics) {
-          if (ExperimentalUI.isNewUI()) {
-            g.color = JBUI.CurrentTheme.ToolWindow.DragAndDrop.HINT_BACKGROUND
-            g.fillRect(0, 0, width, height)
-          }
-        }
+    fun createDropHintHighlightComponent(): DropAreaHighlightComponent {
+      return DropAreaHighlightComponent {
+        if (ExperimentalUI.isNewUI()) JBUI.CurrentTheme.ToolWindow.DragAndDrop.HINT_BACKGROUND else null
       }
     }
   }
 
   override fun canStartDragging(dragComponent: JComponent, dragComponentPoint: Point): Boolean {
     val point = RelativePoint(dragComponent, dragComponentPoint)
-    return getToolWindowAtPoint(point) != null || getComponentFromDragSourcePane(point) is MoreSquareStripeButton
+    // the drag has no place for the footer of the left toolbar, so a footer window stays in place. Move To still moves it
+    val toolWindow = getToolWindowAtPoint(point)
+    return (toolWindow != null && !toolWindow.isInLeftToolbarFooter) || getComponentFromDragSourcePane(point) is MoreSquareStripeButton
   }
 
   override fun processMousePressed(event: MouseEvent) {
@@ -409,7 +396,7 @@ class ToolWindowDragHelper(parent: Disposable, @JvmField val dragSourcePane: Too
         val dropToSide = sideDropTarget?.isSplit ?: (targetStripe.getDropToSide() == true)
         val anchor = ToolWindowMoveAction.Anchor.getAnchor(targetStripe.anchor, dropToSide)
         val title = getDropTooltipTitle(targetStripe.anchor, dropToSide, sideDropTarget?.isVertical == false)
-        if (title != lastDropTooltipTitle) {
+        if (title != lastDropTooltipTitle || dropTooltipPopup?.isDisposed != false) {
           clearDropTooltip()
           lastDropTooltipTitle = title
 
@@ -664,7 +651,8 @@ class ToolWindowDragHelper(parent: Disposable, @JvmField val dragSourcePane: Too
           isHeaderDraggingEnabled() &&
           (decorator.toolWindow.anchor != BOTTOM ||
            decorator.locationOnScreen.y < point.screenPoint.y - ToolWindowPane.headerResizeArea))
-        return decorator.toolWindow
+        // a drag of the header of a presented tool window moves the tool window of the frame owner that holds it
+        return decorator.toolWindow.presentedBy ?: decorator.toolWindow
     }
 
     return when (clickedComponent) {

@@ -290,11 +290,6 @@ public class JavaLineBreakpointType extends JavaLineBreakpointTypeBase<JavaLineB
     if (properties instanceof JavaLineBreakpointProperties breakpointProperties) {
       if (!(breakpoint instanceof RunToCursorBreakpoint) && breakpointProperties.isAllPositions()) return true;
 
-      // Non-Java JVM languages sometimes use Java breakpoints but they should only use "all positions" variant.
-      // Because otherwise the code below is not able to analyze non-Java PSI.
-      var language = position.getFile().getLanguage();
-      LOG.assertTrue(language.isKindOf(JavaLanguage.INSTANCE), language.getID());
-
       PsiElement containingMethod = getContainingMethod(breakpoint);
       if (containingMethod == null) return false;
       return DebuggerUtilsEx.inTheMethod(position, containingMethod);
@@ -320,7 +315,7 @@ public class JavaLineBreakpointType extends JavaLineBreakpointTypeBase<JavaLineB
     return DebuggerUtilsEx.getContainingMethod(position);
   }
 
-  protected static Stream<Location> collectInlineConditionalReturnLocations(@NotNull Method method, int lineNumber) {
+  public static Stream<Location> collectInlineConditionalReturnLocations(@NotNull Method method, int lineNumber) {
     assert lineNumber > 0;
     class Visitor extends MethodVisitor implements MethodBytecodeUtil.InstructionOffsetReader {
       final SmartList<Integer> returnOffsets = new SmartList<>();

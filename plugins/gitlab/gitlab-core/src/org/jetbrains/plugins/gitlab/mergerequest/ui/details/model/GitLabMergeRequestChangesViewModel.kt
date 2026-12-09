@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabLocalRepository
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequest
 import org.jetbrains.plugins.gitlab.ui.GitLabMarkdownToHtmlConverter
 
@@ -41,6 +42,7 @@ internal class GitLabMergeRequestChangesViewModelImpl(
   private val project: Project,
   parentCs: CoroutineScope,
   mergeRequest: GitLabMergeRequest,
+  private val localRepository: GitLabLocalRepository,
   private val htmlConverter: GitLabMarkdownToHtmlConverter,
 ) : GitLabMergeRequestChangesViewModel,
     CodeReviewChangesViewModel<GitLabCommitViewModel> {
@@ -59,7 +61,7 @@ internal class GitLabMergeRequestChangesViewModelImpl(
     val parsedChanges = changesContainer.changes
     // a single-commit merge request has no separate cumulative diff, so its only change list is the cumulative one
     if (changeList.commitSha == null || parsedChanges.commits.size == 1) {
-      GitLabMergeRequestCumulativeChangeListViewModelImpl(project, this, mergeRequest, parsedChanges, changeList)
+      GitLabMergeRequestCumulativeChangeListViewModelImpl(project, this, mergeRequest, localRepository, parsedChanges, changeList)
     }
     else {
       GitLabMergeRequestCommitChangeListViewModelImpl(project, this, mergeRequest, parsedChanges, changeList)

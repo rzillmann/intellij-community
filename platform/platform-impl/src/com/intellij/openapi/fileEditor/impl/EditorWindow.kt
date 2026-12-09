@@ -25,6 +25,8 @@ import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileEditor.CompositeTabIconHolderCreator
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.options.advanced.AdvancedSettings
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ReadmeShownUsageCollector.README_OPENED_ON_START_TS
@@ -45,6 +47,7 @@ import com.intellij.ui.tabs.TabInfo
 import com.intellij.ui.tabs.TabsListener
 import com.intellij.ui.tabs.impl.JBTabsImpl
 import com.intellij.util.PlatformUtils
+import com.intellij.util.StartupUiGate
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.EDT
 import com.intellij.util.ui.EmptyIcon
@@ -90,13 +93,7 @@ class EditorWindow internal constructor(
     @JvmField
     val DATA_KEY: DataKey<EditorWindow> = DataKey.create("editorWindow")
 
-    // Metadata to support editor tab drag&drop process: initial index
-    internal val DRAG_START_INDEX_KEY: Key<Int> = KeyWithDefaultValue.create("drag start editor index", -1)
-
-    // Metadata to support an editor tab drag&drop process: hash of source container
-    internal val DRAG_START_LOCATION_HASH_KEY: Key<Int> = KeyWithDefaultValue.create("drag start editor location hash", 0)
-
-    // Metadata to support editor tab drag&drop process: initial 'pinned' state
+    /** Set only by `SplitAction` and by the split drop of a tab, for the split of a pinned tab. */
     @JvmField
     internal val DRAG_START_PINNED_KEY: Key<Boolean> = Key.create("drag start editor pinned state")
 
@@ -215,7 +212,7 @@ class EditorWindow internal constructor(
     tabbedPane.tabs.addListener(object : TabsListener {
       override fun selectionChanged(oldSelection: TabInfo?, newSelection: TabInfo?) {
         if (newSelection != null) {
-          val newFile = newSelection.`object` as VirtualFile
+          val newFile = newSelection.composite.file
           if (GeneralSettings.getInstance().isSyncOnFrameActivation) {
             VfsUtil.markDirtyAndRefresh(true, false, false, newFile)
           }
@@ -333,7 +330,7 @@ class EditorWindow internal constructor(
     )
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun addComposite(
     composite: EditorComposite,
     file: VirtualFile,
@@ -359,9 +356,8 @@ class EditorWindow internal constructor(
 
       val template = AllIcons.FileTypes.Text
       val tab = tabbedPane.insertTab(
-        file = file,
+        composite = composite,
         icon = EmptyIcon.create(template.iconWidth, template.iconHeight),
-        component = composite.component,
         tooltip = null,
         indexToInsert = indexToInsert,
         selectedEditor = composite.selectedEditor,
@@ -370,22 +366,10 @@ class EditorWindow internal constructor(
 
       watchForTabActions(composite = composite, tab = tab)
 
-      var dragStartIndex: Int? = null
-      val hash = file.getUserData(DRAG_START_LOCATION_HASH_KEY)
-      if (hash != null && System.identityHashCode(tabbedPane.tabs) == hash) {
-        dragStartIndex = file.getUserData(DRAG_START_INDEX_KEY)
+      val initialPinned = file.getUserData(DRAG_START_PINNED_KEY)
+      if (initialPinned != null) {
+        composite.isPinned = initialPinned
       }
-      if (dragStartIndex == null || dragStartIndex != -1) {
-        val initialPinned = file.getUserData(DRAG_START_PINNED_KEY)
-        if (initialPinned != null) {
-          composite.isPinned = initialPinned
-        }
-        else if (composite.isPinned) {
-          composite.isPinned = true
-        }
-      }
-      file.putUserData(DRAG_START_LOCATION_HASH_KEY, null)
-      file.putUserData(DRAG_START_INDEX_KEY, null)
       file.putUserData(DRAG_START_PINNED_KEY, null)
 
       trimToSize(fileToIgnore = file, transferFocus = false)
@@ -436,6 +420,7 @@ class EditorWindow internal constructor(
     // on unsplit, we transfer composite to another window, so, we launch in the window's scope
     coroutineScope.launch {
       attachAsChildTo(composite.coroutineScope)
+      StartupUiGate.awaitEditorsShown()
       composite.selectedEditorWithProvider.collectLatest {
         val tabActions = it?.fileEditor?.tabActions
         withContext(Dispatchers.EDT) { // we cannot use strict dispatcher here, this code update action toolbar which may update lock-requiring actions synchronously
@@ -451,7 +436,7 @@ class EditorWindow internal constructor(
   }
 
   // we must select tab in the same EDT event (same command) - IdeDocumentHistoryImpl rely on that
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun setCurrentCompositeAndSelectTab(composite: EditorComposite) {
     tabbedPane.tabs.tabs.find { it.composite == composite }?.let {
       tabbedPane.editorTabs.select(info = it, requestFocus = false)
@@ -460,13 +445,13 @@ class EditorWindow internal constructor(
   }
 
   // we must select tab in the same EDT event (same command) - IdeDocumentHistoryImpl rely on that
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun setCurrentCompositeAndSelectTab(tab: TabInfo) {
     tabbedPane.editorTabs.select(info = tab, requestFocus = false)
     _currentCompositeFlow.value = tab.composite
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun selectTabOnStartup(tab: TabInfo, requestFocus: Boolean, windowAdded: suspend () -> Unit) {
     val composite = tab.composite
     tabbedPane.editorTabs.selectTabSilently(tab)
@@ -492,7 +477,7 @@ class EditorWindow internal constructor(
   }
 
   @JvmOverloads
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun split(
     orientation: Int,
     forceSplit: Boolean,
@@ -644,7 +629,8 @@ class EditorWindow internal constructor(
   }
 
   internal fun updateTabsVisibility(uiSettings: UISettings = UISettings.getInstance()) {
-    tabbedPane.editorTabs.isHideTabs = (owner.isFloating && tabCount == 1 && owner.isSingletonEditorInWindow) ||
+    tabbedPane.editorTabs.isHideTabs = owner.isTabRowHidden ||
+                                       (owner.isFloating && tabCount == 1 && owner.isSingletonEditorInWindow) ||
                                        uiSettings.editorTabPlacement == UISettings.TABS_NONE ||
                                        (uiSettings.presentationMode && !Registry.`is`("ide.editor.tabs.visible.in.presentation.mode"))
   }
@@ -666,7 +652,12 @@ class EditorWindow internal constructor(
 
   internal fun hasClosedTabs(): Boolean = !removedTabs.isEmpty()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
+  internal fun forgetClosedTabsOf(classLoaders: Collection<ClassLoader>) {
+    removedTabs.removeAll { it.isLoadedBy(classLoaders) }
+  }
+
+  @RequiresEdt
   internal fun restoreClosedTab() {
     val info = removedTabs.removeLastOrNull() ?: return
     val file = info.restoreFile() ?: return
@@ -678,8 +669,12 @@ class EditorWindow internal constructor(
     )
   }
 
-  fun closeFile(file: VirtualFile, disposeIfNeeded: Boolean = true, @Suppress("UNUSED_PARAMETER") transferFocus: Boolean = true) {
-    closeFile(file = file, disposeIfNeeded = disposeIfNeeded)
+  /**
+   * @param transferFocus whether the next selected tab takes the focus when the closed tab has it
+   */
+  fun closeFile(file: VirtualFile, disposeIfNeeded: Boolean = true, transferFocus: Boolean = true) {
+    val composite = getComposite(file) ?: return
+    closeFile(file = file, composite = composite, disposeIfNeeded = disposeIfNeeded, transferFocus = transferFocus)
   }
 
   @JvmOverloads
@@ -688,9 +683,28 @@ class EditorWindow internal constructor(
     closeFile(file = file, composite = composite, disposeIfNeeded = disposeIfNeeded)
   }
 
+  /**
+   * Removes the tab of [composite] from this window and keeps the composite alive.
+   *
+   * No file-closed event is sent, and the tab is not recorded for "Reopen Closed Tab".
+   * The caller must add the composite to a window again, or dispose it.
+   * The tab gets a new key when it enters a window by `setTabs`.
+   * Returns the removed tab, or `null` when the composite is not in this window.
+   */
+  @RequiresEdt
+  @Internal
+  fun detachComposite(composite: EditorComposite): TabInfo? {
+    val tab = findTabByComposite(composite) ?: return null
+    val editorTabs = tabbedPane.editorTabs
+    editorTabs.removeTab(tab)
+    // setTabs adds the listener again when the tab returns to a window
+    tab.changeSupport.removePropertyChangeListener(editorTabs)
+    return tab
+  }
+
   @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   @Internal
-  fun closeFile(file: VirtualFile, composite: EditorComposite, disposeIfNeeded: Boolean = true) {
+  fun closeFile(file: VirtualFile, composite: EditorComposite, disposeIfNeeded: Boolean = true, transferFocus: Boolean = true) {
     runBulkTabChange(owner) {
       val fileEditorManager = manager
       try {
@@ -714,7 +728,7 @@ class EditorWindow internal constructor(
           }
           else {
             val toSelect = getTabToSelect(tabBeingClosed = info, fileBeingClosed = file, componentIndex = componentIndex)
-            editorTabs.removeTab(info = info, forcedSelectionTransfer = toSelect)
+            editorTabs.removeTab(info = info, forcedSelectionTransfer = toSelect, transferFocus = transferFocus)
           }
           fileEditorManager.disposeComposite(composite)
         }
@@ -1126,8 +1140,9 @@ class EditorWindow internal constructor(
 
 private fun shouldReservePreview(file: VirtualFile, options: FileEditorOpenOptions, project: Project): Boolean {
   return when {
-    !UISettings.getInstance().openInPreviewTabIfPossible -> false
     FileEditorManagerKeys.FORBID_PREVIEW_TAB.get(file, false) -> false
+    options.forcePreviewTab -> true
+    !UISettings.getInstance().openInPreviewTabIfPossible -> false
     options.usePreviewTab -> true
     !options.selectAsCurrent || options.requestFocus -> false
     else -> {
@@ -1169,6 +1184,25 @@ private fun swapComponents(parent: JPanel, toAdd: JComponent, toRemove: JCompone
 internal val TabInfo.composite: EditorComposite
   get() = (component as EditorCompositePanel).composite
 
+/** The key of an editor tab. `null` for a tab that is not an editor tab. */
+internal val TabInfo.editorTabKeyImpl: EditorTabKeyImpl?
+  get() = `object` as? EditorTabKeyImpl
+
+/**
+ * Removes the closed tabs of the [classLoaders] from the closed-tab history of each editor window of the [project].
+ * A closed tab belongs to a class loader when the class of its file or of its file system comes from that class loader.
+ */
+@RequiresEdt
+internal fun forgetClosedTabsOf(project: Project, classLoaders: Collection<ClassLoader>) {
+  val manager = FileEditorManagerEx.getInstanceExIfCreated(project) as? FileEditorManagerImpl ?: return
+  for (splitters in manager.getAllSplitters()) {
+    for (window in splitters.windows()) {
+      window.forgetClosedTabsOf(classLoaders)
+    }
+    splitters.currentWindow?.forgetClosedTabsOf(classLoaders)
+  }
+}
+
 private data class RemovedTabInfo(
   private val file: VirtualFile,
   val openOptions: FileEditorOpenOptions,
@@ -1178,5 +1212,9 @@ private data class RemovedTabInfo(
       return file
     }
     return VirtualFileManager.getInstance().findFileByUrl(file.url)
+  }
+
+  fun isLoadedBy(classLoaders: Collection<ClassLoader>): Boolean {
+    return file.javaClass.classLoader in classLoaders || file.fileSystem.javaClass.classLoader in classLoaders
   }
 }

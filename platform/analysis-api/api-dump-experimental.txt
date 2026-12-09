@@ -1,7 +1,9 @@
 *a:com.intellij.codeInsight.ModNavigatorTailType
 - com.intellij.codeInsight.TailType
 - <init>():V
+- s:conditionalExpressionColonType():com.intellij.codeInsight.ModNavigatorTailType
 - s:dotType():com.intellij.codeInsight.ModNavigatorTailType
+- s:equalsType():com.intellij.codeInsight.ModNavigatorTailType
 - s:humbleSpaceBeforeWordType():com.intellij.codeInsight.ModNavigatorTailType
 - s:insertSpaceType():com.intellij.codeInsight.ModNavigatorTailType
 - f:isApplicable(com.intellij.codeInsight.completion.InsertionContext):Z
@@ -159,13 +161,17 @@ com.intellij.codeInsight.template.TemplateBuilder
 - com.intellij.codeInspection.options.OptControl
 - com.intellij.codeInspection.options.OptRegularComponent
 - <init>(java.lang.String,java.util.List,com.intellij.codeInspection.options.OptMultiSelector$SelectionMode):V
+- <init>(java.lang.String,java.util.List,com.intellij.codeInspection.options.OptMultiSelector$SelectionMode,com.intellij.codeInspection.options.OptMultiSelector$SelectionValidator):V
 - bindId():java.lang.String
 - elements():java.util.List
 - f:equals(java.lang.Object):Z
 - f:hashCode():I
 - mode():com.intellij.codeInspection.options.OptMultiSelector$SelectionMode
 - prefix(java.lang.String):com.intellij.codeInspection.options.OptMultiSelector
+- validator():com.intellij.codeInspection.options.OptMultiSelector$SelectionValidator
+- validator(com.intellij.codeInspection.options.OptMultiSelector$SelectionValidator):com.intellij.codeInspection.options.OptMultiSelector
 *:com.intellij.codeInspection.options.OptMultiSelector$OptElement
+- getGroupName():java.lang.String
 - getSecondaryText():java.lang.String
 - a:getText():java.lang.String
 *e:com.intellij.codeInspection.options.OptMultiSelector$SelectionMode
@@ -176,6 +182,8 @@ com.intellij.codeInsight.template.TemplateBuilder
 - sf:SINGLE_OR_EMPTY:com.intellij.codeInspection.options.OptMultiSelector$SelectionMode
 - s:valueOf(java.lang.String):com.intellij.codeInspection.options.OptMultiSelector$SelectionMode
 - s:values():com.intellij.codeInspection.options.OptMultiSelector$SelectionMode[]
+*:com.intellij.codeInspection.options.OptMultiSelector$SelectionValidator
+- a:getErrorMessage(java.util.List):java.lang.String
 *:com.intellij.codeInspection.options.OptionControllerProvider
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - a:forContext(com.intellij.psi.PsiElement):com.intellij.codeInspection.options.OptionController
@@ -183,6 +191,15 @@ com.intellij.codeInsight.template.TemplateBuilder
 - a:name():java.lang.String
 - s:rootController(com.intellij.psi.PsiElement):com.intellij.codeInspection.options.OptionController
 - s:setOption(com.intellij.psi.PsiElement,java.lang.String,java.lang.Object):V
+*f:com.intellij.codeInspection.options.PropertiesComponentOptionControllerProvider
+- com.intellij.codeInspection.options.OptionControllerProvider
+- <init>():V
+- s:applicationBindId(java.lang.String):java.lang.String
+- forContext(com.intellij.psi.PsiElement):com.intellij.codeInspection.options.OptionController
+- s:getBoolean(com.intellij.psi.PsiElement,java.lang.String):Z
+- name():java.lang.String
+- s:projectBindId(java.lang.String):java.lang.String
+- s:setValue(com.intellij.psi.PsiElement,java.lang.String,Z):com.intellij.modcommand.ModCommand
 *:com.intellij.formatting.CaretRestorationDecider
 - *sf:Companion:com.intellij.formatting.CaretRestorationDecider$Companion
 - *s:forLanguage(com.intellij.lang.Language):com.intellij.formatting.CaretRestorationDecider
@@ -255,6 +272,13 @@ com.intellij.modcommand.ModPsiUpdater
 com.intellij.modcommand.ModTemplateBuilder
 - *a:field(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange,java.lang.String,java.lang.String,java.lang.String):com.intellij.modcommand.ModTemplateBuilder
 - *a:field(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange,java.lang.String,java.lang.String,Z):com.intellij.modcommand.ModTemplateBuilder
+*f:com.intellij.modcommand.ModTriggerFeatureUsed
+- java.lang.Record
+- com.intellij.modcommand.ModCommand
+- <init>(java.lang.String):V
+- f:equals(java.lang.Object):Z
+- featureId():java.lang.String
+- f:hashCode():I
 *f:com.intellij.modcommand.ModUpdateReferences
 - java.lang.Record
 - com.intellij.modcommand.ModCommand
@@ -335,10 +359,11 @@ com.intellij.modcommand.ModTemplateBuilder
 - s:values():com.intellij.modcompletion.ModCompletionItem$InsertionMode[]
 *:com.intellij.modcompletion.ModCompletionItemFilter
 - sf:EP_NAME:com.intellij.lang.LanguageExtension
-- a:isApplicableFor(com.intellij.modcompletion.ModCompletionItemProvider):Z
-- a:test(com.intellij.modcompletion.ModCompletionItemProvider$CompletionContext,com.intellij.modcompletion.ModCompletionItem):Z
+- a:createFilter(com.intellij.modcompletion.ModCompletionItemProvider,com.intellij.modcompletion.ModCompletionItemProvider$CompletionContext):java.util.function.Predicate
 *f:com.intellij.modcompletion.ModCompletionItemPresentation
+- java.lang.Comparable
 - <init>(com.intellij.openapi.util.text.MarkupText):V
+- compareTo(com.intellij.modcompletion.ModCompletionItemPresentation):I
 - detailIcon():javax.swing.Icon
 - detailText():com.intellij.openapi.util.text.MarkupText
 - equals(java.lang.Object):Z
@@ -388,15 +413,14 @@ com.intellij.modcommand.ModTemplateBuilder
 *a:com.intellij.modcompletion.PsiUpdateCompletionItem
 - com.intellij.modcompletion.ModCompletionItem
 - p:<init>(java.lang.String,java.lang.Object):V
-- p:calculateEndOffsetForOverwrite(com.intellij.openapi.editor.Document,I):I
+- p:calculateEndOffsetForOverwrite(java.lang.CharSequence,I):I
 - contextObject():java.lang.Object
+- pf:getLookupStringWithCompletionChar(com.intellij.modcompletion.ModCompletionItem$InsertionContext):java.lang.String
+- p:getTextToInsert(com.intellij.modcommand.ActionContext,com.intellij.modcompletion.ModCompletionItem$InsertionContext):java.lang.String
 - mainLookupString():java.lang.String
 - perform(com.intellij.modcommand.ActionContext,com.intellij.modcompletion.ModCompletionItem$InsertionContext):com.intellij.modcommand.ModCommand
 - p:shouldAddCompletionChar(com.intellij.modcompletion.ModCompletionItem$InsertionContext):Z
 - a:update(com.intellij.modcommand.ActionContext,com.intellij.modcompletion.ModCompletionItem$InsertionContext,com.intellij.modcommand.ModPsiUpdater):V
-*:com.intellij.model.psi.PsiCompletableReference
-- com.intellij.model.psi.PsiSymbolReference
-- a:getCompletionVariants():java.util.Collection
 *:com.intellij.openapi.command.undo.ActionChangeRange
 - a:asInverted():com.intellij.openapi.command.undo.ActionChangeRange
 - a:getId():I
@@ -499,11 +523,13 @@ Fa:com.intellij.openapi.fileEditor.FileEditorManager
 - f:fromDescriptor(com.intellij.openapi.fileEditor.FileEditorNavigatable):com.intellij.openapi.fileEditor.FileEditorOpenRequest
 - f:withFocus(Z):com.intellij.openapi.fileEditor.FileEditorOpenRequest
 com.intellij.openapi.fileEditor.FileNavigator
-- *:navigate(com.intellij.openapi.fileEditor.OpenFileDescriptor,Z,com.intellij.openapi.editor.Editor):V
+- *:navigate(com.intellij.openapi.fileEditor.OpenFileDescriptor,Z,com.intellij.openapi.editor.Editor,kotlin.coroutines.Continuation):java.lang.Object
+- *:requestNavigate(com.intellij.openapi.fileEditor.OpenFileDescriptor,Z):java.util.concurrent.CompletableFuture
 c:com.intellij.openapi.fileEditor.OpenFileDescriptor
 - com.intellij.openapi.fileEditor.FileEditorNavigatable
 - java.lang.Comparable
 - *:<init>(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile,com.intellij.codeInsight.multiverse.CodeInsightContext,I):V
+- *:requestNavigate(Z):java.util.concurrent.CompletableFuture
 f:com.intellij.openapi.vfs.VfsUtil
 - com.intellij.openapi.vfs.VfsUtilCore
 - *s:findFileByUrlIfCached(java.lang.String):com.intellij.openapi.vfs.VirtualFile
@@ -543,4 +569,5 @@ a:com.intellij.openapi.vfs.newvfs.NewVirtualFile
 a:com.intellij.openapi.vfs.newvfs.RefreshQueue
 - *a:refresh(Z,java.util.List,kotlin.coroutines.Continuation):java.lang.Object
 f:com.intellij.openapi.vfs.newvfs.VfsImplUtil
+- *s:forceRefresh(Z,java.util.Collection):V
 - *s:refreshAndFindFileByPath(com.intellij.openapi.vfs.newvfs.NewVirtualFileSystem,java.lang.String,java.util.function.Consumer):V

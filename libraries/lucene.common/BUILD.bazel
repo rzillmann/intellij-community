@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -36,31 +37,12 @@ jvm_library(
         "@lib//:libraries-lucene-common-lucene-core",
     ],
 )
-
-jvm_library(
-    name = "lucene.common_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.libraries.lucene.common",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "@lib//:libraries-lucene-common-lucene-analysis-common",
-        "@lib//:libraries-lucene-common-lucene-core",
-    ],
-    runtime_deps = [":lucene.common"],
-)
 ### auto-generated section `build intellij.libraries.lucene.common` end
 
 ### auto-generated section `iml intellij.libraries.lucene.common` start
-exports_files(
-    [
-        "intellij.libraries.lucene.common.iml",
-        "resources/intellij.libraries.lucene.common.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.lucene.common",
+    descriptors = ["resources/intellij.libraries.lucene.common.xml"],
+    target = "lucene.common",
 )
 ### auto-generated section `iml intellij.libraries.lucene.common` end

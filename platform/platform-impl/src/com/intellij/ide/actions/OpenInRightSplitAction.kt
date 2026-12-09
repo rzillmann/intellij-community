@@ -80,13 +80,22 @@ class OpenInRightSplitAction : AnAction(), DumbAware, ActionRemoteBehaviorSpecif
 
     val contextFile = getVirtualFile(e)
     e.presentation.isEnabledAndVisible = contextFile != null && !contextFile.isDirectory &&
-                                         !FileEditorManagerImpl.forbidSplitFor(contextFile)
+                                         canOpenInRightSplit(project, contextFile)
   }
 
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
   companion object {
     private fun getVirtualFile(e: AnActionEvent): VirtualFile? = e.getData(CommonDataKeys.VIRTUAL_FILE)
+
+    /**
+     * Returns `true` if the right split can show [file] or its split copy.
+     * @see FileEditorManagerImpl.canOpenInSplit
+     */
+    @Internal
+    fun canOpenInRightSplit(project: Project, file: VirtualFile): Boolean {
+      return FileEditorManagerImpl.canOpenInSplit(FileEditorManagerEx.getInstanceEx(project), file, allowSplitCopy = true)
+    }
 
     /**
      * Submits [files] opening into a single new right split, the first of them being the one the split is created for.

@@ -10,7 +10,6 @@ import com.intellij.openapi.application.TransactionGuard;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.util.ProgressIndicatorBase;
-import com.intellij.openapi.progress.util.ProgressIndicatorListener;
 import com.intellij.openapi.progress.util.RelayUiToDelegateIndicator;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectBundle;
@@ -69,7 +68,12 @@ public final class SdkDownloadTracker {
 
     PendingDownload task = findTask(sdk);
     if (task == null) return;
+    LOG.info("Cancelling the SDK download because the SDK was removed: " + describe(sdk), new Throwable());
     task.cancel();
+  }
+
+  private static @NotNull String describe(@NotNull Sdk sdk) {
+    return "'" + sdk.getName() + "' (home: " + sdk.getHomePath() + ", id: " + System.identityHashCode(sdk) + ")";
   }
 
   @RequiresEdt
@@ -312,6 +316,23 @@ public final class SdkDownloadTracker {
     }
   }
 
+  private static final class ProgressIndicatorBridge extends RelayUiToDelegateIndicator {
+
+    private final @NotNull ProgressIndicator taskIndicator;
+    private final @NotNull ProgressIndicator sharedIndicator;
+
+    ProgressIndicatorBridge(@NotNull ProgressIndicator taskIndicator, @NotNull ProgressIndicator sharedIndicator) {
+      super(sharedIndicator);
+      this.taskIndicator = taskIndicator;
+      this.sharedIndicator = sharedIndicator;
+    }
+
+    @Override
+    public boolean isCanceled() {
+      return super.isCanceled() || taskIndicator.isCanceled() || sharedIndicator.isCanceled();
+    }
+  }
+
   private static class PendingDownload {
     final SdkDownloadTask myTask;
     final ProgressIndicatorBase myProgressIndicator = new ProgressIndicatorBase();
@@ -357,7 +378,10 @@ public final class SdkDownloadTracker {
 
     void startDownloadIfNeeded(@Nullable Project project, @NotNull Sdk sdkFromTable) {
       if (!myIsDownloading.compareAndSet(false, true)) return;
-      if (myProgressIndicator.isCanceled()) return;
+      if (myProgressIndicator.isCanceled()) {
+        LOG.info("The SDK download was cancelled before it started: " + describe(sdkFromTable));
+        return;
+      }
 
       myModalityTracker.updateModality();
       SdkType type = (SdkType)sdkFromTable.getSdkType();
@@ -372,20 +396,14 @@ public final class SdkDownloadTracker {
       boolean failed = false;
       Job completionJob = null;
 
+      ProgressIndicator downloadIndicator = new ProgressIndicatorBridge(indicator, myProgressIndicator);
       try {
-        new ProgressIndicatorListener() {
-          @Override
-          public void cancelled() {
-            myProgressIndicator.cancel();
-          }
-        }.installToProgressIfPossible(indicator);
-
         ProgressIndicatorEx relayToVisibleIndicator = new RelayUiToDelegateIndicator(indicator);
 
         myProgressIndicator.addStateDelegate(relayToVisibleIndicator);
         try {
-          myProgressIndicator.checkCanceled();
-          myTask.doDownload(myProgressIndicator);
+          downloadIndicator.checkCanceled();
+          myTask.doDownload(downloadIndicator);
         }
         finally {
           myProgressIndicator.removeStateDelegate(relayToVisibleIndicator);
@@ -403,7 +421,7 @@ public final class SdkDownloadTracker {
       }
       catch (IOException e) {
         failed = true;
-        if (!myProgressIndicator.isCanceled()) {
+        if (!downloadIndicator.isCanceled()) {
           handleDownloadError(type, title, e);
         }
       }

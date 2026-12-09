@@ -31,6 +31,7 @@ import com.intellij.diff.tools.util.base.DiffViewerBase
 import com.intellij.diff.util.LineRange
 import com.intellij.diff.util.Range
 import com.intellij.diff.util.Side
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
@@ -74,12 +75,12 @@ internal class GHPRReviewDiffExtension : DiffExtension() {
 
   @Service(Service.Level.PROJECT)
   private class InlaysController(private val project: Project, parentCs: CoroutineScope) {
-    private val cs = parentCs.childScope(javaClass.name, Dispatchers.Main)
+    private val cs = parentCs.childScope(javaClass.name, Dispatchers.EDT)
 
     fun installInlays(reviewVm: GHPRDiffViewModel, change: RefComparisonChange, viewer: DiffViewerBase) {
       val settings = GithubSettings.getInstance()
       cs.launchNow {
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
           reviewVm.getViewModelFor(change).collectScoped { changeVm ->
             viewer.context.putUserData(GHPRDiffReviewViewModel.KEY, changeVm)
             if (changeVm == null) return@collectScoped
@@ -124,7 +125,7 @@ private class DiffEditorModel(
   private val diffVm: GHPRDiffReviewViewModel,
   private val locationToLine: (DiffLineLocation) -> Int?,
   private val lineToLocation: (Int) -> DiffLineLocation?,
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */) private val lineToUnified: (Int) -> UnifiedCodeReviewItemPosition,
+  @RequiresEdt private val lineToUnified: (Int) -> UnifiedCodeReviewItemPosition,
 ) : GHPRReviewDiffEditorModel {
   private val threads = diffVm.threads.mapStatefulToStateful { MappedThread(this, it) }.stateInNow(cs, emptyList())
   private val newComments = diffVm.newComments.mapStatefulToStateful { MappedNewComment(this, it) }.stateInNow(cs, emptyList())
@@ -222,37 +223,37 @@ private class DiffEditorModel(
 
   override val canNavigate: Boolean get() = diffVm.canNavigate
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun canGotoNextComment(threadId: String): Boolean = reviewVm.nextComment(threadId) != null
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun canGotoNextComment(line: Int): Boolean = reviewVm.nextComment(lineToUnified(line)) != null
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun canGotoPreviousComment(threadId: String): Boolean = reviewVm.previousComment(threadId) != null
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun canGotoPreviousComment(line: Int): Boolean = reviewVm.previousComment(lineToUnified(line)) != null
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun gotoNextComment(threadId: String) {
     val commentId = reviewVm.nextComment(threadId) ?: return
     reviewVm.showDiffAtComment(commentId)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun gotoNextComment(line: Int) {
     val commentId = reviewVm.nextComment(lineToUnified(line)) ?: return
     reviewVm.showDiffAtComment(commentId)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun gotoPreviousComment(threadId: String) {
     val commentId = reviewVm.previousComment(threadId) ?: return
     reviewVm.showDiffAtComment(commentId)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun gotoPreviousComment(line: Int) {
     val commentId = reviewVm.previousComment(lineToUnified(line)) ?: return
     reviewVm.showDiffAtComment(commentId)

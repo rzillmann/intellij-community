@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
@@ -32,7 +33,7 @@ jvm_library(
     kotlinc_opts = ":custom_util-compiler-classpath",
     module_name = "kotlin.util.compiler-classpath",
     visibility = ["//visibility:public"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/asm",
@@ -50,40 +51,12 @@ jvm_library(
         "//java/java-impl:impl",
     ],
 )
-
-jvm_library(
-    name = "util-compiler-classpath_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_util-compiler-classpath",
-    module_name = "kotlin.util.compiler-classpath",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":util-compiler-classpath",
-        "//libraries/asm:asm_test_lib",
-        "//libraries/java-compatibility:java-compatibility_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/lz4:lz4_test_lib",
-        "//libraries/jsr305:jsr305_test_lib",
-        "//java/java-psi-impl:psi-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/external-system-api:externalSystem_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//java/java-impl:impl_test_lib",
-    ],
-)
 ### auto-generated section `build kotlin.util.compiler-classpath` end
 
 ### auto-generated section `iml kotlin.util.compiler-classpath` start
-exports_files(
-    [
-        "kotlin.util.compiler-classpath.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "kotlin.util.compiler-classpath",
+    resources = False,
+    target = "util-compiler-classpath",
 )
 ### auto-generated section `iml kotlin.util.compiler-classpath` end

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 
@@ -16,13 +17,13 @@ jvm_provided_library(
 )
 
 jvm_provided_library(
-    name = "libraries_junit6-jupiter_provided",
-    lib = "//libraries/junit6-jupiter",
+    name = "libraries_junit4_provided",
+    lib = "//libraries/junit4",
 )
 
 jvm_provided_library(
-    name = "libraries_junit4_provided",
-    lib = "//libraries/junit4",
+    name = "libraries_junit6-params_provided",
+    lib = "//libraries/junit6-params",
 )
 
 jvm_library(
@@ -48,6 +49,7 @@ jvm_library(
         "//platform/testFramework",
         "//platform/testFramework/junit5",
         "//platform/core-api:core",
+        "//platform/analysis-api:analysis",
         "//platform/core-impl",
         "//platform/core-ui",
         "//platform/editor-ui-api:editor-ui",
@@ -57,66 +59,21 @@ jvm_library(
         "//platform/ide-core",
         "//platform/syntax/syntax-api:syntax",
         ":libraries_junit6_provided",
-        ":libraries_junit6-jupiter_provided",
         ":libraries_junit4_provided",
-    ],
-)
-
-jvm_library(
-    name = "codeInsight_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.testFramework.junit5.codeInsight",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":codeInsight",
-        "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
-        "//libraries/junit6-jupiter",
-        "//libraries/junit6-jupiter:junit6-jupiter_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/testFramework:testFramework_test_lib",
-        "//platform/testFramework/junit5:junit5_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
-        "//platform/syntax/syntax-api:syntax_test_lib",
+        ":libraries_junit6-params_provided",
     ],
 )
 ### auto-generated section `build intellij.platform.testFramework.junit5.codeInsight` end
 
 ### auto-generated section `iml intellij.platform.testFramework.junit5.codeInsight` start
-exports_files(
-    [
-        "intellij.platform.testFramework.junit5.codeInsight.iml",
-        "resources/intellij.platform.testFramework.junit5.codeInsight.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.testFramework.junit5.codeInsight",
+    descriptors = ["resources/intellij.platform.testFramework.junit5.codeInsight.xml"],
+    target = "codeInsight",
 )
 ### auto-generated section `iml intellij.platform.testFramework.junit5.codeInsight` end
 
 ### auto-generated section `build intellij.platform.testFramework.junit5.codeInsight.tests` start
-jvm_library(
-    name = "testFramework-junit5-codeInsight-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.testFramework.junit5.codeInsight.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "testFramework-junit5-codeInsight-tests_test_lib",
     testonly = True,
@@ -128,38 +85,33 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/testFramework/junit5/codeInsight",
-        "//platform/testFramework/junit5/codeInsight:codeInsight_test_lib",
-    ],
+    module_name = "intellij.platform.testFramework.junit5.codeInsight.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [":testFramework-junit5-codeInsight-tests"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//platform/testFramework/junit5",
-        "//platform/testFramework/junit5:junit5_test_lib",
+        "//platform/testFramework/junit5/codeInsight",
         "//platform/util",
-        "//platform/util:util_test_lib",
         "//platform/syntax/syntax-api:syntax",
-        "//platform/syntax/syntax-api:syntax_test_lib",
         "//platform/syntax/syntax-util:util",
-        "//platform/syntax/syntax-util:util_test_lib",
+        "//platform/core-impl",
     ],
 )
 ### auto-generated section `build intellij.platform.testFramework.junit5.codeInsight.tests` end
 
 ### auto-generated section `iml intellij.platform.testFramework.junit5.codeInsight.tests` start
-exports_files(
-    [
-        "intellij.platform.testFramework.junit5.codeInsight.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.testFramework.junit5.codeInsight.tests",
+    resources = False,
+    target = "testFramework-junit5-codeInsight-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.testFramework.junit5.codeInsight.tests` end

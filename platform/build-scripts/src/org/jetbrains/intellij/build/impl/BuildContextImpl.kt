@@ -8,12 +8,9 @@ import com.intellij.platform.runtime.product.serialization.ProductModulesSeriali
 import com.intellij.platform.runtime.product.serialization.RawProductModules
 import com.intellij.platform.runtime.product.serialization.ResourceFileResolver
 import com.intellij.platform.runtime.repository.RuntimeModuleId
-import com.intellij.util.containers.with
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
-import kotlinx.collections.immutable.PersistentList
-import kotlinx.collections.immutable.persistentListOf
 import org.jetbrains.annotations.ApiStatus.Experimental
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.intellij.build.ApplicationInfoProperties
@@ -26,7 +23,6 @@ import org.jetbrains.intellij.build.BuiltinModulesFileData
 import org.jetbrains.intellij.build.CompilationContext
 import org.jetbrains.intellij.build.ContentModuleFilter
 import org.jetbrains.intellij.build.DistFile
-import org.jetbrains.intellij.build.FrontendModuleFilter
 import org.jetbrains.intellij.build.JarPackagerDependencyHelper
 import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.LibcImpl
@@ -34,6 +30,7 @@ import org.jetbrains.intellij.build.LinuxDistributionCustomizer
 import org.jetbrains.intellij.build.LinuxLibcImpl
 import org.jetbrains.intellij.build.MacDistributionCustomizer
 import org.jetbrains.intellij.build.ModuleOutputProvider
+import org.jetbrains.intellij.build.OhosDistributionCustomizer
 import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.PLATFORM_LOADER_JAR
 import org.jetbrains.intellij.build.ProductProperties
@@ -57,12 +54,11 @@ import org.jetbrains.intellij.build.productRunner.createDevModeProductRunner
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
 import org.jetbrains.jps.model.JpsProject
-import org.jetbrains.jps.model.module.JpsModule
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.inputStream
 import kotlin.io.path.pathString
 import kotlin.time.Duration
@@ -134,21 +130,19 @@ fun normalizeCompilationContextForBuild(
   }
 }
 
+/**
+ * Creates the context of a product build over [compilationContext]. Without [jarCacheManager], the context gets a manager
+ * of its own, see [createJarCacheManager]. Contexts that build in one JVM over one cache pass one manager.
+ */
 fun createBuildContext(
   compilationContext: CompilationContext,
   projectHome: Path,
   productProperties: ProductProperties,
   proprietaryBuildTools: ProprietaryBuildTools = ProprietaryBuildTools.DUMMY,
   lifetime: BuildLifetime,
+  jarCacheManager: JarCacheManager? = null,
 ): BuildContextImpl {
   val normalizedCompilationContext = normalizeCompilationContextForBuild(compilationContext, lifetime)
-  val jarCacheManager = normalizedCompilationContext.options.jarCacheDir?.let {
-    LocalDiskJarCacheManager(
-      cacheDir = it,
-      classesOutputDirectory = normalizedCompilationContext.classesOutputDirectory,
-      maxAccessTimeAge = normalizedCompilationContext.options.jarCacheMaxAccessAge,
-    )
-  } ?: NonCachingJarCacheManager
   return BuildContextImpl(
     compilationContext = normalizedCompilationContext,
     lifetime = lifetime,
@@ -156,13 +150,31 @@ fun createBuildContext(
     windowsDistributionCustomizer = productProperties.createWindowsCustomizer(projectHome),
     linuxDistributionCustomizer = productProperties.createLinuxCustomizer(projectHome),
     macDistributionCustomizer = productProperties.createMacCustomizer(projectHome),
+    ohosDistributionCustomizer = productProperties.createOhosCustomizer(projectHome),
     proprietaryBuildTools = proprietaryBuildTools,
     applicationInfo = ApplicationInfoPropertiesImpl(
       project = normalizedCompilationContext.project,
       productProperties = productProperties,
       buildOptions = normalizedCompilationContext.options
     ),
-    jarCacheManager = jarCacheManager,
+    jarCacheManager = jarCacheManager ?: createJarCacheManager(normalizedCompilationContext),
+  )
+}
+
+/**
+ * The jar cache of [context]: the cache in [BuildOptions.jarCacheDir], or a manager that caches nothing when the option
+ * is not set or when [BuildOptions.planOnlyPackaging] is on. A build that writes no jar has nothing to cache.
+ */
+@Internal
+fun createJarCacheManager(context: CompilationContext): JarCacheManager {
+  if (context.options.planOnlyPackaging) {
+    return NonCachingJarCacheManager
+  }
+  val cacheDir = context.options.jarCacheDir ?: return NonCachingJarCacheManager
+  return LocalDiskJarCacheManager(
+    cacheDir = cacheDir,
+    classesOutputDirectory = context.classesOutputDirectory,
+    maxAccessTimeAge = context.options.jarCacheMaxAccessAge,
   )
 }
 
@@ -173,6 +185,7 @@ class BuildContextImpl internal constructor(
   override val windowsDistributionCustomizer: WindowsDistributionCustomizer?,
   override val linuxDistributionCustomizer: LinuxDistributionCustomizer?,
   override val macDistributionCustomizer: MacDistributionCustomizer?,
+  override val ohosDistributionCustomizer: OhosDistributionCustomizer? = null,
   override val proprietaryBuildTools: ProprietaryBuildTools,
   override val applicationInfo: ApplicationInfoProperties = ApplicationInfoPropertiesImpl(
     project = compilationContext.project,
@@ -186,7 +199,14 @@ class BuildContextImpl internal constructor(
 
   private val distFiles = ConcurrentLinkedQueue<DistFile>()
 
-  private val extraExecutablePatterns = AtomicReference<Map<OsFamily, PersistentList<String>>>(java.util.Map.of())
+  /** The jars that the packer planned and did not write, see [BuildOptions.planOnlyPackaging]. */
+  private val plannedDistributionFiles: MutableSet<Path> = ConcurrentHashMap.newKeySet()
+
+  internal fun addPlannedDistributionFile(file: Path) {
+    plannedDistributionFiles.add(file)
+  }
+
+  override fun hasDistributionFile(file: Path): Boolean = Files.exists(file) || plannedDistributionFiles.contains(file)
 
   override val fullBuildNumber: String
     get() = "${applicationInfo.productCode}-$buildNumber"
@@ -307,6 +327,9 @@ class BuildContextImpl internal constructor(
   }
 
   override fun getBundledPluginModules(): List<String> {
+    if (productProperties.loadAllBundledPluginsWithModularLoader) {
+      return productProperties.productLayout.bundledPluginModules
+    }
     return bundledPluginModulesForModularLoader ?: productProperties.productLayout.bundledPluginModules
   }
 
@@ -320,23 +343,9 @@ class BuildContextImpl internal constructor(
     return selectDistFiles(distFiles, os, arch, libcImpl)
   }
 
-  override fun findApplicationInfoModule(): JpsModule = outputProvider.findRequiredModule(productProperties.applicationInfoModule)
-
   override fun notifyArtifactBuilt(artifactPath: Path) {
     compilationContext.notifyArtifactBuilt(artifactPath)
   }
-
-  private val _frontendModuleFilter = sharedLazy(lifetime, "frontend module filter") {
-    val rootModule = productProperties.embeddedFrontendRootModule
-    if (rootModule != null && options.enableEmbeddedFrontend) {
-      FrontendModuleFilterImpl.createFrontendModuleFilter(project = project)
-    }
-    else {
-      productProperties.frontendModuleFilter?.invoke(this@BuildContextImpl) ?: EmptyFrontendModuleFilter
-    }
-  }
-
-  override fun getFrontendModuleFilter(): FrontendModuleFilter = _frontendModuleFilter.get()
 
   private val embeddedFrontendProductContext = sharedLazy(lifetime, "embedded frontend product context") {
     if (options.enableEmbeddedFrontend) {
@@ -418,6 +427,7 @@ class BuildContextImpl internal constructor(
       windowsDistributionCustomizer = productProperties.createWindowsCustomizer(projectHomeForCustomizers),
       linuxDistributionCustomizer = productProperties.createLinuxCustomizer(projectHomeForCustomizers),
       macDistributionCustomizer = productProperties.createMacCustomizer(projectHomeForCustomizers),
+      ohosDistributionCustomizer = productProperties.createOhosCustomizer(projectHomeForCustomizers),
       proprietaryBuildTools = proprietaryBuildTools,
       applicationInfo = newAppInfo,
       jarCacheManager = jarCacheManager,
@@ -456,18 +466,9 @@ class BuildContextImpl internal constructor(
       bundledPluginModules = getBundledPluginModules(),
       useModularLoader = useModularLoader,
       generateRuntimeModuleRepository = generateRuntimeModuleRepository,
-      bootClassPathJarNames = bootClassPathJarNames,
       applicationInfoOf = { loadApplicationInfoPropertiesForProduct(it, this) },
     )
   }
-
-  override fun addExtraExecutablePattern(os: OsFamily, pattern: String) {
-    extraExecutablePatterns.updateAndGet { prev ->
-      prev.with(os, (prev.get(os) ?: persistentListOf()).adding(pattern))
-    }
-  }
-
-  override fun getExtraExecutablePattern(os: OsFamily): List<String> = extraExecutablePatterns.get()[os] ?: listOf()
 
   override val appInfoXml: String by lazy {
     computeAppInfoXml(appInfo = applicationInfo, context = this)

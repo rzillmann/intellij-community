@@ -70,6 +70,8 @@ import com.intellij.ui.ToolbarActionTracker.Companion.followToolbarComponent
 import com.intellij.ui.UIBundle
 import com.intellij.ui.awt.DevicePoint
 import com.intellij.ui.awt.RelativeRectangle
+import com.intellij.ui.dsl.builder.DslComponentProperty
+import com.intellij.ui.dsl.builder.VerticalComponentGap
 import com.intellij.ui.paint.LinePainter2D
 import com.intellij.ui.paint.use
 import com.intellij.ui.paint.useCopy
@@ -155,6 +157,14 @@ private const val LOADING_LABEL = "LOADING_LABEL"
 private const val SUPPRESS_ACTION_COMPONENT_WARNING = "ActionToolbarImpl.suppressCustomComponentWarning"
 private const val SUPPRESS_TARGET_COMPONENT_WARNING = "ActionToolbarImpl.suppressTargetComponentWarning"
 
+private fun captureCreationStackTrace(): Array<StackTraceElement>? {
+  val app = ApplicationManager.getApplication()
+  if (app == null || !(app.isInternal || app.isUnitTestMode)) {
+    return null
+  }
+  return Throwable().stackTrace
+}
+
 @ApiStatus.Internal
 open class ActionToolbarImpl @JvmOverloads constructor(
   place: String,
@@ -163,7 +173,11 @@ open class ActionToolbarImpl @JvmOverloads constructor(
   decorateButtons: Boolean = false,
   customizable: Boolean = true,
 ) : JPanel(null), ActionToolbar, QuickActionProvider, AlphaAnimated {
-  private val myCreationTrace = Throwable("toolbar creation trace")
+  /**
+   * The stack of the constructor call, for the diagnostics of this toolbar. It is recorded only in internal mode and in unit tests.
+   * It holds no [Class], so it keeps no class loader of a caller.
+   */
+  private val myCreationStackTrace: Array<StackTraceElement>? = captureCreationStackTrace()
 
   private val myComponentBounds = ArrayList<Rectangle>()
   private var myMinimumButtonSizeSupplier: Supplier<out Dimension> = Supplier { Dimension() }
@@ -222,7 +236,7 @@ open class ActionToolbarImpl @JvmOverloads constructor(
   init {
     if (ActionPlaces.UNKNOWN == place || place.isEmpty()) {
       LOG.warn(Throwable("Please do not use ActionPlaces.UNKNOWN or the empty place. " +
-                         "Any string unique enough to deduce the toolbar location will do.", myCreationTrace))
+                         "Any string unique enough to deduce the toolbar location will do."))
     }
 
     alphaContext.animator.setVisibleImmediately(true)
@@ -270,6 +284,7 @@ open class ActionToolbarImpl @JvmOverloads constructor(
     UiInspectorUtil.registerProvider(this) {
       collectActionGroupInfo("Toolbar", myActionGroup, myPlace, presentationFactory)
     }
+    putClientProperty(DslComponentProperty.VERTICAL_COMPONENT_GAP, VerticalComponentGap.BOTH)
   }
 
   protected open fun createPresentationFactory(): PresentationFactory {
@@ -1010,7 +1025,7 @@ open class ActionToolbarImpl @JvmOverloads constructor(
     updateActionsImmediately(false)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun updateActionsAsync(): Future<*> {
     updateActionsImmediately(false)
     val update = myLastUpdate
@@ -1018,20 +1033,20 @@ open class ActionToolbarImpl @JvmOverloads constructor(
   }
 
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected fun updateActionsImmediately(includeInvisible: Boolean) {
     val isTestMode = ApplicationManager.getApplication().isUnitTestMode()
     if (parent == null && !isTestMode && !includeInvisible) {
       LOG.warn(Throwable(
         "'$myPlace' toolbar manual update is ignored. " +
         "Newly created toolbars are updated automatically on `addNotify`.",
-        myCreationTrace))
+        creationTrace()))
       return
     }
     updateActionsWithoutLoadingIcon(includeInvisible)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected fun updateActionsWithoutLoadingIcon(includeInvisible: Boolean) {
     // null when called through updateUI from a superclass constructor
     myUpdater.updateActions(now = true, forced = false, includeInvisible = includeInvisible)
@@ -1110,10 +1125,10 @@ open class ActionToolbarImpl @JvmOverloads constructor(
           PluginManagerCore.isRunningFromSources() ||
           AppMode.isRunningFromDevBuild() ||
           ApplicationManager.getApplication().isInternal) {
-        LOG.error(Throwable(message, myCreationTrace))
+        LOG.error(Throwable(message, creationTrace()))
       }
       else {
-        LOG.warn(Throwable(message, myCreationTrace))
+        LOG.warn(Throwable(message, creationTrace()))
       }
       myUpdatesWithNewButtons = -1
       myForcedUpdatesWithNewButtons = -1
@@ -1401,11 +1416,16 @@ open class ActionToolbarImpl @JvmOverloads constructor(
         "'" + myPlace + "' toolbar by default uses any focused component to update its actions. " +
         "Toolbar actions that need local UI context would be incorrectly disabled. " +
         "Please call toolbar.setTargetComponent() explicitly.",
-        myCreationTrace))
+        creationTrace()))
     }
     val target = (if (myTargetComponent != null) myTargetComponent
     else com.intellij.util.IJSwingUtilities.getFocusedComponentInWindowOrSelf(this))!!
     return DataManager.getInstance().getDataContext(target)
+  }
+
+  private fun creationTrace(): Throwable? {
+    val stackTrace = myCreationStackTrace ?: return null
+    return Throwable("toolbar creation trace").also { it.stackTrace = stackTrace }
   }
 
   override fun processMouseMotionEvent(e: MouseEvent) {

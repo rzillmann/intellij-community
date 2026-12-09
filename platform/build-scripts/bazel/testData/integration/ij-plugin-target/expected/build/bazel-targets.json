@@ -7,14 +7,10 @@
       "productionJars": [
         "out/bazel-out/jvm-fastbuild/bin/module/module.jar"
       ],
-      "testTargets": [
-        "@community//module:module_test_lib.jar"
-      ],
-      "testJars": [
-        "out/bazel-out/jvm-fastbuild/bin/module/module_test_lib.jar"
-      ],
-      "exports": [],
-      "moduleLibraries": {}
+      "testTargets": [],
+      "testJars": [],
+      "moduleLibraries": {},
+      "moduleDescriptor": "@community//module:resources/intellij.module.xml"
     },
     "intellij.plugin": {
       "productionTargets": [
@@ -23,13 +19,8 @@
       "productionJars": [
         "out/bazel-out/jvm-fastbuild/bin/plugin/plugin.jar"
       ],
-      "testTargets": [
-        "@community//plugin:plugin_test_lib.jar"
-      ],
-      "testJars": [
-        "out/bazel-out/jvm-fastbuild/bin/plugin/plugin_test_lib.jar"
-      ],
-      "exports": [],
+      "testTargets": [],
+      "testJars": [],
       "moduleLibraries": {}
     }
   },
@@ -41,7 +32,7 @@
   "pluginDistributionTargets": {
     "intellij.plugin": {
       "target": "@community//plugin:plugin_plugin",
-      "distributionDirectory": "out/bazel-out/jvm-fastbuild/bin/plugin/plugin"
+      "distributionDirectory": "out/bazel-out/jvm-fastbuild/bin/plugin/plugin_plugin_dist"
     }
   }
 }

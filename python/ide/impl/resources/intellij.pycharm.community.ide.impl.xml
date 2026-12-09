@@ -2,7 +2,6 @@
   <!--Customization code for both Community and Pro PyCharms-->
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
-    <plugin id="com.intellij.modules.python"/>
     <module name="intellij.libraries.guava"/>
     <module name="intellij.libraries.http.client"/>
     <module name="intellij.libraries.jetbrains.annotations"/>
@@ -47,16 +46,19 @@
     <module name="intellij.platform.whatsNew"/>
     <module name="intellij.platform.workspace.jps"/>
     <module name="intellij.platform.workspace.storage"/>
+    <module name="intellij.python.ast"/>
     <module name="intellij.python.community.common"/>
-    <module name="intellij.python.community.execService.python"/>
-    <module name="intellij.python.community.impl.poetry.common"/>
+    <module name="intellij.python.community.impl"/>
+    <module name="intellij.python.community.services.systemPython"/>
+    <module name="intellij.python.pyproject"/>
+    <module name="intellij.python.sdk.backend"/>
     <module name="intellij.python.sdk.common"/>
-    <module name="intellij.python.uv.common"/>
+    <module name="intellij.python.sourceRoots"/>
+    <module name="intellij.python.syntax.core"/>
   </dependencies>
   <!-- endregion -->
 
   <projectListeners>
-    <listener class="com.intellij.pycharm.community.ide.impl.PyModuleListener" topic="com.intellij.openapi.project.ModuleListener"/>
     <listener class="com.intellij.pycharm.community.ide.impl.PySdkFromEnvironmentVariableConfigurator"
               topic="com.intellij.workspaceModel.ide.JpsProjectLoadedListener"/>
   </projectListeners>
@@ -69,6 +71,8 @@
   <extensions defaultExtensionNs="com.intellij">
     <registryKey defaultValue="[off|on*|ask]" description="Load project structure from pyproject.toml" key="intellij.python.pyproject.model"
                  restartRequired="true" overrides="true"/>
+    <registryKey defaultValue="true" key="python.pyproject.model.owns.modules" overrides="true"
+                 description="The pyproject.toml model owns its modules: it renames them and syncs all their dependencies and roots"/>
     <projectService serviceInterface="com.intellij.psi.search.ProjectScopeBuilder"
                     serviceImplementation="com.intellij.pycharm.community.ide.impl.PyProjectScopeBuilder"
                     overrides="true"/>
@@ -91,85 +95,26 @@
     <applicationService serviceInterface="com.intellij.lang.IdeLanguageCustomization"
                         serviceImplementation="com.intellij.pycharm.community.ide.impl.PyCharmPythonIdeLanguageCustomization"
                         overrides="true"/>
+    <applicationService serviceInterface="com.intellij.ui.IdeUICustomization"
+                        serviceImplementation="com.intellij.pycharm.community.ide.impl.PyCharmIdeUICustomization"
+                        overrides="true"/>
 
     <!--Settings -->
-    <projectConfigurable groupId="project"
-                         id="com.intellij.pycharm.community.ide.impl.configuration.PythonContentEntriesConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PythonContentEntriesConfigurable.display.name"
-                         provider="com.intellij.pycharm.community.ide.impl.configuration.PythonContentEntriesConfigurableProvider"
-                         groupWeight="15"
-                         nonDefaultProject="true"/>
-
-    <projectConfigurable groupId="project"
-                         id="com.intellij.pycharm.community.ide.impl.configuration.PyDependenciesConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyDependenciesConfigurable.pycharm.display.name"
-                         provider="com.intellij.pycharm.community.ide.impl.configuration.PyDependenciesConfigurableProvider"
-                         groupWeight="5"/>
-
-    <groupConfigurable id="python.group.settings"
-                       parentId="root"
-                       weight="1000"
-                       bundle="messages.PyBundle"
-                       displayNameKey="settings.python.group.title"
-                       descriptionKey="settings.python.group.description"/>
-
     <groupConfigurable id="python.tools.group.settings"
                        parentId="python.group.settings"
                        weight="72"
                        bundle="messages.PyBundle"
                        displayNameKey="settings.python.tools.group.title"
                        descriptionKey="settings.python.tools.group.description"/>
-
-    <!-- Interpreter Settings Redesign (PY-89840). On (default): new pages replace legacy ones. Off: legacy layout. -->
-    <registryKey defaultValue="true"
-                 description="PY-89840 Interpreter Settings Redesign: show new 'All Interpreters' and 'Workspace/Project Structure' pages instead of the legacy 'Python | Interpreter' and 'Project Structure' pages"
-                 key="python.interpreter.settings.redesign"
-                 restartRequired="false"/>
-
-    <projectConfigurable groupId="python.group.settings"
-                         id="com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyActiveSdkModuleConfigurable.pycharm.interpreter.display.name"
-                         provider="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyCharmPyActiveSdkModuleConfigurableProvider"
-                         groupWeight="200"/> <!-- id is used in InterpreterSettingsQuickFix.showPythonInterpreterSettings -->
-
-    <!-- New "Python | All Interpreters" page (PY-89840); gated by python.interpreter.settings.redesign -->
-    <projectConfigurable groupId="python.group.settings"
-                         id="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyAllInterpretersConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyAllInterpretersConfigurable.display.name"
-                         provider="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyAllInterpretersConfigurableProvider"
-                         groupWeight="199"/>
-
-    <!-- New Project/Workspace Structure page (PY-89840); gated by python.interpreter.settings.redesign. -->
-    <projectConfigurable groupId="root"
-                         id="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyWorkspaceStructureConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyWorkspaceStructureConfigurable.display.name"
-                         provider="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyWorkspaceStructureConfigurableProvider"
-                         groupWeight="1010"
-                         nonDefaultProject="true"/>
   </extensions>
 
   <extensions defaultExtensionNs="com.intellij">
-
-    <!-- Routes the "Interpreter Settings" quick fix to the redesigned Workspace Structure page (PY-89840). -->
-    <applicationService
-      serviceInterface="com.jetbrains.python.sdk.inspections.PythonInterpreterSettingsNavigator"
-      serviceImplementation="com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyWorkspaceStructureSettingsNavigator"/>
-
 
     <applicationConfigurable id="memory.settings" groupWeight="45"
                              key="settings.memory.group.title"
                              bundle="messages.PyBundle"
                              instance="com.intellij.pycharm.community.ide.impl.settings.MemoryUsageConfigurable"
                              groupId="root"/>
-
-    <statusBarWidgetFactory id="pythonInterpreterWidget"
-                            implementation="com.intellij.pycharm.community.ide.impl.configuration.PySdkStatusBarWidgetFactory"
-                            order="after CodeStyleStatusBarWidget, before git, before hg, before Notifications"/>
 
     <directoryProjectConfigurator implementation="com.intellij.pycharm.community.ide.impl.PythonSourceRootConfigurator" id="sourceRoot"
                                   order="after sdk"/>
@@ -188,19 +133,10 @@
 
     <optionsApplicabilityFilter implementation="com.intellij.pycharm.community.ide.impl.PyOptionsApplicabilityFilter"/>
 
-    <applicationService serviceInterface="com.jetbrains.python.run.PyCommonOptionsFormFactory"
-                        serviceImplementation="com.intellij.pycharm.community.ide.impl.PyIdeCommonOptionsFormFactory"/>
-
-    <applicationService serviceInterface="com.jetbrains.python.run.PyCommonFragmentsBuilder"
-                        serviceImplementation="com.intellij.pycharm.community.ide.impl.PyIdeCommonFragmentsBuilder"/>
-
     <applicationService serviceInterface="com.intellij.platform.whatsNew.WhatsNewInVisionContentProvider"
                         serviceImplementation="com.intellij.pycharm.community.ide.impl.whatsnew.PyCharmWhatsNewInVisionContentProvider"
                         overrides="true"/>
 
-
-    <workspaceModel.fileIndexContributor implementation="com.intellij.pycharm.community.ide.impl.workspaceModel.PyToxExcludeWorkspaceFileIndexContributor"/>
-    <workspaceModel.fileIndexContributor implementation="com.intellij.pycharm.community.ide.impl.workspaceModel.PySitePackagesExcludeWorkspaceFileIndexContributor"/>
 
     <applicationService serviceImplementation="com.intellij.pycharm.community.ide.impl.newProjectWizard.welcome.PyWelcomeSettings"/>
     <statistics.counterUsagesCollector

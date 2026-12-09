@@ -28,7 +28,7 @@
 //! - whether a lease release may skip the guest of a worker that runs nothing;
 //! - the start and the stop of a worker;
 //! - `pool init` and `pool gc`;
-//! - the unmaking of a slot that `pool recycle` runs, and the stop and the delete of the Lima engine of a Docker pool.
+//! - the unmaking of a slot that `pool recycle` runs, and the delete of the builder VM of the Apple `container` engine.
 //!
 //! Every caller of the other operations already knows which backend it has, so it asks the concrete backend. These
 //! operations are:
@@ -48,16 +48,15 @@
 //! caller can branch on into a worker that silently never got its shares.
 
 use avl_base::{Exit, Refusal};
-use avl_host_sys::Ctx;
 use avl_host_sys::guest::ShareMount;
+use avl_host_sys::{Ctx, SpawnOptions};
 
 use crate::worker::container_linux::ContainerLinux;
-use crate::worker::docker::Docker;
+use crate::worker::docker::{ContainerState, Docker};
 #[cfg(unix)]
 use crate::worker::parallels::Parallels;
 #[cfg(unix)]
 use crate::worker::tart::Tart;
-use crate::worker::worker::Lease;
 
 #[cfg(test)]
 mod tests;
@@ -81,15 +80,58 @@ pub(crate) fn is_unsupported(refusal: &Refusal) -> bool {
     refusal.code == UNSUPPORTED_CODE
 }
 
+/// The argv of a host command of a backend: its `program`, then the `arguments`.
+pub(crate) fn host_argv(program: String, arguments: &[&str]) -> Vec<String> {
+    std::iter::once(program)
+        .chain(arguments.iter().map(|argument| (*argument).to_owned()))
+        .collect()
+}
+
+/// `<head> exec [-i] <worker> <argv…>`, the guest command line of Tart and of Docker.
+///
+/// The one spelling of that line, and the one place its head is declared to phase timing, so a spawn that did not
+/// come through here is a host call by construction. `-i` keeps stdin open and is passed exactly when the caller has
+/// stdin. Never `-t`: a tty would rewrite the relay's bytes and the file writes that `tee` carries. `docker exec`
+/// lands as root, so the `sudo -H -u admin` prefix every guest step already has applies unchanged.
+///
+/// The head is the `resolved_program` of the backend, not the program of the gate: `daemon stop` and `daemon log`
+/// reach the guest without the gate, and an empty head would reach the spawn. The head is not read from the
+/// settings either, because the pinned executable that the gate resolved lives in the backend.
+fn exec_argv(ctx: &Ctx, head: String, worker: &str, argv: &[String], interactive: bool) -> Vec<String> {
+    ctx.timeline().declare_guest_head(&head);
+    let mut line = vec![head, "exec".to_owned()];
+    if interactive {
+        line.push("-i".to_owned());
+    }
+    line.push(worker.to_owned());
+    line.extend_from_slice(argv);
+    line
+}
+
 // --- the machine ---------------------------------------------------------------------------------------------
 
 /// The configured backend's concrete implementation. Exactly one, so a branch cannot reach for the wrong one.
 ///
 /// Every question takes a worker name rather than the value holding one, because a backend instance serves the
 /// whole pool: `pool gc` walks every slot. On Windows the Docker and the container-linux backends are the only ones.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a manager holds one machine for its whole life, so a box would save no memory"
+/// What the controller can observe of one slot without a start: the facts that rank a free slot for a lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotState {
+    Running,
+    /// The machine exists and does not run, so it keeps its disk or its volume.
+    Stopped,
+    /// No machine has the name of the slot.
+    Absent,
+    /// The backend gave no answer.
+    Unknown,
+}
+
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::large_enum_variant,
+        reason = "a manager holds one machine for its whole life, so a box would save no memory"
+    )
 )]
 pub(crate) enum Machine {
     #[cfg(unix)]
@@ -129,17 +171,6 @@ impl Machine {
         }
     }
 
-    /// [`Machine::require_available`] for the holder of `lease`, on its own worker. Only the Docker backend reads the
-    /// lease: its Lima engine may be made again under the caller's own lease ([`Docker::require_available_for`]).
-    pub(crate) async fn require_available_for_lease(&self, ctx: &Ctx, lease: &Lease) -> Result<(), Refusal> {
-        match self {
-            Self::Docker(docker) => docker.require_available_for(ctx, Some(lease)).await,
-            #[cfg(unix)]
-            Self::Tart(_) | Self::Parallels(_) => self.require_available(ctx, &lease.worker).await,
-            Self::ContainerLinux(_) => self.require_available(ctx, &lease.worker).await,
-        }
-    }
-
     /// The host command line that runs `argv` inside the worker.
     ///
     /// `interactive` asks for stdin to be carried. Tart and Docker have a flag for it (`-i`); Parallels' equivalent
@@ -152,11 +183,24 @@ impl Machine {
     pub(crate) async fn guest_argv(&self, ctx: &Ctx, worker: &str, argv: &[String], interactive: bool) -> Result<Vec<String>, Refusal> {
         match self {
             #[cfg(unix)]
-            Self::Tart(tart) => tart.guest_argv(ctx, worker, argv, interactive).await,
+            Self::Tart(tart) => Ok(exec_argv(ctx, tart.resolved_program(ctx).await?, worker, argv, interactive)),
             #[cfg(unix)]
             Self::Parallels(parallels) => Ok(parallels.guest_argv(ctx, worker, argv)),
-            Self::Docker(docker) => docker.guest_argv(ctx, worker, argv, interactive).await,
+            Self::Docker(docker) => Ok(exec_argv(ctx, docker.resolved_program(ctx).await?, worker, argv, interactive)),
             Self::ContainerLinux(container_linux) => Ok(container_linux.guest_argv(ctx, worker, argv, interactive)),
+        }
+    }
+
+    /// The options of a guest command line of this machine: `options`, and the run again of a failure of the launcher
+    /// that this backend knows, such as the channel of `prlctl exec`
+    /// ([`PRLCTL_EXEC_CHANNEL_FAILURE`](crate::worker::parallels::PRLCTL_EXEC_CHANNEL_FAILURE)).
+    pub(crate) fn guest_options(&self, options: &SpawnOptions) -> SpawnOptions {
+        match self {
+            #[cfg(unix)]
+            Self::Parallels(_) if options.transient_failure.is_none() => {
+                options.clone().retrying(crate::worker::parallels::PRLCTL_EXEC_CHANNEL_FAILURE)
+            }
+            _ => options.clone(),
         }
     }
 
@@ -168,6 +212,52 @@ impl Machine {
             Self::Tart(_) | Self::Parallels(_) => ShareMount::VirtioFs,
             Self::Docker(_) | Self::ContainerLinux(_) => ShareMount::Bind,
         }
+    }
+
+    /// The state of each slot in `workers`, asked without a start and without a change: the facts that rank a free
+    /// slot for a lease ([`crate::worker::lease::SlotReason`]).
+    ///
+    /// Tart answers from its run process and its VM list. Docker answers from `inspect` once its engine answers, and a
+    /// Docker engine that is down is not started, so each slot is then [`SlotState::Unknown`]. A backend with one
+    /// slot, Parallels and `container-linux`, answers [`SlotState::Unknown`] and asks nothing. A probe that fails is
+    /// [`SlotState::Unknown`] too: the ranking is a preference, never a refusal.
+    pub(crate) async fn slot_states(&self, ctx: &Ctx, workers: &[&str]) -> Vec<SlotState> {
+        let mut states = Vec::with_capacity(workers.len());
+        match self {
+            #[cfg(unix)]
+            Self::Tart(tart) => {
+                for worker in workers {
+                    states.push(match tart.running(ctx, worker).await {
+                        Ok(true) => SlotState::Running,
+                        Ok(false) => match tart.exists(ctx, worker).await {
+                            Ok(true) => SlotState::Stopped,
+                            Ok(false) => SlotState::Absent,
+                            Err(_) => SlotState::Unknown,
+                        },
+                        Err(_) => SlotState::Unknown,
+                    });
+                }
+            }
+            Self::Docker(docker) => {
+                let reached = docker.reach_engine(ctx).await.unwrap_or(false);
+                for worker in workers {
+                    states.push(if reached {
+                        match docker.state(ctx, worker).await {
+                            Ok(ContainerState::Running) => SlotState::Running,
+                            Ok(ContainerState::Absent) => SlotState::Absent,
+                            Ok(_) => SlotState::Stopped,
+                            Err(_) => SlotState::Unknown,
+                        }
+                    } else {
+                        SlotState::Unknown
+                    });
+                }
+            }
+            #[cfg(unix)]
+            Self::Parallels(_) => states.resize(workers.len(), SlotState::Unknown),
+            Self::ContainerLinux(_) => states.resize(workers.len(), SlotState::Unknown),
+        }
+        states
     }
 
     /// Whether the worker's machine is up, by whatever this backend can observe. Not "is the guest ready": a

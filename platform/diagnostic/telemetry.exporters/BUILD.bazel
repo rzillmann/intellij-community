@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -29,13 +30,13 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/opentelemetry-semconv"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/jetbrains/annotations",
         "//platform/diagnostic/telemetry",
         "//libraries/opentelemetry",
-        "//libraries/opentelemetry-semconv",
         "//libraries/opentelemetry-exporter-otlp-common",
         "//platform/util/http",
         "//libraries/kotlinx/coroutines/core",
@@ -48,44 +49,12 @@ jvm_library(
         "//libraries/kotlinx/serialization/protobuf",
     ],
 )
-
-jvm_library(
-    name = "telemetry.exporters_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_telemetry.exporters",
-    module_name = "intellij.platform.diagnostic.telemetry.exporters",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":telemetry.exporters",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/diagnostic/telemetry:telemetry_test_lib",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/opentelemetry-semconv:opentelemetry-semconv_test_lib",
-        "//libraries/opentelemetry-exporter-otlp-common:opentelemetry-exporter-otlp-common_test_lib",
-        "//platform/util/http:http_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//libraries/jackson3/jackson:libraries-jackson3_test_lib",
-        "//libraries/jackson3/databind:databind_test_lib",
-        "//libraries/jackson3/module-kotlin:libraries-jackson3-module-kotlin_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/protobuf:protobuf_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.diagnostic.telemetry.exporters` end
 
 ### auto-generated section `iml intellij.platform.diagnostic.telemetry.exporters` start
-exports_files(
-    [
-        "intellij.platform.diagnostic.telemetry.exporters.iml",
-        "resources/intellij.platform.diagnostic.telemetry.exporters.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.diagnostic.telemetry.exporters",
+    descriptors = ["resources/intellij.platform.diagnostic.telemetry.exporters.xml"],
+    target = "telemetry.exporters",
 )
 ### auto-generated section `iml intellij.platform.diagnostic.telemetry.exporters` end

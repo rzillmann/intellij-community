@@ -1094,6 +1094,25 @@ f:com.intellij.codeInspection.options.OptPane
 - s:checkboxPanel(com.intellij.codeInspection.options.OptCheckbox[]):com.intellij.codeInspection.options.OptCheckboxPanel
 - s:horizontalStack(com.intellij.codeInspection.options.OptRegularComponent[]):com.intellij.codeInspection.options.OptHorizontalStack
 - s:pane(com.intellij.codeInspection.options.OptRegularComponent[]):com.intellij.codeInspection.options.OptPane
+- s:radioButton(java.lang.String,java.lang.Enum,java.lang.String,com.intellij.codeInspection.options.OptRegularComponent[]):com.intellij.codeInspection.options.OptRadioButton
+- s:radioButton(java.lang.String,java.lang.String,java.lang.String,com.intellij.codeInspection.options.OptRegularComponent[]):com.intellij.codeInspection.options.OptRadioButton
+f:com.intellij.codeInspection.options.OptRadioButton
+- java.lang.Record
+- com.intellij.codeInspection.options.OptControl
+- com.intellij.codeInspection.options.OptDescribedComponent
+- com.intellij.codeInspection.options.OptRegularComponent
+- <init>(java.lang.String,com.intellij.codeInspection.options.LocMessage,java.lang.String,java.util.List,com.intellij.openapi.util.text.HtmlChunk):V
+- bindId():java.lang.String
+- children():java.util.List
+- description():com.intellij.openapi.util.text.HtmlChunk
+- description(com.intellij.openapi.util.text.HtmlChunk):com.intellij.codeInspection.options.OptRadioButton
+- description(java.lang.String):com.intellij.codeInspection.options.OptRadioButton
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- isSelectedFor(java.lang.Object):Z
+- key():java.lang.String
+- label():com.intellij.codeInspection.options.LocMessage
+- prefix(java.lang.String):com.intellij.codeInspection.options.OptRadioButton
 com.intellij.codeInspection.options.OptRegularComponent
 - com.intellij.codeInspection.options.OptComponent
 - prefix(java.lang.String):com.intellij.codeInspection.options.OptRegularComponent
@@ -1239,6 +1258,9 @@ a:com.intellij.ide.scratch.ScratchFileService
 e:com.intellij.ide.scratch.ScratchFileService$Option
 - java.lang.Enum
 f:com.intellij.ide.scratch.ScratchUtil
+- sf:SCRATCHES_ROOT_TYPE_ID:java.lang.String
+- s:findScratchesRootType():com.intellij.ide.scratch.RootType
+- s:isInScratchesRoot(com.intellij.openapi.vfs.VirtualFile):Z
 - s:isScratch(com.intellij.openapi.vfs.VirtualFile):Z
 f:com.intellij.lang.BracePair
 - getLeftBraceType():com.intellij.psi.tree.IElementType
@@ -1339,6 +1361,7 @@ Fc:com.intellij.lang.annotation.AnnotationSession
 com.intellij.lang.annotation.Annotator
 - com.intellij.openapi.project.PossiblyDumbAware
 - a:annotate(com.intellij.psi.PsiElement,com.intellij.lang.annotation.AnnotationHolder):V
+- runInBatchMode():Z
 a:com.intellij.lang.annotation.ExternalAnnotator
 - com.intellij.openapi.project.PossiblyDumbAware
 - <init>():V
@@ -1446,6 +1469,7 @@ com.intellij.modcommand.ModCommand
 - s:chooseAction(java.lang.String,java.util.List):com.intellij.modcommand.ModCommand
 - s:chooseAction(java.lang.String,com.intellij.modcommand.ModCommandAction[]):com.intellij.modcommand.ModCommand
 - s:copyToClipboard(java.lang.String):com.intellij.modcommand.ModCommand
+- s:editOptions(com.intellij.psi.PsiElement,java.lang.String,java.util.function.Supplier,Z,java.util.function.BiFunction):com.intellij.modcommand.ModCommand
 - s:error(java.lang.String):com.intellij.modcommand.ModCommand
 - s:highlight(com.intellij.openapi.editor.colors.TextAttributesKey,com.intellij.psi.PsiElement[]):com.intellij.modcommand.ModCommand
 - s:highlight(com.intellij.psi.PsiElement[]):com.intellij.modcommand.ModCommand
@@ -1465,6 +1489,7 @@ com.intellij.modcommand.ModCommand
 - s:psiUpdateStep(com.intellij.psi.PsiElement,java.lang.String,java.util.function.BiConsumer,java.util.function.Function):com.intellij.modcommand.ModCommandAction
 - s:select(com.intellij.psi.PsiElement):com.intellij.modcommand.ModCommand
 - s:showConflicts(java.util.Map):com.intellij.modcommand.ModCommand
+- s:showConflictsAtPlaces(java.util.Map):com.intellij.modcommand.ModCommand
 - unpack():java.util.List
 - s:updateInspectionOption(com.intellij.psi.PsiElement,com.intellij.codeInspection.InspectionProfileEntry,java.util.function.Consumer):com.intellij.modcommand.ModCommand
 com.intellij.modcommand.ModCommandAction
@@ -1591,6 +1616,9 @@ a:com.intellij.modcommand.PsiUpdateModCommandAction
 a:com.intellij.modcommand.PsiUpdateModCommandQuickFix
 - com.intellij.modcommand.ModCommandQuickFix
 - <init>():V
+com.intellij.model.psi.PsiCompletableReference
+- com.intellij.model.psi.PsiSymbolReference
+- a:getCompletionVariants():java.util.Collection
 com.intellij.openapi.actionSystem.ShortcutProvider
 - a:getShortcut():com.intellij.openapi.actionSystem.ShortcutSet
 com.intellij.openapi.application.WriteActionAware
@@ -1657,6 +1685,7 @@ Fa:com.intellij.openapi.fileEditor.FileEditorManager
 - a:getEditors(com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.fileEditor.FileEditor[]
 - getFocusedEditor():com.intellij.openapi.fileEditor.FileEditor
 - sf:getInstance(com.intellij.openapi.project.Project):com.intellij.openapi.fileEditor.FileEditorManager
+- sf:getInstanceAsync(com.intellij.openapi.project.Project,kotlin.coroutines.Continuation):java.lang.Object
 - a:getOpenFiles():com.intellij.openapi.vfs.VirtualFile[]
 - a:getProject():com.intellij.openapi.project.Project
 - getSelectedEditor():com.intellij.openapi.fileEditor.FileEditor
@@ -1671,6 +1700,7 @@ Fa:com.intellij.openapi.fileEditor.FileEditorManager
 - updateFilePresentation(com.intellij.openapi.vfs.VirtualFile):V
 f:com.intellij.openapi.fileEditor.FileEditorManager$Companion
 - f:getInstance(com.intellij.openapi.project.Project):com.intellij.openapi.fileEditor.FileEditorManager
+- f:getInstanceAsync(com.intellij.openapi.project.Project,kotlin.coroutines.Continuation):java.lang.Object
 f:com.intellij.openapi.fileEditor.FileEditorManagerEvent
 - f:getManager():com.intellij.openapi.fileEditor.FileEditorManager
 - f:getNewEditor():com.intellij.openapi.fileEditor.FileEditor
@@ -1700,7 +1730,6 @@ e:com.intellij.openapi.fileEditor.FileEditorPolicy
 com.intellij.openapi.fileEditor.FileEditorProvider
 - com.intellij.openapi.project.PossiblyDumbAware
 - sf:EMPTY_ARRAY:com.intellij.openapi.fileEditor.FileEditorProvider[]
-- sf:EP_FILE_EDITOR_PROVIDER:com.intellij.openapi.extensions.ExtensionPointName
 - sf:KEY:com.intellij.openapi.util.Key
 - a:accept(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):Z
 - acceptRequiresReadAction():Z
@@ -1711,6 +1740,15 @@ com.intellij.openapi.fileEditor.FileEditorProvider
 - readState(org.jdom.Element,com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.fileEditor.FileEditorState
 - readState(org.jdom.Element,com.intellij.openapi.project.Project,kotlin.Lazy):com.intellij.openapi.fileEditor.FileEditorState
 - writeState(com.intellij.openapi.fileEditor.FileEditorState,com.intellij.openapi.project.Project,org.jdom.Element):V
+f:com.intellij.openapi.fileEditor.FileEditorProviderBean
+- com.intellij.serviceContainer.BaseKeyedLazyInstance
+- allowedInUntrustedFiles:Z
+- fileType:java.lang.String
+- id:java.lang.String
+- implementation:java.lang.String
+- isDocumentRequired:Z
+- f:getImplementation():java.lang.String
+- f:setImplementation(java.lang.String):V
 com.intellij.openapi.fileEditor.FileNavigator
 - sf:Companion:com.intellij.openapi.fileEditor.FileNavigator$Companion
 - canNavigate(com.intellij.openapi.fileEditor.OpenFileDescriptor):Z
@@ -1764,7 +1802,7 @@ com.intellij.openapi.vfs.LocalFileOperationsHandler
 a:com.intellij.openapi.vfs.LocalFileSystem
 - com.intellij.openapi.vfs.newvfs.NewVirtualFileSystem
 - findFileByIoFile(java.io.File):com.intellij.openapi.vfs.VirtualFile
-- findFileByNioFile(java.nio.file.Path):com.intellij.openapi.vfs.VirtualFile
+- f:findFileByNioFile(java.nio.file.Path):com.intellij.openapi.vfs.VirtualFile
 - s:getInstance():com.intellij.openapi.vfs.LocalFileSystem
 - refreshAndFindFileByIoFile(java.io.File):com.intellij.openapi.vfs.VirtualFile
 - refreshAndFindFileByNioFile(java.nio.file.Path):com.intellij.openapi.vfs.VirtualFile
@@ -1839,6 +1877,7 @@ a:com.intellij.openapi.vfs.newvfs.NewVirtualFileSystem
 - com.intellij.openapi.vfs.newvfs.CachingVirtualFileSystem
 - com.intellij.openapi.vfs.newvfs.FileSystemInterface
 - <init>():V
+- addVirtualFileListenerBackgroundable(com.intellij.openapi.vfs.VirtualFileListener,com.intellij.openapi.Disposable):V
 - s:findCachedFileByPath(com.intellij.openapi.vfs.newvfs.NewVirtualFileSystem,java.lang.String):com.intellij.openapi.util.Pair
 - ps:findFileByPath(com.intellij.openapi.vfs.newvfs.NewVirtualFileSystem,java.lang.String):com.intellij.openapi.vfs.newvfs.NewVirtualFile
 - p:normalize(java.lang.String):java.lang.String

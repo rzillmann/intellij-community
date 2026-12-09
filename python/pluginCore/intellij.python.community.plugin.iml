@@ -9,8 +9,8 @@
         <compilerArguments>
           <stringArguments>
             <stringArg name="jvmTarget" arg="25" />
-            <stringArg name="apiVersion" arg="2.4" />
-            <stringArg name="languageVersion" arg="2.4" />
+            <stringArg name="apiVersion" arg="2.5" />
+            <stringArg name="languageVersion" arg="2.5" />
           </stringArguments>
         </compilerArguments>
       </configuration>
@@ -22,8 +22,11 @@
       <sourceFolder url="file://$MODULE_DIR$/resources" type="java-resource" />
     </content>
     <orderEntry type="inheritedJdk" />
-    <orderEntry type="module" module-name="intellij.toml" scope="RUNTIME" />
+    <orderEntry type="module" module-name="intellij.toml.basic.plugin" scope="RUNTIME" />
     <orderEntry type="sourceFolder" forTests="false" />
-    <orderEntry type="module" module-name="intellij.platform.lang" />
+    <orderEntry type="module" module-name="intellij.platform.lang" scope="RUNTIME" />
+    <orderEntry type="module" module-name="intellij.python.basic.plugin" scope="RUNTIME" />
+    <orderEntry type="module" module-name="intellij.python.technology" scope="RUNTIME" />
+    <orderEntry type="module" module-name="intellij.platform.rpc" scope="RUNTIME" />
   </component>
 </module>

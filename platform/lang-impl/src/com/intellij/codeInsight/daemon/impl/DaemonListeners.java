@@ -71,6 +71,7 @@ import com.intellij.openapi.editor.markup.MarkupModel;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.extensions.ExtensionPointName;
 import com.intellij.openapi.extensions.PluginDescriptor;
+import com.intellij.openapi.extensions.TechnologyFilter;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -137,6 +138,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -152,12 +154,15 @@ public final class DaemonListeners implements Disposable {
   volatile boolean cutOperationJustHappened;
   private List<Editor> myActiveEditors = Collections.emptyList();
   private final AtomicLong myFoldingStateChanged = new AtomicLong();
+  private final AtomicBoolean myTrafficLightUpdateScheduled = new AtomicBoolean();
   // some expensive flags, e.g. isMarkedExcluded and isCodeFragment are computed in BGT
   private final Alarm myRecomputeFlagsInBGT;
 
   DaemonListeners(@NotNull Project project, @NotNull DaemonCodeAnalyzerImpl daemonCodeAnalyzer, @NotNull CoroutineScope coroutineScope) {
     myProject = project;
     myDaemonCodeAnalyzer = daemonCodeAnalyzer;
+    // the daemon disposes this object also when a later statement of this constructor throws
+    Disposer.register(daemonCodeAnalyzer, this);
     myRecomputeFlagsInBGT = new Alarm(coroutineScope, Alarm.ThreadToUse.POOLED_THREAD);
 
     if (project.isDefault()) {
@@ -166,6 +171,7 @@ public final class DaemonListeners implements Disposable {
     }
 
     SimpleMessageBusConnection connection = project.getMessageBus().connect(coroutineScope);
+    SimpleMessageBusConnection appConnection = ApplicationManager.getApplication().getMessageBus().connect(coroutineScope);
     connection.subscribe(AppLifecycleListener.TOPIC, new AppLifecycleListener() {
       @Override
       public void appClosing() {
@@ -248,8 +254,8 @@ public final class DaemonListeners implements Disposable {
       }
 
       myActiveEditors = activeEditors.isEmpty() ? Collections.emptyList() : new ArrayList<>(activeEditors);
-      // do not stop daemon if idea loses/gains focus
-      stopDaemon(true, "Active editor change");
+      // in the IDE startup, the editor that gains focus is the first editor itself; this stop keeps its unfinished first pass (IJPL-258446)
+      myDaemonCodeAnalyzer.stopProcessOnActiveEditorsChange(activeEditors);
       if (ApplicationManager.getApplication().isDispatchThread() && LaterInvocator.isInModalContext()) {
         // editor appear in modal context, re-enable the daemon
         myDaemonCodeAnalyzer.setUpdateByTimerEnabled(true);
@@ -341,7 +347,7 @@ public final class DaemonListeners implements Disposable {
       public void rootsChanged(@NotNull ModuleRootEvent event) {
         stopDaemonAndRestartAllFiles("Project roots changed");
         // re-initialize TrafficLightRenderer in each editor since root change event could change highlight-ability
-        reInitTrafficLightRendererForAllEditors();
+        scheduleTrafficLightRendererReInit();
       }
     });
     connection.subscribe(AdditionalLibraryRootsListener.TOPIC, (_, _, _, _) -> stopDaemonAndRestartAllFiles("Additional libraries changed"));
@@ -512,6 +518,12 @@ public final class DaemonListeners implements Disposable {
         stopDaemonAndRestartAllFiles("Plugin unloaded");
       }
     });
+    appConnection.subscribe(TechnologyFilter.TOPIC, changed -> {
+      if (myProject.equals(changed)) {
+        stopDaemonAndRestartAllFiles("Technologies of the project changed");
+      }
+    });
+
     connection.subscribe(FileHighlightingSettingListener.SETTING_CHANGE, (root, _) ->
       ApplicationManager.getApplication().runWriteAction(() -> {
         PsiFile psiFile = root.getContainingFile();
@@ -551,6 +563,15 @@ public final class DaemonListeners implements Disposable {
       if (markup instanceof EditorMarkupModelImpl editorMarkup) {
         editorMarkup.repaintTrafficLightIcon();
       }
+    }
+  }
+
+  private void scheduleTrafficLightRendererReInit() {
+    if (myTrafficLightUpdateScheduled.compareAndSet(false, true)) {
+      ApplicationManager.getApplication().invokeLater(() -> {
+        myTrafficLightUpdateScheduled.set(false);
+        reInitTrafficLightRendererForAllEditors();
+      }, ModalityState.defaultModalityState(), myProject.getDisposed());
     }
   }
 
@@ -776,13 +797,22 @@ public final class DaemonListeners implements Disposable {
         if (affectedDocument != null) {
           // prevent Esc key to leave the document in the not-highlighted state
           // todo IJPL-339 investigate this place
-          if (!myDaemonCodeAnalyzer.getFileStatusMap().allDirtyScopesAreNullFor(affectedDocument)) {
+          if (!isAnalysisFinishedInAllEditors(affectedDocument)) {
             String name = event.getCommandName() == null ? ""
                        : ": '" + event.getCommandName() + "'" + (event.getCommandGroupId() == null ? "" : "(" + event.getCommandGroupId() + ")");
             stopDaemon(true, "Command finish" + name);
           }
         }
       }
+    }
+
+    private boolean isAnalysisFinishedInAllEditors(@NotNull Document document) {
+      for (Editor editor : EditorFactory.getInstance().getEditors(document, myProject)) {
+        if (!DaemonCodeAnalyzerEx.isHighlightingCompleted(editor, myProject)) {
+          return false;
+        }
+      }
+      return true;
     }
   }
 

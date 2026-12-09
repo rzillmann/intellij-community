@@ -1,16 +1,20 @@
 package com.intellij.platform.lsp.impl.features.quickFix
 
 import com.intellij.codeInsight.intention.IntentionAction
+import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.customization.LspCodeActionsSupport
 import com.intellij.platform.lsp.api.customization.LspIntentionAction
 import com.intellij.platform.lsp.impl.LspClientImpl
+import com.intellij.platform.lsp.impl.features.intention.isEnabledAndPreferred
 import com.intellij.platform.lsp.impl.features.intention.toCodeAction
+import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
 import com.intellij.util.application
 import org.eclipse.lsp4j.CodeAction
@@ -41,8 +45,9 @@ internal class LspQuickFixSet(
     LspQuickFixWrapper(this@LspQuickFixSet, index)
   }
 
+  // The stamp is not the VFS modification count: that moves on each write to a VFS record, for example when the
+  // document of any file loads, with no change in the project.
   private var psiModCountWhenRequestSent: Long = 0
-  private var vfsModCountWhenRequestSent: Long = 0
 
   internal fun ensureInitialized() {
     // IntentionAction.text and IntentionAction.isAvailable are normally called from BGT.
@@ -56,8 +61,7 @@ internal class LspQuickFixSet(
       ProgressManager.checkCanceled()
 
       val psiModCount = PsiManager.getInstance(lspClient.project).modificationTracker.modificationCount
-      val vfsModCount = VirtualFileManager.getInstance().modificationCount
-      if (psiModCountWhenRequestSent == psiModCount && vfsModCountWhenRequestSent == vfsModCount) {
+      if (psiModCountWhenRequestSent == psiModCount) {
         return // already up-to-date
       }
 
@@ -84,10 +88,8 @@ internal class LspQuickFixSet(
       }
       lspClient.requestExecutor
         .sendRequestAsyncButWaitForResponseWithCheckCanceled({ it.textDocumentService.codeAction(params) }) { lsp4jResults ->
-          if (psiModCount == PsiManager.getInstance(lspClient.project).modificationTracker.modificationCount &&
-              vfsModCount == VirtualFileManager.getInstance().modificationCount) {
+          if (psiModCount == PsiManager.getInstance(lspClient.project).modificationTracker.modificationCount) {
             psiModCountWhenRequestSent = psiModCount
-            vfsModCountWhenRequestSent = vfsModCount
 
             lsp4jResults?.let { codeActionsReceived(it.map { lsp4jResult -> lsp4jResult.toCodeAction() }) }
           }
@@ -102,7 +104,7 @@ internal class LspQuickFixSet(
   private fun codeActionsReceived(codeActions: List<CodeAction>) {
     val codeActionsSupport = lspClient.descriptor.lspCustomization.codeActionsCustomizer as? LspCodeActionsSupport ?: return
     var i = 0
-    for (codeAction in codeActions) {
+    for (codeAction in codeActions.sortedByDescending { it.isEnabledAndPreferred }) {
       if (i == quickFixes.size) {
         thisLogger().info("Received ${codeActions.size} quick fixes from server, only ${quickFixes.size} will be handled")
         break
@@ -117,11 +119,26 @@ internal class LspQuickFixSet(
 
 /**
  * @see [LspQuickFixSet]
+ *
+ * One instance belongs to one [LspQuickFixSet], so the resolved [lspIntentionAction] holds the project only for
+ * the lifetime of the set. The wrapper delegates [getText], [isAvailable], [generatePreview] and [invoke] to it.
  */
 private class LspQuickFixWrapper(private val quickFixSet: LspQuickFixSet, index: Int) : LspIntentionActionWrapperBase(index) {
-  override var lspIntentionAction: LspIntentionAction? = null
+  var lspIntentionAction: LspIntentionAction? = null
     get() {
       quickFixSet.ensureInitialized()
       return field
     }
+
+  override fun getText(): String = lspIntentionAction?.text ?: ""
+
+  override fun isAvailable(project: Project, editor: Editor, psiFile: PsiFile): Boolean =
+    lspIntentionAction?.isAvailable(project, editor, psiFile) == true
+
+  override fun generatePreview(project: Project, editor: Editor, psiFile: PsiFile): IntentionPreviewInfo =
+    lspIntentionAction?.generatePreview(project, editor, psiFile) ?: IntentionPreviewInfo.EMPTY
+
+  override fun invoke(project: Project, editor: Editor, psiFile: PsiFile) {
+    lspIntentionAction?.invoke(project, editor, psiFile)
+  }
 }

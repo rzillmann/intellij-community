@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -44,8 +45,11 @@ jvm_library(
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-surface:libraries-kotlinc-kotlin-analysis-api-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation:libraries-kotlinc-kotlin-analysis-api-implementation",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation-cli-options:libraries-kotlinc-kotlin-analysis-api-implementation-cli-options",
+        "//plugins/kotlin/jps/util/runtime",
         "//platform/analysis-api:analysis",
         "//platform/core-api:core",
         "//platform/indexing-api:indexing",
@@ -66,50 +70,12 @@ jvm_library(
         "//platform/util/jdom",
     ],
 )
-
-jvm_library(
-    name = "platforms_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_platforms",
-    module_name = "intellij.kotlin.base.platforms",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":platforms",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//plugins/kotlin/base/util:util_test_lib",
-        "//plugins/kotlin/base/compiler-configuration:compiler-configuration_test_lib",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
-        "//plugins/kotlin/base/resources:kotlin-base-resources_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//java/idea-ui:ui_test_lib",
-        "//platform/workspace/jps:jps_test_lib",
-        "//platform/backend/workspace:workspace_test_lib",
-        "//platform/workspace/storage:storage_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.kotlin.base.platforms` end
 
 ### auto-generated section `iml intellij.kotlin.base.platforms` start
-exports_files(
-    [
-        "intellij.kotlin.base.platforms.iml",
-        "resources/intellij.kotlin.base.platforms.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.base.platforms",
+    descriptors = ["resources/intellij.kotlin.base.platforms.xml"],
+    target = "platforms",
 )
 ### auto-generated section `iml intellij.kotlin.base.platforms` end

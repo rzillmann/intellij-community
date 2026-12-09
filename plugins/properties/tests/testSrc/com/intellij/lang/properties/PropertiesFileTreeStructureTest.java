@@ -4,12 +4,25 @@ package com.intellij.lang.properties;
 import com.intellij.ide.util.treeView.smartTree.Sorter;
 import com.intellij.lang.properties.structureView.GroupByWordPrefixes;
 import com.intellij.lang.properties.structureView.PropertiesFileStructureViewModel;
+import com.intellij.openapi.project.Project;
 import com.intellij.testFramework.PlatformTestUtil;
-import com.intellij.testFramework.fixtures.BasePlatformTestCase;
+import com.intellij.testFramework.StructureViewComponentTestUtil;
+import com.intellij.testFramework.fixtures.CodeInsightTestFixture;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import org.junit.jupiter.api.Test;
 
 import javax.swing.JTree;
 
-public class PropertiesFileTreeStructureTest extends BasePlatformTestCase {
+import static com.intellij.platform.testFramework.junit5.codeInsight.fixture.CodeInsightFixtureKt.sharedCodeInsightFixture;
+import static com.intellij.platform.testFramework.junit5.codeInsight.fixture.CodeInsightFixtureKt.sharedCodeInsightProjectFixture;
+
+@TestApplication
+public class PropertiesFileTreeStructureTest {
+  private static final TestFixture<Project> projectFixture = sharedCodeInsightProjectFixture();
+  private final TestFixture<CodeInsightTestFixture> codeInsightFixture = sharedCodeInsightFixture(projectFixture);
+
+  @Test
   public void testGrouping() {
     doTest("""
              a.b.c=dddd
@@ -27,6 +40,7 @@ public class PropertiesFileTreeStructureTest extends BasePlatformTestCase {
               b.n.p""");
   }
 
+  @Test
   public void testNesting() {
     doTest("""
              a=dddd
@@ -45,6 +59,7 @@ public class PropertiesFileTreeStructureTest extends BasePlatformTestCase {
                  d""");
   }
 
+  @Test
   public void testGroupSort() {
     doTest("""
              log4j.category.x=dd
@@ -65,6 +80,7 @@ public class PropertiesFileTreeStructureTest extends BasePlatformTestCase {
                 xdo""");
   }
 
+  @Test
   public void testFunkyGroups() {
     doTest("""
              errors.byte={0} must be a BYTE type\s
@@ -87,8 +103,9 @@ public class PropertiesFileTreeStructureTest extends BasePlatformTestCase {
   }
 
   private void doTest(String classText, String expected) {
-    myFixture.configureByText("Test.properties", classText);
-    myFixture.testStructureView(svc -> {
+    CodeInsightTestFixture myFixture = codeInsightFixture.get();
+    myFixture.configureFromExistingVirtualFile(myFixture.addFileToProject("Test.properties", classText).getVirtualFile());
+    StructureViewComponentTestUtil.testStructureView(myFixture, svc -> {
       svc.setActionActive(Sorter.getAlphaSorterId(), true);
       svc.setActionActive(GroupByWordPrefixes.ID, true);
       svc.setActionActive(PropertiesFileStructureViewModel.KIND_SORTER_ID, true);

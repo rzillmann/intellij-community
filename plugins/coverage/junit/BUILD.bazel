@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -40,35 +41,12 @@ jvm_library(
         ":java_rt_provided",
     ],
 )
-
-jvm_library(
-    name = "junit_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.java.coverage.rt.junit",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":junit",
-        "//plugins/coverage/coverage_rt:java-coverage-rt_test_lib",
-        "//plugins/coverage-common/intellij.platform.coverage.agent:coverage-agent",
-        "//plugins/coverage-common/intellij.platform.coverage.agent:coverage-agent_test_lib",
-        "//java/java-runtime:rt",
-        "//java/java-runtime:rt_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.coverage.rt.junit` end
 
 ### auto-generated section `iml intellij.java.coverage.rt.junit` start
-exports_files(
-    [
-        "intellij.java.coverage.rt.junit.iml",
-        "resources/intellij.java.coverage.rt.junit.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.coverage.rt.junit",
+    descriptors = ["resources/intellij.java.coverage.rt.junit.xml"],
+    target = "junit",
 )
 ### auto-generated section `iml intellij.java.coverage.rt.junit` end

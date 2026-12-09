@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,13 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/project/shared:project",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/analysis-api:analysis",
+        "//plugins/git4idea:vcs-git",
+    ],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
@@ -30,60 +38,22 @@ jvm_library(
         "//platform/core-api:core",
         "//platform/core-impl",
         "//platform/ide-core",
-        "//platform/project/shared:project",
         "//platform/util",
-        "//platform/platform-util-io:ide-util-io",
-        "//platform/analysis-api:analysis",
         "//platform/editor-ui-api:editor-ui",
         "//platform/vcs-api:vcs",
         "//platform/vcs-impl",
         "//platform/dvcs-impl:vcs-dvcs-impl",
-        "//plugins/git4idea:vcs-git",
         "//plugins/git4idea/backend",
         "//libraries/kotlinx/coroutines/core",
         "//libraries/kotlinx/serialization/core",
     ],
 )
-
-jvm_library(
-    name = "mcpserver.vcs_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.mcpserver.vcs",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":mcpserver.vcs",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//plugins/mcp-server:mcpserver_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/project/shared:project_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/vcs-api:vcs_test_lib",
-        "//platform/vcs-impl:vcs-impl_test_lib",
-        "//platform/dvcs-impl:vcs-dvcs-impl_test_lib",
-        "//plugins/git4idea:vcs-git_test_lib",
-        "//plugins/git4idea/backend:backend_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.mcpserver.vcs` end
 
 ### auto-generated section `iml intellij.mcpserver.vcs` start
-exports_files(
-    [
-        "intellij.mcpserver.vcs.iml",
-        "resources/intellij.mcpserver.vcs.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.mcpserver.vcs",
+    descriptors = ["resources/intellij.mcpserver.vcs.xml"],
+    target = "mcpserver.vcs",
 )
 ### auto-generated section `iml intellij.mcpserver.vcs` end

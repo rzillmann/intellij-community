@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -9,6 +10,7 @@ content_module_jar(module = ":pipenv")
 ### auto-generated section `build intellij.python.community.impl.pipenv` start
 create_kotlinc_options(
     name = "custom_pipenv",
+    opt_in = ["com.jetbrains.python.PyInternalExecApi"],
     warn = "error",
     x_warning_level = ["DEPRECATION:warning"],
 )
@@ -41,40 +43,29 @@ jvm_library(
         "//python/python-process-output/common",
         "//python/openapi:community",
         "//python/python-pytools/backend",
-    ],
-)
-
-jvm_library(
-    name = "pipenv_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_pipenv",
-    module_name = "intellij.python.community.impl.pipenv",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":pipenv",
-        "//python/pipenv/common:common_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//python/python-sdk/backend:backend_test_lib",
-        "//platform/util:util_test_lib",
-        "//python/python-process-output/common:common_test_lib",
-        "//python/openapi:community_test_lib",
-        "//python/python-pytools/backend:backend_test_lib",
+        "//python/python-packaging:packaging",
+        "//python/python-pyproject:pyproject",
+        "//python/python-requirements/backend",
+        "//python/python-requirements/common",
+        "//python/python-exec-service:community-execService",
+        "//python/python-exec-service/execService.python",
+        "//platform/projectModel-api:projectModel",
+        "//platform/analysis-api:analysis",
+        "//platform/eel",
+        "//libraries/gson",
+        "//platform/util/jdom",
+        "//platform/progress/shared:ide-progress",
+        "//python/common",
+        "//python/python-sdk/common",
+        "//platform/statistics",
     ],
 )
 ### auto-generated section `build intellij.python.community.impl.pipenv` end
 
 ### auto-generated section `iml intellij.python.community.impl.pipenv` start
-exports_files(
-    [
-        "intellij.python.community.impl.pipenv.iml",
-        "resources/intellij.python.community.impl.pipenv.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.community.impl.pipenv",
+    descriptors = ["resources/intellij.python.community.impl.pipenv.xml"],
+    target = "pipenv",
 )
 ### auto-generated section `iml intellij.python.community.impl.pipenv` end

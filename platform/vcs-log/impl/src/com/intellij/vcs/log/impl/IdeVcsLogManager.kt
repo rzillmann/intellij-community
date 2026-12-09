@@ -49,7 +49,7 @@ internal class IdeVcsLogManager(
   private val mainUiState = MutableStateFlow<MainVcsLogUi?>(null)
   val mainUi: MainVcsLogUi? get() = mainUiState.value
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createUi() {
     mainUiCs = cs.childScope("UI scope of $name", Dispatchers.UiImmediate)
 
@@ -72,9 +72,10 @@ internal class IdeVcsLogManager(
     tabsManager.createTabs()
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun runInMainUi(consumer: (MainVcsLogUi) -> Unit) {
-    val toolWindow = VcsLogContentUtil.getToolWindow(project)
+    // the main Log UI of this manager is only in a tool window of this project, and the code below waits for that UI
+    val toolWindow = VcsLogContentUtil.getOwnToolWindow(project)
     if (toolWindow == null) {
       VcsLogContentUtil.showLogIsNotAvailableMessage(project)
       return
@@ -97,14 +98,18 @@ internal class IdeVcsLogManager(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  fun openNewLogTab(location: VcsLogTabLocation, filters: VcsLogFilterCollection): MainVcsLogUi {
-    return tabsManager.openAnotherLogTab(filters, location)
+  @RequiresEdt
+  fun openNewLogTab(location: VcsLogTabLocation, filters: VcsLogFilterCollection) {
+    when (location) {
+      VcsLogTabLocation.EDITOR -> tabsManager.openAnotherEditorLogTab(filters)
+      VcsLogTabLocation.TOOL_WINDOW -> openNewLogTab(filters)
+      VcsLogTabLocation.STANDALONE -> error("Only log in editor or tool window is supported")
+    }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun openNewLogTab(filters: VcsLogFilterCollection): MainVcsLogUi {
-    return tabsManager.openAnotherLogTab(filters, VcsLogTabLocation.TOOL_WINDOW)
+    return tabsManager.openAnotherToolWindowLogTab(filters)
   }
 
   override fun getLogUis(): List<VcsLogUi> {
@@ -149,6 +154,7 @@ internal class IdeVcsLogManager(
     }
     // At this point we know that commit exists in permanent graph.
     // Try finding it in the opened tabs or open a new tab if none has a matching filter.
+    // A frame guest searches the tool window of its frame owner, and skips the main Log there: see findOwnMainLog.
     val window = VcsLogContentUtil.getToolWindow(project) ?: return null
 
     return tryShowCommitSync(window, hash, root, requestFocus, predicate)
@@ -182,7 +188,7 @@ internal class IdeVcsLogManager(
         }
 
     val selectedContent = contentManager.selectedContent
-    val mainContent = VcsLogContentUtil.findMainLog(contentManager)
+    val mainContent = VcsLogContentUtil.findOwnMainLog(project, toolWindow, contentManager)
 
     if (selectedContent != null && selectedContent != mainContent) {
       val ui = VcsLogContentUtil.getLogUi(selectedContent.component)?.showIfPossible()
@@ -240,7 +246,7 @@ internal class IdeVcsLogManager(
         }
 
     val selectedContent = contentManager.selectedContent
-    val mainContent = VcsLogContentUtil.findMainLog(contentManager)
+    val mainContent = VcsLogContentUtil.findOwnMainLog(project, toolWindow, contentManager)
 
     if (selectedContent != null && selectedContent != mainContent) {
       val ui = VcsLogContentUtil.getLogUi(selectedContent.component)?.showIfPossible()
@@ -273,14 +279,14 @@ internal class IdeVcsLogManager(
         }
       }
 
-    val ui = openNewLogTab(VcsLogTabLocation.TOOL_WINDOW, VcsLogFilterObject.EMPTY_COLLECTION)
+    val ui = openNewLogTab(VcsLogFilterObject.EMPTY_COLLECTION)
     if (!ui.showCommit(hash, root, false)) return null
 
     toolWindow.activateOrShow(requestFocus)
     return ui
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun disposeUi() {
     Disposer.dispose(tabsManager)
     mainUiCs.cancel()

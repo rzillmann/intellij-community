@@ -24,6 +24,7 @@ import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.SimpleToolWindowPanel
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.ToolWindowContentUiType
 import com.intellij.openapi.wm.impl.DockToolWindowAction
@@ -50,6 +51,7 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.Graphics
+import java.awt.event.InputEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.util.function.Supplier
@@ -72,6 +74,11 @@ abstract class ToolWindowHeader internal constructor(
 
   @ApiStatus.Internal
   companion object {
+    /**
+     * Marks a header that shows in the title bar row of macOS, in one row with the window buttons.
+     */
+    internal val IN_MAC_TITLE_BAR: Key<Boolean> = Key.create("ToolWindowHeader.IN_MAC_TITLE_BAR")
+
     internal fun getUnscaledHeight() = if (ExperimentalUI.isNewUI()) {
       JBUI.CurrentTheme.ToolWindow.headerHeight()
     }
@@ -88,6 +95,7 @@ abstract class ToolWindowHeader internal constructor(
     override fun popupMenuWillBecomeInvisible(event: PopupMenuEvent) = setPopupShowing(false)
     override fun popupMenuCanceled(event: PopupMenuEvent) = setPopupShowing(false)
   }
+  private val optionsPopupState = PopupState.forPopupMenu()
 
   var isPopupShowing: Boolean = false
     private set
@@ -116,7 +124,7 @@ abstract class ToolWindowHeader internal constructor(
     @Suppress("LeakingThis")
     add(westPanel.component)
     ToolWindowContentUi.initMouseListeners(westPanel.component, contentUi, true)
-    val commonActionsGroup = DefaultActionGroup(DockToolWindowAction(), ShowOptionsAction(), HideAction())
+    val commonActionsGroup = DefaultActionGroup(DockToolWindowAction(), ShowOptionsAction(), HideAction { hideToolWindow() })
     toolbar = object : ActionToolbarImpl(
       ActionPlaces.TOOLWINDOW_TITLE,
       object : ActionGroup(), DumbAware {
@@ -154,6 +162,10 @@ abstract class ToolWindowHeader internal constructor(
           val tabListAction = e.actionManager.getAction("TabList")
           if (hideCommonActions == true) {
             return arrayOf(tabListAction)
+          }
+          if (toolWindow.decorator?.hasProjectSelectorRow() == true) {
+            // the row of the project selector has the window buttons
+            return arrayOf(tabListAction, *extraActions.toTypedArray())
           }
           return arrayOf(tabListAction, *extraActions.toTypedArray(), commonActionsGroup)
         }
@@ -241,6 +253,11 @@ abstract class ToolWindowHeader internal constructor(
 
     object : DoubleClickListener() {
       override fun onDoubleClick(event: MouseEvent): Boolean {
+        if (ClientProperty.isTrue(this@ToolWindowHeader, IN_MAC_TITLE_BAR)) {
+          // the window zooms on its own
+          return true
+        }
+
         val manager = toolWindow.toolWindowManager
         manager.setMaximized(this@ToolWindowHeader.toolWindow, !manager.isMaximized(this@ToolWindowHeader.toolWindow))
         return true
@@ -278,6 +295,28 @@ abstract class ToolWindowHeader internal constructor(
   }
 
   fun getToolbar(): ActionToolbar = toolbar
+
+  /**
+   * Returns true if a press on [deepest] in the header moves the window that shows the header in its title bar row.
+   * The empty space of the header, the tab panel, and the label with the name of the tool window move the window.
+   * Another component with a mouse listener, such as a tab or a button, takes the press.
+   */
+  internal fun isTitleBarArea(deepest: Component): Boolean {
+    var component: Component? = deepest
+    while (component != null) {
+      if (component === this || SwingUtilities.isDescendingFrom(this, component)) {
+        return true
+      }
+      if (component !== westPanel.component &&
+          component !== contentUi.tabComponent &&
+          !contentUi.currentLayout.isIdLabel(component) &&
+          (component.mouseListeners.isNotEmpty() || component.mouseMotionListeners.isNotEmpty())) {
+        return false
+      }
+      component = component.parent
+    }
+    return false
+  }
 
   fun getToolbarActions(): DefaultActionGroup = actionGroup
 
@@ -342,9 +381,28 @@ abstract class ToolWindowHeader internal constructor(
     return Dimension(size.width, height)
   }
 
-  inner class ShowOptionsAction : DumbAwareAction(), FusAwareAction {
-    private val myPopupState = PopupState.forPopupMenu()
+  /**
+   * Shows the options menu of the tool window at the place of [inputEvent].
+   * The actions of the menu get the data context of [target]. Without [target], they get the data context of the toolbar of this header.
+   * The call does nothing when the menu closed a moment ago: the click that closed it must not open it again.
+   */
+  internal fun showOptionsMenu(inputEvent: InputEvent, target: JComponent? = null) {
+    if (optionsPopupState.isRecentlyHidden) return // do not show new popup
+    val popupMenu = ActionManager.getInstance().createActionPopupMenu(ActionPlaces.TOOLWINDOW_POPUP, gearProducer.get())
+    val toolbarTarget = toolbar.toolbarDataContext.getData(PlatformDataKeys.CONTEXT_COMPONENT) as? JComponent
+    popupMenu.setTargetComponent(target ?: toolbarTarget ?: this)
+    var x = 0
+    var y = 0
+    if (inputEvent is MouseEvent) {
+      x = inputEvent.x
+      y = inputEvent.y
+    }
+    optionsPopupState.prepareToShow(popupMenu.component)
+    popupMenu.component.addPopupMenuListener(popupMenuListener)
+    popupMenu.component.show(inputEvent.component, x, y)
+  }
 
+  inner class ShowOptionsAction : DumbAwareAction(), FusAwareAction {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -352,19 +410,7 @@ abstract class ToolWindowHeader internal constructor(
     }
 
     override fun actionPerformed(e: AnActionEvent) {
-      if (myPopupState.isRecentlyHidden) return // do not show new popup
-      val popupMenu = ActionManager.getInstance().createActionPopupMenu(ActionPlaces.TOOLWINDOW_POPUP, gearProducer.get())
-      popupMenu.setTargetComponent(e.getData(PlatformDataKeys.CONTEXT_COMPONENT) as? JComponent ?: this@ToolWindowHeader)
-      var x = 0
-      var y = 0
-      val inputEvent = e.inputEvent
-      if (inputEvent is MouseEvent) {
-        x = inputEvent.x
-        y = inputEvent.y
-      }
-      myPopupState.prepareToShow(popupMenu.component)
-      popupMenu.component.addPopupMenuListener(popupMenuListener)
-      popupMenu.component.show(inputEvent!!.component, x, y)
+      showOptionsMenu(e.inputEvent ?: return, e.getData(PlatformDataKeys.CONTEXT_COMPONENT) as? JComponent)
     }
 
     override fun getAdditionalUsageData(event: AnActionEvent): List<EventPair<*>> {
@@ -376,7 +422,8 @@ abstract class ToolWindowHeader internal constructor(
     }
   }
 
-  private inner class HideAction : DumbAwareAction() {
+  /** The Hide button of a tool window. [hide] hides the tool window. */
+  internal class HideAction(private val hide: () -> Unit) : DumbAwareAction() {
 
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
@@ -385,7 +432,7 @@ abstract class ToolWindowHeader internal constructor(
     }
 
     override fun actionPerformed(e: AnActionEvent) {
-      hideToolWindow()
+      hide()
     }
 
     init {

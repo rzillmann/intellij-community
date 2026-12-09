@@ -28,12 +28,11 @@ import org.jdom.Namespace
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.DescriptorDependencyWalk
 import org.jetbrains.intellij.build.DescriptorSearchPass
-import org.jetbrains.intellij.build.FrontendModuleFilter
 import org.jetbrains.intellij.build.JarPackagerDependencyHelper
 import org.jetbrains.intellij.build.ModuleOutputProvider
 import org.jetbrains.intellij.build.PLUGIN_XML_RELATIVE_PATH
 import org.jetbrains.intellij.build.dev.ClassicDevRun
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSpec
+import org.jetbrains.intellij.build.dev.LayoutAssetSpec
 import org.jetbrains.intellij.build.findFileInModuleDependenciesRecursive
 import org.jetbrains.intellij.build.findFileInModuleLibraryDependencies
 import org.jetbrains.intellij.build.findUnprocessedDescriptorContent
@@ -101,7 +100,6 @@ internal fun embedContentModules(
   xIncludeResolver: XIncludeElementResolverImpl,
   context: BuildContext,
 ) {
-  val frontendModuleFilter = context.getFrontendModuleFilter()
   val dependencyHelper = (context as BuildContextImpl).jarPackagerDependencyHelper
   for (contentElement in rootElement.getChildren("content")) {
     for (moduleElement in contentElement.getChildren("module")) {
@@ -113,15 +111,14 @@ internal fun embedContentModules(
         moduleName = moduleName,
         dependencyHelper = dependencyHelper,
         pluginLayout = pluginLayout,
-        frontendModuleFilter = frontendModuleFilter,
         outputProvider = context.outputProvider,
       )
     }
   }
 }
 
-/** The dev distribution states the embedded product descriptor patch as an omitted slot. The classic dev build runs the patch. */
-private val EMBEDDED_PRODUCT_DESCRIPTOR_DEV_SPEC: DevPluginLayoutAssetSpec = DevPluginLayoutAssetSpec.OMITTED.copy(classicDev = ClassicDevRun.RUN)
+/** The distribution states the embedded product descriptor patch as an omitted slot. The classic dev build runs the patch. */
+private val EMBEDDED_PRODUCT_DESCRIPTOR_DEV_SPEC: LayoutAssetSpec = LayoutAssetSpec.OMITTED.copy(classicDev = ClassicDevRun.RUN)
 
 /**
  * Instructs the build scripts to resolve xi:include tags and inline content modules for the core plugin descriptor of a separate product embedded in an IDE.
@@ -250,7 +247,6 @@ internal fun resolveAndCacheDescriptorForEmbeddedProduct(
         moduleName = moduleName,
         dependencyHelper = (context as BuildContextImpl).jarPackagerDependencyHelper,
         pluginLayout = pluginLayout,
-        frontendModuleFilter = context.getFrontendModuleFilter(),
         outputProvider = context.outputProvider,
       )
     }
@@ -275,7 +271,6 @@ internal fun embedContentModule(
   moduleName: String,
   dependencyHelper: JarPackagerDependencyHelper,
   pluginLayout: PluginLayout,
-  frontendModuleFilter: FrontendModuleFilter,
   outputProvider: ModuleOutputProvider,
 ) {
   resolveAndEmbedContentModuleDescriptor(
@@ -294,7 +289,6 @@ internal fun embedContentModule(
           dependencyHelper.isPluginModulePackedIntoSeparateJar(
             module = outputProvider.findRequiredModule(jpsModuleName),
             layout = pluginLayout,
-            frontendModuleFilter = frontendModuleFilter,
           )) {
         descriptor.setAttribute("separate-jar", "true")
       }
@@ -428,7 +422,7 @@ internal class XIncludeElementResolverImpl(
 
     // The whole search runs in the checkout first and only then in module output. A scope here can name every module
     // of the platform layout, and in `MODULE_OUTPUT` a *miss* still resolves that module's Bazel output - which is
-    // what declares it as an input of a dev-distribution fragment. See `DescriptorSearchPass`.
+    // what declares it as an input of a distribution fragment. See `DescriptorSearchPass`.
     for (pass in context.searchPasses) {
       for (searchPath in searchPath) {
         val descriptorCache = searchPath.descriptorCache
@@ -492,7 +486,7 @@ internal class XIncludeElementResolverImpl(
         // Generated module-set descriptors may be materialized under the module that owns the generated source,
         // while an xi:include still names the product module whose output used to receive a copy. Search the complete
         // source model before falling back to any compiled jar. This is the same deterministic last-resort scope the
-        // generated dev-distribution plan validates, and it keeps ordinary module byte changes out of unrelated
+        // generated distribution plan validates, and it keeps ordinary module byte changes out of unrelated
         // fragment keys.
         val outputProvider = context.outputProvider
         val alreadySearched = searchPath.flatMapTo(HashSet(), DescriptorSearchScope::modules)
@@ -511,16 +505,11 @@ internal class XIncludeElementResolverImpl(
       }
     }
 
-    if (DescriptorSearchPass.MODULE_OUTPUT !in context.searchPasses) {
-      for ((modules, descriptorCache, searchInDependencies) in searchPath) {
-        if (searchInDependencies == DescriptorSearchScope.SearchMode.WITHOUT_DEPENDENCIES) {
-          continue
-        }
-        for (module in modules) {
-          val data = findFileInModuleLibraryDependencies(context.outputProvider.findRequiredModule(module), loadPath, context.outputProvider) ?: continue
-          descriptorCache.putIfAbsent(loadPath, data)
-          return JDOMUtil.load(data)
-        }
+    for ((modules, descriptorCache, _) in searchPath) {
+      for (module in modules) {
+        val data = findFileInModuleLibraryDependencies(context.outputProvider.findRequiredModule(module), loadPath, context.outputProvider) ?: continue
+        descriptorCache.putIfAbsent(loadPath, data)
+        return JDOMUtil.load(data)
       }
     }
 
@@ -670,6 +659,5 @@ private val badIncludesForPluginCollector = hashSetOf(
   "META-INF/server-flags.xml",
   // intellij.bigdatatools.core doesn't depend on intellij.bigdatatools.aws
   "META-INF/bigdataide-aws.xml",
-  "META-INF/app-servers-service-view-integration.xml",
   "META-INF/js-plugin.xml",
 )

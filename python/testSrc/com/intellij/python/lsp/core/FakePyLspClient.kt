@@ -2,7 +2,6 @@
 package com.intellij.python.lsp.core
 
 import com.intellij.openapi.editor.Document
-import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.Lsp4jServer
@@ -10,7 +9,6 @@ import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientDescriptor
 import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.platform.lsp.api.LspServerState
-import com.intellij.python.ty.TyLspClientDescriptor
 import com.intellij.python.ty.TyLspIntegrationProvider
 import org.eclipse.lsp4j.InitializeResult
 import org.eclipse.lsp4j.TextDocumentIdentifier
@@ -41,6 +39,3 @@ internal fun fakePyLspClient(
   private fun unused(): Nothing = throw UnsupportedOperationException("The test only reads the descriptor")
 }
 
-/** A fake client of a Python LSP tool whose server answers for [servedModules] and is in [serverState]. */
-internal fun fakePyToolClient(vararg servedModules: Module, serverState: LspServerState = LspServerState.Running): LspClient =
-  fakePyLspClient(TyLspClientDescriptor(servedModules.first(), servedModules.toList()), serverState)

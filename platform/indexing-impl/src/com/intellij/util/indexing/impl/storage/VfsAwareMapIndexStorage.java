@@ -12,7 +12,6 @@ import com.intellij.util.indexing.impl.MapIndexStorage;
 import com.intellij.util.io.DataExternalizer;
 import com.intellij.util.io.KeyDescriptor;
 import com.intellij.util.io.StorageLockContext;
-import it.unimi.dsi.fastutil.ints.IntSet;
 import org.jetbrains.annotations.ApiStatus.Internal;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -20,10 +19,16 @@ import org.jetbrains.annotations.TestOnly;
 
 import java.io.IOException;
 import java.nio.file.FileSystem;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.IntPredicate;
+
+import static com.intellij.util.SystemProperties.getBooleanProperty;
 
 @Internal
 public class VfsAwareMapIndexStorage<Key, Value> extends MapIndexStorage<Key, Value> implements VfsAwareIndexStorage<Key, Value> {
+  private static final boolean USE_FILE_CHANNEL_KEY_HASH_LOG_STORAGE = getBooleanProperty("idea.indexes.file-channel-key-hash-log-storage", true);
+
   /**
    * Enables {@link #processKeys(Processor, GlobalSearchScope, IdFilter)} optimization in multi-project environment:
    * {@link KeyHashLog} persists (key.hash, fileId) pairs, and caches `Set(keyHash : fileId in project)` in memory,
@@ -112,22 +117,63 @@ public class VfsAwareMapIndexStorage<Key, Value> extends MapIndexStorage<Key, Va
 
   @Override
   protected void initMapAndCache() throws IOException {
+    // Reject the legacy log before the map storage registers its files.
+    if (myBuildKeyHashToVirtualFileMapping && myBaseStorageFile != null) {
+      checkKeyHashLogFormat(myBaseStorageFile);
+    }
     super.initMapAndCache();
     if (myBuildKeyHashToVirtualFileMapping && myBaseStorageFile != null) {
       FileSystem projectFileFS = myBaseStorageFile.getFileSystem();
       assert !projectFileFS.isReadOnly() : "File system " + projectFileFS + " is read only";
-      myKeyHashToVirtualFileMapping = new KeyHashLog<>(myKeyDescriptor, myBaseStorageFile, storageLockContext());
+      try {
+        myKeyHashToVirtualFileMapping = createKeyHashLog(myKeyDescriptor, myBaseStorageFile, storageLockContext());
+      }
+      catch (IOException | RuntimeException | Error e) {
+        try {
+          super.close();
+        }
+        catch (IOException | RuntimeException | Error closeError) {
+          e.addSuppressed(closeError);
+        }
+        throw e;
+      }
     }
     else {
       myKeyHashToVirtualFileMapping = null;
     }
   }
 
+  private static void checkKeyHashLogFormat(@NotNull Path baseStorageFile) throws IOException {
+    if (!USE_FILE_CHANNEL_KEY_HASH_LOG_STORAGE) return;
+
+    Path legacyLengthFile = baseStorageFile.resolveSibling(baseStorageFile.getFileName() + ".project.len");
+    if (Files.exists(legacyLengthFile)) {
+      //expect index to be rebuilt as a result, and KeyHashLog recreated with new format
+      throw new IOException("The key hash log uses the legacy format: " + baseStorageFile);
+    }
+  }
+
+  private static <Key> @NotNull KeyHashLog<Key> createKeyHashLog(@NotNull KeyDescriptor<Key> keyDescriptor,
+                                                                 @NotNull Path baseStorageFile,
+                                                                 @Nullable StorageLockContext storageLockContext) throws IOException {
+    KeyHashLogStorage storage;
+    if (USE_FILE_CHANNEL_KEY_HASH_LOG_STORAGE) {
+      checkKeyHashLogFormat(baseStorageFile);
+      storage = storageLockContext == null
+                ? new FileChannelKeyHashLogStorage(baseStorageFile)
+                : new FileChannelKeyHashLogStorage(baseStorageFile, storageLockContext.getChannelsAccessor(false));
+    }
+    else {
+      storage = new FileKeyHashLogStorage(baseStorageFile, storageLockContext);
+    }
+    return new KeyHashLog<>(keyDescriptor, storage, new FileKeyHashLogCheckpointStore(baseStorageFile));
+  }
+
   @Override
   public void flush() throws IOException {
     withWriteLock(() -> {
       super.flush();
-      if (myKeyHashToVirtualFileMapping != null) myKeyHashToVirtualFileMapping.force();
+      if (myKeyHashToVirtualFileMapping != null) myKeyHashToVirtualFileMapping.flush();
     });
   }
 
@@ -160,9 +206,9 @@ public class VfsAwareMapIndexStorage<Key, Value> extends MapIndexStorage<Key, Va
 
         Project project = scope.getProject();
         if (myKeyHashToVirtualFileMapping != null && project != null && idFilter != null) {
-          IntSet keyHashesBelongingToProject = myKeyHashToVirtualFileMapping.getSuitableKeyHashes(idFilter, project);
+          IntPredicate keyHashBelongsToProject = myKeyHashToVirtualFileMapping.getSuitableKeyHashes(idFilter, project);
           return doProcessKeys(key -> {
-            if (!keyHashesBelongingToProject.contains(myKeyDescriptor.getHashCode(key))) return true;
+            if (!keyHashBelongsToProject.test(myKeyDescriptor.getHashCode(key))) return true;
             return processor.process(key);
           });
         }

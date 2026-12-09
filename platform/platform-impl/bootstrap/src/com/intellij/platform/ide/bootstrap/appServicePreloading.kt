@@ -4,6 +4,7 @@ package com.intellij.platform.ide.bootstrap
 
 import com.intellij.diagnostic.PerformanceWatcher
 import com.intellij.history.LocalHistory
+import com.intellij.ide.ConsentOptionsProvider
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.PathMacros
@@ -22,6 +23,7 @@ import com.intellij.util.indexing.FileBasedIndex
 import com.intellij.util.ui.RawSwingDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,6 +78,10 @@ fun preloadCriticalServices(
   preloadScope.launch(CoroutineName("Eel MultiRoutingFileSystem backend")) {
     serviceAsync<MultiRoutingFileSystemBackend.InitializationService>()
   }
+  preloadScope.launch(CoroutineName("usage statistics consent") + Dispatchers.IO) {
+    // read consents from disk and cache them, so they can be safely accessed on EDT
+    app.getServiceAsyncIfDefined(ConsentOptionsProvider::class.java)?.isSendingUsageStatsAllowed
+  }
 
   return pathMacroJob
 }
@@ -97,9 +103,10 @@ private fun postAppRegistered(
 
     launch {
       fileTypeManagerJob.join()
+      // the backend module registers the index, so a light or frontend process has none
       val fileBasedIndex = span("FileBasedIndex preloading") {
-        app.serviceAsync<FileBasedIndex>()
-      }
+        app.getServiceAsyncIfDefined(FileBasedIndex::class.java)
+      } ?: return@launch
       span("FileBasedIndex.loadIndexes") {
         fileBasedIndex.loadIndexes()
       }

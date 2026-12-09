@@ -126,9 +126,9 @@ data class BuildOptions(
    * the single owner of the dev overrides, so both dev paths - the in-process assembly and the one nested in a real
    * build - agree on it.
    *
-   * It decides two things. The build date stamped into `ApplicationInfo.xml`: a dev distribution stamps none, so that
+   * It decides two things. The build date stamped into `ApplicationInfo.xml`: such a build stamps none, so that
    * the IDE resolves its build time at startup and no EAP expiration period can run out on it. And the layout callbacks
-   * of a plugin: a dev distribution skips a callback whose `DevPluginLayoutAssetSpec.runsInClassicDev` is false.
+   * of a plugin: such a build skips a callback whose `LayoutAssetSpec.runsInClassicDev` is false.
    */
   @JvmField internal val isDevDistribution: Boolean = false,
 
@@ -141,6 +141,23 @@ data class BuildOptions(
   @set:TestOnly
   @Internal
   var useReleaseCycleRelatedBundlingRestrictions: Boolean = true,
+
+  /**
+   * If `true`, the build computes the layout and the content report of the distribution, but writes no jar, no native file
+   * and no generated plugin resource.
+   *
+   * The packer computes the sources of each jar and checks them as a write does: the order, a duplicate source, the module
+   * manifest and the presigned native files. It registers the [DistFile] of each native file and records each jar it
+   * plans, see [BuildContext.hasDistributionFile]. The content report is the same as after a write, but a size and a hash
+   * of a jar are zero. The runtime module repository and the small files that the layout copies are still written.
+   *
+   * A packaging content test sets it, because no check of such a test reads the bytes of a packed jar. The build refuses
+   * the option when it must read a packed file: an OS-specific distribution, a plugin archive, the searchable options,
+   * scrambling, a plugin that Bazel builds, or signing. A copy of the options keeps the value.
+   */
+  @set:TestOnly
+  @Internal
+  var planOnlyPackaging: Boolean = false,
 
   /**
    * If `true`, the project modules will be compiled incrementally.
@@ -162,6 +179,7 @@ data class BuildOptions(
     const val OS_LINUX: String = "linux"
     const val OS_WINDOWS: String = "windows"
     const val OS_MAC: String = "mac"
+    const val OS_OHOS: String = "ohos"
     const val OS_ALL: String = "all"
     const val OS_CURRENT: String = "current"
 
@@ -222,6 +240,12 @@ data class BuildOptions(
 
     /** Sign *.exe files in Windows distribution. */
     const val WIN_SIGN_STEP: String = "windows_sign"
+
+    /** Build OHOS artifacts: the app directory from which a host application runs the IDE. */
+    const val OHOS_ARTIFACTS_STEP: String = "ohos_artifacts"
+
+    /** Build the .tar.gz archive of the OHOS app directory. */
+    const val OHOS_TAR_GZ_STEP: String = "ohos_tar_gz"
 
     /**
      * Sign checksum files with GPG.
@@ -594,6 +618,7 @@ data class BuildOptions(
       targetOsId == OsFamily.MACOS.osId -> persistentListOf(OsFamily.MACOS)
       targetOsId == OsFamily.WINDOWS.osId -> persistentListOf(OsFamily.WINDOWS)
       targetOsId == OsFamily.LINUX.osId -> persistentListOf(OsFamily.LINUX)
+      targetOsId == OsFamily.OHOS.osId -> persistentListOf(OsFamily.OHOS)
       else -> throw IllegalStateException("Unknown target OS $targetOsId")
     }
 

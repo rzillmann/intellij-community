@@ -2,6 +2,7 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <plugin id="com.intellij.modules.xml"/>
+    <plugin id="com.intellij.java"/>
     <plugin id="com.intellij.modules.java-capable"/>
     <module name="intellij.platform.externalSystem"/>
     <module name="intellij.platform.externalSystem.impl"/>
@@ -122,10 +123,16 @@
                     area="IDEA_PROJECT" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.library.dependencyScopeSuggester"
                     interface="com.intellij.openapi.roots.LibraryDependencyScopeSuggester" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.jarRepositoryAuthenticationDataProvider"
+                    interface="com.intellij.jarRepository.JarRepositoryAuthenticationDataProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.getterSetterProvider"
                     interface="com.intellij.codeInsight.generation.GetterSetterPrototypeProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.generation.toStringClassFilter"
                     interface="org.jetbrains.generate.tostring.GenerateToStringClassFilter" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.generation.toStringTemplatesManager" beanClass="com.intellij.lang.LanguageExtensionPoint"
+                    dynamic="true">
+      <with attribute="implementationClass" implements="org.jetbrains.java.generate.template.toString.ToStringTemplatesManagerProvider"/>
+    </extensionPoint>
     <extensionPoint qualifiedName="com.intellij.generateAccessorProvider" interface="com.intellij.util.NotNullFunction" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.overrideImplementsAnnotationsHandler"
                     interface="com.intellij.codeInsight.generation.OverrideImplementsAnnotationsHandler" dynamic="true"/>

@@ -21,6 +21,7 @@ import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
+import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.command.impl.UndoManagerImpl;
 import com.intellij.openapi.command.undo.UndoManager;
 import com.intellij.openapi.editor.Caret;
@@ -52,8 +53,8 @@ import com.intellij.openapi.editor.impl.softwrap.mapping.SoftWrapApplianceManage
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx;
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager;
 import com.intellij.openapi.fileEditor.impl.CurrentEditorProvider;
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager;
 import com.intellij.openapi.fileEditor.impl.text.AsyncEditorLoader;
 import com.intellij.openapi.fileEditor.impl.text.TextEditorImpl;
 import com.intellij.openapi.fileEditor.impl.text.TextEditorProvider;
@@ -79,6 +80,7 @@ import com.intellij.testFramework.common.EditorCaretTestUtil;
 import com.intellij.testFramework.common.EditorCaretTestUtil.CaretAndSelectionState;
 import com.intellij.testFramework.common.EditorCaretTestUtil.CaretInfo;
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.EditorTestFixture;
 import com.intellij.util.SmartList;
 import com.intellij.util.ThrowableRunnable;
 import com.intellij.util.concurrency.AppExecutorUtil;
@@ -147,9 +149,13 @@ public final class EditorTestUtil {
       executeAction(editor, IdeActions.ACTION_EDITOR_ENTER);
     }
     else {
-      TypedAction action = TypedAction.getInstance();
-      action.actionPerformed(editor, c, DataManager.getInstance().getDataContext(editor.getContentComponent()));
+      EditorTestFixture.runLetterTyping(c, editor, editor.getProject(), () -> typeWithTypedAction(editor, c));
     }
+  }
+
+  private static void typeWithTypedAction(@NotNull Editor editor, char c) {
+    TypedAction action = TypedAction.getInstance();
+    action.actionPerformed(editor, c, DataManager.getInstance().getDataContext(editor.getContentComponent()));
   }
 
   /**
@@ -200,6 +206,7 @@ public final class EditorTestUtil {
 
   public static void performReferenceCopy(Editor editor) {
     executeAction(editor, IdeActions.ACTION_COPY_REFERENCE, true);
+    NonBlockingReadActionImpl.waitForAsyncTaskCompletion();
   }
 
   public static void performPaste(Editor editor) {

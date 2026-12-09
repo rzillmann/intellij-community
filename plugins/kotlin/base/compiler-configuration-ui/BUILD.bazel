@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -41,12 +42,21 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/forms_rt:java-guiForms-rt",
+        "//plugins/kotlin/base/jps",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/kotlin/reflect",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-surface:libraries-kotlinc-kotlin-analysis-api-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation:libraries-kotlinc-kotlin-analysis-api-implementation",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation-cli-options:libraries-kotlinc-kotlin-analysis-api-implementation-cli-options",
+        "//libraries/kotlinc/kotlin-build-common:libraries-kotlinc-kotlin-build-common",
+        "//plugins/kotlin/jps/util/runtime",
         "//platform/core-api:core",
         "//platform/lang-api:lang",
         "//jps/model-api:model",
@@ -57,8 +67,6 @@ jvm_library(
         "//plugins/kotlin/base/plugin",
         "//plugins/kotlin/base/platforms",
         "//plugins/kotlin/base/facet",
-        "//platform/forms_rt:java-guiForms-rt",
-        "//plugins/kotlin/base/jps",
         "//platform/core-impl",
         "//platform/core-ui",
         "//platform/util:util-ui",
@@ -71,55 +79,12 @@ jvm_library(
         "//jps/jps-builders:build",
     ],
 )
-
-jvm_library(
-    name = "kotlin-base-compilerConfiguration-ui_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_kotlin-base-compilerConfiguration-ui",
-    module_name = "intellij.kotlin.base.compilerConfiguration.ui",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":kotlin-base-compilerConfiguration-ui",
-        "//libraries/kotlin/reflect:reflect_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//plugins/kotlin/base/util:util_test_lib",
-        "//plugins/kotlin/base/compiler-configuration:compiler-configuration_test_lib",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
-        "//plugins/kotlin/base/platforms:platforms_test_lib",
-        "//plugins/kotlin/base/facet:facet_test_lib",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//plugins/kotlin/base/jps:jps_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//java/openapi:java_test_lib",
-        "//java/idea-ui:ui_test_lib",
-        "//java/compiler/impl:impl_test_lib",
-        "//platform/backend/workspace:workspace_test_lib",
-        "//jps/jps-builders:build_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.kotlin.base.compilerConfiguration.ui` end
 
 ### auto-generated section `iml intellij.kotlin.base.compilerConfiguration.ui` start
-exports_files(
-    [
-        "intellij.kotlin.base.compilerConfiguration.ui.iml",
-        "resources/intellij.kotlin.base.compilerConfiguration.ui.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.base.compilerConfiguration.ui",
+    descriptors = ["resources/intellij.kotlin.base.compilerConfiguration.ui.xml"],
+    target = "kotlin-base-compilerConfiguration-ui",
 )
 ### auto-generated section `iml intellij.kotlin.base.compilerConfiguration.ui` end

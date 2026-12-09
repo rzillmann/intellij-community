@@ -16,18 +16,26 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import org.jetbrains.annotations.Nls
 import javax.swing.JComponent
 
-internal class LegacyPluginRowFactory @RequiresEdt(generateAssertion = false /* IJPL-115548 */) constructor(
+internal class LegacyPluginRowFactory @RequiresEdt constructor(
   private val host: LegacyPluginUiHost,
   private val listModel: ListPluginModel,
   private val searchListener: LinkListener<Any>,
   onSelectionChanged: (List<PluginOccurrenceId>) -> Unit,
   onKeyboardNavigation: ((PluginOccurrenceId) -> Unit)? = null,
   onSelectAllRequested: ((PluginOccurrenceId) -> Unit)? = null,
+  onKeyboardControlFocus: ((JComponent) -> Unit)? = null,
+  onRowActivated: ((PluginOccurrenceId) -> Unit)? = null,
 ) : PluginRowFactory {
   private val sectionContexts = HashMap<PluginSectionId, SectionContext>()
-  private val eventHandler = UnifiedPluginRowEventHandler(onSelectionChanged, onKeyboardNavigation, onSelectAllRequested)
+  private val eventHandler = UnifiedPluginRowEventHandler(
+    onSelectionChanged,
+    onKeyboardNavigation,
+    onSelectAllRequested,
+    onKeyboardControlFocus,
+    onRowActivated,
+  )
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun specification(section: PluginSectionState, item: PluginItemState): PluginRowSpecification<Any> {
     val context = sectionContext(section)
     val model = requireNotNull(item.modelHandle) { "Plugin ${item.pluginId} has no model handle" }.model
@@ -41,7 +49,7 @@ internal class LegacyPluginRowFactory @RequiresEdt(generateAssertion = false /* 
     )
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun createRow(occurrenceId: PluginOccurrenceId, item: PluginItemState, renderKey: Any): PluginRow {
     val context = checkNotNull(sectionContexts[occurrenceId.sectionId]) {
       "Section ${occurrenceId.sectionId} must be prepared before creating rows"
@@ -67,15 +75,13 @@ internal class LegacyPluginRowFactory @RequiresEdt(generateAssertion = false /* 
     return LegacyPluginRow(component, eventHandler, host)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  override fun rowsRendered(bindings: List<PluginRowBinding<PluginRow>>) {
+  @RequiresEdt
+  override fun rowsRendered(bindings: List<PluginRowBinding<PluginRow>>, keyboardOrder: List<JComponent>) {
     bindings.forEach { binding ->
       val row = binding.row as LegacyPluginRow
       row.renderInput(binding.item.rowInput)
     }
-    eventHandler.renderRows(
-      bindings.map { binding -> binding.occurrenceId to (binding.row as LegacyPluginRow).component },
-    )
+    eventHandler.renderRows(bindings.map { (it.row as LegacyPluginRow).component }, keyboardOrder)
   }
 
   private fun sectionContext(section: PluginSectionState): SectionContext {
@@ -121,13 +127,14 @@ internal class LegacyPluginRow(
   val preparedUpdate: PluginPreparedUpdateState?
     get() = renderedInput?.preparedUpdate
 
-  override fun focusableComponents(): List<JComponent> = component.getFocusableComponents()
+  override fun selectAndFocusFromKeyboard() = eventHandler.focusRowFromKeyboard(component)
 
   fun renderInput(input: PluginRowInput?) {
     if (input == null || input == renderedInput) return
     val canRenderWithoutButtonRebuild = renderedInput?.let { previous ->
       previous.copy(
         errors = input.errors,
+        expectedExplanations = input.expectedExplanations,
         updateDescriptor = input.updateDescriptor,
         enabled = input.enabled,
         detailsProgress = input.detailsProgress,
@@ -146,7 +153,8 @@ internal class LegacyPluginRow(
       component.updateButtons(input.installedPlugin, input.installationState)
     }
     component.updateErrors(input.errors)
-    component.setUpdateDescriptor(input.updateDescriptor)
+    component.updateExpectedExplanations(input.expectedExplanations)
+    component.setUpdateDescriptor(input.updateDescriptor.takeIf { input.enabled })
     input.preparedUpdate?.let { prepared ->
       component.pluginInstalled(true, prepared.restartRequired, input.installedPlugin)
     }

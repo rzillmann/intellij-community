@@ -6,133 +6,141 @@ import com.intellij.codeInsight.lookup.LookupElement;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.PsiMember;
 import com.intellij.psi.PsiPackage;
-import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase;
+import com.intellij.testFramework.fixtures.LightJavaCodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import org.jetbrains.plugins.groovy.lang.psi.api.GroovyResolveResult;
 import org.jetbrains.plugins.groovy.lang.psi.api.statements.GrVariable;
 import org.jetbrains.plugins.groovy.util.TestUtils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import java.util.Iterator;
 import java.util.Set;
 import java.util.TreeSet;
 
-public class KeywordCompletionTest extends LightJavaCodeInsightFixtureTestCase {
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaCodeInsightFixture;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+
+@TestApplication
+public class KeywordCompletionTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture();
+  private final TestFixture<LightJavaCodeInsightTestFixture> codeInsightFixture = lightJavaCodeInsightFixture(projectFixture);
+
   private boolean oldAutoInsert;
 
-  public void testBr1() { doTest(); }
-  public void testCase_return() { doTest(); }
-  public void testClass1() { doTest(); }
-  public void testClass2() { doTest(); }
-  public void testClass3() { doTest(); }
-  public void testClass4() { doTest(); }
-  public void testExpr1() { doTest(); }
-  public void testExpr2() { doTest(); }
-  public void testFile11() { doTest(); }
-  public void testFile12() { doTest(); }
-  public void testFin() { doTest(); }
-  public void testFin2() { doTest(); }
-  public void testGRVY1064() { doTest(); }
-  public void testGrvy1404() { doTest(); }
-  public void testImp1() { doTest(); }
-  public void testImp2() { doTest(); }
-  public void testImp3() { doTest(); }
-  public void testIns1() { doTest(); }
-  public void testIns2() { doTest(); }
-  public void testIns3() { doTest(); }
-  public void testInt1() { doTest(); }
-  public void testLocal1() { doTest(); }
-  public void testMod1() { doTest(); }
-  public void testMod10() { doTest(); }
-  public void testMod11() { doTest(); }
-  public void testMod2() { doTest(); }
-  public void testMod3() { doTest(); }
-  public void testMod4() { doTest(); }
-  public void testMod5() { doTest(); }
-  public void testMod6() { doTest(); }
-  public void testMod7() { doTest(); }
-  public void testMod8() { doTest(); }
-  public void testMod9() { doTest(); }
-  public void testPack1() { doTest(); }
-  public void testSt1() { doTest(); }
-  public void testSwit1() { doTest(); }
-  public void testSwit13() { doTest(); }
-  public void testSwit14() { doTest(); }
-  public void testSwit2() { doTest(); }
-  public void testSwit3() { doTest(); }
-  public void testSwit4() { doTest(); }
-  public void testSwit5() { doTest(); }
-  public void testTag1() { doTest(); }
-  public void testTag2() { doTest(); }
-  public void testTag3() { doTest(); }
-  public void testTag4() { doTest(); }
-  public void testTh1() { doTest(); }
-  public void testTh2() { doTest(); }
-  public void testVar1() { doTest(); }
-  public void testVar10() { doTest(); }
-  public void testVar13() { doTest(); }
-  public void testVar2() { doTest(); }
-  public void testVar3() { doTest(); }
-  public void testVar4() { doTest(); }
-  public void testVar5() { doTest(); }
-  public void testVar6() { doTest(); }
-  public void testVar7() { doTest(); }
-  public void testVar8() { doTest(); }
-  public void testWhile55() { doTest(); }
-  public void testDefInsideCase() { doTest(); }
-  public void testThrows1() { doTest(); }
-  public void testThrows2() { doTest(); }
-  public void testThrows3() { doTest(); }
-  public void testPrimitiveTypes() { doTest(); }
-  public void testIncompleteConstructor() { doTest(); }
-  public void testAtInterface() { doTest(); }
-  public void testInstanceOf() { doTest(); }
-  public void testAssert() { doTest(); }
-  public void testReturn() { doTest(); }
-  public void testAssertInClosure() { doTest(); }
-  public void testAfterLabel() { doTest(); }
-  public void testKeywordsInParentheses() { doTest(); }
-  public void testCompletionInTupleVar() { doTest(); }
-  public void testAnnotationArg() { doTest(); }
-  public void testDefaultAnnotationArg() { doTest(); }
-  public void testDefaultInAnnotation() { doTest(); }
-  public void testElse1() { doTest(); }
-  public void testElse2() { doTest(); }
-  public void testElse3() { doTest(); }
-  public void testClassAfterAnnotation() { doTest(); }
-  public void testClassAfterAnno2() { doTest(); }
-  public void testExtends() { doTest(); }
-  public void testImplements() { doTest(); }
-  public void testAfterNumberLiteral() { doTest(); }
-  public void testDoWhile() { doTest(); }
-  public void testDoWhile2() { doTest(); }
-  public void testNoVarInFrontOfMethod() { doTest(); }
-  public void testNoVarInFrontOfMethod2() { doTest(); }
-  public void testImportAlias() { doTest(); }
+  @Test public void testBr1() { doTest(); }
+  @Test public void testCase_return() { doTest(); }
+  @Test public void testClass1() { doTest(); }
+  @Test public void testClass2() { doTest(); }
+  @Test public void testClass3() { doTest(); }
+  @Test public void testClass4() { doTest(); }
+  @Test public void testExpr1() { doTest(); }
+  @Test public void testExpr2() { doTest(); }
+  @Test public void testFile11() { doTest(); }
+  @Test public void testFile12() { doTest(); }
+  @Test public void testFin() { doTest(); }
+  @Test public void testFin2() { doTest(); }
+  @Test public void testGRVY1064() { doTest(); }
+  @Test public void testGrvy1404() { doTest(); }
+  @Test public void testImp1() { doTest(); }
+  @Test public void testImp2() { doTest(); }
+  @Test public void testImp3() { doTest(); }
+  @Test public void testIns1() { doTest(); }
+  @Test public void testIns2() { doTest(); }
+  @Test public void testIns3() { doTest(); }
+  @Test public void testInt1() { doTest(); }
+  @Test public void testLocal1() { doTest(); }
+  @Test public void testMod1() { doTest(); }
+  @Test public void testMod10() { doTest(); }
+  @Test public void testMod11() { doTest(); }
+  @Test public void testMod2() { doTest(); }
+  @Test public void testMod3() { doTest(); }
+  @Test public void testMod4() { doTest(); }
+  @Test public void testMod5() { doTest(); }
+  @Test public void testMod6() { doTest(); }
+  @Test public void testMod7() { doTest(); }
+  @Test public void testMod8() { doTest(); }
+  @Test public void testMod9() { doTest(); }
+  @Test public void testPack1() { doTest(); }
+  @Test public void testSt1() { doTest(); }
+  @Test public void testSwit1() { doTest(); }
+  @Test public void testSwit13() { doTest(); }
+  @Test public void testSwit14() { doTest(); }
+  @Test public void testSwit2() { doTest(); }
+  @Test public void testSwit3() { doTest(); }
+  @Test public void testSwit4() { doTest(); }
+  @Test public void testSwit5() { doTest(); }
+  @Test public void testTag1() { doTest(); }
+  @Test public void testTag2() { doTest(); }
+  @Test public void testTag3() { doTest(); }
+  @Test public void testTag4() { doTest(); }
+  @Test public void testTh1() { doTest(); }
+  @Test public void testTh2() { doTest(); }
+  @Test public void testVar1() { doTest(); }
+  @Test public void testVar10() { doTest(); }
+  @Test public void testVar13() { doTest(); }
+  @Test public void testVar2() { doTest(); }
+  @Test public void testVar3() { doTest(); }
+  @Test public void testVar4() { doTest(); }
+  @Test public void testVar5() { doTest(); }
+  @Test public void testVar6() { doTest(); }
+  @Test public void testVar7() { doTest(); }
+  @Test public void testVar8() { doTest(); }
+  @Test public void testWhile55() { doTest(); }
+  @Test public void testDefInsideCase() { doTest(); }
+  @Test public void testThrows1() { doTest(); }
+  @Test public void testThrows2() { doTest(); }
+  @Test public void testThrows3() { doTest(); }
+  @Test public void testPrimitiveTypes() { doTest(); }
+  @Test public void testIncompleteConstructor() { doTest(); }
+  @Test public void testAtInterface() { doTest(); }
+  @Test public void testInstanceOf() { doTest(); }
+  @Test public void testAssert() { doTest(); }
+  @Test public void testReturn() { doTest(); }
+  @Test public void testAssertInClosure() { doTest(); }
+  @Test public void testAfterLabel() { doTest(); }
+  @Test public void testKeywordsInParentheses() { doTest(); }
+  @Test public void testCompletionInTupleVar() { doTest(); }
+  @Test public void testAnnotationArg() { doTest(); }
+  @Test public void testDefaultAnnotationArg() { doTest(); }
+  @Test public void testDefaultInAnnotation() { doTest(); }
+  @Test public void testElse1() { doTest(); }
+  @Test public void testElse2() { doTest(); }
+  @Test public void testElse3() { doTest(); }
+  @Test public void testClassAfterAnnotation() { doTest(); }
+  @Test public void testClassAfterAnno2() { doTest(); }
+  @Test public void testExtends() { doTest(); }
+  @Test public void testImplements() { doTest(); }
+  @Test public void testAfterNumberLiteral() { doTest(); }
+  @Test public void testDoWhile() { doTest(); }
+  @Test public void testDoWhile2() { doTest(); }
+  @Test public void testNoVarInFrontOfMethod() { doTest(); }
+  @Test public void testNoVarInFrontOfMethod2() { doTest(); }
+  @Test public void testImportAlias() { doTest(); }
+  @Test public void testYieldReturn() { doTest(); }
+  @Test public void testDefer() { doTest(); }
 
-  @Override
-  protected void setUp() throws Exception {
-    super.setUp();
+  @BeforeEach
+  void setUp() {
+    codeInsightFixture.get().setTestDataPath(TestUtils.getAbsoluteTestDataPath() + "groovy/oldCompletion/keyword");
     CodeInsightSettings instance = CodeInsightSettings.getInstance();
     oldAutoInsert = instance.AUTOCOMPLETE_ON_CODE_COMPLETION;
     instance.AUTOCOMPLETE_ON_CODE_COMPLETION = false;
   }
 
-  @Override
-  protected void tearDown() throws Exception {
-    try {
-      CodeInsightSettings.getInstance().AUTOCOMPLETE_ON_CODE_COMPLETION = oldAutoInsert;
-    }
-    catch (Throwable e) {
-      addSuppressedException(e);
-    }
-    finally {
-      super.tearDown();
-    }
+  @AfterEach
+  void tearDown() {
+    CodeInsightSettings.getInstance().AUTOCOMPLETE_ON_CODE_COMPLETION = oldAutoInsert;
   }
 
   protected void doTest() {
-    final String testName = getTestName(true);
+    LightJavaCodeInsightTestFixture myFixture = codeInsightFixture.get();
+    final String testName = myFixture.getTestName(true);
     String fileName = testName + ".test";
-    final Iterator<String> iterator = TestUtils.readInput(getTestDataPath() + "/" + fileName).iterator();
+    final Iterator<String> iterator = TestUtils.readInput(myFixture.getTestDataPath() + "/" + fileName).iterator();
     final String input = iterator.hasNext() ? iterator.next() : null;
 
     myFixture.configureByText(testName + ".groovy", input);
@@ -146,10 +154,5 @@ public class KeywordCompletionTest extends LightJavaCodeInsightFixtureTestCase {
     String actual = StringUtil.join(result, "\n");
     myFixture.configureByText("actual.txt", input + "\n-----\n" + actual);
     myFixture.checkResultByFile(fileName);
-  }
-
-  @Override
-  public String getTestDataPath() {
-    return TestUtils.getAbsoluteTestDataPath() + "groovy/oldCompletion/keyword";
   }
 }

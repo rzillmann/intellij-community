@@ -1,21 +1,23 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.siyeh.ig.serialization;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public class SerialAnnotationUsedOnWrongMemberInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_15;
-  }
+@AnalysisHostTest
+public class SerialAnnotationUsedOnWrongMemberInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_15);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new SerialAnnotationUsedOnWrongMemberInspection(), getEnvironmentClasses());
 
-  @Override
-  protected String[] getEnvironmentClasses() {
+  private static String[] getEnvironmentClasses() {
     return new String[]{"""
                           package java.io;
                           import java.lang.annotation.*;
@@ -26,14 +28,14 @@ public class SerialAnnotationUsedOnWrongMemberInspectionTest extends LightJavaIn
     };
   }
 
-  public void testSerializableClassPositive() { doTest(); }
-  public void testSerializableClassNegative() { doTest(); }
-  public void testExternalizableClassPositive() { doTest(); }
-  public void testExternalizableClassNegative() { doTest(); }
-  public void testSuppressedSerial() { doTest(); }
-
-  @Override
-  protected @Nullable InspectionProfileEntry getInspection() {
-    return new SerialAnnotationUsedOnWrongMemberInspection();
-  }
+  @Test
+  public void testSerializableClassPositive() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testSerializableClassNegative() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testExternalizableClassPositive() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testExternalizableClassNegative() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testSuppressedSerial() { inspectionFixture.get().doTest(); }
 }

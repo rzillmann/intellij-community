@@ -1,4 +1,4 @@
-// Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.diff.tools.util.base
 
 import com.intellij.diff.tools.util.breadcrumbs.BreadcrumbsPlacement
@@ -12,11 +12,11 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diff.DiffBundle
 import com.intellij.openapi.util.Key
-import com.intellij.openapi.util.registry.Registry
 import com.intellij.util.EventDispatcher
 import com.intellij.util.xmlb.annotations.OptionTag
 import com.intellij.util.xmlb.annotations.Transient
 import com.intellij.util.xmlb.annotations.XMap
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
 import java.util.EventListener
 import java.util.TreeMap
@@ -31,6 +31,7 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
     @JvmField val CONTEXT_RANGE_MODE_LABELS: Array<String> = arrayOf("1", "2", "4", "8", DiffBundle.message("configurable.diff.collapse.unchanged.ranges.disable"))
   }
 
+  @ApiStatus.Internal
   data class SharedSettings(
     var MERGE_AUTO_APPLY_NON_CONFLICTED_CHANGES: Boolean = false,
     var MERGE_AUTO_RESOLVE_IMPORT_CONFLICTS: Boolean = false,
@@ -41,6 +42,7 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
     val eventDispatcher: EventDispatcher<TextDiffSettings.Listener> = EventDispatcher.create(TextDiffSettings.Listener::class.java)
   }
 
+  @ApiStatus.Internal
   data class PlaceSettings(
     // Diff settings
     var HIGHLIGHT_POLICY: HighlightPolicy = HighlightPolicy.BY_WORD,
@@ -49,6 +51,7 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
     // Editor settings
     var SHOW_WHITESPACES: Boolean = false,
     var SHOW_LINE_NUMBERS: Boolean = true,
+    var SHOW_GUTTER_ICONS: Boolean = false,
     var SHOW_INDENT_LINES: Boolean = false,
     var USE_SOFT_WRAPS: Boolean = false,
     var HIGHLIGHTING_LEVEL: HighlightingLevel = HighlightingLevel.INSPECTIONS,
@@ -110,6 +113,8 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
     // Editor settings
 
     var isShowLineNumbers: Boolean by placeDelegate(PlaceSettings::SHOW_LINE_NUMBERS)
+
+    var isShowGutterIcons: Boolean by placeDelegate(PlaceSettings::SHOW_GUTTER_ICONS)
 
     var isShowWhitespaces: Boolean by placeDelegate(PlaceSettings::SHOW_WHITESPACES)
 
@@ -201,7 +206,6 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
     val settings = PlaceSettings()
     if (place == DiffPlaces.CHANGES_VIEW) {
       settings.EXPAND_BY_DEFAULT = false
-      settings.SHOW_LINE_NUMBERS = false
     }
     if (place == DiffPlaces.COMMIT_DIALOG) {
       settings.EXPAND_BY_DEFAULT = false
@@ -225,6 +229,7 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
   }
 
 
+  @ApiStatus.Internal
   class State {
     @OptionTag
     @XMap
@@ -234,10 +239,12 @@ class TextDiffSettingsHolder : PersistentStateComponent<TextDiffSettingsHolder.S
 
   private var myState: State = State()
 
+  @ApiStatus.Internal
   override fun getState(): State {
     return copyStateWithoutDefaults()
   }
 
+  @ApiStatus.Internal
   override fun loadState(state: State) {
     myState = state
   }

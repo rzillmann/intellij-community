@@ -18,6 +18,8 @@ Conventions for work in code-insight modules.
 - When doing PSI tree traversal, use the standard extension methods on `PsiElement` defined in
   `psiTreeUtil.kt`, as well as static helper methods from `PsiTreeUtil`. In some cases
   `SyntaxTraverser` can also come handy.
+- Put an editor feature with no resolve into `intellij.python.syntax` or `intellij.python.syntax.core`, on the `PyAst`
+  types. The basic plugin `com.intellij.python.basic` then has the feature.
 
 ## Types
 
@@ -60,7 +62,7 @@ To run one checker by hand: `uvx ty check test.py`, `uvx pyrefly check test.py`,
 
 - Write new inspection / code-insight tests against `PyCodeInsightTestCase`
   (Kotlin, JUnit5, inline assertion mini-language) — not the older
-  `PyInspectionTestCase` / `PyTestCase`.
+  `PyInspectionTestFixture` / `PyTestFixture` or `PyTestCase`.
 - It is new and may not yet cover every scenario. If it lacks a capability your
   test needs, **enhance `PyCodeInsightTestCase` itself** rather than falling
   back to an older base class.
@@ -120,7 +122,7 @@ To run one checker by hand: `uvx ty check test.py`, `uvx pyrefly check test.py`,
   `Python JUnit (dev mode)` runner in the root `intellij.yaml` passes `-Dpyrefly.bundle=true`
   for `tests.cmd` and for IDE runs alike, so pass no flag yourself. A failure in `@BeforeAll`
   with `Pyrefly LSP server did not reach the Running state` means the runner did not apply.
-  See the `py-junit5-tests` skill.
+  See `junit5-tests/index.md` of the `pycharm-dev-workflow` skill.
 
 ### Python 2 and Python 3 in tests
 
@@ -129,7 +131,7 @@ To run one checker by hand: `uvx ty check test.py`, `uvx pyrefly check test.py`,
   version of the language, or a deprecated feature is no longer supported in a newer version.
 - When selecting a suitable test class for new tests, start with checking newer code 
   insight tests, inheriting from `PyCodeInsightTestCase` (many live in
-  `community/python/testSrc/com/jetbrains/python/types`). Update the legacy tests, inheriting from `PyTestCase`, only if the
+  `community/python/testSrc/com/jetbrains/python/types`). Update the legacy tests, inheriting from the deprecated `PyTestCase`, only if the
   changed functionality is something not covered by `PyCodeInsightTestCase`, e.g. formatting,
   refactorings, editing actions, etc. or there are many related test cases already present in one
   of the legacy tests that is yet to be ported.

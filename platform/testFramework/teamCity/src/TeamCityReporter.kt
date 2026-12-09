@@ -8,7 +8,6 @@ import jetbrains.buildServer.messages.serviceMessages.TestSuiteStarted
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
 import java.util.UUID
-import java.net.URLEncoder
 
 /**
  * Builds and prints [TeamCity service messages](https://www.jetbrains.com/help/teamcity/service-messages.html).
@@ -185,7 +184,8 @@ object TeamCityReporter {
     TEXT,
     LINK,
     ARTIFACT,
-    IMAGE
+    IMAGE,
+    VIDEO
   }
 
   /**
@@ -212,8 +212,7 @@ object TeamCityReporter {
   }
 
   /**
-   * Attaches code-owner metadata to a test: a `Code Owner` text entry with the owner group name
-   * and a link to the owner group's page on codeowners.labs.jb.gg.
+   * Attaches code-owner metadata to a test: a `Code Owner` text entry with the owner group name.
    *
    * @param testName the test name to attach metadata to; `null` attaches to the currently running test
    * @param owner    the owner group name
@@ -221,13 +220,6 @@ object TeamCityReporter {
    */
   fun reportTestOwnerMetadata(testName: String?, owner: String, flowId: String? = null) {
     reportTestMetadata(testName, owner, "Code Owner", flowId, type = MetadataType.TEXT)
-    reportTestMetadata(
-      testName,
-      "https://codeowners.labs.jb.gg/group/${URLEncoder.encode(owner, Charsets.UTF_8).replace("+", "%20")}",
-      "'$owner' Owner Details",
-      flowId,
-      type = MetadataType.LINK,
-    )
   }
 
   /**
@@ -236,6 +228,26 @@ object TeamCityReporter {
    */
   fun reportStatisticValue(key: String, value: Any) {
     println(serviceMessage("buildStatisticValue", mapOf("key" to key, "value" to value.toString())))
+  }
+
+  /**
+   * Prints a `##teamcity[notification notifier='slack' …]`
+   * [Slack message](https://www.jetbrains.com/help/teamcity/service-messages.html#Sending+Custom+Slack+Messages) to stdout.
+   *
+   * TeamCity sends [message] through the Slack connection [connectionId], so the caller holds no Slack secret.
+   * Slack reads the message as Markdown, so `<url|text>` gives a link. The escaping turns a line break into `|n`.
+   *
+   * @param message      the text of the Slack message
+   * @param sendTo       one channel name, channel ID, or member ID that receives the message
+   * @param connectionId the ID of a Slack connection that the project of the build can use
+   */
+  fun reportSlackNotification(message: String, sendTo: String, connectionId: String) {
+    println(serviceMessage("notification", mapOf(
+      "notifier" to "slack",
+      "message" to message,
+      "sendTo" to sendTo,
+      "connectionId" to connectionId,
+    )))
   }
 
   /**
@@ -302,6 +314,7 @@ object TeamCityReporter {
    *                         and logged, so the caller's intended outcome, `owner` metadata, and
    *                         [metadata] are still emitted afterwards. `testFinished` is emitted
    *                         in `finally`, so the test is always closed even if [block] throws.
+   * @return the test name that this function reports to TeamCity. A later build step uses it to attach metadata to that test.
    */
   fun reportTestLifecycle(
     testName: String, outcome: TestOutcome, message: String = "",
@@ -310,12 +323,8 @@ object TeamCityReporter {
     flowId: String = UUID.randomUUID().toString(),
     syntheticTestKind: SyntheticTestKind? = null,
     block: (() -> Unit)? = null,
-  ) {
-    val effectiveName =
-      testName
-        .let { if (generifyTestName) generifyErrorMessage(it) else it }
-        .take(MAX_TEST_NAME_LENGTH)
-        .let { if (syntheticTestKind != null) it.syntheticTestName(syntheticTestKind) else it }
+  ): String {
+    val effectiveName = effectiveTestName(testName, generifyTestName, syntheticTestKind)
 
     reportTestStarted(effectiveName, flowId, nodeId = effectiveName, parentNodeId = "0", captureStandardOutput = block != null)
     try {
@@ -341,7 +350,14 @@ object TeamCityReporter {
     finally {
       reportTestFinished(effectiveName, flowId, nodeId = effectiveName, parentNodeId = "0", duration = null)
     }
+    return effectiveName
   }
+
+  private fun effectiveTestName(testName: String, generifyTestName: Boolean = true, syntheticTestKind: SyntheticTestKind? = null): String =
+    testName
+      .let { if (generifyTestName) generifyErrorMessage(it) else it }
+      .take(MAX_TEST_NAME_LENGTH)
+      .let { if (syntheticTestKind != null) it.syntheticTestName(syntheticTestKind) else it }
 
   /**
    * Reports a test-suite lifecycle (`testSuiteStarted` → [block] → `testSuiteFinished`) to stdout.

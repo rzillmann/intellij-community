@@ -56,6 +56,16 @@ abstract class ObjectNavigator(val classStore: ClassStore, val instanceCount: Lo
 
   abstract fun getSoftReferenceId(): Long
   abstract fun getWeakReferenceId(): Long
+
+  /**
+   * Returns the referent of the current object when it is a `PhantomReference`, or `0` otherwise.
+   * The referent of a phantom reference is not strongly reachable through it.
+   */
+  abstract fun getPhantomReferenceId(): Long
+
+  /**
+   * Returns the index of the referent of a soft, weak or phantom reference in the references of the current object, or `-1`.
+   */
   abstract fun getSoftWeakReferenceIndex(): Int
 
   fun goToInstanceField(@NonNls className: String?, @NonNls fieldName: String) {
@@ -97,12 +107,12 @@ abstract class ObjectNavigator(val classStore: ClassStore, val instanceCount: Lo
 
       parser.accept(createAuxiliaryFilesVisitor, "auxFiles")
 
-      val auxBuffer = auxChannel.map(FileChannel.MapMode.READ_ONLY, 0, auxChannel.size())
+      val auxBuffers = ObjectNavigatorOnAuxFiles.mapAuxBuffers(auxChannel)
       val auxOffsetsBuffer =
         auxOffsetsChannel.map(FileChannel.MapMode.READ_ONLY, 0, auxOffsetsChannel.size())
 
-      return ObjectNavigatorOnAuxFiles(hprofMetadata.roots, auxOffsetsBuffer, auxBuffer, hprofMetadata.classStore, instanceCount,
-                                       parser.idSize)
+      return ObjectNavigatorOnAuxFiles(hprofMetadata.roots, auxOffsetsBuffer, auxBuffers, createAuxiliaryFilesVisitor.getAuxOffsetWrapIds(),
+                                       hprofMetadata.classStore, instanceCount, parser.idSize)
     }
   }
 

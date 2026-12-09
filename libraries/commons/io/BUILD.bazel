@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-commons-io-commons-io"],
     runtime_deps = ["@lib//:libraries-commons-io-commons-io"],
 )
-
-jvm_library(
-    name = "io_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.commons.io",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-commons-io-commons-io"],
-    runtime_deps = [":io"],
-)
 ### auto-generated section `build intellij.libraries.commons.io` end
 
 ### auto-generated section `iml intellij.libraries.commons.io` start
-exports_files(
-    [
-        "intellij.libraries.commons.io.iml",
-        "resources/intellij.libraries.commons.io.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.commons.io",
+    descriptors = ["resources/intellij.libraries.commons.io.xml"],
+    target = "io",
 )
 ### auto-generated section `iml intellij.libraries.commons.io` end

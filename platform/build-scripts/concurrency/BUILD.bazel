@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -29,31 +30,12 @@ jvm_library(
         "//libraries/opentelemetry",
     ],
 )
-
-jvm_library(
-    name = "concurrency_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.buildScripts.concurrency",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":concurrency",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.buildScripts.concurrency` end
 
 ### auto-generated section `iml intellij.platform.buildScripts.concurrency` start
-exports_files(
-    [
-        "intellij.platform.buildScripts.concurrency.iml",
-        "resources/intellij.platform.buildScripts.concurrency.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.buildScripts.concurrency",
+    descriptors = ["resources/intellij.platform.buildScripts.concurrency.xml"],
+    target = "concurrency",
 )
 ### auto-generated section `iml intellij.platform.buildScripts.concurrency` end

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.jetcheck` start
@@ -16,28 +17,12 @@ jvm_library(
     exports = ["@lib//:libraries-jetcheck-jet_check"],
     runtime_deps = ["@lib//:libraries-jetcheck-jet_check"],
 )
-
-jvm_library(
-    name = "jetcheck_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.jetcheck",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-jetcheck-jet_check"],
-    runtime_deps = [":jetcheck"],
-)
 ### auto-generated section `build intellij.libraries.jetcheck` end
 
 ### auto-generated section `iml intellij.libraries.jetcheck` start
-exports_files(
-    [
-        "intellij.libraries.jetcheck.iml",
-        "resources/intellij.libraries.jetcheck.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.jetcheck",
+    descriptors = ["resources/intellij.libraries.jetcheck.xml"],
+    target = "jetcheck",
 )
 ### auto-generated section `iml intellij.libraries.jetcheck` end

@@ -23,9 +23,154 @@ public class K2IdeK2CodeKotlinEvaluationExpressionTestGenerated extends Abstract
         KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
     }
 
+    @TestMetadata("anonymousObjectField.kt")
+    public void testAnonymousObjectField() throws Exception {
+        runTest("../testData/evaluationExpression/anonymousObjectField.kt");
+    }
+
+    @TestMetadata("anonymousObjectInferredType.kt")
+    public void testAnonymousObjectInferredType() throws Exception {
+        runTest("../testData/evaluationExpression/anonymousObjectInferredType.kt");
+    }
+
+    @TestMetadata("anonymousObjectWithoutSupertype.kt")
+    public void testAnonymousObjectWithoutSupertype() throws Exception {
+        runTest("../testData/evaluationExpression/anonymousObjectWithoutSupertype.kt");
+    }
+
+    @TestMetadata("atomicfuPrefill.kt")
+    public void testAtomicfuPrefill() throws Exception {
+        runTest("../testData/evaluationExpression/atomicfuPrefill.kt");
+    }
+
+    @TestMetadata("capturedArrayElementInLambda.kt")
+    public void testCapturedArrayElementInLambda() throws Exception {
+        runTest("../testData/evaluationExpression/capturedArrayElementInLambda.kt");
+    }
+
+    @TestMetadata("capturedInAnonymousObject.kt")
+    public void testCapturedInAnonymousObject() throws Exception {
+        runTest("../testData/evaluationExpression/capturedInAnonymousObject.kt");
+    }
+
+    @TestMetadata("capturedInLocalClass.kt")
+    public void testCapturedInLocalClass() throws Exception {
+        runTest("../testData/evaluationExpression/capturedInLocalClass.kt");
+    }
+
+    @TestMetadata("capturedInSuspendLambda.kt")
+    public void testCapturedInSuspendLambda() throws Exception {
+        runTest("../testData/evaluationExpression/capturedInSuspendLambda.kt");
+    }
+
+    @TestMetadata("capturedInSuspendLambdaAfterSuspension.kt")
+    public void testCapturedInSuspendLambdaAfterSuspension() throws Exception {
+        runTest("../testData/evaluationExpression/capturedInSuspendLambdaAfterSuspension.kt");
+    }
+
+    @TestMetadata("capturedJavaKeywordNameInLambda.kt")
+    public void testCapturedJavaKeywordNameInLambda() throws Exception {
+        runTest("../testData/evaluationExpression/capturedJavaKeywordNameInLambda.kt");
+    }
+
+    @TestMetadata("capturedKeywordNamedArray.kt")
+    public void testCapturedKeywordNamedArray() throws Exception {
+        runTest("../testData/evaluationExpression/capturedKeywordNamedArray.kt");
+    }
+
+    @TestMetadata("capturedShadowedByLocalInLambda.kt")
+    public void testCapturedShadowedByLocalInLambda() throws Exception {
+        runTest("../testData/evaluationExpression/capturedShadowedByLocalInLambda.kt");
+    }
+
+    @TestMetadata("capturedShadowedByLocalInSuspendLambda.kt")
+    public void testCapturedShadowedByLocalInSuspendLambda() throws Exception {
+        runTest("../testData/evaluationExpression/capturedShadowedByLocalInSuspendLambda.kt");
+    }
+
+    @TestMetadata("castToClassNamedAsJdkClass.kt")
+    public void testCastToClassNamedAsJdkClass() throws Exception {
+        runTest("../testData/evaluationExpression/castToClassNamedAsJdkClass.kt");
+    }
+
     @TestMetadata("castToInnerClass.kt")
     public void testCastToInnerClass() throws Exception {
         runTest("../testData/evaluationExpression/castToInnerClass.kt");
+    }
+
+    @TestMetadata("castToInnerClassInPackage.kt")
+    public void testCastToInnerClassInPackage() throws Exception {
+        runTest("../testData/evaluationExpression/castToInnerClassInPackage.kt");
+    }
+
+    @TestMetadata("genericCastBoundedParameters.kt")
+    public void testGenericCastBoundedParameters() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastBoundedParameters.kt");
+    }
+
+    @TestMetadata("genericCastInChain.kt")
+    public void testGenericCastInChain() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastInChain.kt");
+    }
+
+    @TestMetadata("genericCastInPackage.kt")
+    public void testGenericCastInPackage() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastInPackage.kt");
+    }
+
+    @TestMetadata("genericCastKeepsStarProjection.kt")
+    public void testGenericCastKeepsStarProjection() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastKeepsStarProjection.kt");
+    }
+
+    @TestMetadata("genericCastKeepsStarProjections.kt")
+    public void testGenericCastKeepsStarProjections() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastKeepsStarProjections.kt");
+    }
+
+    @TestMetadata("genericCastOnCollectionElement.kt")
+    public void testGenericCastOnCollectionElement() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastOnCollectionElement.kt");
+    }
+
+    @TestMetadata("genericCastToJavaClass.kt")
+    public void testGenericCastToJavaClass() throws Exception {
+        runTest("../testData/evaluationExpression/genericCastToJavaClass.kt");
+    }
+
+    @TestMetadata("genericSuperclassNoStarProjection.kt")
+    public void testGenericSuperclassNoStarProjection() throws Exception {
+        runTest("../testData/evaluationExpression/genericSuperclassNoStarProjection.kt");
+    }
+
+    @TestMetadata("keywordNamedArrayChain.kt")
+    public void testKeywordNamedArrayChain() throws Exception {
+        runTest("../testData/evaluationExpression/keywordNamedArrayChain.kt");
+    }
+
+    @TestMetadata("keywordNamedFieldInJavaFrame.kt")
+    public void testKeywordNamedFieldInJavaFrame() throws Exception {
+        runTest("../testData/evaluationExpression/keywordNamedFieldInJavaFrame.kt");
+    }
+
+    @TestMetadata("keywordNamedFields.kt")
+    public void testKeywordNamedFields() throws Exception {
+        runTest("../testData/evaluationExpression/keywordNamedFields.kt");
+    }
+
+    @TestMetadata("keywordNamedNestedChain.kt")
+    public void testKeywordNamedNestedChain() throws Exception {
+        runTest("../testData/evaluationExpression/keywordNamedNestedChain.kt");
+    }
+
+    @TestMetadata("mapEntry.kt")
+    public void testMapEntry() throws Exception {
+        runTest("../testData/evaluationExpression/mapEntry.kt");
+    }
+
+    @TestMetadata("nestedClassCast.kt")
+    public void testNestedClassCast() throws Exception {
+        runTest("../testData/evaluationExpression/nestedClassCast.kt");
     }
 
     @TestMetadata("redundantCastOnCollectionElement.kt")
@@ -43,8 +188,18 @@ public class K2IdeK2CodeKotlinEvaluationExpressionTestGenerated extends Abstract
         runTest("../testData/evaluationExpression/redundantCastOnSuperClassField.kt");
     }
 
+    @TestMetadata("setElement.kt")
+    public void testSetElement() throws Exception {
+        runTest("../testData/evaluationExpression/setElement.kt");
+    }
+
     @TestMetadata("strictSubtypeKeepsCast.kt")
     public void testStrictSubtypeKeepsCast() throws Exception {
         runTest("../testData/evaluationExpression/strictSubtypeKeepsCast.kt");
+    }
+
+    @TestMetadata("watchChild.kt")
+    public void testWatchChild() throws Exception {
+        runTest("../testData/evaluationExpression/watchChild.kt");
     }
 }

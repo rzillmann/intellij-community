@@ -8,11 +8,13 @@ import com.intellij.codeInspection.options.LocMessage;
 import com.intellij.codeInspection.options.OptCheckbox;
 import com.intellij.codeInspection.options.OptControl;
 import com.intellij.codeInspection.options.OptNumber;
+import com.intellij.codeInspection.options.OptRadioButton;
 import com.intellij.codeInspection.options.OptString;
 import com.intellij.codeInspection.options.OptStringList;
 import com.intellij.codeInspection.options.OptionContainer;
 import com.intellij.codeInspection.options.OptionController;
 import com.intellij.codeInspection.options.OptionControllerProvider;
+import com.intellij.featureStatistics.FeatureUsageTracker;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.modcommand.ActionContext;
 import com.intellij.modcommand.FutureVirtualFile;
@@ -35,6 +37,7 @@ import com.intellij.modcommand.ModRegisterTabOut;
 import com.intellij.modcommand.ModShowConflicts;
 import com.intellij.modcommand.ModStartRename;
 import com.intellij.modcommand.ModStartTemplate;
+import com.intellij.modcommand.ModTriggerFeatureUsed;
 import com.intellij.modcommand.ModUpdateFileText;
 import com.intellij.modcommand.ModUpdateFileText.Fragment;
 import com.intellij.modcommand.ModUpdateReferences;
@@ -161,6 +164,10 @@ public class ModCommandBatchExecutorImpl implements ModCommandExecutor {
         case ERROR -> new Error(text);
         case INFORMATION -> Result.INTERACTIVE;
       };
+      case ModTriggerFeatureUsed(String id) -> {
+        FeatureUsageTracker.getInstance().triggerFeatureUsed(id);
+        yield Result.SUCCESS;
+      }
       default -> throw new IllegalArgumentException("Unknown command: " + command);
     };
   }
@@ -495,8 +502,22 @@ public class ModCommandBatchExecutorImpl implements ModCommandExecutor {
     OptionController controller = OptionControllerProvider.rootController(file);
     OptionController.OptionControlInfo controlInfo = controller.findControl(option.bindId());
     if (controlInfo == null) return HtmlChunk.empty();
-    OptControl control = controlInfo.control();
+    List<OptControl> controls = controlInfo.controls();
     Object newValue = option.newValue();
+    if (controls.getFirst() instanceof OptRadioButton) {
+      OptRadioButton radioButton = (OptRadioButton)ContainerUtil.find(
+        controls, c -> c instanceof OptRadioButton rb && rb.isSelectedFor(newValue));
+      if (radioButton == null) return HtmlChunk.empty();
+      HtmlChunk.Element radio = tag("input").attr("type", "radio").attr("readonly", "true").attr("checked", "true");
+      HtmlChunk info = tag("table")
+        .child(tag("tr").children(
+          tag("td").child(radio),
+          tag("td").child(text(radioButton.label().label()))
+        ));
+      return new HtmlBuilder().append(AnalysisBundle.message("set.option.description.radio"))
+        .br().br().append(info).toFragment();
+    }
+    OptControl control = ContainerUtil.getOnlyItem(controls);
     if (newValue instanceof Boolean value) {
       OptCheckbox optCheckBox = ObjectUtils.tryCast(control, OptCheckbox.class);
       if (optCheckBox == null) return HtmlChunk.empty();

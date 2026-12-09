@@ -43,6 +43,20 @@ internal class PerProjectTaskInfoEntityCollector(private val project: Project, p
     LOG.trace { "PerProjectTaskInfoEntityCollector started for $project" }
     collectActiveTasks(cs, project)
   }
+
+  /**
+   * Shows the tasks of this project only, see [isOwnTask]. For a project that shows in the frame of another project: the
+   * collector of that project shows the tasks of all frames already, so this one adds the tasks of its own project and nothing else.
+   */
+  fun startCollectingOwnTasks() {
+    LOG.trace { "PerProjectTaskInfoEntityCollector started for the own tasks of $project" }
+    val projectId = project.projectId()
+    TaskStorage.getInstance().collectEachTask(cs) { task ->
+      if (isOwnTask(task.info.ownerKind, task.info.projectId, projectId)) {
+        showTaskIndicator(project, task)
+      }
+    }
+  }
 }
 
 private fun collectActiveTasks(cs: CoroutineScope, project: Project?) {
@@ -51,6 +65,11 @@ private fun collectActiveTasks(cs: CoroutineScope, project: Project?) {
       showTaskIndicator(project, task)
     }
   }
+}
+
+/** Tells whether a task belongs to the project of a collector that shows its own tasks only, see [PerProjectTaskInfoEntityCollector.startCollectingOwnTasks]. */
+internal fun isOwnTask(ownerKind: BackgroundTaskOwnerKind, taskProjectId: ProjectId?, collectorProjectId: ProjectId): Boolean {
+  return ownerKind == BackgroundTaskOwnerKind.PROJECT && taskProjectId == collectorProjectId
 }
 
 /**
@@ -117,10 +136,16 @@ private suspend fun CoroutineScope.markSuspendable(task: TaskHandle, suspension:
 
   try {
     val suspenderStateChange = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    // The listener must skip only the state change that applySystemStatus() causes. ProgressSuspender reports that change synchronously
+    // on the thread that calls applySystemStatus(). A shared atomic flag would also skip a user pause that another thread (EDT) makes
+    // at the same time, and that pause would be lost. A thread-local flag skips the own change only.
+    val taskStatusUpdateInProgress = ThreadLocal<Boolean>()
 
     ProgressSuspenderTracker.getInstance().startTracking(suspender, object : ProgressSuspenderTracker.SuspenderListener {
       override fun onStateChanged(progressSuspender: ProgressSuspender) {
-        suspenderStateChange.tryEmit(Unit)
+        if (taskStatusUpdateInProgress.get() != true) {
+          suspenderStateChange.tryEmit(Unit)
+        }
       }
     })
 
@@ -144,11 +169,7 @@ private suspend fun CoroutineScope.markSuspendable(task: TaskHandle, suspension:
       task.status
         .filter { it.source != TaskStatus.Source.USER }
         .collect { status ->
-          when (status) {
-            is TaskStatus.Paused -> suspender.suspendProcess(status.reason)
-            is TaskStatus.Running -> suspender.resumeProcess()
-            is TaskStatus.Canceled -> { /* do nothing */ }
-          }
+          applySystemStatus(suspender, status, taskStatusUpdateInProgress)
         }
     }
 
@@ -157,5 +178,23 @@ private suspend fun CoroutineScope.markSuspendable(task: TaskHandle, suspension:
   finally {
     ProgressSuspenderTracker.getInstance().stopTracking(suspender)
     suspender.close()
+  }
+}
+
+/**
+ * Applies a non-user [status] to [suspender] and sets [inProgress] for the time of the call.
+ * The function is not `suspend` on purpose: the thread cannot change between the set and the remove of the thread-local flag.
+ */
+private fun applySystemStatus(suspender: ProgressSuspender, status: TaskStatus, inProgress: ThreadLocal<Boolean>) {
+  inProgress.set(true)
+  try {
+    when (status) {
+      is TaskStatus.Paused -> suspender.suspendProcess(status.reason)
+      is TaskStatus.Running -> suspender.resumeProcess()
+      is TaskStatus.Canceled -> { /* do nothing */ }
+    }
+  }
+  finally {
+    inProgress.remove()
   }
 }

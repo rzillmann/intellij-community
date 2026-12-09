@@ -6,6 +6,7 @@ import com.intellij.collaboration.ui.html.AsyncHtmlImageLoader
 import com.intellij.collaboration.ui.icon.AsyncImageIconsProvider
 import com.intellij.collaboration.ui.icon.CachingIconsProvider
 import com.intellij.collaboration.util.ResultUtil.runCatchingUser
+import com.intellij.openapi.application.UI
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -126,7 +127,7 @@ internal class GHPRDataContextRepository(private val project: Project, parentCs:
                                accountDetails.name)
 
       // Image loaders
-      val iconsScope = cs.childScope(javaClass.name, Dispatchers.Main)
+      val iconsScope = cs.childScope(javaClass.name, Dispatchers.UI)
       val imageLoader = AsyncHtmlImageLoader { _, src ->
         withContext(cs.coroutineContext + IMAGES_DISPATCHER) {
           val request = GithubApiRequests.getBytes(src)
@@ -157,8 +158,7 @@ internal class GHPRDataContextRepository(private val project: Project, parentCs:
                                                   requestExecutor, apiRepositoryCoordinates)
       val timelineService = GHPRTimelineServiceImpl(requestExecutor, apiRepositoryCoordinates)
       val commentService = GHPRCommentServiceImpl(requestExecutor, apiRepositoryCoordinates)
-      val changesService = GHPRChangesServiceImpl(cs, project, requestExecutor,
-                                                  remoteCoordinates, apiRepositoryCoordinates)
+      val changesService = GHPRChangesServiceImpl(cs, requestExecutor, remoteCoordinates, apiRepositoryCoordinates)
       val reviewService = GHPRReviewServiceImpl(securityService, requestExecutor, apiRepositoryCoordinates)
       val filesService = GHPRFilesServiceImpl(requestExecutor, apiRepositoryCoordinates)
       val reactionsService = GHReactionsServiceImpl(requestExecutor, apiRepositoryCoordinates)
@@ -168,6 +168,7 @@ internal class GHPRDataContextRepository(private val project: Project, parentCs:
                                                                   detailsService,
                                                                   timelineService,
                                                                   reviewService,
+                                                                  reactionsService,
                                                                   filesService,
                                                                   commentService,
                                                                   changesService)

@@ -16,29 +16,45 @@
 package com.siyeh.ig.visibility;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class ClassEscapesItsScopeInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class ClassEscapesItsScopeInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> getInspection());
+
   private ClassEscapesItsScopeInspection myInspection = new ClassEscapesItsScopeInspection();
 
-  @Override
-  protected void tearDown() throws Exception {
+  @AfterEach
+  void tearDown() {
     myInspection = null;
-    super.tearDown();
   }
 
+  @Test
   public void testClassEscapesItsScope() { doTest(true, true); }
 
+  @Test
   public void testGenericParameterEscapesItsScope() { doTest(true, true); }
 
+  @Test
   public void testExposedByPublic() {
     doTest(true, false);
   }
 
+  @Test
   public void testExposedByPackageLocal() {
     doTest(false, true);
   }
@@ -47,7 +63,7 @@ public class ClassEscapesItsScopeInspectionTest extends LightJavaInspectionTestC
     myInspection.checkPublicApi = checkPublicApi;
     myInspection.checkPackageLocal = checkPackageLocal;
     try {
-      doTest();
+      inspectionFixture.get().doTest();
     }
     finally {
       myInspection.checkPublicApi = myInspection.checkPackageLocal = false;
@@ -55,8 +71,7 @@ public class ClassEscapesItsScopeInspectionTest extends LightJavaInspectionTestC
   }
 
   @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
+  private InspectionProfileEntry getInspection() {
     return myInspection;
   }
 }

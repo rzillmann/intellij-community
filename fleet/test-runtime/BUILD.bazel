@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
@@ -6,7 +7,7 @@ fleet_wasmjs_module(
     kotlinc_opts = "@rules_jvm//:default-kotlinc-opts",
     module_name = "fleet.test.runtime",
     visibility = ["//visibility:public"],
-    exports = ["@kmp_deps//:org_jetbrains_kotlin_kotlin_test"],
+    exports = ["@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_test"],
 )
 
 ### auto-generated section `build fleet.test.runtime` start
@@ -43,48 +44,11 @@ jvm_library(
         "//libraries/kotlin/test:libraries-kotlinTest",
     ],
 )
-
-jvm_library(
-    name = "test-runtime_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "fleet.test.runtime",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
-        "//libraries/junit6-params",
-        "//libraries/junit6-params:junit6-params_test_lib",
-        "@lib//:fleet-test-runtime-_j_unit6_jupiter",
-        "//libraries/junit6-launcher",
-        "//libraries/junit6-launcher:junit6-launcher_test_lib",
-        "//libraries/hamcrest",
-        "//libraries/hamcrest:hamcrest_test_lib",
-        "@lib//:kotlin-test-junit5",
-        "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":test-runtime",
-        "//libraries/junit6:junit6_test_lib",
-        "//libraries/junit6-params:junit6-params_test_lib",
-        "//libraries/junit6-launcher:junit6-launcher_test_lib",
-        "//libraries/hamcrest:hamcrest_test_lib",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.test.runtime` end
 
 ### auto-generated section `iml fleet.test.runtime` start
-exports_files(
-    [
-        "fleet.test.runtime.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.test.runtime",
+    target = "test-runtime",
 )
 ### auto-generated section `iml fleet.test.runtime` end

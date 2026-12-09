@@ -12,13 +12,13 @@ import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.DistFile
 import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.OsFamily
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSpec
+import org.jetbrains.intellij.build.dev.LayoutAssetSpec
 import org.jetbrains.intellij.build.impl.PlatformJarNames.APP_BACKEND_JAR
 import java.nio.file.Path
 
 /**
  * How production packaging and a complete dev build place the files of one [PlatformDistFileDeclaration].
- * The dev distribution does not read this half; its component places the files from the layout asset spec.
+ * The Bazel engine does not read this half; its component places the files from the layout asset spec.
  */
 @ApiStatus.Internal
 sealed interface PlatformDistFilePlacement {
@@ -39,13 +39,13 @@ sealed interface PlatformDistFilePlacement {
 /**
  * The files a downloaded dependency contributes to the distribution for one target platform.
  *
- * [layoutAssetSpec] is the data the dev distribution packs from: the archive as a Bazel label, and each archive path
+ * [layoutAssetSpec] is the data the Bazel engine packs from: the archive as a Bazel label, and each archive path
  * with its distribution destination. [placement] places the same files for production packaging and for a complete
  * dev build. Both halves describe the same files, so a change to one is a change to the other.
  */
 @ApiStatus.Internal
 class PlatformDistFileDeclaration(
-  @JvmField val layoutAssetSpec: DevPluginLayoutAssetSpec,
+  @JvmField val layoutAssetSpec: LayoutAssetSpec,
   @JvmField val placement: PlatformDistFilePlacement,
 )
 
@@ -90,14 +90,14 @@ class PlatformLayout(@JvmField val descriptorCacheContainer: DescriptorCacheCont
   /**
    * Declares the files a downloaded dependency contributes to the distribution on [os] and [arch].
    *
-   * The plugin counterpart is `PluginLayoutSpec.withGeneratedPlatformResources` with a layout asset spec. The dev
-   * distribution packs the files [layoutAssetSpec] names out of the archive it names. Production packaging and a
+   * The plugin counterpart is `PluginLayoutSpec.withGeneratedPlatformResources` with a layout asset spec. The Bazel
+   * engine packs the files [layoutAssetSpec] names out of the archive it names. Production packaging and a
    * complete dev build register the [DistFile]s [distFiles] returns; the build calls it once per declaration.
    */
   fun withDistFiles(
     os: OsFamily,
     arch: JvmArchitecture,
-    layoutAssetSpec: DevPluginLayoutAssetSpec,
+    layoutAssetSpec: LayoutAssetSpec,
     distFiles: (BuildContext) -> List<DistFile>,
   ) {
     declareDistFiles(os, arch, layoutAssetSpec, PlatformDistFilePlacement.RegisteredDistFiles(distFiles))
@@ -106,20 +106,20 @@ class PlatformLayout(@JvmField val descriptorCacheContainer: DescriptorCacheCont
   /**
    * Declares the files a downloaded dependency contributes to the OS-specific distribution directory on [os] and [arch].
    *
-   * The dev distribution packs the files [layoutAssetSpec] names, as with [withDistFiles]. Production packaging and a
+   * The Bazel engine packs the files [layoutAssetSpec] names, as with [withDistFiles]. Production packaging and a
    * complete dev build call [copy] with the distribution directory where the OS builder copies its `bin` files; [copy]
    * returns the files it wrote, so the build can set their executable bits and keep them out of a stale-file sweep.
    */
   fun withOsSpecificFiles(
     os: OsFamily,
     arch: JvmArchitecture,
-    layoutAssetSpec: DevPluginLayoutAssetSpec,
+    layoutAssetSpec: LayoutAssetSpec,
     copy: (Path, BuildContext) -> List<Path>,
   ) {
     declareDistFiles(os, arch, layoutAssetSpec, PlatformDistFilePlacement.OsSpecificFiles(copy))
   }
 
-  private fun declareDistFiles(os: OsFamily, arch: JvmArchitecture, layoutAssetSpec: DevPluginLayoutAssetSpec, placement: PlatformDistFilePlacement) {
+  private fun declareDistFiles(os: OsFamily, arch: JvmArchitecture, layoutAssetSpec: LayoutAssetSpec, placement: PlatformDistFilePlacement) {
     require(!layoutAssetSpec.omitted && layoutAssetSpec.assets.isNotEmpty()) {
       "A platform dist file declaration for ${os.osId}/${arch.name} must name its assets"
     }

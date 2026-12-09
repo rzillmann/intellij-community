@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.psi.impl.source;
 
 import com.intellij.codeInsight.javadoc.JavaDocUtil;
@@ -28,10 +28,12 @@ import com.intellij.psi.PsiField;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiIdentifier;
 import com.intellij.psi.PsiImplicitClass;
+import com.intellij.psi.PsiImportList;
 import com.intellij.psi.PsiImportStatement;
 import com.intellij.psi.PsiImportStatementBase;
 import com.intellij.psi.PsiJavaCodeReferenceCodeFragment;
 import com.intellij.psi.PsiJavaCodeReferenceElement;
+import com.intellij.psi.PsiJavaFile;
 import com.intellij.psi.PsiJavaModule;
 import com.intellij.psi.PsiJavaParserFacade;
 import com.intellij.psi.PsiJavaReference;
@@ -64,8 +66,10 @@ import com.intellij.psi.filters.element.ModifierFilter;
 import com.intellij.psi.impl.CheckUtil;
 import com.intellij.psi.impl.DebugUtil;
 import com.intellij.psi.impl.PsiImplUtil;
+import com.intellij.psi.impl.source.resolve.ChangedClassView;
 import com.intellij.psi.impl.source.resolve.ClassResolverProcessor;
 import com.intellij.psi.impl.source.resolve.JavaResolveUtil;
+import com.intellij.psi.impl.source.resolve.ResolveAfterChangeUtil;
 import com.intellij.psi.impl.source.resolve.ResolveCache;
 import com.intellij.psi.impl.source.resolve.ResolveClassUtil;
 import com.intellij.psi.impl.source.resolve.VariableResolverProcessor;
@@ -85,6 +89,7 @@ import com.intellij.psi.scope.ElementClassFilter;
 import com.intellij.psi.scope.PsiScopeProcessor;
 import com.intellij.psi.scope.processor.FilterScopeProcessor;
 import com.intellij.psi.scope.util.PsiScopesUtil;
+import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.tree.ChildRoleBase;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiTreeUtil;
@@ -93,6 +98,7 @@ import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.ProcessingContext;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -609,6 +615,14 @@ public class PsiJavaCodeReferenceElementImpl extends CompositePsiElement impleme
   public @NotNull PsiElement bindToElement(@NotNull PsiElement element) throws IncorrectOperationException {
     PsiFile containingFile = getContainingFile();
     CheckUtil.checkWritable(containingFile);
+    // The view is equivalent to the class to rename, so isReferenceTo is true for it.
+    if (element instanceof ChangedClassView) {
+      ChangedClassView view = (ChangedClassView)element;
+      String name = nameAfterChange(this, view);
+      if (name == null) return handleElementRename(view.getName());
+      PsiJavaCodeReferenceElement shortened = replaceWithShortNameOfMovedClass(view, name);
+      return shortened != null ? shortened : replaceWithClassName(name, view);
+    }
     if (isReferenceTo(element)) return this;
 
     Kind kind = getKindEnum(containingFile);
@@ -663,11 +677,29 @@ public class PsiJavaCodeReferenceElementImpl extends CompositePsiElement impleme
     return new IncorrectOperationException("Cannot bind to " + element+" of kind: "+kind+" because "+reason);
   }
 
+  private @Nullable PsiJavaCodeReferenceElement replaceWithShortNameOfMovedClass(@NotNull ChangedClassView view, @NotNull String name) {
+    String qualifiedName = view.getQualifiedName();
+    if (!view.isMoved() || !name.equals(view.getName()) || !isQualified() || qualifiedName == null || !qualifiedName.contains(".") ||
+        PsiTreeUtil.getChildrenOfTypeAsList(this, PsiAnnotation.class).isEmpty()) {
+      return null;
+    }
+    PsiJavaCodeReferenceElement qualified = replaceWithClassName(qualifiedName, view);
+    PsiElement qualifier = qualified.getQualifier();
+    if (qualifier != null) qualifier.delete();
+    return qualified;
+  }
+
+  /**
+   * Binds to {@code aClass}. A class that the index does not know gets an import here, see
+   * {@link #isUnindexedTopLevelClass}. A {@link ChangedClassView} does not come here: {@link #bindToElement} gives the reference the form
+   * of {@link #formAfterChange}.
+   */
   private @NotNull PsiElement bindToClass(@NotNull PsiClass aClass, @NotNull PsiFile containingFile) throws IncorrectOperationException {
     String qName = aClass.getQualifiedName();
     Project project = containingFile.getProject();
     boolean preserveQualification = JavaFileCodeStyleFacade.forContext(containingFile).useFQClassNames() && isFullyQualified(containingFile);
     JavaPsiFacade facade = JavaPsiFacade.getInstance(project);
+    boolean unindexed = false;
     if (qName == null) {
       qName = aClass.getName();
       assert qName != null : aClass;
@@ -680,7 +712,14 @@ public class PsiJavaCodeReferenceElementImpl extends CompositePsiElement impleme
     else if (facade.findClass(qName, getResolveScope()) == null && !preserveQualification &&
              //`findClass` doesn't return nested in PsiImplicitClass
              PsiTreeUtil.getParentOfType(aClass, PsiImplicitClass.class) == null) {
-      return this;
+      if (!isUnindexedTopLevelClass(aClass, qName, containingFile)) return this;
+      // The shortening of the reference cannot resolve the class, so add the import here
+      unindexed = true;
+      if (importUnindexedClass(aClass, qName, containingFile)) {
+        qName = aClass.getName();
+        assert qName != null : aClass;
+        if (!isQualified() && qName.equals(getReferenceName())) return this;
+      }
     }
     else if (facade.getResolveHelper().resolveReferencedClass(qName, this) == null &&
              facade.getResolveHelper().resolveReferencedClass(StringUtil.getPackageName(qName), this) != null) {
@@ -688,6 +727,20 @@ public class PsiJavaCodeReferenceElementImpl extends CompositePsiElement impleme
       assert qName != null : aClass;
     }
 
+    PsiJavaCodeReferenceElement ref = replaceWithClassName(qName, aClass);
+    if (!preserveQualification && !unindexed) {
+      JavaCodeStyleManager codeStyleManager = JavaCodeStyleManager.getInstance(project);
+      ref = (PsiJavaCodeReferenceElement)codeStyleManager.shortenClassReferences(ref, JavaCodeStyleManager.INCOMPLETE_CODE);
+    }
+    return ref;
+  }
+
+  /**
+   * Replaces this reference with {@code qName}, with the type arguments and the annotations of this reference. The name is not shortened.
+   */
+  private @NotNull PsiJavaCodeReferenceElement replaceWithClassName(@NotNull String qName, @NotNull PsiClass aClass)
+    throws IncorrectOperationException {
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(getProject());
     StringBuilder text = new StringBuilder(qName);
     PsiReferenceParameterList parameterList = getParameterList();
     if (parameterList != null) {
@@ -731,13 +784,244 @@ public class PsiJavaCodeReferenceElementImpl extends CompositePsiElement impleme
     }
 
     getTreeParent().replaceChildInternal(this, (TreeElement)ref.getNode());
-
-    if (!preserveQualification) {
-      JavaCodeStyleManager codeStyleManager = JavaCodeStyleManager.getInstance(project);
-      ref = (PsiJavaCodeReferenceElement)codeStyleManager.shortenClassReferences(ref, JavaCodeStyleManager.INCOMPLETE_CODE);
-    }
-
     return ref;
+  }
+
+  /**
+   * A {@link com.intellij.modcommand.ModCommand} can create a class in a copy of a directory, and a copy of a class is in a non-physical
+   * copy of its file, which has no directory. The index does not know such a class, so {@link JavaPsiFacade#findClass} cannot find it.
+   *
+   * <p>
+   * For example:
+   * <pre>{@code
+   * c.Foo of a non-physical file without a directory  -> true, no search
+   * b.Foo that a ModCommand creates in the package b  -> true, the index does not find b.Foo
+   * a nested class, or a class that the index finds   -> false
+   * }</pre>
+   *
+   * @return true when the class is a top-level class that the index does not know: a class of a non-physical file, or a class whose
+   * qualified name the index does not know
+   */
+  private static boolean isUnindexedTopLevelClass(@NotNull PsiClass aClass, @NotNull String qName, @NotNull PsiFile containingFile) {
+    if (!(aClass.getParent() instanceof PsiJavaFile)) return false;
+    if (!aClass.isPhysical()) return true;
+    Project project = containingFile.getProject();
+    return JavaPsiFacade.getInstance(project).findClass(qName, GlobalSearchScope.allScope(project)) == null;
+  }
+
+  /**
+   * Adds the import of a class which the index does not know, when the file needs it.
+   * <p>
+   * For example, the type of the field {@code b.Existing foo;} of the file {@code package a;} is bound to a class of no index:
+   * <pre>{@code
+   * bind to c.Foo                     -> Foo foo; and import c.Foo;
+   * bind to Bar of the same file      -> Bar foo; no import
+   * bind to c.Foo, with import b.Foo  -> c.Foo foo; no import
+   * import b.Existing, bind to c.Foo  -> import c.Foo;
+   * }</pre>
+   *
+   * @return true when the short name of the class refers to the class after this call
+   */
+  private boolean importUnindexedClass(@NotNull PsiClass aClass, @NotNull String qName, @NotNull PsiFile containingFile) {
+    String name = aClass.getName();
+    // An import keeps the qualified name
+    if (name == null || !(containingFile instanceof PsiJavaFile) || PsiTreeUtil.getParentOfType(this, PsiImportStatementBase.class) != null) {
+      return false;
+    }
+    PsiJavaFile javaFile = (PsiJavaFile)containingFile;
+    Project project = containingFile.getProject();
+    // A visible class with the same name hides the class, unless it is the class of the same file
+    PsiClass visibleClass = JavaPsiFacade.getInstance(project).getResolveHelper().resolveReferencedClass(name, this);
+    if (visibleClass != null) return getManager().areElementsEquivalent(visibleClass, aClass);
+    return importClass(aClass, qName, javaFile);
+  }
+
+  /**
+   * Adds the import of {@code aClass}, of the qualified name {@code qName}, to {@code javaFile} if the file needs it.
+   *
+   * @return true when the short name of the class refers to the class after this call
+   */
+  private static boolean importClass(@NotNull PsiClass aClass, @NotNull String qName, @NotNull PsiJavaFile javaFile) {
+    String packageName = StringUtil.getPackageName(qName);
+    if (packageName.equals(javaFile.getPackageName())) return true;
+    if (packageName.isEmpty()) return false;
+    // An import that an earlier bind added does not resolve: the copy of a file sees neither the renamed class nor an unindexed one.
+    PsiImportList importList = javaFile.getImportList();
+    if (importList != null && importList.findSingleClassImportStatement(qName) != null) return true;
+    return JavaCodeStyleManager.getInstance(javaFile.getProject()).addImport(javaFile, aClass);
+  }
+
+  /**
+   * How {@link #bindToElement} writes a reference to a {@link ChangedClassView}, as the legacy rename leaves it after the rename. A
+   * reference that is not here keeps its form: {@link ChangedClassForm#KEPT}.
+   */
+  @ApiStatus.Internal
+  public enum ChangedClassForm {
+    /** The reference keeps its form and points to the changed class. */
+    KEPT,
+    /** The qualified new name, as another class takes the short one. */
+    QUALIFIED,
+    /** The short new name. */
+    SHORT,
+    /** The short new name, with a single import of the class in the file. */
+    IMPORTED
+  }
+
+  /**
+   * The form of {@code reference} after the change of the class of {@code view}. Nothing is written, so the plan of a rename calls it on
+   * the code before the write too.
+   * <p>
+   * A reference that a package qualifies is shortened if the short name means the class after the change:
+   * {@link ChangedClassForm#SHORT}.
+   * <pre>{@code
+   * package p; class Loader { p.Loader next; }
+   * // rename p.Loader to Reader
+   * package p; class Reader { Reader next; }
+   * }</pre>
+   * If the short name means nothing, or several classes, the class is imported: {@link ChangedClassForm#IMPORTED}.
+   * <pre>{@code
+   * package q; class Use { p.Old o; }
+   * // rename p.Old to New
+   * package q; import p.New; class Use { New o; }
+   * }</pre>
+   * If another class takes the short name through an import on demand, the class is imported too, unless the file uses the other class.
+   * Then it keeps the qualifier: {@link ChangedClassForm#KEPT}.
+   * <pre>{@code
+   * // Usage3.java
+   * import java.util.*;
+   * class Usage3 { pack1.MyList myList; }
+   * // Usage2.java
+   * import java.util.*;
+   * class Usage2 { List list; pack1.MyList myList; }
+   * // rename pack1.MyList to List
+   * import pack1.List;
+   * class Usage3 { List myList; }
+   * import java.util.*;
+   * class Usage2 { List list; pack1.List myList; }
+   * }</pre>
+   * A short reference gets the qualified name if another class takes the short name: {@link ChangedClassForm#QUALIFIED}. Here it is the
+   * member class {@code MyList123}:
+   * <pre>{@code
+   * import test.*;
+   * class Use { interface MyList123 {} Object list = new @AssertTrue MyList<>(); }
+   * // rename test.MyList to MyList123
+   * class Use { interface MyList123 {} Object list = new test.@AssertTrue MyList123<>(); }
+   * }</pre>
+   * A short reference whose name means several classes is imported: {@link ChangedClassForm#IMPORTED}. A nested class gets the qualified
+   * name instead.
+   * <pre>{@code
+   * package q; import p.*; import r.*; class Use { Old o; }
+   * // rename p.Old to New, r.New exists
+   * package q; import p.*; import r.*; import p.New; class Use { New o; }
+   * }</pre>
+   * A reference in an import, the qualified reference to a nested class, a reference in a file whose code style asks for
+   * qualified names, and the reference to a class of the default package keep the form: {@link ChangedClassForm#KEPT}.
+   * A reference in Javadoc keeps it too, unless the class moves.
+   */
+  @ApiStatus.Internal
+  public static @NotNull ChangedClassForm formAfterChange(@NotNull PsiJavaCodeReferenceElement reference, @NotNull ChangedClassView view) {
+    PsiClass aClass = view.getOriginalClass();
+    String qualifiedName = view.getQualifiedName();
+    PsiElement context = PsiTreeUtil.getParentOfType(reference, PsiImportStatementBase.class, PsiDocComment.class);
+    if (qualifiedName == null || !qualifiedName.contains(".") || context != null && !(view.isMoved() && context instanceof PsiDocComment)) {
+      return ChangedClassForm.KEPT;
+    }
+    PsiFile file = reference.getContainingFile();
+    ResolveAfterChangeUtil.Target target;
+    boolean movedShortReference = view.isMoved() && !reference.isQualified();
+    if (reference.isQualified() || movedShortReference) {
+      boolean useFqNames = JavaFileCodeStyleFacade.forContext(file).useFQClassNames();
+      if (!movedShortReference && !isQualifiedByPackage(reference) || aClass.getContainingClass() != null ||
+          useFqNames && !movedShortReference) {
+        return ChangedClassForm.KEPT;
+      }
+      target = ResolveAfterChangeUtil.resolveClass(view, reference);
+      switch (target.kind()) {
+        case CHANGED:
+          return ChangedClassForm.SHORT;
+        case OTHER:
+          if (!useFqNames && !isImportBlocked(target, file)) return ChangedClassForm.IMPORTED;
+          return movedShortReference ? ChangedClassForm.QUALIFIED : ChangedClassForm.KEPT;
+        default:
+          if (!useFqNames) return ChangedClassForm.IMPORTED;
+          PsiImportList importList = file instanceof PsiJavaFile ? ((PsiJavaFile)file).getImportList() : null;
+          return importList != null && importList.findSingleClassImportStatement(qualifiedName) != null ? ChangedClassForm.SHORT
+                                                                                                          : ChangedClassForm.QUALIFIED;
+      }
+    }
+    target = ResolveAfterChangeUtil.resolveClass(view, reference);
+    switch (target.kind()) {
+      case OTHER:
+        return ChangedClassForm.QUALIFIED;
+      case AMBIGUOUS:
+        return aClass.getContainingClass() == null ? ChangedClassForm.IMPORTED : ChangedClassForm.QUALIFIED;
+      default:
+        return ChangedClassForm.KEPT;
+    }
+  }
+
+  private static boolean isQualifiedByPackage(@NotNull PsiJavaCodeReferenceElement reference) {
+    PsiElement qualifier = reference.getQualifier();
+    return qualifier instanceof PsiJavaCodeReferenceElement && ((PsiJavaCodeReferenceElement)qualifier).resolve() instanceof PsiPackage;
+  }
+
+  /**
+   * @return whether {@code ImportHelper.addImport} cannot import the renamed class for {@code other}, which takes its short name: a class of
+   * an inner scope, of the file or of a single import, or one that the file uses
+   */
+  private static boolean isImportBlocked(@NotNull ResolveAfterChangeUtil.Target other, @NotNull PsiFile file) {
+    PsiElement otherElement = other.element();
+    PsiElement fileContext = other.fileContext();
+    boolean onDemand = fileContext instanceof PsiImportStatementBase
+                       ? ((PsiImportStatementBase)fileContext).isOnDemand()
+                       : otherElement instanceof PsiClass && ((PsiClass)otherElement).getContainingClass() == null &&
+                         otherElement.getContainingFile() != file;
+    if (!onDemand) return true;
+    for (PsiJavaCodeReferenceElement reference : PsiTreeUtil.findChildrenOfType(file, PsiJavaCodeReferenceElement.class)) {
+      if (otherElement != null && reference.isReferenceTo(otherElement)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Decides the form of {@code reference} after the change, see {@link #formAfterChange}, and adds the import of
+   * {@link ChangedClassForm#IMPORTED}. If the import cannot be added, the reference gets the qualified name.
+   *
+   * @return the name that replaces the text of {@code reference}; null if the reference only gets the new name
+   */
+  @ApiStatus.Internal
+  public static @Nullable String nameAfterChange(@NotNull PsiJavaCodeReferenceElement reference, @NotNull ChangedClassView view) {
+    String qualifiedName = view.getQualifiedName();
+    switch (formAfterChange(reference, view)) {
+      case QUALIFIED:
+        return qualifiedName;
+      case SHORT:
+        return view.getName();
+      case IMPORTED:
+        PsiFile file = reference.getContainingFile();
+        if (!(file instanceof PsiJavaFile) || qualifiedName == null) return qualifiedName;
+        boolean imported = view.isMoved() ? importMovedClass(view, qualifiedName, (PsiJavaFile)file)
+                                          : importClass(view, qualifiedName, (PsiJavaFile)file);
+        return imported ? view.getName() : qualifiedName;
+      default:
+        return view.isMoved() && isQualifiedByPackage(reference) ? qualifiedName : null;
+    }
+  }
+
+  private static boolean importMovedClass(@NotNull ChangedClassView view, @NotNull String qualifiedName, @NotNull PsiJavaFile javaFile) {
+    boolean imported = importClass(view, qualifiedName, javaFile);
+    String packageName = StringUtil.getPackageName(qualifiedName);
+    PsiImportList importList = javaFile.getImportList();
+    if (importList == null || packageName.isEmpty() || packageName.equals(javaFile.getPackageName()) ||
+        importList.findSingleClassImportStatement(qualifiedName) != null || importList.findOnDemandImportStatement(packageName) != null) {
+      return imported;
+    }
+    for (PsiImportStatement statement : importList.getImportStatements()) {
+      PsiJavaCodeReferenceElement reference = statement.getImportReference();
+      if (!statement.isOnDemand() && reference != null && view.getName().equals(reference.getReferenceName())) return false;
+    }
+    importList.add(JavaPsiFacade.getElementFactory(javaFile.getProject()).createImportStatement(view));
+    return true;
   }
 
   private @NotNull List<PsiAnnotation> getAnnotations() {

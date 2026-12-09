@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.impl
 
+import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.ide.ui.UISettings
 import com.intellij.injected.editor.DocumentWindow
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -12,6 +14,7 @@ import com.intellij.openapi.application.impl.LaterInvocator
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.debug
+import com.intellij.openapi.diagnostic.getOrHandleException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.ClientEditorManager
 import com.intellij.openapi.editor.Document
@@ -28,7 +31,10 @@ import com.intellij.openapi.editor.highlighter.EditorHighlighter
 import com.intellij.openapi.editor.highlighter.EditorHighlighterFactory
 import com.intellij.openapi.editor.impl.event.EditorEventMulticasterImpl
 import com.intellij.openapi.editor.impl.view.EditorPainter
+import com.intellij.openapi.editor.impl.warmup.scheduleHighlighterWarmUp
+import com.intellij.openapi.editor.impl.warmup.warmUpEditorClasses
 import com.intellij.openapi.editor.impl.zombie.Necropolis
+import com.intellij.openapi.editor.registry.EditorRegistryService
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.fileEditor.impl.text.AsyncEditorLoader.Companion.isEditorLoaded
 import com.intellij.openapi.fileTypes.FileType
@@ -44,8 +50,11 @@ import com.intellij.testFramework.LightVirtualFile
 import com.intellij.util.EventDispatcher
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.text.CharArrayCharSequence
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
@@ -55,26 +64,42 @@ import kotlin.streams.asStream
 private val EP: ExtensionPointName<EditorFactoryListener> = ExtensionPointName<EditorFactoryListener>("com.intellij.editorFactoryListener")
 private val LOG: Logger = logger<EditorFactoryImpl>()
 
-class EditorFactoryImpl(coroutineScope: CoroutineScope?) : EditorFactory() {
+class EditorFactoryImpl(private val coroutineScope: CoroutineScope) : EditorFactory() {
   private val editorEventMulticaster: EditorEventMulticasterImpl = EditorEventMulticasterImpl()
   private val editorFactoryEventDispatcher: EventDispatcher<EditorFactoryListener?> = EventDispatcher.create(EditorFactoryListener::class.java)
+  private val classPreparation = coroutineScope.async(
+    context = Dispatchers.IO + CoroutineName("editor classes preparation"),
+    start = CoroutineStart.LAZY,
+  ) {
+    try {
+      warmUpEditorClasses(EP)
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      LOG.warn("Cannot prepare editor classes", e)
+    }
+  }
 
   init {
+    EditorRegistryService.ensureCreated()
     val connection = ApplicationManager.getApplication().messageBus.simpleConnect()
     connection.subscribe(ProjectCloseListener.TOPIC, object : ProjectCloseListener {
       override fun projectClosed(project: Project) {
         // validate all editors are disposed after fireProjectClosed() was called, because it's the place where editor should be released
         Disposer.register(project) {
           // EditorTextField.releaseEditorLater defer releasing its editor; invokeLater to avoid false positives about such editors.
-          coroutineScope?.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-            LOG.runCatching {
+          coroutineScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+            runCatching {
               validateEditorsAreReleased(project = project, isLastProjectClosed = serviceAsync<ProjectManager>().openProjects.isEmpty())
+            }.getOrHandleException {
+              LOG.warn("An editor is not released after its project is closed", it)
             }
           }
         }
       }
     })
-    connection.subscribe(EditorColorsManager.TOPIC, EditorColorsListener { refreshAllEditors() })
+    connection.subscribe(EditorColorsManager.TOPIC, EditorColorsListener { refreshAllEditorsAfterColorsSchemeChange() })
+    UISettings.getInstance().addEditorAntialiasingListener(coroutineScope) { refreshAllEditors() }
     connection.subscribe(AdvancedSettingsChangeListener.TOPIC, object : AdvancedSettingsChangeListener {
       override fun advancedSettingChanged(id: String, oldValue: Any, newValue: Any) {
         if (id == EditorGutterComponentImpl.DISTRACTION_FREE_MARGIN || id == EditorPainter.EDITOR_TAB_PAINTING || id == EDITOR_SHOW_SPECIAL_CHARS) {
@@ -114,6 +139,37 @@ class EditorFactoryImpl(coroutineScope: CoroutineScope?) : EditorFactory() {
     }
   }
 
+  /**
+   * Starts the BG preparation of the editor classes and returns at once.
+   * Call it where an editor comes soon, but the code cannot wait for [prepareEditorClasses].
+   */
+  @ApiStatus.Internal
+  fun startEditorClassesPreparation() {
+    if (ApplicationManager.getApplication().isHeadlessEnvironment) {
+      return
+    }
+    classPreparation.start()
+  }
+
+  @ApiStatus.Internal
+  fun startHighlighterPreparation(project: Project?, document: Document?, fileType: FileType?) {
+    if (ApplicationManager.getApplication().isHeadlessEnvironment || project == null || document == null && fileType == null) {
+      return
+    }
+
+    coroutineScope.scheduleHighlighterWarmUp(project, document, fileType)
+  }
+
+  /**
+   * Starts the BG preparation of the editor classes if necessary and waits for its end.
+   * Call it before the EDT creates an editor. Unlike [startEditorClassesPreparation], it also runs in a headless environment.
+   */
+  @ApiStatus.Internal
+  suspend fun prepareEditorClasses() {
+    val preparation = classPreparation
+    preparation.await()
+  }
+
   override fun createDocument(text: CharArray): Document = createDocument(CharArrayCharSequence(*text))
 
   override fun createDocument(text: CharSequence): Document {
@@ -138,6 +194,22 @@ class EditorFactoryImpl(coroutineScope: CoroutineScope?) : EditorFactory() {
     for (editor in ClientEditorManager.getCurrentInstance().editors) {
       if (isEditorLoaded(editor)) {
         (editor as EditorEx).reinitSettings()
+      }
+    }
+  }
+
+  /**
+   * Refreshes all editors as [refreshAllEditors] does. The new colors scheme can give the text other font styles,
+   * so an [EditorImpl] also recalculates its soft wraps.
+   */
+  private fun refreshAllEditorsAfterColorsSchemeChange() {
+    for (editor in ClientEditorManager.getCurrentInstance().editors) {
+      if (isEditorLoaded(editor)) {
+        if (editor is EditorImpl) {
+          editor.reinitSettingsAfterColorsSchemeChange()
+        } else {
+          (editor as EditorEx).reinitSettings()
+        }
       }
     }
   }
@@ -219,6 +291,48 @@ class EditorFactoryImpl(coroutineScope: CoroutineScope?) : EditorFactory() {
     afterCreation: ((EditorImpl) -> Unit)?,
   ): EditorImpl {
     val editor = EditorImpl(document, isViewer, project, kind, file, highlighter)
+    registerEditor(editor, kind, file, afterCreation)
+    return editor
+  }
+
+  @ApiStatus.Internal
+  @RequiresEdt
+  fun prepareMainEditor(document: Document, project: Project, file: VirtualFile): PendingMainEditor {
+    assert(document !is DocumentWindow)
+    return PendingMainEditor(EditorImpl(document, false, project, EditorKind.MAIN_EDITOR, file, null), file)
+  }
+
+  /**
+   * Holds an editor during highlighter preparation. Close it if construction does not transfer the editor to a file editor.
+   */
+  @ApiStatus.Internal
+  inner class PendingMainEditor internal constructor(private val editor: EditorImpl, private val file: VirtualFile) : AutoCloseable {
+    private var registered = false
+    private var closed = false
+
+    @RequiresEdt
+    fun complete(highlighter: EditorHighlighter, afterCreation: (EditorImpl) -> Unit): EditorImpl {
+      check(!registered && !closed)
+      editor.highlighter = highlighter
+      registerEditor(editor, EditorKind.MAIN_EDITOR, file, afterCreation) { registered = true }
+      return editor
+    }
+
+    @RequiresEdt
+    override fun close() {
+      if (closed) return
+      closed = true
+      if (registered) releaseEditor(editor) else editor.release()
+    }
+  }
+
+  private fun registerEditor(
+    editor: EditorImpl,
+    kind: EditorKind,
+    file: VirtualFile?,
+    afterCreation: ((EditorImpl) -> Unit)?,
+    onRegistered: (() -> Unit)? = null,
+  ) {
     editor.putEditorId()
     markLightFileExposedInEditor(kind, file)
     // must be _before_ event firing
@@ -226,6 +340,7 @@ class EditorFactoryImpl(coroutineScope: CoroutineScope?) : EditorFactory() {
 
     val editorManager = ClientEditorManager.getCurrentInstance()
     editorManager.editorCreated(editor)
+    onRegistered?.invoke()
     editorEventMulticaster.registerEditor(editor)
 
     val event = EditorFactoryEvent(this, editor)
@@ -233,10 +348,9 @@ class EditorFactoryImpl(coroutineScope: CoroutineScope?) : EditorFactory() {
     EP.forEachExtensionSafe { it.editorCreated(event) }
 
     LOG.debug { "number of editors after create: ${editorManager.editorsSequence().count()}" }
-    return editor
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun releaseEditor(editor: Editor) {
     try {
       turnIntoZombiesAndBury(editor)

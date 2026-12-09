@@ -1,9 +1,11 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.completion.modcommand;
 
 import com.intellij.application.options.CodeStyle;
+import com.intellij.codeInsight.ModNavigatorTailType;
 import com.intellij.codeInsight.completion.AllClassesGetter;
 import com.intellij.codeInsight.completion.JavaCompletionUtil;
+import com.intellij.codeInsight.lookup.AutoCompletionPolicy;
 import com.intellij.lang.java.JavaLanguage;
 import com.intellij.modcommand.ActionContext;
 import com.intellij.modcommand.ModPsiUpdater;
@@ -16,6 +18,7 @@ import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.MarkupText;
 import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiClassType;
 import com.intellij.psi.PsiDocumentManager;
@@ -25,6 +28,7 @@ import com.intellij.psi.PsiImportStatementBase;
 import com.intellij.psi.PsiImportStaticStatement;
 import com.intellij.psi.PsiJavaCodeReferenceElement;
 import com.intellij.psi.PsiJavaFile;
+import com.intellij.psi.PsiModifier;
 import com.intellij.psi.PsiSubstitutor;
 import com.intellij.psi.PsiType;
 import com.intellij.psi.PsiTypeParameter;
@@ -43,24 +47,34 @@ import java.util.Objects;
 import java.util.Set;
 
 @NotNullByDefault
-public final class ClassReferenceCompletionItem extends PsiUpdateCompletionItem<PsiClass> {
+public final class ClassReferenceCompletionItem extends PsiUpdateCompletionItem<PsiClass> implements JavaTypeCompletionItem {
   private final @Nullable String myQualifiedName;
   private final @Nullable String myForcedPresentableName;
   @NlsSafe private final String myPackageDisplayName;
   private final boolean myStrikeout;
   private final PsiSubstitutor mySubstitutor;
+  private final double myPriority;
+  private final boolean myIndicateAnonymous;
+  private final AutoCompletionPolicy myPolicy;
+  private final ModNavigatorTailType myTail;
   
-  private ClassReferenceCompletionItem(PsiClass psiClass, PsiSubstitutor substitutor, @Nullable String forcedPresentableName) {
+  private ClassReferenceCompletionItem(PsiClass psiClass, PsiSubstitutor substitutor, @Nullable String forcedPresentableName,
+                                       AutoCompletionPolicy policy, ModNavigatorTailType tail, double priority,
+                                       boolean indicateAnonymous) {
     super(Objects.requireNonNullElseGet(forcedPresentableName, () -> Objects.requireNonNull(psiClass.getName())), psiClass);
     myQualifiedName = psiClass.getQualifiedName();
     myForcedPresentableName = forcedPresentableName;
     myPackageDisplayName = PsiFormatUtil.getPackageDisplayName(psiClass);
     myStrikeout = JavaDeprecationUtils.isDeprecated(psiClass, null);
     mySubstitutor = substitutor;
+    myPriority = priority;
+    myIndicateAnonymous = indicateAnonymous;
+    myPolicy = policy;
+    myTail = tail;
   }
   
   public ClassReferenceCompletionItem(PsiClass psiClass) {
-    this(psiClass, PsiSubstitutor.EMPTY, null);
+    this(psiClass, PsiSubstitutor.EMPTY, null, AutoCompletionPolicy.SETTINGS_DEPENDENT, ModNavigatorTailType.noneType(), 0, false);
   }
 
   @Override
@@ -68,12 +82,34 @@ public final class ClassReferenceCompletionItem extends PsiUpdateCompletionItem<
     return myForcedPresentableName == null ? Set.of() : Set.of(myForcedPresentableName);
   }
 
+  @Override
   public ClassReferenceCompletionItem withPresentableName(@Nullable String forcedPresentableName) {
-    return new ClassReferenceCompletionItem(contextObject(), mySubstitutor, forcedPresentableName);
+    return new ClassReferenceCompletionItem(contextObject(), mySubstitutor, forcedPresentableName, myPolicy, myTail, myPriority, myIndicateAnonymous);
   }
   
   public ClassReferenceCompletionItem withSubstitutor(PsiSubstitutor substitutor) {
-    return new ClassReferenceCompletionItem(contextObject(), substitutor, myForcedPresentableName);
+    return new ClassReferenceCompletionItem(contextObject(), substitutor, myForcedPresentableName, myPolicy, myTail, myPriority, myIndicateAnonymous);
+  }
+
+  @Override
+  public ClassReferenceCompletionItem withPriority(double priority) {
+    return new ClassReferenceCompletionItem(contextObject(), mySubstitutor, myForcedPresentableName, myPolicy, myTail, priority,
+                                            myIndicateAnonymous);
+  }
+
+  @Override
+  public ClassReferenceCompletionItem indicateAnonymous() {
+    return new ClassReferenceCompletionItem(contextObject(), mySubstitutor, myForcedPresentableName, myPolicy, myTail, myPriority, true);
+  }
+
+  @Override
+  public PsiType getType() {
+    return JavaPsiFacade.getElementFactory(contextObject().getProject()).createType(contextObject(), mySubstitutor);
+  }
+
+  @Override
+  public double priority() {
+    return myPriority;
   }
 
   public PsiSubstitutor getSubstitutor() {
@@ -81,12 +117,34 @@ public final class ClassReferenceCompletionItem extends PsiUpdateCompletionItem<
   }
 
   @Override
+  public AutoCompletionPolicy autoCompletionPolicy() {
+    return myPolicy;
+  }
+
+  public ClassReferenceCompletionItem withAutoCompletionPolicy(AutoCompletionPolicy policy) {
+    return new ClassReferenceCompletionItem(contextObject(), mySubstitutor, myForcedPresentableName, policy, myTail, myPriority,
+                                            myIndicateAnonymous);
+  }
+
+  public ClassReferenceCompletionItem withTail(ModNavigatorTailType tail) {
+    return new ClassReferenceCompletionItem(contextObject(), mySubstitutor, myForcedPresentableName, myPolicy, tail, myPriority,
+                                            myIndicateAnonymous);
+  }
+
+  @Override
   public void update(ActionContext actionContext, InsertionContext insertionContext, ModPsiUpdater updater) {
     if (!contextObject().isValid()) return;
-    PsiDocumentManager.getInstance(updater.getProject()).commitDocument(updater.getDocument());
-    if (processInImport(updater)) return;
-    if (processJavaDoc(actionContext.offset(), updater)) return;
-    AllClassesGetter.tryShorten(updater.getPsiFile(), updater, contextObject());
+    PsiDocumentManager manager = PsiDocumentManager.getInstance(updater.getProject());
+    Document document = updater.getDocument();
+    manager.commitDocument(document);
+    if (!processInImport(updater) && !processJavaDoc(actionContext.selection().getStartOffset(), updater)) {
+      AllClassesGetter.tryShorten(updater.getPsiFile(), updater, contextObject());
+    }
+    if (myTail.isApplicableForCompletionCharacter(insertionContext.insertionCharacter())) {
+      manager.commitDocument(document);
+      manager.doPostponedOperationsAndUnblockDocument(document);
+      myTail.processTail(updater, updater.getCaretOffset());
+    }
   }
 
   private boolean processJavaDoc(int startOffset, ModPsiUpdater updater) {
@@ -137,8 +195,8 @@ public final class ClassReferenceCompletionItem extends PsiUpdateCompletionItem<
   @Override
   public ModCompletionItemPresentation presentation() {
     String name = getName();
-    String tailText = " " + myPackageDisplayName;
     PsiClass psiClass = contextObject();
+    String tailText = (myIndicateAnonymous && psiClass.hasModifierProperty(PsiModifier.ABSTRACT) ? "{...}" : "") + " " + myPackageDisplayName;
     if (mySubstitutor == PsiSubstitutor.EMPTY && psiClass.getTypeParameters().length > 0) {
       String separator = "," + (showSpaceAfterComma(psiClass) ? " " : "");
       tailText = "<" + StringUtil.join(psiClass.getTypeParameters(), PsiTypeParameter::getName, separator) + ">" + tailText;

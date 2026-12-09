@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.execution.testframework;
 
 import com.intellij.execution.ExecutionBundle;
@@ -26,6 +26,7 @@ import com.intellij.openapi.util.text.HtmlBuilder;
 import com.intellij.testFramework.TestModeFlags;
 import com.intellij.ui.ComponentUtil;
 import com.intellij.util.ThrowableRunnable;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
 import com.intellij.util.indexing.DumbModeAccessType;
 import com.intellij.util.indexing.IndexingBundle;
 import org.jetbrains.annotations.ApiStatus;
@@ -58,7 +59,14 @@ public abstract class SearchForTestsTask extends Task.Backgroundable {
   }
 
 
+  @RequiresReadLock
   protected abstract void search() throws ExecutionException;
+
+  /**
+   * Can run several times, so every step must be safe to repeat.
+   * Do a one-time step, such as an upload, in {@link #onSuccess()}. Do not catch {@link ProcessCanceledException}.
+   */
+  @RequiresReadLock
   protected abstract void onFound() throws ExecutionException;
 
   public void ensureFinished() {
@@ -123,13 +131,14 @@ public abstract class SearchForTestsTask extends Task.Backgroundable {
       }
 
       ExecutionException[] onFoundEx = new ExecutionException[1];
-      Runnable runnable = () -> performWithIncompleteIndex(this::onFound, onFoundEx);
+      readAction = ReadAction.nonBlocking(() -> {
+        performWithIncompleteIndex(this::onFound, onFoundEx);
+        return null;
+      });
       if (requiresSmartMode() && !myAllowIndexInDumbMode) {
-        DumbService.getInstance(getProject()).runReadActionInSmartMode(runnable);
+        readAction = readAction.inSmartMode(myProject);
       }
-      else {
-        ReadAction.run(runnable::run);
-      }
+      readAction.executeSynchronously();
       if (onFoundEx[0] != null) {
         throw onFoundEx[0];
       }

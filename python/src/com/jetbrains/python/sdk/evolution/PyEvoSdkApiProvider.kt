@@ -3,11 +3,11 @@
 
 package com.jetbrains.python.sdk.evolution
 
-import com.intellij.python.sdk.backend.PythonInterpreterRegistry
-import com.intellij.python.sdk.backend.ref
-import com.intellij.python.sdk.backend.interpreterItem
-import com.intellij.python.sdk.common.PyInterpreterRef
-import com.jetbrains.python.project.PyProject
+import com.intellij.python.pyproject.model.api.getModuleSdkState
+import com.intellij.python.pyproject.model.api.SdkForModuleConfigInstruction
+import com.intellij.python.pyproject.model.api.ModuleSdkState
+import com.intellij.python.sdk.backend.asUnavailableItem
+import com.intellij.python.sdk.backend.PythonInterpreterKey
 import com.github.benmanes.caffeine.cache.Cache
 import com.github.benmanes.caffeine.cache.Caffeine
 import com.github.benmanes.caffeine.cache.Expiry
@@ -32,7 +32,6 @@ import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.io.toNioPathOrNull
-import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.project.ProjectId
 import com.intellij.platform.project.findProjectOrNull
@@ -51,17 +50,25 @@ import com.intellij.python.pyproject.PY_PROJECT_TOML
 import com.intellij.python.pyproject.PyProjectToml
 import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
 import com.intellij.python.pyproject.model.evolution.pythonProjectBaseDirs
+import com.intellij.python.pyproject.model.evolution.readStoredInterpreter
+import com.intellij.python.pyproject.model.evolution.setOnWorkspace
+import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
 import com.intellij.python.pytools.backend.PyTool
 import com.intellij.python.pytools.backend.performToolInstallation
 import com.intellij.python.sdk.backend.PySdkBundle
 import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
+import com.intellij.python.sdk.backend.PythonInterpreterRoots
+import com.intellij.python.sdk.backend.PythonInterpreterUpdater
 import com.intellij.python.sdk.backend.asItem
 import com.intellij.python.sdk.backend.detectPythonEnvironment
+import com.intellij.python.sdk.backend.detectedEnvironment
 import com.intellij.python.sdk.backend.evolution.EvoPyProject
 import com.intellij.python.sdk.backend.evolution.EvoRecreateSpec
 import com.intellij.python.sdk.backend.evolution.EvoToolContext
 import com.intellij.python.sdk.backend.evolution.EvoWorkspace
 import com.intellij.python.sdk.backend.evolution.PyEvoEnvironmentProvider
+import com.intellij.python.sdk.backend.evolution.areToolsEnabledFor
 import com.intellij.python.sdk.backend.evolution.discoverVenvs
 import com.intellij.python.sdk.backend.evolution.evoEnvLeaf
 import com.intellij.python.sdk.backend.evolution.nodeIdFor
@@ -69,9 +76,8 @@ import com.intellij.python.sdk.backend.evolution.toDisplayPath
 import com.intellij.python.sdk.backend.evolution.toSectionLabel
 import com.intellij.python.sdk.backend.evolution.withCreators
 import com.intellij.python.sdk.backend.getPythonInfo
-import com.intellij.python.sdk.backend.getSdkAPI
-import com.intellij.python.sdk.backend.pythonInterpreterAsync
 import com.intellij.python.sdk.common.EvoRowAction
+import com.intellij.python.sdk.common.PyInterpreterRef
 import com.intellij.python.sdk.common.evolution.EvoAddNewOptionDto
 import com.intellij.python.sdk.common.evolution.EvoBasePythonDto
 import com.intellij.python.sdk.common.evolution.EvoCurrentRecreateDto
@@ -83,6 +89,7 @@ import com.intellij.python.sdk.common.evolution.EvoNodeIds
 import com.intellij.python.sdk.common.evolution.EvoNodeKind
 import com.intellij.python.sdk.common.evolution.EvoNodeStats
 import com.intellij.python.sdk.common.evolution.EvoPyProjectDto
+import com.intellij.python.sdk.common.evolution.EvoPyStructureDto
 import com.intellij.python.sdk.common.evolution.EvoRecreateRequestDto
 import com.intellij.python.sdk.common.evolution.EvoSelectResultDto
 import com.intellij.python.sdk.common.evolution.PyEvoRegistry
@@ -94,19 +101,23 @@ import com.intellij.python.sdk.common.evolution.evoReusesExistingEnv
 import com.intellij.python.uv.backend.UvSystemPythonService
 import com.intellij.python.uv.backend.cli.uv.UvPythonEntry
 import com.intellij.python.uv.common.UV_TOOL_ID
+import com.jetbrains.python.Result
 import com.jetbrains.python.TraceContext
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyError
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.errorProcessing.emit
 import com.jetbrains.python.getOrNull
-import com.jetbrains.python.impl.getRootModuleOrNull
+import com.jetbrains.python.impl.getToolRootPyProject
 import com.jetbrains.python.packaging.PyVersionSpecifiers
 import com.jetbrains.python.packaging.management.PythonPackageManager
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.contentRoots
+import com.jetbrains.python.project.eelDescriptor
+import com.jetbrains.python.project.name
 import com.jetbrains.python.project.project
 import com.jetbrains.python.psi.LanguageLevel
 import com.jetbrains.python.sdk.ModuleOrProject
-import com.jetbrains.python.sdk.PythonSdkUpdater
 import com.jetbrains.python.sdk.add.collector.PythonNewInterpreterAddedCollector
 import com.jetbrains.python.sdk.add.v2.EelFileSystem
 import com.jetbrains.python.sdk.add.v2.FileSystemWithEel
@@ -116,14 +127,13 @@ import com.jetbrains.python.sdk.add.v2.PythonSupportedEnvironmentManagers
 import com.jetbrains.python.sdk.add.v2.eelDescriptor
 import com.jetbrains.python.sdk.add.v2.toEelFileSystem
 import com.jetbrains.python.sdk.collectAddInterpreterActions
+import com.jetbrains.python.sdk.collectExtraAddInterpreterActions
 import com.jetbrains.python.sdk.configuration.CONDA_TOOL_ID
 import com.jetbrains.python.sdk.configuration.CreateInterpreterInfo
 import com.jetbrains.python.sdk.configuration.CreateSdkInfoWithTool
 import com.jetbrains.python.sdk.configuration.PyProjectSdkConfigurationExtension
 import com.jetbrains.python.sdk.configuration.VENV_TOOL_ID
 import com.jetbrains.python.sdk.configuration.getInterpreterCreator
-import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
-import com.jetbrains.python.project.PyProject.Companion.asPyProject
 import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.applySdk
 import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.dependencyFileContext
 import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.doSelectInterpreter
@@ -132,10 +142,8 @@ import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.installBaseIfRequested
 import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.refreshRebuiltSdk
 import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.rootScope
 import com.jetbrains.python.sdk.evolution.PyEvoSdkApiImpl.slowLoadThreshold
-import com.jetbrains.python.sdk.getAssignablePythonSdks
-import com.jetbrains.python.sdk.isAssociatedWithModule
 import com.jetbrains.python.sdk.isSdkConfigurationInProgress
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import com.jetbrains.python.sdk.updateInterpreterFacts
 import com.jetbrains.python.sdk.withSdkConfigurationLock
 import fleet.rpc.remoteApiDescriptor
 import kotlinx.coroutines.CompletableDeferred
@@ -144,10 +152,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,8 +164,8 @@ import org.jetbrains.annotations.Nls
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.pathString
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTimedValue
 import kotlin.time.Duration as KotlinDuration
@@ -174,9 +182,6 @@ private const val PACKAGE_MANAGER_ACTIONS_GROUP: String = "PythonPackageManagerA
  * the widget look stuck.
  */
 private val SDK_QUIESCE_TIMEOUT: KotlinDuration = 20.seconds
-
-/** How often [PyEvoSdkApiImpl.awaitSdkQuiet] re-asks. `isUpdateScheduled` is a lock and a set lookup, so this is cheap. */
-private val SDK_QUIESCE_POLL: KotlinDuration = 200.milliseconds
 
 /**
  * The statistics identity of [nodeId], taken from the provider that owns it.
@@ -228,22 +233,28 @@ internal suspend fun systemPythonOptions(
   fileSystem: FileSystemWithEel,
   envSpecifiers: String? = null,
 ): List<EvoAddNewOptionDto> {
-  if (useUvPythons(fileSystem)) return uvPythonOptions(baseDir, fileSystem, envSpecifiers)
+  if (useUvPythons(fileSystem)) {
+    // A failed uv listing, such as a `required-version` that the installed uv does not meet, leaves the IDE's own scan.
+    when (val options = uvPythonOptions(baseDir, fileSystem, envSpecifiers)) {
+      is Result.Success -> return options.result
+      is Result.Failure -> LOG.info("uv listed no Pythons for $baseDir, the IDE scans instead: ${options.error}")
+    }
+  }
   val eelApi = fileSystem.eelDescriptor.toEelApi()
   val accepts = versionFilter(baseDir, envSpecifiers)
   val installed = SystemPythonService().findSystemPythons(eelApi).filter { accepts(it.pythonInfo.languageLevel) }
     // groupBy keeps the order within each group, so the option's token names the interpreter the service listed first.
     .groupBy { it.pythonInfo.languageLevel }
   return (installed.keys + installableLevels(fileSystem, accepts, installed.keys)).sortedDescending().map { level ->
-      val pythons = installed[level]
-                    // Not here, but obtainable: the row offers to install it, and carries the version as its token.
-                    ?: return@map EvoAddNewOptionDto(title = level.toPythonVersion(), token = level.toPythonVersion(), installable = true)
-      EvoAddNewOptionDto(
-        title = level.toPythonVersion(),
-        token = pythons.first().pythonBinary.pathString,
-        bases = pythons.map { it.toBaseDto() },
-      )
-    }
+    val pythons = installed[level]
+                  // Not here, but obtainable: the row offers to install it, and carries the version as its token.
+                  ?: return@map EvoAddNewOptionDto(title = level.toPythonVersion(), token = level.toPythonVersion(), installable = true)
+    EvoAddNewOptionDto(
+      title = level.toPythonVersion(),
+      token = pythons.first().pythonBinary.pathString,
+      bases = pythons.map { it.toBaseDto() },
+    )
+  }
 }
 
 /**
@@ -309,16 +320,20 @@ private suspend fun uvPythonOptions(
   baseDir: Path,
   fileSystem: FileSystemWithEel,
   envSpecifiers: String?,
-): List<EvoAddNewOptionDto> {
+): PyResult<List<EvoAddNewOptionDto>> {
   val accepts = versionFilter(baseDir, envSpecifiers)
+  val entries = UvSystemPythonService.listEntries(fileSystem, baseDir).getOr { return it }
   val uvPythonDir = UvSystemPythonService.uvPythonDir(fileSystem, baseDir)
-  val entries = UvSystemPythonService.listEntries(fileSystem, baseDir)
+  return PyResult.success(entries
     // CPython only. uv also offers PyPy and GraalPy, which are a different interpreter rather than another build of
     // this one, and nothing downstream is prepared to have an environment built on one.
     .filter { it.implementation == CPYTHON_IMPLEMENTATION }
-    .filter { level -> LanguageLevel.fromPythonVersion(level.versionParts.languageLevel)?.let(accepts) == true }
-  return entries.groupBy { it.versionParts.languageLevel }.entries.sortedByDescending { LanguageLevel.fromPythonVersion(it.key) }
-    .map { (level, group) -> group.toOption(level, uvPythonDir) }
+    // A version that this IDE has no level for, such as `3.16`, is not offered.
+    .mapNotNull { entry -> entry.languageLevelOrNull?.takeIf(accepts)?.let { it to entry } }
+    .groupBy({ it.first }, { it.second })
+    .entries
+    .sortedByDescending { it.key }
+    .map { (level, group) -> group.toOption(level.toPythonVersion(), uvPythonDir, fileSystem) })
 }
 
 /** uv's name for the interpreter this widget can build environments on. */
@@ -334,7 +349,7 @@ private const val CPYTHON_IMPLEMENTATION: String = "cpython"
  * The plain click still lands on an interpreter that exists, so the option's own token is the first installed build.
  * Where the machine has none of this version, the option itself becomes one to install.
  */
-private fun List<UvPythonEntry>.toOption(level: @NlsSafe String, uvPythonDir: Path?): EvoAddNewOptionDto {
+private fun List<UvPythonEntry>.toOption(level: @NlsSafe String, uvPythonDir: Path?, fileSystem: FileSystemWithEel): EvoAddNewOptionDto {
   // Newest build first, whether it is here or only offered — the list is read as versions, so an interpreter's patch
   // level is what orders it, not whether it happens to be installed. uv already answers in that order within a version;
   // sorting states it rather than relying on it, and being stable it leaves builds sharing a patch as uv named them.
@@ -347,8 +362,9 @@ private fun List<UvPythonEntry>.toOption(level: @NlsSafe String, uvPythonDir: Pa
   return EvoAddNewOptionDto(
     title = level,
     token = default?.let { it.path ?: it.key } ?: level,
-    bases = newestFirst.map { it.toBaseDto(uvPythonDir) },
+    bases = newestFirst.mapNotNull { it.toBaseDto(uvPythonDir, fileSystem) },
     installable = default?.path == null,
+    preRelease = all { it.isPreRelease },
   )
 }
 
@@ -359,15 +375,23 @@ private fun List<UvPythonEntry>.toOption(level: @NlsSafe String, uvPythonDir: Pa
  * An installed build is titled by its path, because that is what tells two builds of one version apart: uv's identifier
  * does not — three separate 3.14.5 installs here all report `cpython-3.14.5-macos-aarch64-none`. A build that is not on
  * the machine has no path, so it is titled by that identifier and marked with the download icon.
+ *
+ * uv gives the path in the form of its own machine, such as `/home/user/...` on WSL, so [fileSystem] parses it on that
+ * machine. Do not use [Path.of] here: it reads a Linux path as a path of the Windows IDE. A path that does not parse
+ * gives `null`, and the build is not offered.
  */
-private fun UvPythonEntry.toBaseDto(uvPythonDir: Path?): EvoBasePythonDto {
-  val binary = path?.let { Path.of(it) } ?: return EvoBasePythonDto(
+private fun UvPythonEntry.toBaseDto(uvPythonDir: Path?, fileSystem: FileSystemWithEel): EvoBasePythonDto? {
+  val rawPath = path ?: return EvoBasePythonDto(
     title = key,
     version = version,
     icon = AllIcons.Actions.Download.rpcId(),
     token = key,
     installVersion = key,
   )
+  val binary = fileSystem.parsePath(rawPath).getOr {
+    LOG.warn("uv listed $key at '$rawPath', which is not a path on ${fileSystem.eelDescriptor}: ${it.error}")
+    return null
+  }.path
   val full = binary.toDisplayPath()
   val elided = binary.toSectionLabel()
   return EvoBasePythonDto(
@@ -470,18 +494,18 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
 
   /**
    * Cached env-list result for tools measured as slow (see [slowLoadThreshold]), keyed by `projectId|pyProjectKey|nodeId`
-   * and kept for 10 min. Fast tools are not cached here — the frontend's short-lived popup-tree cache covers them. A
-   * forced reload (the tool's reload icon) refills this entry.
+   * and kept for 10 min. A fast tool is not cached: each open of its submenu scans it again, so a new environment shows
+   * at once. A forced reload (the tool's reload icon) refills this entry.
    */
   private val envListCache: Cache<String, EvoLoadResultDto> =
     Caffeine.newBuilder().maximumSize(100).expireAfter(object : Expiry<String, EvoLoadResultDto> {
-        // Read the TTL live from the registry on each write, so the flag takes effect without a restart.
-        override fun expireAfterCreate(key: String, value: EvoLoadResultDto, currentTime: Long): Long = slowCacheDuration.inWholeNanoseconds
-        override fun expireAfterUpdate(key: String, value: EvoLoadResultDto, currentTime: Long, currentDuration: Long): Long =
-          slowCacheDuration.inWholeNanoseconds
+      // Read the TTL live from the registry on each write, so the flag takes effect without a restart.
+      override fun expireAfterCreate(key: String, value: EvoLoadResultDto, currentTime: Long): Long = slowCacheDuration.inWholeNanoseconds
+      override fun expireAfterUpdate(key: String, value: EvoLoadResultDto, currentTime: Long, currentDuration: Long): Long =
+        slowCacheDuration.inWholeNanoseconds
 
-        override fun expireAfterRead(key: String, value: EvoLoadResultDto, currentTime: Long, currentDuration: Long): Long = currentDuration
-      }).build()
+      override fun expireAfterRead(key: String, value: EvoLoadResultDto, currentTime: Long, currentDuration: Long): Long = currentDuration
+    }).build()
 
   /** Keys (`projectId|pyProjectKey|nodeId`) whose last scan was slow — they use the long-cache + reload-icon strategy. */
   private val slowTools: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -494,27 +518,47 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
   private val slowCacheDuration: kotlin.time.Duration
     get() = PyEvoRegistry.slowToolCacheSeconds.seconds
 
-  override suspend fun pyProjects(projectId: ProjectId): Flow<List<EvoPyProjectDto>> =
-    projectId.findProjectOrNull()?.let { EvoPyProjectModel.getInstance(it) }?.snapshotFlow()?.map { it.toDtos() } ?: flowOf(emptyList())
+  /** The number of the last value of [pyProjects], for all projects and subscriptions, see [EvoPyStructureDto.generation]. */
+  private val structureGenerations = AtomicLong()
+
+  override suspend fun pyProjects(projectId: ProjectId): Flow<EvoPyStructureDto> {
+    val project = projectId.findProjectOrNull() ?: return flowOf(EvoPyStructureDto(emptyList()))
+    // A recreated environment on another Python gets new roots, and so a new version, but no new snapshot: the roots of an
+    // interpreter are not a part of the structure. So a change of the roots also gives a new number, and the frontend asks
+    // the current interpreter again. A change of any interpreter of the project counts, because the reads that follow are
+    // cheap. A change of the facts that keeps the roots, such as a new patch version, gives no new number (PY-92971).
+    val snapshots = EvoPyProjectModel.getInstance(project).snapshotFlow()
+    return combine(snapshots, PythonInterpreterRoots.getInstance(project).changes) { snapshot, _ -> snapshot }.map { snapshot ->
+      readAction { EvoPyStructureDto(snapshot.toDtos(), structureGenerations.incrementAndGet()) }
+    }
+  }
 
   /**
    * The wire view of one generation, in project-model order.
    *
    * Built here, where it is pushed, and not held on the structure: everything a DTO states lives on the generation
    * already, and only a connected frontend ever asks for one.
+   *
+   * Under a read action, because the content roots of a module are project-model state.
    */
-  @Suppress("DEPRECATION")
   private fun EvoPyProjectModel.Snapshot.toDtos(): List<EvoPyProjectDto> = workspaces.flatMap { workspace ->
     workspace.members.map { member ->
       EvoPyProjectDto(
         key = member.key,
-        name = member.pyProject.residesOnModule.name,
+        name = member.pyProject.name,
         isMain = member === main,
         // Always the root, a standalone project's own self included: it is its own root, so the key it states is its
         // own, which every reader already treats as "no workspace of its own".
         workspaceRootKey = workspace.rootKey,
         // A ref is computed from the SDK, so building one reads nothing.
         interpreterRef = member.interpreter?.ref,
+        // Stated here because only this side knows the project's eel: a client's own machine is the user's laptop
+        // even when the project lives on an SSH host (PY-94224).
+        toolsEnabled = areToolsEnabledFor(member.pyProject.eelDescriptor),
+        // A frontend with no module model of its own matches the open file against these (PY-94235). A generation
+        // can outlive a module. A project whose module is gone states no roots and is matched by its key alone — the
+        // same rejection `Snapshot.forModule` makes.
+        contentRoots = member.pyProject.contentRoots.map { root -> root.path },
       )
     }
   }
@@ -525,12 +569,18 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     // The snapshot waited for the project model, so a widget refresh during startup reads a configured SDK rather than
     // the `null` a half-loaded SDK table answers with — one of the two ways the widget said "No interpreter" for a
     // project that had one (PY-91871).
-    val interpreter = pyProject.interpreter ?: return null
+    // A project whose entry names an interpreter that is gone shows that interpreter as unavailable. A snapshot can come
+    // before the registry reads the record of the entry, so the registry answers, and an environment that is there is
+    // not shown as gone.
+    val entryKey = pyProject.entryKey
+    val interpreter = pyProject.interpreter
+                      ?: entryKey?.let { PythonInterpreterRegistry.getInstance(project).findEnsuringRecord(it) }
+                      ?: return entryKey?.let { unavailableInterpreterDto(project, it) }
     // The other way was here: a remote or target SDK (WSL, SSH, Docker) used to be left out, and is now reported like
     // any other. Nothing below reads the interpreter's machine — the presentation is the label the classic widget
     // shows, and the dependency file is resolved from the module.
     val item = interpreter.asItem()
-    val manager = PythonPackageManager.forPythonInterpreter(project, interpreter)
+    val manager = PythonPackageManager.forPythonInterpreter(interpreter)
     return PyInterpreterDto(
       title = item.shortName,
       description = item.description,
@@ -543,8 +593,46 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     )
   }
 
+  /**
+   * The current interpreter of a project whose interpreter library entry names [key] while the interpreter is
+   * unavailable. It carries the problem, so the widget shows it as unavailable and the popup offers what
+   * [setupOptionsOf] gives.
+   */
+  private fun unavailableInterpreterDto(project: Project, key: PythonInterpreterKey): PyInterpreterDto {
+    val item = key.asUnavailableItem(project)
+    return PyInterpreterDto(
+      title = item.shortName,
+      description = item.problem?.reason ?: item.description,
+      icon = item.icon,
+      action = EvoRowAction.Select(item.ref),
+      problem = item.problem,
+    )
+  }
+
+  /**
+   * The setup options of [workspace], for its root, which has no interpreter. A root whose interpreter library entry
+   * names an unavailable interpreter has one option at most: install the tool of the entry, or make its environment
+   * again, see [ModuleSdkState.Unavailable]. No configurator chooses another interpreter for it. Any other root gets the
+   * option of each configurator, from the cache unless [fresh].
+   */
+  private suspend fun setupOptionsOf(workspace: EvoWorkspace, fresh: Boolean): List<CreateSdkInfoWithTool> {
+    if (workspace.root.entryKey == null) {
+      return if (fresh) PyProjectSdkConfigurationExtension.findAllSorted(workspace.pyProject)
+      else PyProjectSdkConfigurationExtension.findAllSortedCached(workspace.pyProject).options
+    }
+    return when (val state = workspace.pyProject.getModuleSdkState(fresh = fresh)) {
+      is ModuleSdkState.Unavailable -> when (val instruction = state.sdkConfigInstruction) {
+        is SdkForModuleConfigInstruction.CreateSdkInfoWrapper -> listOf(instruction.createSdkInfoWithTool)
+        is SdkForModuleConfigInstruction.SameAs, null -> emptyList()
+      }
+      is ModuleSdkState.HasSdk, is ModuleSdkState.NoSdk -> emptyList()
+    }
+  }
+
   override suspend fun listNodes(projectId: ProjectId, pyProjectKey: String): List<EvoNodeDto> {
     val target = resolveTarget(projectId, pyProjectKey) ?: return emptyList()
+    // The tools do not work on a non-local eel yet, so only "Custom" stays (PY-93438).
+    if (!target.toolsEnabled) return listOf(AdvancedEvoNode.node)
     val fileSystem = eelFileSystem(target.workspace)
     // One context for the whole probe, so the tools share what it memoizes and the system Pythons are enumerated once
     // rather than once per tool.
@@ -568,7 +656,10 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
   }
 
   override suspend fun listShortcuts(projectId: ProjectId, pyProjectKey: String): List<EvoLeafDto> {
-    val workspace = resolveTarget(projectId, pyProjectKey)?.workspace ?: return emptyList()
+    val target = resolveTarget(projectId, pyProjectKey) ?: return emptyList()
+    // Each row runs a tool, and the tools do not work on a non-local eel yet (PY-93438).
+    if (!target.toolsEnabled) return emptyList()
+    val workspace = target.workspace
     // The whole section is about the workspace root, never about the member the user is looking at: a tool workspace
     // holds one environment and the tools are driven from its root. Listing and running a row therefore ask one
     // module, so a row can no longer be offered for one module and then act on another (PY-92193).
@@ -584,7 +675,7 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     // (EvoRowAction.Autoconfigure(toolId) → autoconfigureInterpreter).
     // The cached probe: the widget re-reads this whenever the project model ticks, and each configurator answers by
     // running its tool — one project open used to mean several `poetry check --lock` runs.
-    return PyProjectSdkConfigurationExtension.findAllSortedCached(workspace.pyProject).options.distinctBy { it.createSdkInfo.intentionName }
+    return setupOptionsOf(workspace, fresh = false).distinctBy { it.createSdkInfo.intentionName }
       .mapIndexed { index, option ->
         EvoLeafDto(
           title = option.createSdkInfo.intentionName,
@@ -619,15 +710,15 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     // Run (and time) the tool's env listing in the tool's own coroutine.
     val timed = measureTimedValue {
       toolScope(target.workspace.project, traceId, provider.toolId.id, provider.label).async {
-          val context = target.toolContext(eelFileSystem(target.workspace))
-          val loaded = provider.loadSections(context, discovered)
-          // The node's own decorations: its add-new flow, then whatever else the tool adds (hatch's version pickers),
-          // and last the rows it offers to rebuild — last because a decoration can still mark a row unavailable, and an
-          // unavailable row is not one to destroy.
-          withRecreate(provider.decorate(context, withProviderAddNewEnv(loaded, provider, context)), provider, context)
-        }.await()
+        val context = target.toolContext(eelFileSystem(target.workspace))
+        val loaded = provider.loadSections(context, discovered)
+        // The node's own decorations: its add-new flow, then whatever else the tool adds (hatch's version pickers),
+        // and last the rows it offers to rebuild — last because a decoration can still mark a row unavailable, and an
+        // unavailable row is not one to destroy.
+        withRecreate(provider.decorate(context, withProviderAddNewEnv(loaded, provider, context)), provider, context)
+      }.await()
     }
-    // Slow tools get the long cache + reload icon; fast tools fall back to the frontend's short cache.
+    // Slow tools get the long cache + reload icon. A fast tool is not cached, so each load scans it again.
     val slow = timed.duration > slowLoadThreshold
     if (slow) slowTools.add(cacheKey) else slowTools.remove(cacheKey)
     val result = (timed.value as? EvoLoadResultDto.Ok)?.copy(refreshable = slow) ?: timed.value
@@ -637,12 +728,9 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
 
   override suspend fun listAssociatedInterpreters(projectId: ProjectId, pyProjectKey: String): List<PyInterpreterDto> {
     val pyProject = resolveTarget(projectId, pyProjectKey)?.pyProject?.pyProject ?: return emptyList()
-    val module = pyProject.residesOnModule
-    // Only interpreters actually associated with this module (its own envs) — not every configured SDK, which for a
-    // fresh project would be a huge global list. De-duplicated like the classic popup.
-    return ModuleOrProject.ModuleAndProject(pyProject).getAssignablePythonSdks().filter { it.isAssociatedWithModule(module) }
-      .distinctBy { it.sdkAdditionalData?.javaClass to it.homePath }.mapNotNull { sdk ->
-        val item = sdk.interpreterItem() ?: return@mapNotNull null
+    // Only the interpreters that this Python project owns, see PythonInterpreterRegistry.interpreters.
+    return PythonInterpreterRegistry.getInstance(pyProject.project).interpreters(pyProject).distinct().map { interpreter ->
+        val item = interpreter.asItem()
         PyInterpreterDto(
           title = item.shortName,
           description = item.description,
@@ -708,9 +796,7 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
       // pointing at what landed. Done here rather than in a provider — which interpreter backs a new environment is the
       // core's business, so every tool gets "install it if it is missing" without knowing installation exists.
       val ref = inToolTrace(workspace.project, traceId, nodeId) {
-        installBaseIfRequested(ref,
-                               fileSystem,
-                               workspace.baseDir)
+        installBaseIfRequested(ref, fileSystem, workspace.baseDir)
       }.getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
       val pythonInterpreter = when (ref) {
         // The manager of the ref builds the interpreter, whichever node the row was shown on. The registry returns
@@ -720,20 +806,17 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
         is EvoRowAction.Select -> managedSdk(ref.ref, target, fileSystem, traceId) { provider, context, ref ->
           provider.createInterpreter(context, ref)
         }.getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
-        is EvoRowAction.CreateEnv -> selectedSdk(nodeId,
-                                                     target,
-                                                     fileSystem,
-                                                     traceId) { provider, context ->
-          provider.createSdkForNewEnv(context,
-                                      ref)
+        is EvoRowAction.CreateEnv -> selectedSdk(nodeId, target, fileSystem, traceId) { provider, context ->
+          provider.createSdkForNewEnv(context, ref)
         }.getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
         is EvoRowAction.Autoconfigure -> error("handled above")
       }
-      workspace.applySdk(pythonInterpreter)
+      val applied =
+        workspace.applySdk(pythonInterpreter).getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
       // Keeps `python.new.interpreter.added` continuous across the classic→evo widget migration: without this, every
       // interpreter configured through the widget — now the default in both PyCharm and IDEA — is missing from that
       // group, and the series reads as a decline in interpreter creation rather than a change of entry point.
-      PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(pythonInterpreter, ref.evoReusesExistingEnv())
+      PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(applied, ref.evoReusesExistingEnv())
       EvoSelectResultDto.Ok
     }
   }
@@ -793,13 +876,12 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
       }.getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
       val spec = EvoRecreateSpec(baseToken, request.syncPackages)
       val pythonInterpreter = managedSdk(request.interpreterRef, target, fileSystem, traceId) { provider, context, ref ->
-        provider.recreateEnv(context,
-                             ref,
-                             spec)
+        provider.recreateEnv(context, ref, spec)
       }.getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
       refreshRebuiltSdk(pythonInterpreter, workspace.project)
-      workspace.applySdk(pythonInterpreter)
-      PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(pythonInterpreter, false)
+      val applied =
+        workspace.applySdk(pythonInterpreter).getOr { return@withSdkConfigurationLock it.error.toSelectError(workspace.project) }
+      PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(applied, false)
       EvoSelectResultDto.Ok
     }
   }
@@ -825,14 +907,11 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
    * `AccessDeniedException`, naming the environment as in use rather than saying only that a delete failed.
    */
   private suspend fun awaitSdkQuiet(pyProject: PyProject, ref: PyInterpreterRef) {
-    @Suppress("DEPRECATION") // The SDK updater still takes an SDK.
-    val sdk = PythonInterpreterRegistry.getInstance(pyProject.project).interpreters(pyProject)
-                .firstOrNull { it.ref == ref }?.getSdkAPI() ?: return
+    val interpreter = PythonInterpreterRegistry.getInstance(pyProject.project).interpreters(pyProject)
+                        .firstOrNull { it.ref == ref } ?: return
     withTimeoutOrNull(SDK_QUIESCE_TIMEOUT) {
-      while (PythonSdkUpdater.isUpdateScheduled(sdk)) {
-        delay(SDK_QUIESCE_POLL)
-      }
-    } ?: LOG.info("Evo: '${sdk.name}' is still refreshing after ${SDK_QUIESCE_TIMEOUT}; rebuilding anyway")
+      PythonInterpreterUpdater.getInstance(pyProject.project).awaitUpdate(interpreter)
+    } ?: LOG.info("Evo: '${interpreter.ref}' is still refreshing after ${SDK_QUIESCE_TIMEOUT}; rebuilding anyway")
   }
 
   /**
@@ -862,10 +941,8 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
    * is nothing to undo.
    */
   private suspend fun refreshRebuiltSdk(pythonInterpreter: PythonInterpreter, project: Project) {
-    val updated = withContext(Dispatchers.IO) {
-      PythonSdkUpdater.updateVersionAndPathsSynchronouslyAndScheduleRemaining(pythonInterpreter.getSdkAPI(), project)
-    }
-    if (!updated) LOG.warn("Evo: rebuilt ${pythonInterpreter.pythonBinaryPath ?: pythonInterpreter}, but could not re-read its version and paths")
+    val updated = updateInterpreterFacts(pythonInterpreter, project) is com.jetbrains.python.Result.Success
+    if (!updated) LOG.warn("Evo: rebuilt ${pythonInterpreter.detectedEnvironment?.pythonBinaryPath ?: pythonInterpreter}, but could not re-read its version and paths")
   }
 
   /**
@@ -965,11 +1042,8 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
    * The widget does not read the snapshot back, so it does not wait for it. Must be called under the SDK-configuration
    * lock.
    */
-  private suspend fun EvoWorkspace.applySdk(pythonInterpreter: PythonInterpreter) {
-    for (member in members) {
-      member.pyProject.setPythonInterpreter(pythonInterpreter, waitForSnapshot = false)
-    }
-  }
+  private suspend fun EvoWorkspace.applySdk(pythonInterpreter: PythonInterpreter): PyResult<PythonInterpreter> =
+    setOnWorkspace(pythonInterpreter)
 
   /**
    * Runs the setup option [toolId] (a "Shortcuts" row) for the module — the same work the "no interpreter configured"
@@ -984,11 +1058,12 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     return withSdkConfigurationLock(workspace.project) {
       // TOCTOU: an SDK may have appeared since the row was listed. Logged, because from the outside this reads exactly
       // like a click that failed — the row is gone and no environment was made for it.
-      PythonSdkUtil.findPythonSdk(module)?.let {
-        LOG.info("Evo: '$toolId' for '${module.name}' did nothing, because '${it.name}' was configured meanwhile")
+      // The stored entry, because the snapshot may not hold one that another writer set under this lock a moment ago.
+      module.readStoredInterpreter()?.let {
+        LOG.info("Evo: '$toolId' for '${module.name}' did nothing, because '${it.ref}' was configured meanwhile")
         return@withSdkConfigurationLock EvoSelectResultDto.Ok
       }
-      val option = PyProjectSdkConfigurationExtension.findAllSorted(workspace.pyProject).firstOrNull { it.toolId.id == toolId }
+      val option = setupOptionsOf(workspace, fresh = true).firstOrNull { it.toolId.id == toolId }
                    ?: return@withSdkConfigurationLock optionGoneError(toolId, module)
       when (val info = option.createSdkInfo) {
         is CreateInterpreterInfo.ExistingEnv, is CreateInterpreterInfo.WillCreateEnv -> {
@@ -1005,10 +1080,12 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
           // The tool exists now, so every cached answer that was computed without it is wrong — drop this project's,
           // the way `pathPersister` just dropped the executable-detection one.
           PyProjectSdkConfigurationExtension.invalidateCached(workspace.pyProject)
-          PyProjectSdkConfigurationExtension.findAllSorted(workspace.pyProject).firstOrNull { it.toolId.id == toolId }?.let {
-              workspace.applyAutoconfigOption(it)
-                .getOr { failure -> return@withSdkConfigurationLock failure.error.toSelectError(workspace.project) }
-            }
+          // An unavailable entry has one option, whose tool id can differ from the id of the installation row.
+          val options = setupOptionsOf(workspace, fresh = true)
+          (options.firstOrNull { it.toolId.id == toolId } ?: options.singleOrNull()?.takeIf { workspace.root.entryKey != null })?.let {
+            workspace.applyAutoconfigOption(it)
+              .getOr { failure -> return@withSdkConfigurationLock failure.error.toSelectError(workspace.project) }
+          }
           EvoSelectResultDto.Ok
         }
       }
@@ -1036,22 +1113,22 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
    * result at all (PY-92192).
    */
   private suspend fun EvoWorkspace.applyAutoconfigOption(option: CreateSdkInfoWithTool): PyResult<Unit> {
-    // [EvoWorkspace.module] is the root's, as everything on this path uses. The creator resolves its own working
-    // directory from the module it is handed, so handing it a member built the environment in the member's directory.
+    // [EvoWorkspace.pyProject] is the root's, as everything on this path uses. The creator resolves its own working
+    // directory from the project it is handed, so handing it a member built the environment in the member's directory.
     val sdk = when (val info = option.createSdkInfo) {
       // Both carry a creator (smart-cast to CreateSdkInfoWithSdkCreator in this branch); a not-yet-installed tool has none.
-      is CreateInterpreterInfo.ExistingEnv, is CreateInterpreterInfo.WillCreateEnv -> info.getInterpreterCreator(module).createInterpreter()
+      is CreateInterpreterInfo.ExistingEnv, is CreateInterpreterInfo.WillCreateEnv -> info.getInterpreterCreator(pyProject).createInterpreter()
         .getOr { return it }
       // Never taken: every caller checks the option kind first. Stated as an error rather than a silent `false`.
       is CreateInterpreterInfo.WillInstallTool -> return PyResult.localizedError(PySdkBundle.message("evolution.error.select.failed"))
     }
     // A tool root outside the widget's own workspace (a differently-scoped tool) still gets the SDK, as before. The
     // widget's workspace is tool-agnostic, so a tool that declares another root is not covered by [EvoWorkspace].
-    module.getRootModuleOrNull(option.toolId)?.asPyProject()?.setPythonInterpreter(sdk, waitForSnapshot = false)
-    applySdk(sdk)
+    val applied = applySdk(sdk).getOr { return it }
+    pyProject.getToolRootPyProject(option.toolId)?.setPythonInterpreter(applied, waitForSnapshot = false)?.getOr { return it }
     // Same continuity argument as in doSelectInterpreter: a "Shortcuts" row configures an interpreter too, and the
     // `python.sdk.configuration` events these options already emit describe the env creation, not the SDK that landed.
-    PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(sdk, isPreviouslyConfigured = false)
+    PythonNewInterpreterAddedCollector.logPythonNewInterpreterAdded(applied, isPreviouslyConfigured = false)
     return PyResult.success(Unit)
   }
 
@@ -1066,6 +1143,8 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
 
   override suspend fun listPackageManagerActions(projectId: ProjectId, pyProjectKey: String): List<EvoLeafDto> {
     val target = resolveTarget(projectId, pyProjectKey) ?: return emptyList()
+    // These are tool actions, and the tools do not work on a non-local eel yet (PY-93438).
+    if (!target.toolsEnabled) return emptyList()
     val group = ActionUtil.getAction(PACKAGE_MANAGER_ACTIONS_GROUP) as? DefaultActionGroup ?: return emptyList()
     val actionManager = ActionManager.getInstance()
     val context = target.dependencyFileContext() ?: return emptyList()
@@ -1102,11 +1181,13 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
   private suspend fun EvoTarget.dependencyFileContext(): DataContext? {
     val project = workspace.project
     val interpreter = pyProject.interpreter ?: return null
-    val file = PythonPackageManager.forPythonInterpreter(project, interpreter).getRootDependenciesFile()?.virtualFile ?: return null
-    // PythonPackageManagerAction.actionPerformed bails out without a PSI file (it restarts the daemon on it).
-    val psiFile = readAction { PsiManager.getInstance(project).findFile(file) }
-    return SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, file)
-      .apply { if (psiFile != null) add(CommonDataKeys.PSI_FILE, psiFile) }.build()
+    val file = PythonPackageManager.forPythonInterpreter(interpreter).getRootDependenciesFile()?.virtualFile ?: return null
+    return readAction {
+      // PythonPackageManagerAction.actionPerformed bails out without a PSI file (it restarts the daemon on it).
+      val psiFile = PsiManager.getInstance(project).findFile(file)
+      SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, file)
+        .apply { if (psiFile != null) add(CommonDataKeys.PSI_FILE, psiFile) }.build()
+    }
   }
 
   /**
@@ -1174,8 +1255,8 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     val interpreter = target.pyProject.interpreter ?: return null
     // Each "no" below is logged, because the user is shown one line saying the environment cannot be rebuilt and the
     // reasons are not alike: an interpreter no node owns, a remote one, and a tool that declined all read the same.
-    val binary =
-      interpreter.pythonBinaryPath ?: return null.also { LOG.info("Evo: no rebuild for $interpreter, which has no interpreter path") }
+    val binary = interpreter.detectedEnvironment?.pythonBinaryPath
+                 ?: return null.also { LOG.info("Evo: no rebuild for $interpreter, which has no interpreter path") }
     val nodeId =
       providers.nodeIdFor(interpreter) ?: return null.also { LOG.info("Evo: no rebuild for $binary, whose flavor no node claims") }
     val toolId = providers.firstOrNull { it.toolId.id == nodeId }?.toolId ?: return null
@@ -1186,8 +1267,8 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     val envRef = interpreter.ref.envRef
     val leaf = provider.evoEnvLeaf(title = title, pythonBinary = binary, envRef = envRef)
     val spec = toolScope(target.workspace.project, traceId, nodeId, provider.label).async {
-        provider.recreateSpecFor(context, leaf)
-      }.await() ?: return null.also { LOG.info("Evo: $nodeId offered no rebuild for the environment at $binary") }
+      provider.recreateSpecFor(context, leaf)
+    }.await() ?: return null.also { LOG.info("Evo: $nodeId offered no rebuild for the environment at $binary") }
     val ref = (leaf.action as? EvoRowAction.Select)?.ref ?: return null
     return EvoCurrentRecreateDto(nodeId = nodeId, interpreterRef = ref, title = title, recreate = spec)
   }
@@ -1241,6 +1322,9 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     // A package-manager row: its actionId is the platform action's own id, and it is run against the same dependency
     // file it was gated on — never the editor's, which is unrelated to the interpreter the row acts for.
     if (nodeId == EvoNodeIds.PACKAGE_MANAGER) return target.performPackageManagerAction(actionId)
+    if (nodeId == EvoNodeIds.ADVANCED && actionId.startsWith(AdvancedEvoNode.EXTRA_ACTION_ID_PREFIX)) {
+      return performExtraAddInterpreterAction(project, actionId.removePrefix(AdvancedEvoNode.EXTRA_ACTION_ID_PREFIX))
+    }
     // Only the "advanced" node (AdvancedEvoNode) exposes backend actions today; its actionId is the
     // index into collectAddInterpreterActions. Resolved after `project` so a malformed id is reported rather than
     // dropped — an unreported failure here would read as the action never having been clicked.
@@ -1249,15 +1333,14 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
       return EvoSelectResultDto.Error(PySdkBundle.message("evolution.error.select.failed"))
     }
     val widgetScope = project.service<EvoWidgetTraceScope>().scope
-    // Re-collect the same actions the node was built from and run the index-th one. Associate any SDK the action
-    // creates with the module — and with the rest of its workspace (target wizards report the new SDK via this
-    // callback; the local dialog also self-associates).
-    val actions = collectAddInterpreterActions(ModuleOrProject.ModuleAndProject(target.pyProject.pyProject)) { sdk ->
+    // Re-collect the same actions the node was built from and run the index-th one. The dialog of the action sets the
+    // interpreter on the module, and the callback gives it to the rest of the workspace.
+    val actions = collectAddInterpreterActions(ModuleOrProject.ModuleAndProject(target.pyProject.pyProject)) { interpreter ->
       // The callback may run inside a write action, and the setter does its own EDT write, so it runs on a background
       // coroutine. The widget does not read the snapshot back.
       widgetScope.launch {
-        val interpreter = sdk.pythonInterpreterAsync()
-        for (member in target.workspace.members) member.pyProject.setPythonInterpreter(interpreter, waitForSnapshot = false)
+        val result = target.workspace.setOnWorkspace(interpreter)
+        if (result is com.jetbrains.python.Result.Failure) ErrorSink().emit(result.error, project)
       }
     }
     val action = actions.getOrNull(index) ?: run {
@@ -1294,6 +1377,21 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     val event = AnActionEvent.createEvent(context, presentation, ActionPlaces.POPUP, ActionUiKind.POPUP, null)
     readAction { ActionUtil.updateAction(action, event) }
     if (!presentation.isVisible || !presentation.isEnabled) return failed()
+    withContext(Dispatchers.EDT) { ActionUtil.performAction(action, event) }
+    PyEvoWidgetCollector.backendActionPerformed(project, stats, PyEvoWidgetCollector.Outcome.OK)
+    return EvoSelectResultDto.Ok
+  }
+
+  private suspend fun performExtraAddInterpreterAction(project: Project, actionId: String): EvoSelectResultDto {
+    val stats = evoNodeStats(EvoNodeIds.ADVANCED)
+    fun failed(): EvoSelectResultDto {
+      PyEvoWidgetCollector.backendActionPerformed(project, stats, PyEvoWidgetCollector.Outcome.ERROR)
+      return EvoSelectResultDto.Error(PySdkBundle.message("evolution.error.select.failed"))
+    }
+
+    val action = collectExtraAddInterpreterActions().firstOrNull { ActionManager.getInstance().getId(it) == actionId } ?: return failed()
+    val event = AdvancedEvoNode.createExtraActionEvent(project, action)
+    if (!event.presentation.isVisible || !event.presentation.isEnabled) return failed()
     withContext(Dispatchers.EDT) { ActionUtil.performAction(action, event) }
     PyEvoWidgetCollector.backendActionPerformed(project, stats, PyEvoWidgetCollector.Outcome.OK)
     return EvoSelectResultDto.Ok
@@ -1359,7 +1457,7 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
     val snapshot = projectId.findProjectOrNull()?.let { EvoPyProjectModel.getInstance(it) }?.snapshot() ?: return null
     // `forKey` states the rule, disposed module included, so the workspace is found by the instance it answers.
     val pyProject = snapshot.forKey(pyProjectKey) ?: return null
-    val workspace = snapshot.workspaces.firstOrNull { w -> w.members.any { it === pyProject } } ?: return null
+    val workspace = snapshot.workspaceOf(pyProject) ?: return null
     return EvoTarget(workspace, pyProject)
   }
 }
@@ -1372,6 +1470,10 @@ private object PyEvoSdkApiImpl : PyEvoSdkApi {
  * setup option is resolved for is the project's, and every directory a tool runs in is the workspace's.
  */
 private data class EvoTarget(val workspace: EvoWorkspace, val pyProject: EvoPyProject)
+
+/** Whether the widget offers the tools and their actions for this target — see [areToolsEnabledFor]. */
+private val EvoTarget.toolsEnabled: Boolean
+  get() = areToolsEnabledFor(pyProject.pyProject.eelDescriptor)
 
 /** Owns the project-level parent scope for the widget's per-tree root coroutines, so they are never unparented. */
 @Service(Service.Level.PROJECT)

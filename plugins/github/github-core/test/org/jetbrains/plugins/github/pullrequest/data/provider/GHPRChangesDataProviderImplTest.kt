@@ -4,7 +4,6 @@ package org.jetbrains.plugins.github.pullrequest.data.provider
 import com.intellij.collaboration.api.dto.GraphQLNodesDTO
 import com.intellij.collaboration.util.ComputedResult
 import com.intellij.collaboration.util.FlowTestUtil.assertEmits
-import com.intellij.collaboration.util.MainDispatcherRule
 import git4idea.changes.GitBranchComparisonResult
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -19,9 +18,8 @@ import org.jetbrains.plugins.github.api.data.GHCommit
 import org.jetbrains.plugins.github.api.data.GHCommitHash
 import org.jetbrains.plugins.github.pullrequest.data.GHPRIdentifier
 import org.jetbrains.plugins.github.pullrequest.data.service.GHPRChangesService
-import org.junit.Assert.assertEquals
-import org.junit.ClassRule
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
 import java.util.Date
 import kotlin.time.Duration.Companion.seconds
 
@@ -29,10 +27,6 @@ class GHPRChangesDataProviderImplTest {
   companion object {
     private val PR_ID = GHPRIdentifier("id", 0)
     private val EXCEPTION = object : RuntimeException("TEST_LOADING_EXCEPTION") {}
-
-    @JvmField
-    @ClassRule
-    internal val mainRule = MainDispatcherRule()
   }
 
   private val changesService = mockk<GHPRChangesService>()
@@ -108,8 +102,7 @@ private fun createMockCommits(headRef: String): List<GHCommit> {
       oid = if (i == 5) headRef else "commit_oid_$i",
       abbreviatedOid = "abbreviated_oid_$i",
       url = "mockUrl$i",
-      messageHeadline = "Mock Commit Headline $i",
-      messageBody = "Mock Commit Body $i",
+      message = "Mock Commit Headline $i\n\nMock Commit Body $i",
       author = mockk(),
       committer = mockk(),
       committedDate = Date(),

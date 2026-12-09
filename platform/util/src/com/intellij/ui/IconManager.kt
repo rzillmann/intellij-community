@@ -7,6 +7,7 @@ import com.intellij.openapi.util.DummyIcon
 import com.intellij.openapi.util.Iconable
 import com.intellij.openapi.util.ScalableIcon
 import com.intellij.ui.icons.IconReplacer
+import com.intellij.ui.icons.OverlayIconOptions
 import com.intellij.ui.icons.RowIcon
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.ApiStatus.Internal
@@ -70,6 +71,20 @@ interface IconManager {
   @Internal
   fun loadRasterizedIcon(path: String, expUIPath: String?, classLoader: ClassLoader, cacheKey: Int, flags: Int): Icon
 
+  /**
+   * [expUICacheKey] and [expUIFlags] describe the [expUIPath] file in the same way as [cacheKey] and [flags] describe the [path] file.
+   */
+  @Internal
+  fun loadRasterizedIcon(
+    path: String,
+    expUIPath: String,
+    classLoader: ClassLoader,
+    cacheKey: Int,
+    flags: Int,
+    expUICacheKey: Int,
+    expUIFlags: Int,
+  ): Icon = loadRasterizedIcon(path = path, expUIPath = expUIPath, classLoader = classLoader, cacheKey = cacheKey, flags = flags)
+
   fun createEmptyIcon(icon: Icon): Icon = icon
 
   fun createOffsetIcon(icon: Icon): Icon = icon
@@ -77,7 +92,7 @@ interface IconManager {
   fun createLayered(vararg icons: Icon): Icon
 
   @ApiStatus.Experimental
-  fun createIconWithOverlay(mainIcon: Icon, overlayIcon: Icon): Icon = mainIcon
+  fun createIconWithOverlay(mainIcon: Icon, overlayIcon: Icon, options: OverlayIconOptions): Icon = mainIcon
 
   fun colorize(g: Graphics2D, source: Icon, color: Color): Icon = source
 

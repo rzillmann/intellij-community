@@ -1,32 +1,30 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.tasks.core` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.tasks.trac",
-        "intellij.tasks.bugzilla",
-        "intellij.tasks.jira",
-        "intellij.tasks.java",
-        "intellij.libraries.xml.rpc",
-        "intellij.tasks.core.libraries.commonsDiscovery",
-        "intellij.tasks",
-        "intellij.tasks.compatibility",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.tasks.trac": "//plugins/tasks/tasks-core/trac",
+        "intellij.tasks.bugzilla": "//plugins/tasks/tasks-core/bugzilla",
+        "intellij.tasks.jira": "//plugins/tasks/tasks-core/jira",
+        "intellij.tasks.java": "//plugins/tasks/tasks-java:java",
+        "intellij.tasks": "//plugins/tasks/tasks-api:tasks",
+        "intellij.tasks.compatibility": "//plugins/tasks/tasks-compatibility:compatibility",
+        "intellij.libraries.xml.rpc": "//libraries/xml-rpc",
+        "intellij.tasks.core.libraries.commonsDiscovery": "//plugins/tasks/tasks-core/libraries:tasks-core-libraries-commonsDiscovery",
+    },
     descriptor = "resources/META-INF/plugin.xml",
-    directory_name = "tasks",
     jars = {
+        "lib/intellij.tasks.compatibility.jar": [
+            "intellij.tasks.compatibility",
+            "@lib//:tasks-compatibility-http-client-3-1",
+        ],
         "lib/intellij.tasks.core.libraries.commonsDiscovery.jar": [
             "intellij.tasks.core.libraries.commonsDiscovery",
             "@lib//:tasks-core-libraries-commons_discovery-commons-discovery",
         ],
-        "lib/tasks-core.jar": [
-            "intellij.tasks.core",
-            "intellij.tasks",
-            "intellij.tasks.compatibility",
-        ],
-        "lib/http-client.jar": ["@lib//:tasks-compatibility-http-client-3-1"],
+        "lib/tasks-core.jar": ["intellij.tasks.core"],
         "lib/axis.jar": ["//plugins/tasks/tasks-core/lib:tasks-core-axis-1-4"],
     },
     main_module = "intellij.tasks.core",
@@ -38,6 +36,8 @@ dev_dist_plugin(
             "intellij.tasks.java",
         ],
     },
+    module_jar_paths = {"intellij.tasks": "lib/intellij.tasks.jar"},
+    module_labels = {"intellij.tasks.core": "//plugins/tasks/tasks-core:core"},
 )
 ### auto-generated section `dev intellij.tasks.core` end
 
@@ -58,10 +58,19 @@ jvm_library(
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
+        allow_empty = True,
         exclude = ["resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
-    exports = ["//plugins/tasks/tasks-core/lib:tasks-core-axis-1-4"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/xdebugger-api:debugger",
+        "//platform/xdebugger-impl:debugger-impl",
+        "//plugins/tasks/tasks-core/libraries:tasks-core-libraries-commonsDiscovery",
+        "//platform/polySymbols/backend",
+        "//libraries/fastutil",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+    ],
     deps = [
         # do not sort,
         "//platform/analysis-api:analysis",
@@ -83,13 +92,10 @@ jvm_library(
         "//platform/core-api:core",
         "//platform/lang-api:lang",
         "//RegExpSupport:regexp",
-        "//platform/xdebugger-api:debugger",
-        "//platform/xdebugger-impl:debugger-impl",
         "//libraries/http-client",
         "//platform/tasks-platform-impl:tasks-impl",
         "//platform/tasks-platform-api:tasks",
         "//plugins/tasks/tasks-compatibility:compatibility",
-        "//plugins/tasks/tasks-core/libraries:tasks-core-libraries-commonsDiscovery",
         "//libraries/javax/annotation",
         "//platform/core-ui",
         "//libraries/jsonpath",
@@ -99,79 +105,28 @@ jvm_library(
         "//platform/markdown-utils",
         "//platform/util/text-matching",
         "//platform/util:util-ui",
-        "//platform/polySymbols",
+        "//platform/polySymbols/shared:polySymbols",
         "//platform/forms_rt:java-guiForms-rt",
-        "//libraries/fastutil",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//platform/util/concurrency",
-    ],
-)
-
-jvm_library(
-    name = "core_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.tasks.core",
-    visibility = ["//visibility:public"],
-    exports = ["//plugins/tasks/tasks-core/lib:tasks-core-axis-1-4"],
-    runtime_deps = [
-        # do not sort,
-        ":core",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//plugins/tasks/tasks-api:tasks_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/platform-impl/playback:playback_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/progress/shared:ide-progress_test_lib",
-        "//platform/vcs-api:vcs_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/vcs-impl:vcs-impl_test_lib",
-        "//libraries/gson:gson_test_lib",
-        "//xml/xml-psi-impl:psi-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//RegExpSupport:regexp_test_lib",
-        "//platform/xdebugger-api:debugger_test_lib",
-        "//platform/xdebugger-impl:debugger-impl_test_lib",
-        "//libraries/http-client:http-client_test_lib",
-        "//platform/tasks-platform-impl:tasks-impl_test_lib",
-        "//platform/tasks-platform-api:tasks_test_lib",
-        "//plugins/tasks/tasks-compatibility:compatibility_test_lib",
-        "//plugins/tasks/tasks-core/libraries:tasks-core-libraries-commonsDiscovery_test_lib",
-        "//libraries/javax/annotation:annotation_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//libraries/jsonpath:jsonpath_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/markdown-utils:markdown-utils_test_lib",
-        "//platform/util/text-matching:text-matching_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/polySymbols:polySymbols_test_lib",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
     ],
 )
 ### auto-generated section `build intellij.tasks.core` end
 
 ### auto-generated section `iml intellij.tasks.core` start
-exports_files(
-    [
-        "intellij.tasks.core.iml",
-        "resources/META-INF/plugin.xml",
+jps_module(
+    name = "intellij.tasks.core",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    libraries = [
+        "//plugins/tasks/tasks-core/lib:axis-1.4.jar",
+        "//plugins/tasks/tasks-core/lib:axis-jaxrpc-1.4.jar",
+        "//plugins/tasks/tasks-core/lib:axis-saaj-1.3.jar",
+        "//plugins/tasks/tasks-core/lib:wsdl4j-1.4.jar",
+    ],
+    target = "core",
+    exports = [
         "resources/com/intellij/tasks/generic/connectors/asana.xml",
         "resources/com/intellij/tasks/generic/connectors/assembla.xml",
         "resources/com/intellij/tasks/generic/connectors/sprintly.xml",
     ],
-    visibility = ["//visibility:public"],
 )
 ### auto-generated section `iml intellij.tasks.core` end

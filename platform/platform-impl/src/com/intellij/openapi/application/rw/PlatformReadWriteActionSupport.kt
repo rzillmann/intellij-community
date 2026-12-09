@@ -7,6 +7,7 @@ import com.intellij.concurrency.ConcurrentCollectionFactory
 import com.intellij.concurrency.installThreadContext
 import com.intellij.diagnostic.ThreadDumper
 import com.intellij.ide.lightEdit.LightEdit
+import com.intellij.openapi.application.AccessToken
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.AsyncExecutionService
 import com.intellij.openapi.application.EDT
@@ -21,10 +22,12 @@ import com.intellij.openapi.application.TransactionGuard
 import com.intellij.openapi.application.TransactionGuardImpl
 import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.application.checkLockConsistencyWithModality
 import com.intellij.openapi.application.contextModality
 import com.intellij.openapi.application.defaultModalityImpl
 import com.intellij.openapi.application.impl.AsyncExecutionServiceImpl
 import com.intellij.openapi.application.impl.InternalThreading
+import com.intellij.openapi.application.impl.ModalityLockAssociation
 import com.intellij.openapi.application.lambdaToComputable
 import com.intellij.openapi.application.useBackgroundWriteAction
 import com.intellij.openapi.application.useBlockingEdtWriteActionImplementation
@@ -201,6 +204,12 @@ class PlatformReadWriteActionSupport : ReadWriteActionSupport {
     }
   }
 
+  private suspend fun <T> runEdtWriteActionInBlockingWay(action: () -> T): T {
+    return withContext(Dispatchers.EDT) {
+      @Suppress("ForbiddenInSuspectContextMethod")
+      ApplicationManager.getApplication().runWriteAction(lambdaToComputable<T>(action))
+    }
+  }
 
   private object DeniedSentinel
 
@@ -219,16 +228,19 @@ class PlatformReadWriteActionSupport : ReadWriteActionSupport {
    * hence we allow to stall writes if the UI thread wants to run a reading operation.
    */
   override suspend fun <T> runEdtWriteAction(action: () -> T): T {
-    if (useBlockingEdtWriteActionImplementation) {
-      @Suppress("ForbiddenInSuspectContextMethod")
-      return withContext(Dispatchers.EDT) {
-        ApplicationManager.getApplication().runWriteAction(lambdaToComputable<T>(action))
-      }
-    }
-    val lock = application.threadingSupport!!
-    val dispatcher = edtWriteActionAcquisitionDispatcher
     val outerContext = currentCoroutineContext()
     val outerModality = defaultModalityImpl()
+    if (useBlockingEdtWriteActionImplementation) {
+      return runEdtWriteActionInBlockingWay(action)
+    }
+    if (checkLockConsistencyWithModality && !ModalityLockAssociation.isCurrentLockConsistentWithModality(outerModality)) {
+      logger<PlatformReadWriteActionSupport>().error(
+        "The lock element in the context does not correspond to the modality state $outerModality. " +
+        "The modality state probably leaked from a modal computation without its lock element. Context: $outerContext")
+      return runEdtWriteActionInBlockingWay(action)
+    }
+    val lock = application.threadingSupport
+    val dispatcher = edtWriteActionAcquisitionDispatcher
     return withContext(dispatcher) {
       while (true) {
         val singleWriteActionResult = lock.runWriteActionWithExecutor<T, Result<T>>(
@@ -353,13 +365,20 @@ class PlatformReadWriteActionSupport : ReadWriteActionSupport {
     signalWriteActionNeedsToBeRetried(publishedBackgroundWriteActionJobs)
   }
 
-  fun signalSuspendedEdtWriteActionNeedsToBeRetried() {
+  /**
+   * Makes the pending EDT write actions retry, and denies new ones until the returned token is closed.
+   * Only the token releases the denial, so a caller can never release a denial that it did not take.
+   * A second close of the token does nothing.
+   */
+  fun denySuspendedEdtWriteActions(): AccessToken {
     shouldAbortPendingActions.incrementAndGet()
     signalWriteActionNeedsToBeRetried(publishedEdtWriteActionJobs)
-  }
-
-  fun signalSuspendedEdtWriteActionCanProceed() {
-    shouldAbortPendingActions.decrementAndGet()
+    val released = AtomicBoolean()
+    return AccessToken.create {
+      if (released.compareAndSet(false, true)) {
+        shouldAbortPendingActions.decrementAndGet()
+      }
+    }
   }
 
   private val publishedBackgroundWriteActionJobs: MutableSet<Job> = ConcurrentCollectionFactory.createConcurrentSet()

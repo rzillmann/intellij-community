@@ -29,7 +29,6 @@ import java.util.Optional;
 
 import static com.intellij.util.containers.ContainerUtil.map;
 import static com.jetbrains.python.psi.types.PyTypeUtil.toStream;
-import static kotlin.streams.jdk8.StreamsKt.asStream;
 
 
 public class PyLambdaExpressionImpl extends PyElementImpl implements PyLambdaExpression {
@@ -67,6 +66,9 @@ public class PyLambdaExpressionImpl extends PyElementImpl implements PyLambdaExp
         // currently we only map positional arguments TODO: PY-85576
         var actualParams = ContainerUtil.filter(rawActualParams, element -> !(element instanceof PySlashParameter));
         var expectedParams = ContainerUtil.filter(rawExpectedParams, element -> !(element.isPositionOnlySeparator()));
+        if (actualParams.size() < expectedParams.size()) {
+          return null;
+        }
         var supported = true;
 
         for (var x : ContainerUtil.zip(actualParams, expectedParams)) {
@@ -88,10 +90,24 @@ public class PyLambdaExpressionImpl extends PyElementImpl implements PyLambdaExp
           }
           params.add(PyCallableParameterImpl.psi(actualParameter, expectedParameter.getArgumentType(context)));
         }
-        if (supported) {
-          return new PyFunctionTypeImpl(this, params);
+        if (!supported) {
+          return null;
         }
-        return null;
+        // An extra parameter must not need an argument.
+        for (var extraParameter : actualParams.subList(expectedParams.size(), actualParams.size())) {
+          PyType extraType = PyAnyType.getUnknown();
+          if (extraParameter instanceof PyNamedParameter namedParameter &&
+              !namedParameter.isPositionalContainer() &&
+              !namedParameter.isKeywordContainer()) {
+            var defaultValue = namedParameter.getDefaultValue();
+            if (defaultValue == null) {
+              return null;
+            }
+            extraType = PyTypeUtil.widenLiteralAndNumeric(context.getType(defaultValue));
+          }
+          params.add(PyCallableParameterImpl.psi(extraParameter, extraType));
+        }
+        return new PyFunctionTypeImpl(this, params);
       })
       .nonNull()
       .toList();

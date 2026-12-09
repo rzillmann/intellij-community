@@ -1,23 +1,36 @@
 // Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.siyeh.ig.junit;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
 import com.siyeh.ig.testFrameworks.MisorderedAssertEqualsArgumentsInspection;
-import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
+import static com.siyeh.ig.LightJavaInspectionFixture.INSPECTION_GADGETS_TEST_DATA_PATH;
 
 /**
  * @author Bas Leijdekkers
  */
-public class MisorderedAssertEqualsArgumentsInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class MisorderedAssertEqualsArgumentsInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_8);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new MisorderedAssertEqualsArgumentsInspection(), getEnvironmentClasses(),
+      INSPECTION_GADGETS_TEST_DATA_PATH + "com/siyeh/igtest/junit/misordered_assert_equals_parameters");
 
-  public void testSimple() { doTest(); }
-  public void testThingTest() { doTest(); }
-  public void testTestNGTest() { doTest(); }
+  @Test
+  public void testSimple() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testThingTest() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testTestNGTest() { inspectionFixture.get().doTest(); }
 
-  @Override
-  protected String[] getEnvironmentClasses() {
+  private static String[] getEnvironmentClasses() {
     return new String[] {
       "package org.junit;" +
       "public class Assert {" +
@@ -53,21 +66,5 @@ public class MisorderedAssertEqualsArgumentsInspectionTest extends LightJavaInsp
       "      public static void assertEquals(Object actual, Object expected, String message) {}" +
       "}"
     };
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new MisorderedAssertEqualsArgumentsInspection();
-  }
-
-  @Override
-  protected String getBasePath() {
-    return "/java/java-tests/testData/ig/com/siyeh/igtest/junit/misordered_assert_equals_parameters";
-  }
-
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_8;
   }
 }

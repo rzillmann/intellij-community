@@ -3,6 +3,7 @@ package com.intellij.terminal.frontend.view.impl
 import com.intellij.execution.impl.EditorTextDecorationApplier
 import com.intellij.execution.impl.createEditorTextDecorationApplier
 import com.intellij.ide.ActivityTracker
+import com.intellij.ide.actions.ToolWindowTabLocationFusUtil
 import com.intellij.ide.dnd.DnDSupport
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataSink
@@ -29,11 +30,10 @@ import com.intellij.platform.util.coroutines.flow.mapStateIn
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.terminal.JBTerminalSystemSettingsProviderBase
 import com.intellij.terminal.TerminalTitle
-import com.intellij.terminal.actions.TerminalActionUtil
+import com.intellij.terminal.actions.TerminalPlatformDataKeys
 import com.intellij.terminal.frontend.fus.TerminalCommandCompletionStatistics
-import com.intellij.terminal.frontend.fus.TerminalFusCursorPainterListener
-import com.intellij.terminal.frontend.fus.TerminalFusFirstOutputListener
 import com.intellij.terminal.frontend.fus.TerminalShortcutsPressStatistics
+import com.intellij.terminal.frontend.fus.TerminalStartupTracker
 import com.intellij.terminal.frontend.fus.installTypingLatencyTracker
 import com.intellij.terminal.frontend.view.TerminalKeyEvent
 import com.intellij.terminal.frontend.view.TerminalKeyEventsListener
@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -90,14 +91,14 @@ import org.jetbrains.plugins.terminal.block.reworked.TerminalSessionModelImpl
 import org.jetbrains.plugins.terminal.block.reworked.lang.TerminalOutputPsiFile
 import org.jetbrains.plugins.terminal.block.ui.TerminalUiUtils
 import org.jetbrains.plugins.terminal.block.ui.addToLayer
+import org.jetbrains.plugins.terminal.block.ui.calculateGridGeometry
 import org.jetbrains.plugins.terminal.block.ui.calculateTerminalSize
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
 import org.jetbrains.plugins.terminal.hyperlinks.TerminalHyperlinkDataKeys
-import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationInfo
-import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationProjectResolver
 import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.TerminalStartupOptions
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
+import org.jetbrains.plugins.terminal.session.impl.dto.TerminalGridGeometryDto
 import org.jetbrains.plugins.terminal.util.convertNativePathToNioPath
 import org.jetbrains.plugins.terminal.util.getNow
 import org.jetbrains.plugins.terminal.view.TerminalContentChangeEvent
@@ -113,6 +114,7 @@ import org.jetbrains.plugins.terminal.view.impl.TerminalOutputModelsSetImpl
 import org.jetbrains.plugins.terminal.view.impl.TerminalSendTextBuilderImpl
 import org.jetbrains.plugins.terminal.view.impl.TerminalSendTextOptions
 import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalBlocksModel
+import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalOutputStatus
 import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalShellIntegration
 import java.awt.Component
 import java.awt.Dimension
@@ -133,7 +135,6 @@ class TerminalViewImpl(
   private val settings: JBTerminalSystemSettingsProviderBase,
   startupFusInfo: TerminalStartupFusInfo?,
   override val coroutineScope: CoroutineScope,
-  private val sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver? = null,
 ) : TerminalView {
   override val sessionDeferred: CompletableDeferred<TerminalSession> = CompletableDeferred(coroutineScope.coroutineContext.job)
 
@@ -169,6 +170,9 @@ class TerminalViewImpl(
   @VisibleForTesting
   var isAlternateScreenBuffer: Boolean = false
 
+  /** The geometry of the last resize event sent, so an equal one is not sent again. */
+  private var lastSentGeometry: TerminalGridGeometryDto? = null
+
   private val terminalPanel: TerminalPanel
 
   @VisibleForTesting
@@ -183,6 +187,8 @@ class TerminalViewImpl(
     get() = terminalPanel.preferredFocusableComponent
   override val gridSize: TerminalGridSize?
     get() = getCurEditor()?.calculateTerminalSize()
+  override val gridGeometry: TerminalGridGeometryDto?
+    get() = getCurEditor()?.calculateGridGeometry()
   override val title: TerminalTitle = TerminalTitle()
 
   private val mutableOutputModels: TerminalOutputModelsSetImpl
@@ -208,13 +214,14 @@ class TerminalViewImpl(
   }
 
   override val workingDirectoryFlow: StateFlow<Path?>
+  override val bracketedPasteMode: StateFlow<Boolean>
 
   override val shellIntegrationDeferred: CompletableDeferred<TerminalShellIntegration> =
     CompletableDeferred(coroutineScope.coroutineContext.job)
   override val startupOptionsDeferred: CompletableDeferred<TerminalStartupOptions> =
     CompletableDeferred(coroutineScope.coroutineContext.job)
 
-  private val fusCursorPainterListener: TerminalFusCursorPainterListener?
+  private val startupTracker: TerminalStartupTracker?
 
   init {
     sessionModel = TerminalSessionModelImpl()
@@ -223,31 +230,27 @@ class TerminalViewImpl(
       val eelDescriptor = sessionDeferred.getNow()?.eelDescriptor ?: return@mapStateIn null
       convertNativePathToNioPath(directoryString, eelDescriptor)
     }
+    bracketedPasteMode = sessionModel.terminalState.mapStateIn(coroutineScope.childScope("bracketedPasteMode")) {
+      it.isBracketedPasteMode
+    }
 
     encodingManager = TerminalKeyEncodingManager(sessionModel)
+
+    // Use the same instance of the tracker for both editors to report the metrics only once.
+    // Usually, the cursor is painted or output received first in the output editor
+    // because it is shown by default on a new session opening.
+    // But in the case of session restoration in RemDev, there can be an alternate buffer.
+    startupTracker = startupFusInfo?.let { TerminalStartupTracker(it) }
 
     terminalInput = TerminalInput(
       sessionDeferred,
       sessionModel,
-      startupFusInfo,
       coroutineScope.childScope("TerminalInput"),
-      encodingManager
+      encodingManager,
+      onInputChannelReady = { startupTracker?.shellStarted() },
     )
     installSessionColorSchemeUpdating(terminalInput, coroutineScope.childScope("TerminalColorSchemeUpdating"))
     installSessionCursorStateUpdating(terminalInput, coroutineScope.childScope("TerminalCursorStateUpdating"))
-
-    // Use the same instance of the listeners for both editors to report the metrics only once.
-    // Usually, the cursor is painted or output received first in the output editor
-    // because it is shown by default on a new session opening.
-    // But in the case of session restoration in RemDev, there can be an alternate buffer.
-    fusCursorPainterListener = if (startupFusInfo?.triggerTime != null) {
-      TerminalFusCursorPainterListener(startupFusInfo.triggerTime!!, startupFusInfo.way)
-    }
-    else null
-    val fusFirstOutputListener = if (startupFusInfo?.triggerTime != null) {
-      TerminalFusFirstOutputListener(startupFusInfo.triggerTime!!, startupFusInfo.way)
-    }
-    else null
 
     // The session controller writes to the alternate model before the view switches to it.
     // So the model is created here, and its editor is created on the first switch (see getOrCreateAlternateBufferEditor).
@@ -285,9 +288,15 @@ class TerminalViewImpl(
     installOutputPsiFileSync(outputModel)
 
     // Not a buffer editor feature: the alternate model can get content before its editor exists.
-    if (fusFirstOutputListener != null) {
-      outputModel.addListener(coroutineScope.asDisposable(), fusFirstOutputListener)
-      alternateBufferOutputModel.addListener(coroutineScope.asDisposable(), fusFirstOutputListener)
+    if (startupTracker != null) {
+      outputModel.addListener(coroutineScope.asDisposable(), startupTracker)
+      alternateBufferOutputModel.addListener(coroutineScope.asDisposable(), startupTracker)
+    }
+    if (startupTracker != null) {
+      coroutineScope.launch(CoroutineName("Terminal startup prompt tracking")) {
+        shellIntegrationDeferred.await().outputStatus.first { it == TerminalOutputStatus.TypingCommand }
+        startupTracker.promptReady()
+      }
     }
 
     outputEditor.putUserData(TerminalSessionModel.KEY, sessionModel)
@@ -363,6 +372,7 @@ class TerminalViewImpl(
         isCursorVisible = { sessionModel.terminalState.value.isCursorVisible },
         registerKeyEventsListener = this@TerminalViewImpl::addKeyEventsListener,
         coroutineScope = coroutineScope.childScope("TerminalCommandCompletionStatistics"),
+        tabLocationProvider = { ToolWindowTabLocationFusUtil.fromComponentHierarchy(component) },
       )
 
       outputEditor.putUserData(TerminalBlocksModel.KEY, shellIntegration.blocksModel)
@@ -484,16 +494,28 @@ class TerminalViewImpl(
   }
 
   private fun listenPanelSizeChanges() {
-    component.addComponentListener(object : ComponentAdapter() {
+    // Top components shrink the editor without resizing the whole panel, so listen to the editor's container.
+    terminalPanel.layeredPane.addComponentListener(object : ComponentAdapter() {
       override fun componentResized(e: ComponentEvent) {
         sendResizeEvent()
       }
     })
+    // Moving terminal between different displays changes the cell size in device pixels.
+    terminalPanel.layeredPane.addPropertyChangeListener("graphicsConfiguration") {
+      // Container.remove sets the graphicsConfiguration of the removed component to null, skip it.
+      if (it.newValue != null) {
+        sendResizeEvent()
+      }
+    }
   }
 
   private fun sendResizeEvent() {
-    val newSize = gridSize ?: return
-    terminalInput.sendResize(newSize)
+    val geometry = gridGeometry ?: return
+    // A window drag changes the size in pixels many times before the grid changes.
+    if (geometry == lastSentGeometry) return
+    if (terminalInput.sendResize(geometry)) {
+      lastSentGeometry = geometry
+    }
   }
 
   private fun listenAlternateBufferSwitch() {
@@ -587,7 +609,6 @@ class TerminalViewImpl(
   ): BufferEditorFeatures {
     val parentDisposable = coroutineScope.asDisposable()
 
-    TerminalSourceNavigationInfo.setResolver(editor, sourceNavigationProjectResolver)
     editor.putUserData(TerminalView.KEY, this@TerminalViewImpl)
     editor.putUserData(TerminalOutputModel.KEY, model)
 
@@ -605,7 +626,7 @@ class TerminalViewImpl(
 
     // Should be created before the mouse reporting is configured in "setupMouseEventsHandling".
     // To make mouse events first handled by hyperlinks logic and only then reported to the process.
-    val decorationApplier = createEditorTextDecorationApplier(editor, parentDisposable) {
+    val decorationApplier = createEditorTextDecorationApplier(editor, coroutineScope) {
       consumeOnlyOnCtrlClick = true
     }
 
@@ -619,8 +640,8 @@ class TerminalViewImpl(
     editor.highlighter = TerminalTextHighlighter { model.getHighlightings() }
 
     val cursorPainter = TerminalCursorPainter.install(editor, model, sessionModel, coroutineScope.childScope("TerminalCursorPainter"))
-    if (fusCursorPainterListener != null) {
-      cursorPainter.addListener(parentDisposable, fusCursorPainterListener)
+    if (startupTracker != null) {
+      cursorPainter.addListener(parentDisposable, startupTracker)
     }
 
     setupKeyEventsHandling(editor, settings, keyEventsHandler, parentDisposable)
@@ -766,7 +787,7 @@ class TerminalViewImpl(
   }
 
   private inner class TerminalPanel(initialContent: Editor) : BorderLayoutPanel(), UiDataProvider, TerminalPanelMarker {
-    private val layeredPane = TerminalLayeredPane(initialContent)
+    val layeredPane = TerminalLayeredPane(initialContent)
     private var curEditor: Editor = initialContent
     private var topComponentsPanel: JPanel? = null
 
@@ -797,7 +818,7 @@ class TerminalViewImpl(
 
     override fun uiDataSnapshot(sink: DataSink) {
       sink[TerminalView.DATA_KEY] = this@TerminalViewImpl
-      sink[TerminalActionUtil.EDITOR_KEY] = curEditor
+      sink[TerminalPlatformDataKeys.EDITOR_KEY] = curEditor
       sink[TerminalInput.DATA_KEY] = terminalInput
       sink[TerminalOutputModel.DATA_KEY] = outputModels.active.value
       sink[TerminalSearchController.KEY] = terminalSearchController

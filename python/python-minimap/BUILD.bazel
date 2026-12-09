@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -31,39 +32,16 @@ jvm_library(
         "//platform/platform-api:ide",
         "//platform/structure-view-impl:structureView",
         "//python:python-community-impl",
+        "//python/python-navigation:navigation",
         "//python/python-parser:parser",
-    ],
-)
-
-jvm_library(
-    name = "minimap_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.python.minimap",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":minimap",
-        "//plugins/minimap/core:core_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/structure-view-impl:structureView_test_lib",
-        "//python:python-community-impl_test_lib",
-        "//python/python-parser:parser_test_lib",
     ],
 )
 ### auto-generated section `build intellij.python.minimap` end
 
 ### auto-generated section `iml intellij.python.minimap` start
-exports_files(
-    [
-        "intellij.python.minimap.iml",
-        "resources/intellij.python.minimap.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.minimap",
+    descriptors = ["resources/intellij.python.minimap.xml"],
+    target = "minimap",
 )
 ### auto-generated section `iml intellij.python.minimap` end

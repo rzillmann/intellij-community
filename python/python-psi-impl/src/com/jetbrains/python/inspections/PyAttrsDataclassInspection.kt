@@ -8,12 +8,12 @@ import com.intellij.psi.PsiElementVisitor
 import com.intellij.psi.PsiNameIdentifierOwner
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyPsiBundle
+import com.jetbrains.python.codeInsight.PyDataclassParameters
 import com.jetbrains.python.codeInsight.parseDataclassParameters
 import com.jetbrains.python.codeInsight.resolveDataclassFieldParameters
 import com.jetbrains.python.codeInsight.resolvesToOmittedDefault
 import com.jetbrains.python.codeInsight.stdlib.PyAttrsDataclassType
 import com.jetbrains.python.codeInsight.stdlib.PyDataclassNames.Attrs
-import com.jetbrains.python.codeInsight.PyDataclassParameters
 import com.jetbrains.python.psi.PyCallExpression
 import com.jetbrains.python.psi.PyClass
 import com.jetbrains.python.psi.PyFunction
@@ -21,10 +21,12 @@ import com.jetbrains.python.psi.PyTargetExpression
 import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.impl.PyEvaluator
 import com.jetbrains.python.psi.types.TypeEvalContext
+import org.jetbrains.annotations.ApiStatus
 import kotlin.collections.asSequence
 import kotlin.collections.contains
 import kotlin.sequences.forEach
 
+@ApiStatus.Internal
 class PyAttrsDataclassInspection : PyInspection() {
   override fun buildVisitor(
     holder: ProblemsHolder,
@@ -32,9 +34,6 @@ class PyAttrsDataclassInspection : PyInspection() {
     session: LocalInspectionToolSession,
   ): PsiElementVisitor {
     val context = PyInspectionVisitor.getContext(session)
-    if (context.usesExternalTypeEngine) {
-      return PsiElementVisitor.EMPTY_VISITOR
-    }
     return Visitor(holder, context)
   }
 

@@ -98,12 +98,11 @@ open class ModuleBridgeImpl(
   }
 
   override fun markContainerAsCreated() {
-    @Suppress("DEPRECATION")
-    getModuleComponentManager().markContainerAsCreated()
+    markModuleContainerAsCreated()
   }
 
   override fun initServiceContainer(precomputedExtensionModel: PrecomputedExtensionModel) {
-    getModuleComponentManager().initModuleContainer(precomputedExtensionModel)
+    initModuleContainer(precomputedExtensionModel)
   }
 
   override fun getOptionValue(key: String): String? {
@@ -190,7 +189,7 @@ open class ModuleBridgeImpl(
     }
 
     // separate method to see it in a profiler
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun doInitFacetsInEdt(
       modules: Collection<Pair<ModuleEntity, ModuleBridge>>,
       facetManagerFactory: FacetManagerFactory,

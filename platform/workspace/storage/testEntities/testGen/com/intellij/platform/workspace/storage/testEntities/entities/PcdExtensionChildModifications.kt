@@ -12,9 +12,10 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.PcdExt
 
 @GeneratedCodeApiVersion(3)
 interface PcdExtensionChildBuilder : WorkspaceEntityBuilder<PcdExtensionChild> {
-  override var entitySource: EntitySource
   var data: Float
   var parent: PcdParent1EntityBuilder
+  val symbolicId: PCDIdExtension
+    get() = PCDIdExtension(data, parent.symbolicId)
 }
 
 internal object PcdExtensionChildType : EntityType<PcdExtensionChild, PcdExtensionChildBuilder>() {

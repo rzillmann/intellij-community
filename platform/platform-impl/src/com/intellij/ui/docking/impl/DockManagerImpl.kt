@@ -7,6 +7,9 @@ import com.intellij.ide.ui.UISettings
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.impl.InternalUICustomization
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
@@ -18,10 +21,12 @@ import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
 import com.intellij.openapi.fileEditor.impl.DockableEditor
 import com.intellij.openapi.fileEditor.impl.DockableEditorTabbedContainer
+import com.intellij.openapi.fileEditor.impl.EditorComposite
 import com.intellij.openapi.fileEditor.impl.EditorWindow
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.createEditorDockContainer
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.popup.PopupCornerType
 import com.intellij.openapi.util.ActionCallback
 import com.intellij.openapi.util.BusyObject
@@ -56,7 +61,9 @@ import com.intellij.util.ui.EdtInvocationManager
 import com.intellij.util.ui.ImageUtil
 import com.intellij.util.ui.StartupUiUtil
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import org.jdom.Element
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Contract
@@ -128,6 +135,16 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
   fun addDragSessionListener(listener: DockDragSessionListener, parentDisposable: Disposable) {
     dragSessionListeners.add(listener)
     Disposer.register(parentDisposable) { dragSessionListeners.remove(listener) }
+    val activeSession = currentDragSession
+      ?: if (listener.isCrossProjectDropTarget()) {
+        getOtherProjectDockManagers().firstNotNullOfOrNull { it.currentDragSession }
+      }
+      else {
+        null
+      }
+    activeSession?.let { session ->
+      listener.sessionStarted(session.content)
+    }
   }
 
   override fun register(container: DockContainer, parentDisposable: Disposable) {
@@ -195,7 +212,7 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
     }
     val session = MyDragSession(mouseEvent, content)
     currentDragSession = session
-    for (listener in dragSessionListeners) {
+    for (listener in getDragSessionListeners()) {
       listener.sessionStarted(content)
     }
     return session
@@ -204,7 +221,7 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
   fun stopCurrentDragSession() {
     val session = currentDragSession ?: return
 
-    for (listener in dragSessionListeners) {
+    for (listener in getDragSessionListeners()) {
       listener.sessionFinished(session.content)
     }
 
@@ -257,7 +274,7 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
 
     override fun getResponse(e: MouseEvent): ContentResponse {
       val point = DevicePoint(e)
-      for (each in getAllContainers()) {
+      for (each in getDragTargetContainers().sortedByDescending { it.dropPriority }) {
         val rec = each.acceptArea
         if (rec.contains(point)) {
           val component = each.containerComponent
@@ -380,15 +397,19 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
     }
   }
 
-  private fun findContainerFor(devicePoint: DevicePoint, content: DockableContent<*>): DockContainer? {
-    val containers = getAllContainers().toMutableList()
-    getFileManagerContainer()?.let(containers::add)
+  /**
+   * Returns the editor containers that take a drop at [devicePoint], in the order in which a dragged editor tab asks them.
+   * The container of the window of [source] goes first, as the container where a drag of an editor tab started does.
+   */
+  internal fun getEditorDropContainers(devicePoint: DevicePoint, source: Component): List<DockableEditorTabbedContainer> {
+    val containers = getOrderedDragTargetContainers(getContainerFor(source) { true })
+      .filterIsInstance<DockableEditorTabbedContainer>()
+    return (containers.filter { it.acceptArea.contains(devicePoint) } +
+            containers.filter { it.acceptAreaFallback.contains(devicePoint) }).distinct()
+  }
 
-    val startDragContainer = currentDragSession?.startDragContainer
-    if (startDragContainer != null) {
-      containers.remove(startDragContainer)
-      containers.add(0, startDragContainer)
-    }
+  private fun findContainerFor(devicePoint: DevicePoint, content: DockableContent<*>): DockContainer? {
+    val containers = getOrderedDragTargetContainers(currentDragSession?.startDragContainer)
     for (each in containers) {
       val rec = each.acceptArea
       if (rec.contains(devicePoint) && each.getContentResponse(content, devicePoint.toRelativePoint(each.containerComponent)).canAccept()) {
@@ -402,6 +423,20 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
       }
     }
     return null
+  }
+
+  private fun getOrderedDragTargetContainers(startDragContainer: DockContainer?): List<DockContainer> {
+    val containers = getDragTargetContainers().toMutableList()
+    getFileManagerContainer()?.let(containers::add)
+
+    if (startDragContainer != null) {
+      containers.remove(startDragContainer)
+      containers.add(0, startDragContainer)
+    }
+    // A container that covers another one comes first, whatever the drag started from: the editor container takes
+    // every point inside its own bounds, so a container above the editor area is reached only by its priority.
+    containers.sortByDescending { it.dropPriority }
+    return containers
   }
 
   private fun getFactory(type: String): DockContainerFactory {
@@ -477,7 +512,16 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
       window.setupToolWindowPane()
     }
     val isNorthPanelAvailable = isNorthPanelAvailable(result.allEditors)
-    if (isNorthPanelAvailable) {
+    if (result is EditorComposite && !result.isAvailable()) {
+      // The editors say whether the window has the north panel. An open that does not wait for them has none yet.
+      result.coroutineScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        result.waitForAvailable()
+        if (isNorthPanelAvailable(result.allEditors)) {
+          window.setupNorthPanel()
+        }
+      }
+    }
+    else if (isNorthPanelAvailable) {
       window.setupNorthPanel()
     }
 
@@ -554,6 +598,28 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
     return sequenceOfNotNull(getFileManagerContainer()) + containers.asSequence() + containerToWindow.keys
   }
 
+  private fun getDragTargetContainers(): Sequence<DockContainer> {
+    val crossProjectContainers = getOtherProjectDockManagers()
+      .flatMap { it.containers.asSequence() }
+      .filter { (it as? DockDragSessionListener)?.isCrossProjectDropTarget() == true }
+    return getAllContainers() + crossProjectContainers
+  }
+
+  private fun getDragSessionListeners(): Sequence<DockDragSessionListener> {
+    val crossProjectListeners = getOtherProjectDockManagers()
+      .flatMap { it.dragSessionListeners.asSequence() }
+      .filter { it.isCrossProjectDropTarget() }
+    return dragSessionListeners.asSequence() + crossProjectListeners
+  }
+
+  private fun getOtherProjectDockManagers(): Sequence<DockManagerImpl> {
+    if (project.isDefault) return emptySequence()
+    val projectManager = ProjectManager.getInstanceIfCreated() ?: return emptySequence()
+    return projectManager.openProjects.asSequence()
+      .filter { it !== project && !it.isDisposed && !it.isDefault }
+      .mapNotNull { it.getServiceIfCreated(DockManager::class.java) as? DockManagerImpl }
+  }
+
   private fun getFileManagerContainer(): DockContainer? {
     return if (project.isDefault) null else FileEditorManagerEx.getInstanceEx(project).dockContainer
   }
@@ -610,6 +676,8 @@ class DockManagerImpl(@JvmField internal val project: Project, private val corou
  */
 @ApiStatus.Internal
 interface DockDragSessionListener {
+  fun isCrossProjectDropTarget(): Boolean = false
+
   fun sessionStarted(content: DockableContent<*>)
 
   fun sessionFinished(content: DockableContent<*>)

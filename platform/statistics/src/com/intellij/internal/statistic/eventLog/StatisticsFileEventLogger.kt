@@ -61,12 +61,16 @@ open class StatisticsFileEventLogger(
     val initiator = ExecutionInitiator.currentOrNull()?.takeIf { !isState }
     return try {
       CompletableFuture.runAsync(Runnable {
+        StatisticsStartupHold.await()
         val validator = IntellijSensitiveDataValidator.getInstance(recorderId)
         if (runBlocking { !validator.isGroupAllowed(group) }) {
           return@Runnable
         }
         val data = dataProvider() ?: return@Runnable
-        val eventData = HashMap(data).also { it.remove(FeatureUsageData.JCP_DATA_KEY) }
+        // The JCP payload travels in the raw data of a listener, which the dispatcher takes from the queued event.
+        // Without such a listener the payload leaves the event here. IntellijReportValidator drops it from the
+        // validated event, so the record and the upload never carry it.
+        val eventData = HashMap(data).also { if (!hasRawDataListener()) it.remove(FeatureUsageData.JCP_DATA_KEY) }
           .also { data -> initiator?.let { data["initiated_by"] = it.id } }
         val event = LogEvent(
           session = sessionId,
@@ -88,6 +92,9 @@ open class StatisticsFileEventLogger(
       CompletableFuture<Void>().also { it.completeExceptionally(e) }
     }
   }
+
+  private fun hasRawDataListener(): Boolean =
+    ApplicationManager.getApplication()?.getService(EventLogListenersManager::class.java)?.hasRawDataListener(recorderId) == true
 
   override fun computeAsync(computation: (backgroundThreadExecutor: Executor) -> Unit) {
     computation(logExecutor)
@@ -123,6 +130,7 @@ open class StatisticsFileEventLogger(
     eventLogDir.toFile().listFiles()?.filter { it.name.endsWith(".log") }?.maxByOrNull { it.lastModified() }?.name
 
   override fun dispose() {
+    StatisticsStartupHold.release()
     try {
       // `logExecutor` is FIFO, so this task runs after every event that the shutdown logged, `ide.close` included.
       CompletableFuture.runAsync({ closeEventWriter() }, logExecutor).get(1, TimeUnit.SECONDS)

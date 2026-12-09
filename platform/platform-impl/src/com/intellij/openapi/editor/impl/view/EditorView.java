@@ -4,11 +4,13 @@ package com.intellij.openapi.editor.impl.view;
 import com.intellij.diagnostic.Dumpable;
 import com.intellij.ide.ui.UISettings;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.Application;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.diagnostic.Attachment;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.CustomFoldRegion;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorSettings;
-import com.intellij.openapi.editor.EditorThreading;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.LogicalPosition;
 import com.intellij.openapi.editor.ScrollingModel;
@@ -16,41 +18,51 @@ import com.intellij.openapi.editor.SelectionModel;
 import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.colors.EditorFontType;
+import com.intellij.openapi.editor.colors.FontPreferences;
+import com.intellij.openapi.editor.colors.TextAttributesKey;
+import com.intellij.openapi.editor.colors.impl.FontPreferencesSnapshot;
+import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.event.VisibleAreaEvent;
 import com.intellij.openapi.editor.event.VisibleAreaListener;
 import com.intellij.openapi.editor.ex.DocumentEx;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.ex.EditorModel;
-import com.intellij.openapi.editor.ex.EditorSettingsExternalizable;
 import com.intellij.openapi.editor.ex.InlayModelEx;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
-import com.intellij.openapi.editor.ex.util.EditorUtil;
+import com.intellij.openapi.editor.ex.PrioritizedDocumentListener;
 import com.intellij.openapi.editor.highlighter.EditorHighlighter;
 import com.intellij.openapi.editor.impl.CaretModelImpl;
 import com.intellij.openapi.editor.impl.DocumentImpl;
+import com.intellij.openapi.editor.impl.EditorDocumentPriorities;
 import com.intellij.openapi.editor.impl.EditorImpl;
+import com.intellij.openapi.editor.impl.EditorStateSnapshot;
 import com.intellij.openapi.editor.impl.FocusModeModel;
+import com.intellij.openapi.editor.impl.FoldingKeys;
 import com.intellij.openapi.editor.impl.FoldingModelInternal;
 import com.intellij.openapi.editor.impl.FontInfo;
+import com.intellij.openapi.editor.impl.SettingsSnapshot;
 import com.intellij.openapi.editor.impl.SoftWrapModelImpl;
 import com.intellij.openapi.editor.impl.caret.model.CaretCursor;
 import com.intellij.openapi.editor.impl.caret.model.CaretRectangle;
 import com.intellij.openapi.editor.impl.caret.model.CaretRepaintMetrics;
 import com.intellij.openapi.editor.impl.TextDrawingCallback;
 import com.intellij.openapi.editor.impl.view.animation.EditorPainterCache;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Key;
-import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
-import com.intellij.util.DocumentInternalUtil;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
-import com.intellij.util.ui.JdkConstants;
+import com.intellij.util.ui.JdkConstants.FontStyle;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
 
+import javax.swing.border.Border;
+import javax.swing.border.CompoundBorder;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
@@ -66,9 +78,15 @@ import java.awt.font.FontRenderContext;
 import java.awt.font.LineMetrics;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Point2D;
+import java.beans.PropertyChangeListener;
 import java.text.Bidi;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
+
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
 
 /**
  * A facade for components responsible for drawing editor contents, managing editor size 
@@ -79,12 +97,14 @@ import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 @ApiStatus.Internal
 public final class EditorView implements TextDrawingCallback, Disposable, Dumpable, HierarchyListener, VisibleAreaListener {
   private static final Logger LOG = Logger.getInstance(EditorView.class);
-  private static final Key<LineLayout> FOLD_REGION_TEXT_LAYOUT = Key.create("text.layout");
-  private static final LineLayout NOT_INITIALIZED_PREFIX = new SingleChunkLayout(null);
+  private static final Key<FoldRegionTextLayout> FOLD_REGION_TEXT_LAYOUT = Key.create("text.layout");
   private static final AtomicReferenceFieldUpdater<EditorView, EditorViewSnapshot> SNAPSHOT_UPDATER
     = AtomicReferenceFieldUpdater.newUpdater(EditorView.class, EditorViewSnapshot.class, "mySnapshot");
+  private static final String BORDER_PROPERTY = "border";
+  private static final String UI_PROPERTY = "UI";
 
   private volatile EditorViewSnapshot mySnapshot;
+  private final PropertyChangeListener myInsetsListener = _ -> updateInsets();
   private final EditorImpl myEditor;
   private final EditorModel myEditorModel;
   private final DocumentEx myDocument;
@@ -92,10 +112,6 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   private final EditorCoordinateMapper myMapper;
   private final EditorSizeManager mySizeManager;
   private final TextLayoutCache myTextLayoutCache;
-  private final LogicalPositionCache myLogicalPositionCache;
-  private final CharWidthCache myCharWidthCache;
-  private final TabFragment myTabFragment;
-  private final SelectionVisualModel mySelectionVisualModel;
 
   public EditorView(
     @NotNull EditorImpl editor,
@@ -103,25 +119,45 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     @NotNull EditorPainterCache painterCache
   ) {
     myEditor = editor;
-    mySnapshot = new EditorViewSnapshot(
-      normalizeFontRenderContext(readFontRenderContext(), true),
-      !Registry.is("editor.disable.rtl", false)
-    );
     myEditorModel = editorModel;
     myDocument = myEditorModel.getDocument();
-    myLogicalPositionCache = new LogicalPositionCache(myDocument, () -> myEditor.throwDisposalError("Editor is already disposed"));
+    SettingsSnapshot settings = editor.getSettingsSnapshot();
+    mySnapshot = new EditorViewSnapshot(
+      normalizeFontRenderContext(readFontRenderContext(), true),
+      myDocument.getDocumentText(),
+      myEditorModel.getHighlighter(),
+      myEditor::bidiTextFound,
+      readTabSize(settings),
+      settings.isRtlEnabled(),
+      settings.isCaretInsideTabs(),
+      readInsets()
+    );
     myPainter = new EditorPainter(this, new EditorCaretPainter(this), painterCache);
-    myMapper = new EditorCoordinateMapper(this, myLogicalPositionCache);
+    myMapper = new EditorCoordinateMapper(this);
     mySizeManager = new EditorSizeManager(this);
-    myTextLayoutCache = new TextLayoutCache(this, new ComponentVisibilityTracker(myEditor.getContentComponent()));
-    myCharWidthCache = new CharWidthCache(this);
-    myTabFragment = new TabFragment(this);
-    mySelectionVisualModel = new SelectionVisualModel(myEditor);
+    myTextLayoutCache = new TextLayoutCache(
+      this,
+      mySnapshot.document(),
+      new ComponentVisibilityTracker(myEditor.getContentComponent())
+    );
+    var documentListener = new PrioritizedDocumentListener() {
+      @Override
+      public int getPriority() {
+        return EditorDocumentPriorities.LOGICAL_POSITION_CACHE;
+      }
+
+      @Override
+      public void documentChanged(@NotNull DocumentEvent event) {
+        applyDocumentChange(event);
+      }
+    };
+    myDocument.addDocumentListener(documentListener, this);
 
     myEditor.getContentComponent().addHierarchyListener(this);
+    myEditor.getContentComponent().addPropertyChangeListener(BORDER_PROPERTY, myInsetsListener);
+    myEditor.getContentComponent().addPropertyChangeListener(UI_PROPERTY, myInsetsListener);
     getScrollingModel().addVisibleAreaListener(this);
 
-    Disposer.register(this, myLogicalPositionCache);
     Disposer.register(this, myTextLayoutCache);
     Disposer.register(this, mySizeManager);
   }
@@ -135,92 +171,115 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   @RequiresEdt
   public int visualLineToY(int line) {
     assertNotInBulkMode();
-    return myMapper.visualLineToY(line);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.visualLineToY(document, line);
   }
 
   @RequiresEdt
   public int @NotNull [] visualLineToYRange(int line) {
     assertNotInBulkMode();
-    return myMapper.visualLineToYRange(line);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.visualLineToYRange(document, line);
   }
 
   public @NotNull LogicalPosition offsetToLogicalPosition(int offset) {
-    return myMapper.offsetToLogicalPosition(offset);
+    return mySnapshot.offsetToLogicalPosition(offset);
   }
 
   public int offsetToLogicalColumn(int line, int intraLineOffset) {
-    return myMapper.offsetToLogicalColumn(line, intraLineOffset);
+    return mySnapshot.offsetToLogicalColumn(line, intraLineOffset);
   }
 
   public int logicalPositionToOffset(@NotNull LogicalPosition pos) {
-    return myMapper.logicalPositionToOffset(pos);
+    return mySnapshot.logicalPositionToOffset(pos);
   }
 
   @RequiresEdt
   public @NotNull VisualPosition logicalToVisualPosition(@NotNull LogicalPosition pos, boolean beforeSoftWrap) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.logicalToVisualPosition(pos, beforeSoftWrap);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.logicalToVisualPosition(document, pos, beforeSoftWrap);
   }
 
   @RequiresEdt
   public @NotNull LogicalPosition visualToLogicalPosition(@NotNull VisualPosition pos) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.visualToLogicalPosition(pos);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.visualToLogicalPosition(document, pos);
   }
 
   @RequiresEdt
   public @NotNull VisualPosition offsetToVisualPosition(int offset, boolean leanTowardsLargerOffsets, boolean beforeSoftWrap) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.offsetToVisualPosition(offset, leanTowardsLargerOffsets, beforeSoftWrap);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.offsetToVisualPosition(document, offset, leanTowardsLargerOffsets, beforeSoftWrap);
   }
 
   @RequiresEdt
   public int visualPositionToOffset(VisualPosition visualPosition) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.visualPositionToOffset(visualPosition);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.visualPositionToOffset(document, visualPosition);
   }
 
   @RequiresEdt
   public int offsetToVisualLine(int offset, boolean beforeSoftWrap) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.offsetToVisualLine(offset, beforeSoftWrap);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.offsetToVisualLine(document, offset, beforeSoftWrap);
+  }
+
+  /**
+   * Gives the result of {@link #offsetToVisualLine(int, boolean)} for an offset on the logical line {@code logicalLine}.
+   * The offset must be inside that line of the current document text.
+   */
+  @RequiresEdt
+  int offsetToVisualLine(int offset, int logicalLine, boolean beforeSoftWrap) {
+    assertNotInBulkMode();
+    getSoftWrapModel().prepareToMapping();
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.offsetToVisualLine(document, offset, logicalLine, beforeSoftWrap);
   }
 
   @RequiresEdt
   public int visualLineToOffset(int visualLine) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.visualLineToOffset(visualLine);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.visualLineToOffset(document, visualLine);
   }
 
   @RequiresEdt
   public @NotNull VisualPosition xyToVisualPosition(@NotNull Point2D p) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.xyToVisualPosition(p);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.xyToVisualPosition(document, p);
   }
 
   @RequiresEdt
   public @NotNull Point2D visualPositionToXY(@NotNull VisualPosition pos) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.visualPositionToXY(pos);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.visualPositionToXY(document, pos);
   }
 
   @RequiresEdt
   public @NotNull Point2D offsetToXY(int offset, boolean leanTowardsLargerOffsets, boolean beforeSoftWrap) {
     assertNotInBulkMode();
     getSoftWrapModel().prepareToMapping();
-    return myMapper.offsetToXY(offset, leanTowardsLargerOffsets, beforeSoftWrap);
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.offsetToXY(document, offset, leanTowardsLargerOffsets, beforeSoftWrap);
   }
 
   public float getPrefixTextWidthInPixels() {
-    LineLayout layout = getPrefixLayout();
+    StandaloneTextLayout layout = getPrefixLayout();
     return layout == null ? 0 : layout.getWidth();
   }
 
@@ -246,6 +305,14 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     assert !myEditor.isPurePaintingMode();
     getSoftWrapModel().prepareToMapping();
     return mySizeManager.getPreferredSize();
+  }
+
+  /**
+   * Uses the current preferred size during inlay batches within the operation.
+   */
+  @RequiresEdt
+  public void runWithCachedSizeDuringInlayBatch(@NotNull Runnable operation) {
+    mySizeManager.runWithCachedSizeDuringInlayBatch(operation);
   }
 
   /**
@@ -280,7 +347,9 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
 
   @RequiresEdt
   public boolean isRtlLocation(@NotNull VisualPosition visualPosition) {
-    if (myDocument.getTextLength() == 0) {
+    EditorViewSnapshot viewSnapshot = mySnapshot;
+    DocumentText document = viewSnapshot.document();
+    if (document.length() == 0) {
       return false;
     }
     LogicalPosition logicalPosition = visualToLogicalPosition(visualPosition);
@@ -302,9 +371,9 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
         return false;
       }
     } 
-    int line = myDocument.getLineNumber(offset);
-    LineLayout layout = myTextLayoutCache.getLineLayout(line);
-    return layout.isRtlLocation(offset - myDocument.getLineStartOffset(line), logicalPosition.leansForward);
+    int line = document.lineNumber(offset);
+    DocumentLineLayout layout = myTextLayoutCache.getLineLayout(viewSnapshot, line);
+    return layout.isRtlLocation(offset - document.lineStartOffset(line), logicalPosition.leansForward);
   }
 
   @RequiresEdt
@@ -320,13 +389,15 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
    */
   @RequiresEdt
   public int findNearestDirectionBoundary(int offset, boolean lookForward) {
-    int textLength = myDocument.getTextLength();
+    EditorViewSnapshot viewSnapshot = mySnapshot;
+    DocumentText document = viewSnapshot.document();
+    int textLength = document.length();
     if (textLength == 0 || offset < 0 || offset > textLength) {
       return -1;
     }
-    int line = myDocument.getLineNumber(offset);
-    LineLayout layout = myTextLayoutCache.getLineLayout(line);
-    int lineStartOffset = myDocument.getLineStartOffset(line);
+    int line = document.lineNumber(offset);
+    DocumentLineLayout layout = myTextLayoutCache.getLineLayout(viewSnapshot, line);
+    int lineStartOffset = document.lineStartOffset(line);
     int relativeOffset = layout.findNearestDirectionBoundary(offset - lineStartOffset, lookForward);
     return relativeOffset < 0 ? -1 : lineStartOffset + relativeOffset;
   }
@@ -339,13 +410,13 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
       leanTowardsLargerOffsets = true;
     }
     int maxColumn = 0;
-    int logicalColumn = DocumentInternalUtil.calcLogicalColumn(text, 0, 0, offset, getTabSize());
-    for (LineVisualFragment fragment : getFoldRegionLayout(region).getFragmentsInVisualOrder(0)) {
-      int startLC = fragment.getStartLogicalColumn();
-      int endLC = fragment.getEndLogicalColumn();
-      if (logicalColumn > startLC && logicalColumn < endLC ||
-          logicalColumn == startLC && leanTowardsLargerOffsets ||
-          logicalColumn == endLC && !leanTowardsLargerOffsets) {
+    int logicalColumn = StandaloneTextLayout.logicalColumn(text, offset);
+    for (PositionedLineFragment fragment : getFoldRegionLayout(region).getFragmentsInVisualOrder(0)) {
+      int minLogicalColumn = fragment.getMinLogicalColumn();
+      int maxLogicalColumn = fragment.getMaxLogicalColumn();
+      if (logicalColumn > minLogicalColumn && logicalColumn < maxLogicalColumn ||
+          logicalColumn == minLogicalColumn && leanTowardsLargerOffsets ||
+          logicalColumn == maxLogicalColumn && !leanTowardsLargerOffsets) {
         return fragment.logicalToVisualColumn(logicalColumn);
       }
       maxColumn = fragment.getEndVisualColumn();
@@ -356,21 +427,26 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   public int visualColumnToOffsetInFoldRegion(@NotNull FoldRegion region, int visualColumn, boolean leansRight) {
     if (visualColumn < 0 || visualColumn == 0 && !leansRight) return 0;
     String text = region.getPlaceholderText();
-    for (LineVisualFragment fragment : getFoldRegionLayout(region).getFragmentsInVisualOrder(0)) {
+    for (PositionedLineFragment fragment : getFoldRegionLayout(region).getFragmentsInVisualOrder(0)) {
       int startVC = fragment.getStartVisualColumn();
       int endVC = fragment.getEndVisualColumn();
       if (visualColumn > startVC && visualColumn < endVC ||
           visualColumn == startVC && leansRight ||
           visualColumn == endVC && !leansRight) {
         int logicalColumn = fragment.visualToLogicalColumn(visualColumn);
-        return DocumentInternalUtil.calcLogicalOffset(text, logicalColumn, 0, 0, text.length(), getTabSize());
+        return StandaloneTextLayout.logicalOffset(text, logicalColumn);
       }
     }
     return text.length();
   }
 
   public int getVisibleLineCount() {
-    return myMapper.getVisibleLineCount();
+    DocumentText document = myDocument.getDocumentText();
+    return myMapper.getVisibleLineCount(document);
+  }
+
+  public int getVisibleLineCount(DocumentText document) {
+    return myMapper.getVisibleLineCount(document);
   }
 
   public @NotNull LogicalPosition xyToLogicalPosition(@NotNull Point p) {
@@ -388,7 +464,7 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     checkPrefixAttributes(prefixText, attributes);
     var prefix = (prefixText == null || prefixText.isEmpty()) && attributes == null
                  ? null
-                 : new EditorPrefix(prefixText, attributes, NOT_INITIALIZED_PREFIX);
+                 : new EditorPrefix(prefixText, attributes, StandaloneTextLayout.UNINITIALIZED);
     SNAPSHOT_UPDATER.updateAndGet(this, snapshot -> snapshot.withPrefix(prefix));
     mySizeManager.invalidateRange(0, 0);
   }
@@ -404,41 +480,45 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     myPainter.invalidateCache(clip);
   }
 
-  public void prefetchCaretFrames(@NotNull List<CaretRectangle> locations, @NotNull CaretRepaintMetrics repaintMetrics) {
-    myPainter.prefetchCaretFrames(locations, repaintMetrics);
+  public void prefetchCaretFrames(@NotNull List<CaretRectangle> locations, @NotNull CaretRepaintMetrics repaintMetrics, boolean forcePrefetch) {
+    myPainter.prefetchCaretFrames(locations, repaintMetrics, forcePrefetch);
   }
 
   @RequiresEdt
   public void reinitSettings() {
     invalidateAnimationCaches(null);
+    SettingsSnapshot settings = myEditor.getSettingsSnapshot();
+    int newBidiFlags = readBidiFlags(settings);
+    int newTabSize = readTabSize(settings);
+    CharacterGridSpec newGridSpec = myEditor.getCharacterGridSpec();
+    EditorHighlighter newHighlighter = myEditorModel.getHighlighter();
     SNAPSHOT_UPDATER.updateAndGet(this, snapshot -> {
       FontRenderContext newFontRenderContext = readFontRenderContext(snapshot);
-      int newBidiFlags = readBidiFlags();
-      int newTabSize = readTabSize();
       return snapshot
         .withFontRenderContext(newFontRenderContext)
         .withMetrics(EditorViewMetrics.UNINITIALIZED)
+        .withFontResolver(createFontResolver(newFontRenderContext, snapshot.fontResolver().resolvedFontFamilies(), newGridSpec))
         .withTabSize(newTabSize)
         .withBidiFlags(newBidiFlags)
-        .withPrefixLayout(NOT_INITIALIZED_PREFIX);
+        .withRtlEnabled(settings.isRtlEnabled())
+        .withCaretInsideTabs(settings.isCaretInsideTabs())
+        .withPrefixLayout(StandaloneTextLayout.UNINITIALIZED)
+        .withGridSpec(newGridSpec)
+        .withHighlighter(newHighlighter);
     });
-    myLogicalPositionCache.reset(false, getTabSize());
-    myTextLayoutCache.resetToDocumentSize(false);
-    invalidateFoldRegionLayouts();
-    myCharWidthCache.clear();
+    myTextLayoutCache.reset(mySnapshot.document());
     mySizeManager.reset();
-    mySelectionVisualModel.reset();
   }
 
   @RequiresEdt
-  public void invalidateRange(int startOffset, int endOffset, boolean invalidateSize) {
+  public void invalidateRange(@NotNull DocumentText document, int startOffset, int endOffset, boolean invalidateSize) {
     invalidateAnimationCaches(null);
-    int textLength = myDocument.getTextLength();
+    int textLength = document.length();
     if (startOffset > endOffset || startOffset >= textLength || endOffset < 0) {
       return;
     }
-    int startLine = myDocument.getLineNumber(Math.max(0, startOffset));
-    int endLine = myDocument.getLineNumber(Math.min(textLength, endOffset));
+    int startLine = document.lineNumber(Math.max(0, startOffset));
+    int endLine = document.lineNumber(Math.min(textLength, endOffset));
     myTextLayoutCache.invalidateLines(startLine, endLine);
     if (invalidateSize) {
       mySizeManager.invalidateRange(startOffset, endOffset);
@@ -451,10 +531,31 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   @RequiresEdt
   public void reset() {
     invalidateAnimationCaches(null);
-    myLogicalPositionCache.reset(true, getTabSize());
-    myTextLayoutCache.resetToDocumentSize(true);
+    DocumentText document = myDocument.getDocumentText();
+    SNAPSHOT_UPDATER.updateAndGet(this, snapshot -> snapshot.withDocument(document));
+    myTextLayoutCache.reset(document);
     mySizeManager.reset();
-    mySelectionVisualModel.reset();
+  }
+
+  /**
+   * Gives the snapshot and the text layout cache the document text after {@code event}.
+   * A change that does not match the snapshot gives both the current document text from scratch.
+   * Such a change also logs an error.
+   */
+  @VisibleForTesting
+  void applyDocumentChange(@NotNull DocumentEvent event) {
+    DocumentText newDocument = myDocument.getDocumentText();
+    EditorViewSnapshot oldSnapshot;
+    try {
+      oldSnapshot = SNAPSHOT_UPDATER.getAndUpdate(this, snapshot -> snapshot.withDocumentChange(newDocument, event));
+    } catch (RuntimeException e) {
+      rethrowControlFlowException(e);
+      LOG.error("The logical positions of the editor view do not match the document change", e);
+      SNAPSHOT_UPDATER.updateAndGet(this, snapshot -> snapshot.withDocument(newDocument));
+      myTextLayoutCache.reset(newDocument);
+      return;
+    }
+    myTextLayoutCache.applyDocumentChange(oldSnapshot.document(), newDocument, event);
   }
 
   public void invalidateFoldRegionLayout(@NotNull FoldRegion region) {
@@ -464,6 +565,8 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   @Override
   public void dispose() {
     getScrollingModel().removeVisibleAreaListener(this);
+    myEditor.getContentComponent().removePropertyChangeListener(UI_PROPERTY, myInsetsListener);
+    myEditor.getContentComponent().removePropertyChangeListener(BORDER_PROPERTY, myInsetsListener);
     myEditor.getContentComponent().removeHierarchyListener(this);
   }
 
@@ -471,6 +574,7 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   public void hierarchyChanged(@NotNull HierarchyEvent e) {
     if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && e.getComponent().isShowing()) {
       checkFontRenderContext(null);
+      updateInsets();
     }
   }
 
@@ -482,36 +586,11 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
 
   @Override
   public @NotNull String dumpState() {
-    EditorViewSnapshot snapshot = mySnapshot;
-    String prefixText = snapshot.prefixText();
-    TextAttributes prefixAttributes = snapshot.prefixAttributes();
-    EditorViewMetrics metrics = snapshot.metrics();
-    float plainSpaceWidth = metrics.plainSpaceWidth();
-    int lineHeight = metrics.lineHeight();
-    int descent = metrics.descent();
-    int charHeight = metrics.charHeight();
-    float charWidth = metrics.maxCharWidth();
-    return "[prefix text: " + prefixText +
-           ", prefix attributes: " + prefixAttributes +
-           ", space width: " + plainSpaceWidth +
-           ", line height: " + lineHeight +
-           ", descent: " + descent +
-           ", char height: " + charHeight +
-           ", max char width: " + charWidth +
-           ", tab size: " + snapshot.tabSize() +
-           " ,size manager: " + mySizeManager.dumpState() +
-           " ,logical position cache: " + myLogicalPositionCache.dumpState() +
-           "]";
-  }
-
-  @VisibleForTesting
-  public LogicalPositionCache getLogicalPositionCache() {
-    return myLogicalPositionCache;
+    return "[" + mySnapshot.dumpState() + ", size manager: " + mySizeManager.dumpState() + "]";
   }
 
   @TestOnly
   public void validateState() {
-    myLogicalPositionCache.validateState();
     mySizeManager.validateState();
   }
 
@@ -522,7 +601,8 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   int getMaxTextWidthInLineRange(int startVisualLine, int endVisualLine) {
     getSoftWrapModel().prepareToMapping();
     int maxWidth = 0;
-    VisualLinesIterator iterator = new VisualLinesIterator(this, startVisualLine);
+    DocumentText document = myDocument.getDocumentText();
+    VisualLinesIterator iterator = new VisualLinesIterator(document, this, startVisualLine);
     while (!iterator.atEnd() && iterator.getVisualLine() <= endVisualLine) {
       int width = mySizeManager.getVisualLineWidth(iterator, false);
       maxWidth = Math.max(maxWidth, width);
@@ -531,7 +611,7 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     return maxWidth;
   }
 
-  @Nullable LineLayout getPrefixLayout() {
+  @Nullable StandaloneTextLayout getPrefixLayout() {
     FoldRegion[] topLevelRegions = getFoldingModel().fetchTopLevel();
     if (topLevelRegions != null && topLevelRegions.length > 0) {
       FoldRegion firstRegion = topLevelRegions[0];
@@ -590,10 +670,6 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     return myEditorModel.getScrollingModel();
   }
 
-  @NotNull SelectionVisualModel getSelectionVisualModel() {
-    return mySelectionVisualModel;
-  }
-
   EditorSizeManager getSizeManager() {
     return mySizeManager;
   }
@@ -602,44 +678,247 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     return myTextLayoutCache;
   }
 
-  TabFragment getTabFragment() {
-    return myTabFragment;
+  float getRightAlignmentLineStartX(int visualLine, @NotNull EditorStateSnapshot state) {
+    return myMapper.getRightAlignmentLineStartX(visualLine, state);
   }
 
-  float getRightAlignmentLineStartX(int visualLine) {
-    return myMapper.getRightAlignmentLineStartX(visualLine);
+  int getRightAlignmentMarginX(@NotNull EditorStateSnapshot state) {
+    return myMapper.getRightAlignmentMarginX(state);
   }
 
-  int getRightAlignmentMarginX() {
-    return myMapper.getRightAlignmentMarginX();
+  /**
+   * Returns the width of the placeholder of a collapsed fold region.
+   */
+  @ApiStatus.Internal
+  public float getCollapsedFoldRegionWidth(@NotNull FoldRegion foldRegion) {
+    return VisualLineFragment.FoldRegionFragment.calculateWidthInPixels(this, foldRegion);
   }
 
-  @NotNull LineLayout getFoldRegionLayout(@NotNull FoldRegion foldRegion) {
-    LineLayout layout = foldRegion.getUserData(FOLD_REGION_TEXT_LAYOUT);
-    if (layout == null) {
-      TextAttributes placeholderAttributes = getFoldingModel().getPlaceholderAttributes();
-      layout = LineLayout.createForStandaloneText(
-        this,
+  /**
+   * Returns the layout of the placeholder of a collapsed fold region.
+   * A cached layout is valid while the text layout inputs and the {@link FoldingKeys#PLACEHOLDER_ATTRIBUTES} of the region stay the same.
+   * Without this key, the font style of the folding model placeholder attributes must also stay the same.
+   * With this key, the color scheme gives the font style only on a cache miss.
+   * A change of the color scheme gives new text layout inputs, see {@link #reinitSettings}.
+   * A change of the placeholder text drops the layout, see {@link #invalidateFoldRegionLayout}.
+   */
+  @NotNull StandaloneTextLayout getFoldRegionLayout(@NotNull FoldRegion foldRegion) {
+    EditorViewSnapshot viewSnapshot = getSnapshotForTextLayout();
+    TextLayoutInputs inputs = viewSnapshot.textLayoutInputs();
+    TextAttributesKey attributesKey = foldRegion.getUserData(FoldingKeys.PLACEHOLDER_ATTRIBUTES);
+    FoldRegionTextLayout cached = foldRegion.getUserData(FOLD_REGION_TEXT_LAYOUT);
+    if (cached == null || cached.inputs() != inputs || cached.attributesKey() != attributesKey ||
+        attributesKey == null && cached.fontStyle() != getFontStyle(getFoldingModel().getPlaceholderAttributes())) {
+      @FontStyle int fontStyle = getFontStyle(getPlaceholderAttributes(foldRegion));
+      StandaloneTextLayout layout = StandaloneTextLayout.create(
+        viewSnapshot,
         StringUtil.replace(foldRegion.getPlaceholderText(), "\n", " "),
-        placeholderAttributes == null ? Font.PLAIN : placeholderAttributes.getFontType()
+        fontStyle
       );
-      foldRegion.putUserData(FOLD_REGION_TEXT_LAYOUT, layout);
+      cached = new FoldRegionTextLayout(inputs, attributesKey, fontStyle, layout);
+      foldRegion.putUserData(FOLD_REGION_TEXT_LAYOUT, cached);
     }
-    return layout;
+    return cached.layout();
   }
 
-  float getCodePointWidth(int codePoint, @JdkConstants.FontStyle int fontStyle) {
-    var grid = myEditor.getCharacterGrid();
-    if (grid != null) {
-      return grid.codePointWidth(codePoint);
-    }
-    else {
-      return myCharWidthCache.getCodePointWidth(codePoint, fontStyle);
+  private static @FontStyle int getFontStyle(@Nullable TextAttributes attributes) {
+    return attributes == null ? Font.PLAIN : attributes.getFontType();
+  }
+
+  /**
+   * The layout of a fold placeholder, with the inputs that it was laid out with.
+   */
+  private record FoldRegionTextLayout(
+    @NotNull TextLayoutInputs inputs,
+    @Nullable TextAttributesKey attributesKey,
+    @FontStyle int fontStyle,
+    @NotNull StandaloneTextLayout layout
+  ) {}
+
+  /** Returns the attributes for the placeholder of {@code foldRegion}, see {@link FoldingKeys#PLACEHOLDER_ATTRIBUTES}. */
+  @Nullable TextAttributes getPlaceholderAttributes(@NotNull FoldRegion foldRegion) {
+    TextAttributesKey key = foldRegion.getUserData(FoldingKeys.PLACEHOLDER_ATTRIBUTES);
+    return key == null ? getFoldingModel().getPlaceholderAttributes() : myEditor.getColorsScheme().getAttributes(key);
+  }
+
+  /**
+   * Returns the font resolver of the current font settings.
+   * {@link #reinitSettings} and a render context change build the resolver at once.
+   * A reader before the first {@link #reinitSettings} creates a resolver without font families.
+   */
+  @NotNull EditorFontResolver getFontResolver() {
+    while (true) {
+      EditorViewSnapshot snapshot = mySnapshot;
+      EditorFontResolver resolver = snapshot.fontResolver();
+      if (resolver != EditorFontResolver.UNINITIALIZED) {
+        return resolver;
+      }
+      EditorFontResolver newResolver = createFontResolver(snapshot.fontRenderContext(), List.of(), snapshot.gridSpec());
+      if (SNAPSHOT_UPDATER.compareAndSet(this, snapshot, snapshot.withFontResolver(newResolver))) {
+        return newResolver;
+      }
     }
   }
 
-  Insets getInsets() {
-    return myEditor.getContentComponent().getInsets();
+  /**
+   * Resolves font families values: the resolver creates their fonts now, so that the layout and the paint only read them.
+   * The caller then lays out the text with these values again.
+   * It is safe to call on any thread.
+   *
+   * @return whether a value was new
+   * @see EditorFontResolver#withFontFamilies
+   */
+  public boolean resolveFontFamilies(Collection<FontFamilies> values) {
+    while (true) {
+      EditorViewSnapshot snapshot = mySnapshot;
+      EditorFontResolver resolver = snapshot.fontResolver();
+      if (resolver == EditorFontResolver.UNINITIALIZED) {
+        getFontResolver();
+        continue;
+      }
+      EditorFontResolver newResolver = resolver.withFontFamilies(values);
+      if (newResolver == resolver) {
+        return false;
+      }
+      if (SNAPSHOT_UPDATER.compareAndSet(this, snapshot, snapshot.withFontResolver(newResolver))) {
+        return true;
+      }
+    }
+  }
+
+  /**
+   * Creates the font resolver of the current font settings for the render context.
+   * It resolves the font families, the font families of the text attributes of the scheme, and the font families of the editor highlighter.
+   * See {@link EditorColorsScheme#getTextAttributesFontFamilies()} and {@link EditorHighlighter#getTextAttributesFontFamilies()}.
+   * So the text of the editor highlighter gets the fonts of its font families.
+   * Like {@link #createNewMetrics}, it can run on any thread.
+   */
+  private @NotNull EditorFontResolver createFontResolver(
+    FontRenderContext context,
+    Collection<FontFamilies> fontFamilies,
+    @Nullable CharacterGridSpec gridSpec
+  ) {
+    EditorColorsScheme colorsScheme = myEditor.getColorsScheme();
+    Font specialCharacterFont = myEditor.getSettings().isShowingSpecialChars() ? colorsScheme.getFont(EditorFontType.PLAIN) : null;
+    boolean fontFamiliesEnabled = EditorRegistry.current().isFontFamiliesEnabled();
+    return EditorFontResolver.create(
+      layoutFontPreferences(colorsScheme, gridSpec),
+      context,
+      specialCharacterFont,
+      fontFamiliesEnabled,
+      withSourceFontFamilies(fontFamilies, colorsScheme)
+    );
+  }
+
+  /**
+   * Returns the font preferences of the text layout.
+   * A grid editor, such as the terminal, has its own column spacing, so its text layout has no letter spacing.
+   */
+  private static @NotNull FontPreferences layoutFontPreferences(@NotNull EditorColorsScheme colorsScheme, @Nullable CharacterGridSpec gridSpec) {
+    FontPreferences preferences = colorsScheme.getFontPreferences();
+    if (gridSpec == null || preferences.getLetterSpacing() == 0) {
+      return preferences;
+    }
+    FontPreferences current = preferences.getSnapshot();
+    if (current instanceof FontPreferencesSnapshot snapshot) {
+      return snapshot.withLetterSpacing(0);
+    }
+    return current;
+  }
+
+  /**
+   * Returns true when the text layout adds a letter spacing, see {@link FontPreferences#getLetterSpacing()}.
+   */
+  public boolean hasLetterSpacing() {
+    return layoutFontPreferences(myEditor.getColorsScheme(), mySnapshot.gridSpec()).getLetterSpacing() != 0;
+  }
+
+  private Collection<FontFamilies> withSourceFontFamilies(Collection<FontFamilies> fontFamilies, EditorColorsScheme scheme) {
+    Set<FontFamilies> schemeFontFamilies = scheme.getTextAttributesFontFamilies();
+    Set<FontFamilies> highlighterFontFamilies = myEditor.getHighlighter().getTextAttributesFontFamilies();
+    if (schemeFontFamilies.isEmpty() && highlighterFontFamilies.isEmpty()) {
+      return fontFamilies;
+    }
+    List<FontFamilies> result = new ArrayList<>(fontFamilies);
+    result.addAll(schemeFontFamilies);
+    result.addAll(highlighterFontFamilies);
+    return result;
+  }
+
+  /**
+   * Returns the content component insets from the snapshot. The caller owns the result.
+   * The snapshot takes new insets at a border change, at a UI update, when the editor becomes showing,
+   * and at each call of {@link #updateInsets}.
+   */
+  public Insets getInsets() {
+    return mySnapshot.insets().toInsets();
+  }
+
+  private @NotNull EditorInsets readInsets() {
+    Insets insets = myEditor.getContentComponent().getInsets();
+    return new EditorInsets(insets.top, insets.left, insets.bottom, insets.right);
+  }
+
+  /**
+   * Puts the current insets of the content component into the snapshot.
+   * Returns true when they differ from the insets of the previous snapshot.
+   */
+  public boolean updateInsets() {
+    EditorInsets insets = readInsets();
+    EditorViewSnapshot previous = SNAPSHOT_UPDATER.getAndUpdate(this, snapshot -> snapshot.withInsets(insets));
+    return !previous.insets().equals(insets);
+  }
+
+  /**
+   * Describes how the snapshot insets differ from the content component insets.
+   * Returns null when they are equal.
+   */
+  public @Nullable String findInsetsMismatch() {
+    EditorInsets snapshotInsets = mySnapshot.insets();
+    EditorInsets componentInsets = readInsets();
+    if (snapshotInsets.equals(componentInsets)) {
+      return null;
+    }
+    return "The content component insets changed without an event that updates the snapshot." +
+           " Snapshot: " + snapshotInsets +
+           ", component: " + componentInsets +
+           ", border: " + describeBorder(myEditor.getContentComponent().getBorder());
+  }
+
+  /**
+   * Reports a result of {@link #findInsetsMismatch}.
+   * It is an error in tests and in the internal mode, and a warning elsewhere.
+   */
+  public static void reportInsetsMismatch(@Nullable String mismatch) {
+    if (mismatch == null) {
+      return;
+    }
+    reportContractViolation(mismatch);
+  }
+
+  /**
+   * Reports a broken contract of the view snapshot or of a cache that reads it.
+   * It is an error with the attachments in tests and in the internal mode, and a warning elsewhere.
+   */
+  static void reportContractViolation(@NotNull String message, Attachment @NotNull ... attachments) {
+    Application application = ApplicationManager.getApplication();
+    if (application.isUnitTestMode() || application.isInternal()) {
+      LOG.error(message, new Throwable(message), attachments);
+    } else {
+      LOG.warn(message);
+    }
+  }
+
+  private static String describeBorder(@Nullable Border border) {
+    if (border == null) {
+      return "null";
+    }
+    if (border instanceof CompoundBorder compound) {
+      String outside = describeBorder(compound.getOutsideBorder());
+      String inside = describeBorder(compound.getInsideBorder());
+      return "CompoundBorder(" + outside + ", " + inside + ")";
+    }
+    return border.getClass().getName();
   }
 
   private void runPaintCallback() {
@@ -649,20 +928,15 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     }
   }
 
-  private void invalidateFoldRegionLayouts() {
-    EditorThreading.run(() -> {
-      for (FoldRegion region : getFoldingModel().getAllFoldRegions()) {
-        invalidateFoldRegionLayout(region);
-      }
-    });
-  }
-
-  @NotNull FontRenderContext getFontRenderContext() {
-    return mySnapshot.fontRenderContext();
-  }
-
   public float getPlainSpaceWidth() {
     return getSnapshotWithMetrics().plainSpaceWidth();
+  }
+
+  /**
+   * Returns the editor font size of the colors scheme that the current metrics were measured with.
+   */
+  int getEditorFontSize() {
+    return getSnapshotWithMetrics().metrics().editorFontSize();
   }
 
   public int getCaretHeight() {
@@ -694,46 +968,82 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   }
 
   public int getTabSize() {
-    while (true) {
-      EditorViewSnapshot snapshot = mySnapshot;
-      int tabSize = snapshot.tabSize();
-      if (tabSize != -1) {
-        return tabSize;
-      }
-      int newTabSize = readTabSize();
-      EditorViewSnapshot newSnapshot = snapshot.withTabSize(newTabSize);
-      if (SNAPSHOT_UPDATER.compareAndSet(this, snapshot, newSnapshot)) {
-        return newTabSize;
-      }
-    }
+    return mySnapshot.tabSize();
   }
 
+  /**
+   * Returns the width estimate of the widest character in the editor fonts and in the resolved font families.
+   * The width estimates before the layout use it.
+   */
   float getMaxCharWidth() {
     return getSnapshotWithMetrics().maxCharWidth();
   }
 
-  int getCapHeight() {
-    return getSnapshotWithMetrics().capHeight();
+  /**
+   * Returns the metrics of the editor fonts. They do not cover the font families of the text.
+   */
+  EditorViewMetrics getMetrics() {
+    return getSnapshotWithMetrics().metrics();
   }
 
-  int getBidiFlags() {
+  public int getBidiFlags() {
     return mySnapshot.bidiFlags();
   }
 
-  boolean isRtlEnabled() {
+  public boolean isRtlEnabled() {
     return mySnapshot.rtlEnabled();
   }
 
-  TextAttributes getPrefixAttributes() {
-    return mySnapshot.prefixAttributes();
+  /**
+   * Returns whether the text of other visual lines can reach into the line box of the visual line.
+   * The editor fonts reach only with a line spacing below 1.
+   * The fonts of font families reach from the lines nearby, when they are taller than the line box.
+   * A line outside the visible area is not painted, so it does not count.
+   * A visible line with an unknown layout counts, because its old pixels can still be on the screen.
+   */
+  @RequiresEdt
+  public boolean isOverhungByOtherLines(int visualLine) {
+    EditorViewSnapshot current = getSnapshotWithMetrics();
+    EditorViewMetrics metrics = current.metrics();
+    if (metrics.topOverhang() > 0 || metrics.bottomOverhang() > 0) {
+      return true; // the editor fonts reach outside their own line box
+    }
+    int topOverhang = Math.max(0, current.topOverhang());
+    int bottomOverhang = Math.max(0, current.bottomOverhang());
+    if (topOverhang == 0 && bottomOverhang == 0) {
+      return false; // no resolved font family is taller than the line box
+    }
+    assertNotInBulkMode();
+    DocumentText document = myDocument.getDocumentText();
+    int[] lineRange = myMapper.visualLineToYRange(document, visualLine);
+    Rectangle visibleArea = myEditor.getScrollingModel().getVisibleArea();
+    int top = Math.max(visibleArea.y, lineRange[0] - bottomOverhang);
+    int bottom = Math.min(visibleArea.y + visibleArea.height, lineRange[1] + topOverhang);
+    VisualLinesIterator iterator = new VisualLinesIterator(document, this, yToVisualLine(top));
+    while (!iterator.atEnd() && iterator.getY() < bottom) {
+      int line = iterator.getVisualLine();
+      if (line != visualLine && !iterator.isCustomFoldRegionLine()) {
+        boolean above = line < visualLine;
+        int gap = above ? lineRange[0] - iterator.getY() - iterator.getLineHeight() : iterator.getY() - lineRange[1];
+        if (getFontFamiliesOverhang(iterator, above, current) > gap) {
+          return true; // a painted line nearby reaches across the gap into the line box
+        }
+      }
+      iterator.advance();
+    }
+    return false; // no painted line nearby reaches into the line box
   }
 
+  /**
+   * Returns the current snapshot with all its lazy values: the metrics, the font resolver and the prefix layout.
+   * It computes the values that the snapshot does not have yet.
+   */
   public @NotNull EditorViewSnapshot getSnapshot() {
     while (true) {
       EditorViewSnapshot snapshot = mySnapshot;
       if (snapshot.metrics() != EditorViewMetrics.UNINITIALIZED &&
-          snapshot.tabSize() != -1 &&
-          snapshot.prefixLayout() != NOT_INITIALIZED_PREFIX) {
+          snapshot.fontResolver() != EditorFontResolver.UNINITIALIZED &&
+          snapshot.prefixLayout() != StandaloneTextLayout.UNINITIALIZED) {
         return snapshot;
       }
       initAllLazyFields();
@@ -751,8 +1061,8 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     return newFontRenderContext;
   }
 
-  private static int readBidiFlags() {
-    return switch (EditorSettingsExternalizable.getInstance().getBidiTextDirection()) {
+  private static int readBidiFlags(@NotNull SettingsSnapshot settings) {
+    return switch (settings.getBidiTextDirection()) {
       case LTR -> Bidi.DIRECTION_LEFT_TO_RIGHT;
       case RTL -> Bidi.DIRECTION_RIGHT_TO_LEFT;
       default -> Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT;
@@ -760,33 +1070,28 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   }
 
   /**
-   * Reads the tab size, and keeps it positive.
-   * <p>
-   * A tab size of -1 marks a snapshot that holds none, so a non-positive answer must never reach the
-   * snapshot. {@link EditorSettings} is an interface, and an implementation can answer with any value.
+   * Reads the tab size, and keeps it positive, because a setter of the settings accepts any value.
    */
-  private int readTabSize() {
-    return Math.max(1, EditorUtil.getTabSize(myEditor));
+  private static int readTabSize(@NotNull SettingsSnapshot settings) {
+    return Math.max(1, settings.getTabSize());
   }
 
   /**
-   * Returns the prefix layout, and computes it when the snapshot holds {@link #NOT_INITIALIZED_PREFIX}.
+   * Returns the prefix layout, and computes it when the snapshot holds {@link StandaloneTextLayout#UNINITIALIZED}.
    */
-  private @Nullable LineLayout getOrComputePrefixLayout() {
-    getTabSize(); // force tabSize and metrics calculations to avoid nested CAS loop in createForStandaloneText
-    getSnapshotWithMetrics();
+  private @Nullable StandaloneTextLayout getOrComputePrefixLayout() {
     while (true) {
-      EditorViewSnapshot snapshot = mySnapshot;
-      LineLayout layout = snapshot.prefixLayout();
-      if (layout != NOT_INITIALIZED_PREFIX) {
+      EditorViewSnapshot snapshot = getSnapshotForTextLayout();
+      StandaloneTextLayout layout = snapshot.prefixLayout();
+      if (layout != StandaloneTextLayout.UNINITIALIZED) {
         return layout;
       }
       String prefixText = snapshot.prefixText();
       TextAttributes attributes = snapshot.prefixAttributes();
       // setPrefix rejects a text without attributes, so the last test only makes the null safety local.
-      LineLayout newPrefixLayout = prefixText == null || prefixText.isEmpty() || attributes == null
-                                   ? null
-                                   : LineLayout.createForStandaloneText(this, prefixText, attributes.getFontType());
+      StandaloneTextLayout newPrefixLayout = prefixText == null || prefixText.isEmpty() || attributes == null
+                                             ? null
+                                             : StandaloneTextLayout.create(snapshot, prefixText, attributes.getFontType());
       EditorViewSnapshot newSnapshot = snapshot.withPrefixLayout(newPrefixLayout);
       if (SNAPSHOT_UPDATER.compareAndSet(this, snapshot, newSnapshot)) {
         return newPrefixLayout;
@@ -794,7 +1099,33 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     }
   }
 
-  private @NotNull EditorViewSnapshot getSnapshotWithMetrics() {
+  /**
+   * Returns how far the text of the visual line of the iterator reaches below its line box, or with {@code above} false, above it.
+   * A collapsed fold shows only the first and the last logical line. An unknown layout reaches any distance.
+   */
+  private int getFontFamiliesOverhang(VisualLinesIterator iterator, boolean above, EditorViewSnapshot current) {
+    int first = getFontFamiliesMetric(iterator.getStartLogicalLine(), above);
+    int last = getFontFamiliesMetric(iterator.getEndLogicalLine(), above);
+    if (first < 0 || last < 0) {
+      return Integer.MAX_VALUE;
+    }
+    return Math.max(first, last) - (above ? current.descent() : current.ascent());
+  }
+
+  /**
+   * Returns the largest descent, or with {@code descent} false the largest ascent, of the font families of the cached layout
+   * of the logical line, or -1 when it is unknown.
+   */
+  private int getFontFamiliesMetric(int logicalLine, boolean descent) {
+    DocumentLineLayout layout = myTextLayoutCache.getCachedLineLayout(logicalLine);
+    return layout == null ? -1 : layout.getFontFamiliesMetric(descent);
+  }
+
+  /**
+   * Returns the current snapshot with its metrics, and measures them when the snapshot has none.
+   * It leaves the font resolver and the prefix layout alone.
+   */
+  @NotNull EditorViewSnapshot getSnapshotWithMetrics() {
     while (true) {
       EditorViewSnapshot snapshot = mySnapshot;
       EditorViewMetrics metrics = snapshot.metrics();
@@ -810,14 +1141,37 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
   }
 
   /**
+   * Returns the current snapshot with its metrics and its font resolver, the values that a text layout reads.
+   * It computes the values that the snapshot does not have yet, but not the prefix layout.
+   * A text layout can call it, also the layout of the prefix.
+   */
+  @NotNull EditorViewSnapshot getSnapshotForTextLayout() {
+    while (true) {
+      EditorViewSnapshot snapshot = mySnapshot;
+      if (snapshot.metrics() != EditorViewMetrics.UNINITIALIZED &&
+          snapshot.fontResolver() != EditorFontResolver.UNINITIALIZED) {
+        return snapshot;
+      }
+      getSnapshotWithMetrics();
+      getFontResolver();
+    }
+  }
+
+  /**
+   * Returns the current snapshot as it is. It computes none of the lazy values: the metrics, the font resolver and the prefix layout.
+   */
+  @NotNull EditorViewSnapshot getPublishedSnapshot() {
+    return mySnapshot;
+  }
+
+  /**
    * Measures the font-derived metrics of the editor.
    * <p>
    * Runs on whatever thread first finds the metrics uninitialized, and a background reader can be that thread.
    * The AWT side tolerates that: the font render context comes from {@code snapshot}, no component is touched,
-   * and the JDK font APIs measure concurrently. The editor state read here does not. The colors scheme is held in
-   * a plain field, and {@code EditorColorSchemeDelegate} publishes its font map by assigning it before filling it,
-   * so a reader racing a font change can miss the editor's own font and measure the global scheme's instead. That
-   * costs wrong metrics, not a corrupt state, and they last only until the reinit that changed the font resets them.
+   * and the JDK font APIs measure concurrently. A reader racing a change of the colors scheme can measure the old
+   * scheme. The fonts of one scheme are consistent, because {@code EditorColorSchemeDelegate} publishes them in one
+   * snapshot. Wrong metrics cost no corrupt state, and they last only until the reinit after the change resets them.
    */
   private @NotNull EditorViewMetrics createNewMetrics(@NotNull EditorViewSnapshot snapshot) {
     FontRenderContext fontRenderContext = snapshot.fontRenderContext();
@@ -831,7 +1185,13 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     FontLayoutService fontLayout = FontLayoutService.getInstance();
     Font font = colorsScheme.getFont(EditorFontType.PLAIN);
     FontMetrics fm = FontInfo.getFontMetrics(font, fontRenderContext);
-    float width = fontLayout.charWidth2D(fm, ' ');
+    // The fonts have no letter spacing, so the metrics add it as FontInfo.charWidth2D does
+    float letterSpacing = FontInfo.letterSpacingPixels(
+      layoutFontPreferences(colorsScheme, snapshot.gridSpec()).getLetterSpacing(),
+      font.getSize2D(),
+      fontRenderContext
+    );
+    float width = fontLayout.charWidth2D(fm, ' ') + letterSpacing;
 
     float newPlainSpaceWidth = width > 0 ? width : 1;
     int newCharHeight = fontLayout.charWidth(fm, 'a');
@@ -851,10 +1211,11 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
 
     // assuming that bold italic 'W' gives a good approximation of font's widest character
     FontMetrics fmBI = FontInfo.getFontMetrics(colorsScheme.getFont(EditorFontType.BOLD_ITALIC), fontRenderContext);
-    float newMaxCharWidth = fontLayout.charWidth2D(fmBI, 'W');
+    float newMaxCharWidth = fontLayout.charWidth2D(fmBI, 'W') + letterSpacing;
     int newCapHeight = (int)font.createGlyphVector(fontRenderContext, "H").getVisualBounds().getHeight();
 
     return new EditorViewMetrics(
+      /* editorFontSize= */ colorsScheme.getEditorFontSize(),
       /* plainSpaceWidth= */ newPlainSpaceWidth,
       /* lineHeight= */ newLineHeight,
       /* descent= */ newDescent,
@@ -895,8 +1256,7 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
    * keeps the default context until the component supplies a real one.
    */
   private @NotNull FontRenderContext readFontRenderContext() {
-    FontRenderContext context = FontInfo.getFontRenderContext(myEditor.getContentComponent());
-    return context != null ? context : FontInfo.getFontRenderContext(null);
+    return FontInfo.getFontRenderContext(myEditor.getContentComponent());
   }
 
   /**
@@ -937,9 +1297,8 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
       return;
     }
     invalidateAnimationCaches(null);
-    myTextLayoutCache.resetToDocumentSize(false);
-    invalidateFoldRegionLayouts();
-    myCharWidthCache.clear();
+    myTextLayoutCache.reset(mySnapshot.document());
+    getSoftWrapModel().onTextWidthsChanged();
     getFoldingModel().updateCachedOffsets();
     // TODO IJPL-255731: also invalidate the cached visual line widths of mySizeManager.
     //  They keep the values that the old context measured. Use invalidateRange, never reset,
@@ -961,7 +1320,8 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
       EditorViewSnapshot newSnapshot = snapshot
         .withFontRenderContext(newContext)
         .withMetrics(EditorViewMetrics.UNINITIALIZED)
-        .withPrefixLayout(NOT_INITIALIZED_PREFIX);
+        .withFontResolver(createFontResolver(newContext, snapshot.fontResolver().resolvedFontFamilies(), snapshot.gridSpec()))
+        .withPrefixLayout(StandaloneTextLayout.UNINITIALIZED);
       if (SNAPSHOT_UPDATER.compareAndSet(this, snapshot, newSnapshot)) {
         return true;
       }
@@ -985,7 +1345,8 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
     int fontMetricsHeight,
     float verticalScalingFactor
   ) {
-    if (Registry.is("editor.text.xcode.vertical.spacing")) {
+    EditorRegistry registry = EditorRegistry.current();
+    if (registry.isXcodeVerticalSpacing()) {
       //Here we approximate line calculation to the variant used in Xcode 9 editor
       LineMetrics metrics = font.getLineMetrics("", fontRenderContext);
       double height = Math.ceil(metrics.getHeight()) + metrics.getLeading();
@@ -998,7 +1359,7 @@ public final class EditorView implements TextDrawingCallback, Disposable, Dumpab
       }
       return (int)Math.ceil(height) + spacing;
     }
-    if (Registry.is("editor.text.vertical.spacing.correct.rounding")) {
+    if (registry.isVerticalSpacingRoundingCorrect()) {
       if (verticalScalingFactor == 1f) {
         return fontMetricsHeight;
       } else {

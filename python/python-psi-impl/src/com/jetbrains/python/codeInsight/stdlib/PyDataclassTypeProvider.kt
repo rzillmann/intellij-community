@@ -113,7 +113,7 @@ class PyDataclassTypeProvider : PyTypeProviderBase() {
       if (resolvedMembers?.isNotEmpty() == true) {
         return null
       }
-      return listOf(PyTypeMember(null, PyBuiltinCache.getInstance(type.pyClass).noneType))
+      return listOf(PyTypeMember(null, PyBuiltinCache.getInstance(type.pyClass).noneTypeOrUnknown))
     }
     else {
       if (resolver != null && dataclassParameters.frozen == true) {
@@ -148,7 +148,7 @@ class PyDataclassTypeProvider : PyTypeProviderBase() {
 
   private fun getDataclassesReplaceType(resolvedCallee: PyCallable, call: PyCallExpression, context: TypeEvalContext): PyCallableType? {
     val qualifiedName = resolvedCallee.qualifiedName ?: return null
-    val instanceName = allRegisteredDataclassResolvers
+    val instanceName = allRegisteredDataclassResolvers()
                          .flatMap { it.copyFunctions() }
                          .firstOrNull { it.qualifiedName.toString() == qualifiedName }
                          ?.instanceParameterName ?: return null

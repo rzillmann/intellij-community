@@ -1,8 +1,9 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.inspection.modifiers;
 
+import com.intellij.lombok.shared.LombokBundle;
 import com.intellij.psi.PsiModifierListOwner;
 import com.intellij.psi.PsiVariable;
-import de.plushnikov.intellij.plugin.LombokBundle;
 import de.plushnikov.intellij.plugin.processor.ValProcessor;
 
 import static com.intellij.psi.PsiModifier.FINAL;

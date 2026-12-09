@@ -7,6 +7,7 @@ import com.intellij.execution.configurations.PathEnvironmentVariableUtil
 import com.intellij.execution.configurations.PathEnvironmentVariableUtil.getPathDirs
 import com.intellij.execution.process.LocalProcessService
 import com.intellij.execution.process.LocalPtyOptions
+import com.intellij.execution.process.RawCommandLineString
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
@@ -31,12 +32,19 @@ import com.intellij.platform.eel.environmentVariablesAwaitReporter
 import com.intellij.platform.eel.impl.base.EelExecApiEnvironmentVariableCache
 import com.intellij.platform.eel.impl.base.bindProcessToScopeIfSet
 import com.intellij.platform.eel.impl.base.commandLineForDebug
+import com.intellij.platform.eel.impl.base.envWithPwd
+import com.intellij.platform.eel.impl.base.lpCommandLine
+import com.intellij.platform.eel.impl.base.needsCreateProcessW
+import com.intellij.platform.eel.impl.local.windowsProcessApi.WindowsProcess
+import com.intellij.platform.eel.impl.local.windowsProcessApi.WindowsProcessCreationException
+import com.intellij.platform.eel.impl.local.windowsProcessApi.WindowsProcessException
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.utils.awaitProcessResult
 import com.intellij.platform.eel.provider.utils.stdoutString
 import com.intellij.platform.eel.spawnProcess
 import com.intellij.platform.eel.toSafeDeferred
+import com.intellij.platform.util.annotations.VisibleToClasses
 import com.intellij.util.EnvironmentUtil
 import com.intellij.util.ShellEnvironmentReader
 import com.intellij.util.fastutil.skip
@@ -51,7 +59,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
-import org.jetbrains.annotations.VisibleForTesting
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -65,6 +72,9 @@ import kotlin.time.Duration.Companion.nanoseconds
 
 @OptIn(EelDelicateApi::class)
 @ApiStatus.Internal
+@VisibleToClasses(
+    "com.intellij.platform.ijent.functional.processes.EelExecApiTest",
+)
 class EelLocalExecPosixApi(
   private val platform: EelPlatform.Posix,
   private val userInfo: EelUserPosixInfo,
@@ -182,7 +192,7 @@ class EelLocalExecPosixApi(
         }
       }
 
-      is EelPlatform.FreeBSD, is EelPlatform.Linux, is EelPlatform.OHOS -> { //todo[kb] double-check HOS
+      is EelPlatform.FreeBSD, is EelPlatform.Linux -> {
         // TODO This code wasn't checked on BSD.
         var passwdLines =
           try {
@@ -214,6 +224,8 @@ class EelLocalExecPosixApi(
 
         getShellFromPasswdRecords(passwdLines, userInfo.uid)
       }
+
+      is EelPlatform.OHOS -> null // no OS-specific shell detection yet; use SHELL fallback below
     }
 
     if (shell == null) {
@@ -252,11 +264,17 @@ class EelLocalExecPosixApi(
 }
 
 @ApiStatus.Internal
+@VisibleToClasses(
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestWindowsApi",
+)
 class EelLocalExecWindowsApi : EelExecWindowsApi, LocalEelExecApi {
   override suspend fun spawnProcess(
     generatedBuilder: EelExecApi.ExecuteProcessOptions,
   ): EelWindowsProcess {
-    val process = executeImpl(generatedBuilder)
+    val windowsOptions = generatedBuilder as? EelExecWindowsApi.ExecuteProcessWindowsOptions
+    val process =
+      if (windowsOptions != null && windowsOptions.needsCreateProcessW) executeWindowsImpl(windowsOptions)
+      else executeImpl(generatedBuilder)
     val commandLineForDebug = generatedBuilder.commandLineForDebug
     // `create` suspends, so cancellation here would leave a running process that no caller can kill.
     val r = try {
@@ -383,6 +401,7 @@ private fun destroyUndeliveredProcess(process: Process, propagatedError: Throwab
   }
 }
 
+@Suppress("DEPRECATION")  // Reads the deprecated `RedirectStdErr` for the callers that still pass it.
 private suspend fun startProcessImpl(
   builder: EelExecApi.ExecuteProcessOptions,
   onStarted: (Process) -> Unit,
@@ -395,13 +414,14 @@ private suspend fun startProcessImpl(
   try {
     // Inherit env vars because lack of `PATH` might break things
     val environment = System.getenv().toMutableMap()
-    environment.putAll(builder.env)
+    environment.putAll(builder.envWithPwd())
     val platform = Platform.current()
     val escapedCommandLine = CommandLineUtil.toCommandLine(builder.exe, builder.args, platform)
     val process = when (val p = pty) {
       is EelExecApi.Pty -> {
+        builder.requireNoRedirection()
         if (platform == Platform.UNIX && "TERM" !in environment) {
-          environment.getOrPut("TERM") { "xterm" }
+          environment["TERM"] = "xterm"
         }
         LocalProcessService.getInstance().startPtyProcess(
           escapedCommandLine,
@@ -418,15 +438,7 @@ private suspend fun startProcessImpl(
       is EelExecApi.RedirectStdErr, null -> {
         ProcessBuilder(escapedCommandLine).apply {
           environment().putAll(environment)
-          when (p?.to) {
-            null -> Unit
-            EelExecApi.RedirectTo.NULL -> {
-              redirectError(ProcessBuilder.Redirect.DISCARD)
-            }
-            EelExecApi.RedirectTo.STDOUT -> {
-              redirectErrorStream(true)
-            }
-          }
+          applyRedirection(builder.stdIn, builder.stdOut, effectiveStdErr(p, builder.stdErr))
           builder.workingDirectory?.let {
             directory(File(it.toString()))
           }
@@ -436,21 +448,187 @@ private suspend fun startProcessImpl(
     onStarted(process)
     process
   }
+  catch (e: ExecuteProcessException) {
+    // Already the right exception. It is an `IOException` too, so it must not fall through to the wrapping below.
+    throw e
+  }
   catch (e: IOException) {
-    val errorCode = errorPattern.find(e.message ?: e.toString())?.let { result ->
-      if (result.groupValues.size == 2) {
-        try {
-          result.groupValues[1].toInt()
-        }
-        catch (_: NumberFormatException) {
-          null
-        }
+    throw ExecuteProcessException(errnoFromJvmMessage(e), e.toString())
+  }
+}
+
+/**
+ * Recovers the OS error code the JVM buried in the message of [e]. See [errorPattern].
+ */
+private fun errnoFromJvmMessage(e: IOException): Int =
+  errorPattern.find(e.message ?: e.toString())?.let { result ->
+    if (result.groupValues.size == 2) {
+      try {
+        result.groupValues[1].toInt()
       }
-      else {
+      catch (_: NumberFormatException) {
         null
       }
-    } ?: -3003 // Just a random code which isn't used by any OS and not zero
-    throw ExecuteProcessException(errorCode, e.toString())
+    }
+    else {
+      null
+    }
+  } ?: -3003 // Just a random code which isn't used by any OS and not zero
+
+
+/**
+ * The arguments for `CreateProcessW` as one string: [EelExecWindowsApi.ExecuteProcessWindowsOptions.commandLine] as the caller
+ * wrote it, or the quoted [EelExecApi.ExecuteProcessOptions.args] when the caller gave a list.
+ *
+ * [CommandLineUtil.toCommandLine] quotes the list the same way for `ProcessBuilder`, so both spawn paths give the child one shape.
+ */
+private val EelExecWindowsApi.ExecuteProcessWindowsOptions.windowsArguments: String
+  get() = commandLine.ifEmpty { CommandLineUtil.toCommandLine(exe, args, Platform.WINDOWS).drop(1).joinToString(" ") }
+
+/**
+ * Spawns a process through `CreateProcessW`. [EelLocalExecWindowsApi.spawnProcess] sends the options here when
+ * [needsCreateProcessW] is `true`.
+ *
+ * A pty goes through pty4j, which accepts a raw command line already. Everything else goes through [WindowsProcess], because
+ * `ProcessBuilder` builds the command line itself and cannot pass one through unchanged.
+ */
+private suspend fun executeWindowsImpl(
+  builder: EelExecWindowsApi.ExecuteProcessWindowsOptions,
+): Process = withContext(Dispatchers.IO) {
+  if (builder.commandLine.isNotEmpty() && builder.args.isNotEmpty()) {
+    throw ExecuteProcessException(
+      -3004,
+      "The options set both an argument list and a command line. Set one of the two: args=${builder.args}, commandLine=${builder.commandLine}",
+    )
+  }
+
+  // Inherit env vars because lack of `PATH` might break things
+  val environment = System.getenv().toMutableMap()
+  environment.putAll(builder.env)
+
+  // Windows reads `argv[0]` from the first token of the command line, so this string begins with the quoted `exe`.
+  val lpCommandLine = lpCommandLine(builder.exe, builder.windowsArguments)
+
+  try {
+    when (val interactionOptions = builder.interactionOptions) {
+      is EelExecApi.Pty -> {
+        builder.requireNoRedirection()
+        if (builder.newConsole) {
+          throw ExecuteProcessException(-3004, "A process with a pty cannot have a console of its own")
+        }
+        if (builder.startSuspended) {
+          throw ExecuteProcessException(-3004, "A process with a pty cannot start suspended")
+        }
+        // pty4j takes the whole command line, and the first token of it names the program.
+        LocalProcessService.getInstance().startPtyProcess(
+          RawCommandLineString(lpCommandLine),
+          builder.workingDirectory?.toString(),
+          environment,
+          LocalPtyOptions.defaults().builder().also {
+            it.consoleMode(!interactionOptions.echo)
+            it.initialColumns(interactionOptions.columns)
+            it.initialRows(interactionOptions.rows)
+          }.build(),
+          false,
+        )
+      }
+      else -> {
+        WindowsProcess(
+          exePath = builder.exe,
+          commandLine = lpCommandLine,
+          environment = environment,
+          directory = builder.workingDirectory?.toString(),
+          redirection = WindowsProcess.Redirection(
+            stdIn = builder.stdIn,
+            stdOut = builder.stdOut,
+            stdErr = effectiveStdErr(interactionOptions, builder.stdErr),
+          ),
+          startSuspended = builder.startSuspended,
+          newConsole = builder.newConsole,
+        )
+      }
+    }
+  }
+  catch (e: ExecuteProcessException) {
+    // Already the right exception. It is an `IOException` too, so it must not fall through to the wrapping below.
+    throw e
+  }
+  catch (e: WindowsProcessCreationException) {
+    throw ExecuteProcessException(e.errorCode, e.toString())
+  }
+  catch (e: WindowsProcessException) {
+    throw ExecuteProcessException(e.errorCode, e.toString())
+  }
+  catch (e: IllegalArgumentException) {
+    // `WindowsProcess` rejects a combination of options it cannot honour.
+    throw ExecuteProcessException(-3004, e.toString())
+  }
+  catch (e: IOException) {
+    throw ExecuteProcessException(errnoFromJvmMessage(e), e.toString())
+  }
+}
+
+/**
+ * The null device of this OS. `ProcessBuilder.Redirect.DISCARD` covers only the two output streams, so a discarded standard input
+ * needs the device itself.
+ */
+// `ProcessBuilder.Redirect` accepts `java.io.File` only, so `nio.Path` is not an option here.
+@Suppress("SSBasedInspection")
+private val nullDeviceFile: File = File(if (SystemInfo.isWindows) "NUL" else "/dev/null")
+
+/**
+ * Resolves the standard error target. The deprecated [EelExecApi.RedirectStdErr] wins while a caller still passes it, so that
+ * migrating to [EelExecApi.ExecuteProcessOptions.stdErr] changes nothing for the callers that did not migrate yet.
+ */
+@Suppress("DEPRECATION")
+private fun effectiveStdErr(
+  interactionOptions: EelExecApi.InteractionOptions?,
+  stdErr: EelExecApi.RedirectStdErrTo,
+): EelExecApi.RedirectStdErrTo =
+  when (interactionOptions) {
+    is EelExecApi.RedirectStdErr -> when (interactionOptions.to) {
+      EelExecApi.RedirectTo.NULL -> EelExecApi.RedirectStdErrTo.Null
+      EelExecApi.RedirectTo.STDOUT -> EelExecApi.RedirectStdErrTo.Stdout
+    }
+    else -> stdErr
+  }
+
+// `ProcessBuilder.Redirect` accepts `java.io.File` only, so `nio.Path` is not an option here.
+@Suppress("SSBasedInspection")
+private fun ProcessBuilder.applyRedirection(
+  stdIn: EelExecApi.Redirect,
+  stdOut: EelExecApi.Redirect,
+  stdErr: EelExecApi.RedirectStdErrTo,
+) {
+  when (stdIn) {
+    EelExecApi.Redirect.Pipe -> Unit
+    EelExecApi.Redirect.Null -> redirectInput(ProcessBuilder.Redirect.from(nullDeviceFile))
+    is EelExecApi.Redirect.File -> redirectInput(ProcessBuilder.Redirect.from(File(stdIn.path.toString())))
+  }
+  when (stdOut) {
+    EelExecApi.Redirect.Pipe -> Unit
+    EelExecApi.Redirect.Null -> redirectOutput(ProcessBuilder.Redirect.DISCARD)
+    is EelExecApi.Redirect.File -> redirectOutput(ProcessBuilder.Redirect.to(File(stdOut.path.toString())))
+  }
+  when (stdErr) {
+    EelExecApi.RedirectStdErrTo.Pipe -> Unit
+    EelExecApi.RedirectStdErrTo.Null -> redirectError(ProcessBuilder.Redirect.DISCARD)
+    EelExecApi.RedirectStdErrTo.Stdout -> redirectErrorStream(true)
+    is EelExecApi.RedirectStdErrTo.File -> redirectError(ProcessBuilder.Redirect.to(File(stdErr.path.toString())))
+  }
+}
+
+/**
+ * A pty owns all three standard streams, so no redirection can apply to it.
+ */
+private fun EelExecApi.ExecuteProcessOptions.requireNoRedirection() {
+  val redirected = buildList {
+    if (stdIn != EelExecApi.Redirect.Pipe) add("stdIn=$stdIn")
+    if (stdOut != EelExecApi.Redirect.Pipe) add("stdOut=$stdOut")
+    if (stdErr != EelExecApi.RedirectStdErrTo.Pipe) add("stdErr=$stdErr")
+  }
+  if (redirected.isNotEmpty()) {
+    throw ExecuteProcessException(-3004, "A process with a pty cannot redirect a standard stream: ${redirected.joinToString()}")
   }
 }
 
@@ -512,7 +690,9 @@ private fun toPath(pathStr: String, log: Logger): Path? =
     null
   }
 
-@VisibleForTesting
+@VisibleToClasses(
+  "com.intellij.execution.eel.EelLocalExecApiTest",
+)
 fun getShellFromPasswdRecords(records: Iterable<String>, uid: Int): String? {
   val uid = uid.toString()
   return records.firstNotNullOfOrNull mapper@{ line ->

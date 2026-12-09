@@ -9,9 +9,9 @@ import org.jetbrains.intellij.build.dependencies.BuildDependenciesConstants.INTE
 import org.jetbrains.intellij.build.dependencies.BuildDependenciesDownloader
 import org.jetbrains.intellij.build.dependencies.archiveCacheKey
 import org.jetbrains.intellij.build.dependencies.extractToCacheLocation
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAsset
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSource
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSpec
+import org.jetbrains.intellij.build.dev.LayoutAsset
+import org.jetbrains.intellij.build.dev.LayoutAssetSource
+import org.jetbrains.intellij.build.dev.LayoutAssetSpec
 import org.jetbrains.intellij.build.impl.PluginLayout
 import org.jetbrains.intellij.build.impl.SUPPORTED_DISTRIBUTIONS
 import org.jetbrains.intellij.build.impl.SupportedDistribution
@@ -36,31 +36,31 @@ private const val PYREFLY_DIR_NAME: String = "pyrefly"
 private const val PYREFLY_BINARY_NAME: String = "pyrefly"
 
 /**
- * The license report as the dev distribution copies it: the `license` tree of the unpacked license archive, which the
+ * The license report as the distribution copies it: the `license` tree of the unpacked license archive, which the
  * dev-launch extension declares from the same `pyreflyBuild` value.
  */
-private val PYREFLY_LICENSE_DEV_SPEC: DevPluginLayoutAssetSpec = DevPluginLayoutAssetSpec(
-  sources = listOf(DevPluginLayoutAssetSource.BazelTarget(
-    label = "@dev_launch_pyrefly_license_extracted//:files",
+private val PYREFLY_LICENSE_DEV_SPEC: LayoutAssetSpec = LayoutAssetSpec(
+  sources = listOf(LayoutAssetSource.BazelTarget(
+    label = "@pyrefly_license_extracted//:files",
     kind = "directory",
     fileName = "license",
     prefix = "license",
   )),
-  assets = listOf(DevPluginLayoutAsset(destination = "$PYREFLY_DIR_NAME/license", sources = listOf(0))),
+  assets = listOf(LayoutAsset(destination = "$PYREFLY_DIR_NAME/license", sources = listOf(0))),
 )
 
-/** The binary of one platform as the dev distribution copies it, out of the unpacked platform archive. */
-private fun pyreflyBinaryDevSpec(os: OsFamily, arch: JvmArchitecture): DevPluginLayoutAssetSpec {
+/** The binary of one platform as the distribution copies it, out of the unpacked platform archive. */
+private fun pyreflyBinaryDevSpec(os: OsFamily, arch: JvmArchitecture): LayoutAssetSpec {
   val platformDirName = pyreflyPlatformDirName(os, arch)
   val binaryName = os.binaryName(PYREFLY_BINARY_NAME)
   val hostPlatform = "${if (os == OsFamily.MACOS) "darwin" else os.osId}_${arch.name}"
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(DevPluginLayoutAssetSource.BazelTarget(
-      label = "@dev_launch_${hostPlatform}_pyrefly_extracted//:$platformDirName/$binaryName",
+  return LayoutAssetSpec(
+    sources = listOf(LayoutAssetSource.BazelTarget(
+      label = "@pyrefly_${hostPlatform}_extracted//:$platformDirName/$binaryName",
       kind = "file",
       fileName = binaryName,
     )),
-    assets = listOf(DevPluginLayoutAsset(
+    assets = listOf(LayoutAsset(
       destination = "$PYREFLY_DIR_NAME/$platformDirName/$binaryName",
       sources = listOf(0),
       mode = 493,
@@ -69,12 +69,13 @@ private fun pyreflyBinaryDevSpec(os: OsFamily, arch: JvmArchitecture): DevPlugin
 }
 
 /**
- * Declares pyrefly for every distribution. The dev distribution bundles it from these declarations. Production copies
- * the files only when [isPyreflyBundlingEnabled] is true.
+ * Declares pyrefly for every distribution. The Bazel engine bundles it from these declarations. Production copies
+ * the files only when [isPyreflyBundlingEnabled] is true. The value is read once, when the layout is declared.
  */
 fun PluginLayout.PluginLayoutSpec.withBundledPyrefly() {
+  val bundlingEnabled = isPyreflyBundlingEnabled()
   withGeneratedResources(PYREFLY_LICENSE_DEV_SPEC) { targetDir, context ->
-    if (isPyreflyStepEnabled()) {
+    if (isPyreflyStepEnabled(bundlingEnabled)) {
       copyPyreflyLicenseReport(targetDir, context)
     }
   }
@@ -82,20 +83,20 @@ fun PluginLayout.PluginLayoutSpec.withBundledPyrefly() {
   for (platform in SUPPORTED_DISTRIBUTIONS) {
     val (os, arch) = platform
     withGeneratedPlatformResources(platform, pyreflyBinaryDevSpec(os, arch)) { targetDir, context ->
-      if (isPyreflyStepEnabled()) {
+      if (isPyreflyStepEnabled(bundlingEnabled)) {
         copyPyreflyBinary(targetDir, context, os, arch)
       }
     }
 
-    if (os != OsFamily.WINDOWS && isPyreflyBundlingEnabled()) {
-      withPlatformExecutable(platform, "$PYREFLY_DIR_NAME/${pyreflyPlatformDirName(os, arch)}/${os.binaryName(PYREFLY_BINARY_NAME)}")
+    if (os != OsFamily.WINDOWS && bundlingEnabled) {
+      withExecutable("$PYREFLY_DIR_NAME/${pyreflyPlatformDirName(os, arch)}/${os.binaryName(PYREFLY_BINARY_NAME)}", listOf(platform))
     }
   }
 }
 
 fun PluginLayout.PluginLayoutSpec.withPublishedPyrefly(dist: SupportedDistribution) {
   val (os, arch, _) = dist
-  withGeneratedResources(DevPluginLayoutAssetSpec.OMITTED) { targetDir, context ->
+  withGeneratedResources(LayoutAssetSpec.OMITTED) { targetDir, context ->
     copyPyreflyLicenseReport(targetDir, context)
     copyPyreflyBinary(targetDir, context, os, arch)
   }
@@ -103,8 +104,8 @@ fun PluginLayout.PluginLayoutSpec.withPublishedPyrefly(dist: SupportedDistributi
 
 fun isPyreflyBundlingEnabled(): Boolean = System.getProperty(PYREFLY_BUNDLE_ENABLED_PROPERTY).toBoolean()
 
-private fun isPyreflyStepEnabled(): Boolean {
-  if (isPyreflyBundlingEnabled()) {
+private fun isPyreflyStepEnabled(bundlingEnabled: Boolean): Boolean {
+  if (bundlingEnabled) {
     return true
   }
   Span.current().addEvent("skip the Pyrefly bundling, because '$PYREFLY_BUNDLE_ENABLED_PROPERTY' is false")

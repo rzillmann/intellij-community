@@ -7,7 +7,6 @@ import git4idea.GitReference
 import git4idea.actions.ref.GitSingleRefAction
 import git4idea.i18n.GitBundle
 import git4idea.repo.GitRepository
-import git4idea.workingTrees.GitWorkingTreesNewBadgeUtil
 import git4idea.workingTrees.GitWorkingTreesService
 
 class GitOpenExistingWorkingTreeForLocalBranchAction :
@@ -17,25 +16,9 @@ class GitOpenExistingWorkingTreeForLocalBranchAction :
     return findCheckedOutWorkingTree(ref, repositories, true) != null
   }
 
-  override fun updateIfEnabledAndVisible(e: AnActionEvent, project: Project, repositories: List<GitRepository>, reference: GitReference) {
-    super.updateIfEnabledAndVisible(e, project, repositories, reference)
-    GitWorkingTreesNewBadgeUtil.addLabelNewIfNeeded(e.presentation)
-  }
-
   override fun actionPerformed(e: AnActionEvent, project: Project, repositories: List<GitRepository>, reference: GitReference) {
-    GitWorkingTreesNewBadgeUtil.workingTreesFeatureWasUsed()
-    val workingTrees = findCheckedOutWorkingTrees(reference, repositories, true)
-    when (workingTrees.size) {
-      0 -> return
-      1 -> GitWorkingTreesService.getInstance(project).openWorkingTreeProject(workingTrees.single())
-      else -> {
-        val chosen = GitChooseWorkingTreeDialog(project, workingTrees).let { dialog ->
-          if (dialog.showAndGet()) dialog.selectedWorkingTree else null
-        }
-        if (chosen != null) {
-          GitWorkingTreesService.getInstance(project).openWorkingTreeProject(chosen)
-        }
-      }
-    }
+    val workingTrees = findCheckedOutWorkingTrees(reference, repositories, skipCurrentWorkingTree = false)
+    val chosen = GitChooseWorkingTreeDialog.chooseAmong(project, workingTrees) ?: return
+    GitWorkingTreesService.getInstance(project).openWorkingTreeProject(chosen)
   }
 }

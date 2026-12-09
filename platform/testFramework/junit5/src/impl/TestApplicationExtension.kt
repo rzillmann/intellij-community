@@ -7,13 +7,15 @@ import com.intellij.ide.AppLifecycleListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.testFramework.LeakHunter
-import com.intellij.testFramework.common.BazelTestUtil
+import com.intellij.testFramework.common.MockitoThreadLocalCleanup
+import com.intellij.testFramework.common.TheAiSlopToPerformMockKThreadLocalCleanup
 import com.intellij.testFramework.common.assertDisposerEmpty
 import com.intellij.testFramework.common.assertNonDefaultProjectsAreNotLeaked
 import com.intellij.testFramework.common.cleanApplicationState
 import com.intellij.testFramework.common.disposeTestApplication
 import com.intellij.testFramework.common.initTestApplication
 import com.intellij.testFramework.common.isApplicationInitialized
+import com.intellij.testFramework.common.isTestRerunPending
 import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.common.waitForAppLeakingThreads
 import com.intellij.util.ui.EDT
@@ -41,8 +43,19 @@ class TestApplicationExtension : BeforeAllCallback, AfterEachCallback {
   }
 }
 
+/**
+ * Starts the shared test application once for the run of this context.
+ *
+ * In a run with parallel classes, a class that starts the application must be isolated, as each class with
+ * [TestApplication][com.intellij.testFramework.junit5.TestApplication] is. Otherwise its tests change the global state of
+ * the application beside other tests, and the checks of the whole JVM skip its tests, so the call fails.
+ */
 @TestOnly
 fun ExtensionContext.testApplication(): Result<Unit> {
+  check(!runsBesideOtherTests()) {
+    "${testClass.map { it.name }.orElse(uniqueId)} starts the test application beside other tests of a parallel run. " +
+    "Annotate it with @TestApplication or @Isolated"
+  }
   val store = root.getStore(ExtensionContext.Namespace.GLOBAL)
   val resource = store.computeIfAbsent("application") {
     TestApplicationResource(initTestApplication())
@@ -70,14 +83,12 @@ private class TestApplicationResource(val initializationResult: Result<Unit>) : 
       return
     }
 
-    // In Bazel test environment, don't dispose the application.
-    // The JVM will terminate after all tests complete anyway, and
-    // disposing here would break JUnit 4 tests that run after JUnit 5 tests.
-    // See BAZEL-2843 for details.
-    if (BazelTestUtil.isUnderBazelTest || skipTestApplicationDispose()) {
+    if (skipTestApplicationDispose() || isTestRerunPending()) {
       return
     }
 
+    TheAiSlopToPerformMockKThreadLocalCleanup.clearMockKCallRecorder()
+    MockitoThreadLocalCleanup.clearMockitoState()
     timeoutRunBlocking(200.seconds, "TestApplication.close()") {
       withContext(Dispatchers.EDT) {
         val application = ApplicationManager.getApplication()

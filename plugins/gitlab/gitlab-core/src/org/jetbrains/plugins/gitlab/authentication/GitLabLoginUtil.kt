@@ -7,17 +7,21 @@ import com.intellij.collaboration.auth.ui.login.TokenLoginInputPanelFactory
 import com.intellij.collaboration.messages.CollaborationToolsBundle
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.ide.passwordSafe.PasswordSafe
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.text.HtmlBuilder
 import com.intellij.openapi.util.text.HtmlChunk
+import com.intellij.openapi.vcs.VcsNotifier
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.util.asSafely
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.UIUtil
+import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import org.jetbrains.plugins.gitlab.api.GitLabServerPath
@@ -30,16 +34,28 @@ import org.jetbrains.plugins.gitlab.authentication.ui.GitLabOAuthLoginDialogComp
 import org.jetbrains.plugins.gitlab.authentication.ui.GitLabOAuthLoginOutcome
 import org.jetbrains.plugins.gitlab.authentication.ui.GitLabTokenLoginPanelModel
 import org.jetbrains.plugins.gitlab.authentication.ui.YesNoCancelWithOptionsDialog
+import org.jetbrains.plugins.gitlab.notification.GitLabNotificationIds
 import org.jetbrains.plugins.gitlab.ui.util.GitLabPluginProjectScopeProvider
 import org.jetbrains.plugins.gitlab.util.GitLabBundle
 import java.awt.Component
 import java.util.concurrent.CancellationException
 import javax.swing.JComponent
 
+private val accountManager: GitLabAccountManager get() = service()
+
 object GitLabLoginUtil {
   private val LOG = logger<GitLabLoginUtil>()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @JvmStatic
+  val accounts: Set<GitLabAccount>
+    get() = accountManager.accountsState.value
+
+  @JvmStatic
+  val accountsState: StateFlow<Set<GitLabAccount>>
+    get() = accountManager.accountsState
+
+
+  @RequiresEdt
   internal fun logInViaOAuth(
     project: Project,
     requiredUsername: String? = null,
@@ -50,7 +66,7 @@ object GitLabLoginUtil {
     return performOAuthLogin(project, requiredUsername, uniqueAccountPredicate, dialogTitle, loginSource)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun logInViaOAuthToCustomServer(
     project: Project,
     parentComponent: JComponent?,
@@ -70,7 +86,7 @@ object GitLabLoginUtil {
   }
 
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun logInViaToken(
     project: Project, parentComponent: JComponent?,
     serverPath: GitLabServerPath = GitLabServerPath.DEFAULT_SERVER,
@@ -78,7 +94,7 @@ object GitLabLoginUtil {
     uniqueAccountPredicate: (GitLabServerPath, String) -> Boolean,
   ): LoginResult = logInViaToken(project, parentComponent, serverPath, null, loginSource, uniqueAccountPredicate)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun logInViaToken(
     project: Project, parentComponent: JComponent?,
     serverPath: GitLabServerPath = GitLabServerPath.DEFAULT_SERVER, requiredUsername: String? = null,
@@ -141,7 +157,7 @@ object GitLabLoginUtil {
     return LoginResult.Success(account, credentials)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun reLogInViaToken(
     project: Project, parentComponent: JComponent?,
     account: GitLabAccount,
@@ -170,7 +186,7 @@ object GitLabLoginUtil {
     )
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun reLogInViaOAuth(
     project: Project,
     account: GitLabAccount,
@@ -187,7 +203,7 @@ object GitLabLoginUtil {
     return performOAuthLogin(project, requiredUsername, predicateWithoutCurrent, dialogTitle, loginSource, account.id)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun reLogInViaOAuthToCustomServer(
     project: Project,
     parentComponent: JComponent?,
@@ -213,7 +229,7 @@ object GitLabLoginUtil {
                                            accountId = account.id)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @ApiStatus.Internal
   fun reLogIn(
     project: Project,
@@ -237,7 +253,7 @@ object GitLabLoginUtil {
   }
 
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun loginWithOAuthOrToken(
     project: Project,
     parentComponent: JComponent?,
@@ -259,7 +275,7 @@ object GitLabLoginUtil {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun showTokenLoginDialog(
     project: Project,
     parentComponent: JComponent?,
@@ -315,7 +331,7 @@ object GitLabLoginUtil {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun performOAuthLogin(
     project: Project,
     requiredUsername: String? = null,
@@ -324,10 +340,13 @@ object GitLabLoginUtil {
     loginSource: GitLabLoginSource,
     accountId: String? = null,
   ): LoginResult {
-    return try {
+    val isModalContext = ModalityState.current() != ModalityState.nonModal()
+    var error: Exception? = null
+    val result = try {
       runWithModalProgressBlocking(project, title) {
         try {
-          val credentials = GitLabOAuthService.instance.authorizeToGitLabDotCom()
+          val rootNamespaceId = getStoredRootNamespaceId(project, GitLabServerPath.DEFAULT_SERVER.uri)
+          val credentials = GitLabOAuthService.instance.authorizeToGitLabDotCom(rootNamespaceId)
           val username = GitLabSecurityUtil.validateAndResolveUsername(requiredUsername,
                                                                        GitLabServerPath.DEFAULT_SERVER,
                                                                        credentials.accessToken,
@@ -341,12 +360,33 @@ object GitLabLoginUtil {
         catch (e: Exception) {
           rethrowControlFlowException(e)
           LOG.warn("GitLab OAuth login failed", e)
+          error = e
           LoginResult.Failure
         }
       }
     }
     catch (_: CancellationException) {
       LoginResult.Failure
+    }
+    error?.let { showOAuthLoginError(project, it, title, isModalContext) }
+    return result
+  }
+
+  @RequiresEdt
+  private fun showOAuthLoginError(
+    project: Project,
+    error: Exception,
+    dialogTitle: @NlsContexts.DialogTitle String,
+    isModalContext: Boolean,
+  ) {
+    val message = GitLabLoginErrorUtil.getLoginErrorMessage(error)
+    if (isModalContext) {
+      Messages.showErrorDialog(project, message, dialogTitle)
+    }
+    else {
+      VcsNotifier.getInstance(project).notifyError(GitLabNotificationIds.GL_NOTIFICATION_LOGIN_FAILED,
+                                                   GitLabBundle.message("account.login.failed.notification.title"),
+                                                   message)
     }
   }
 
@@ -394,7 +434,7 @@ object GitLabLoginUtil {
     OAUTH, OAUTH_CUSTOM_SERVER, TOKEN
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun chooseAccount(
     project: Project,
     parentComponent: Component?,
@@ -416,6 +456,10 @@ object GitLabLoginUtil {
 
   fun isAccountUnique(accounts: Collection<GitLabAccount>, server: GitLabServerPath, username: String): Boolean =
     accounts.none { it.server.toHttpsNormalizedURI() == server.toHttpsNormalizedURI() && it.name == username }
+
+  internal fun getStoredRootNamespaceId(project: Project, normalizedServerUri: String): Int? {
+    return GitLabOAuthSettings.getInstance(project).state.customServers.find { it.serverUri == normalizedServerUri }?.rootNamespaceId
+  }
 }
 
 sealed interface LoginResult {

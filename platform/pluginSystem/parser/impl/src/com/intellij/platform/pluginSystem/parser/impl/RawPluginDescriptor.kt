@@ -8,6 +8,7 @@ import com.intellij.platform.pluginSystem.parser.impl.elements.DependenciesEleme
 import com.intellij.platform.pluginSystem.parser.impl.elements.DependsElement
 import com.intellij.platform.pluginSystem.parser.impl.elements.ExtensionElement
 import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleVisibilityValue
+import com.intellij.platform.pluginSystem.parser.impl.elements.TechnologyElement
 import org.jetbrains.annotations.ApiStatus
 import java.time.LocalDate
 
@@ -57,7 +58,14 @@ class RawPluginDescriptor(
 
   val incompatibleWith: List<String>,
 
+  /** The `<technology>` elements of this descriptor, in the declaration order. */
+  val technologies: List<TechnologyElement>,
+
+  /** `true` when this descriptor has the `<technology-neutral/>` element. */
+  val isTechnologyNeutral: Boolean,
+
   val appElementsContainer: ScopedElementsContainer,
+  val workspaceElementsContainer: ScopedElementsContainer,
   val projectElementsContainer: ScopedElementsContainer,
   val moduleElementsContainer: ScopedElementsContainer,
   /**

@@ -2,7 +2,7 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <module name="fleet.andel"/>
-    <module name="fleet.rhizomedb"/>
+    <module name="fleet.rpc"/>
     <module name="fleet.util.core"/>
     <module name="intellij.libraries.aalto.xml"/>
     <module name="intellij.libraries.asm"/>
@@ -87,7 +87,6 @@
     <module name="intellij.platform.indexing"/>
     <module name="intellij.platform.instanceContainer"/>
     <module name="intellij.platform.jbr"/>
-    <module name="intellij.platform.kernel"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.core"/>
     <module name="intellij.platform.locking.impl"/>
@@ -138,9 +137,17 @@
     <extensionPoint qualifiedName="com.intellij.pluginManagementPolicy"
                     interface="com.intellij.ide.plugins.PluginManagementPolicy"
                     dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.productVersionPolicy"
+                    interface="com.intellij.openapi.updateSettings.ProductVersionPolicy"
+                    dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.provisionedServiceRegistry"
                     interface="com.intellij.platform.ide.provisioner.ProvisionedServiceRegistry"
                     dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.projectOpenInterceptor"
+                    interface="com.intellij.openapi.project.impl.ProjectOpenInterceptor"
+                    dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.workspaceFactory"
+                    interface="com.intellij.openapi.workspace.impl.WorkspaceFactory"/>
     <extensionPoint qualifiedName="com.intellij.editor.interLineBreakpointConfigurationProvider"
                     interface="com.intellij.openapi.editor.impl.InterLineBreakpointConfigurationProvider"
                     dynamic="true"/>
@@ -196,12 +203,12 @@
     </extensionPoint>
     <extensionPoint qualifiedName="com.intellij.handleTypeFactory" interface="com.intellij.openapi.vcs.readOnlyHandler.HandleTypeFactory"
                     area="IDEA_PROJECT" dynamic="false"/>
-    <extensionPoint qualifiedName="com.intellij.undoProvider" interface="com.intellij.openapi.command.impl.UndoProvider" dynamic="true"/>
-    <extensionPoint qualifiedName="com.intellij.projectUndoProvider" interface="com.intellij.openapi.command.impl.UndoProvider"
-                    area="IDEA_PROJECT" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.undoReportHandler" interface="com.intellij.openapi.command.impl.UndoReportHandler" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.multipleFileOpener"
                     interface="com.intellij.ide.impl.MultipleFileOpener"
+                    dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.externalFileTargetProjectProvider"
+                    interface="com.intellij.platform.ExternalFileTargetProjectProvider"
                     dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.codeInsight.linkHandler"
                     beanClass="com.intellij.codeInsight.hint.TooltipLinkHandlerEP" dynamic="true">
@@ -265,9 +272,7 @@
     <extensionPoint qualifiedName="com.intellij.fileTypeOverrider" interface="com.intellij.openapi.fileTypes.impl.FileTypeOverrider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.colorPickerListenerFactory" interface="com.intellij.ui.ColorPickerListenerFactory" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.search.projectOptionsTopHitProvider" interface="com.intellij.ide.ui.OptionsSearchTopHitProvider$ProjectLevelProvider" dynamic="true"/>
-    <extensionPoint qualifiedName="com.intellij.pluginInitializationErrorHandler"
-                    interface="com.intellij.ide.plugins.PluginInitializationErrorHandler"
-                    dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.pluginLoadingProblemsNotificationHandler" interface="com.intellij.ide.plugins.PluginLoadingProblemsNotificationHandler" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.pluginSuggestionProvider" dynamic="true"
                     interface="com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.PluginSuggestionProvider"/>
     <extensionPoint qualifiedName="com.intellij.pluginAdvertiserSuppressor" dynamic="true"
@@ -284,10 +289,15 @@
       <with attribute="schemeClass" implements="com.intellij.openapi.options.Scheme"/>
       <with attribute="implementationClass" implements="com.intellij.openapi.options.SchemeExporter"/>
     </extensionPoint>
-    <extensionPoint qualifiedName="com.intellij.browsersConfigurableProvider"
-                    beanClass="com.intellij.ide.browsers.BrowserSettingsConfigurableEP" dynamic="true">
+    <extensionPoint qualifiedName="com.intellij.builtInServerConfigurableProvider"
+                    beanClass="com.intellij.ide.browsers.BuiltInServerConfigurableEP" dynamic="true">
       <with attribute="instance" implements="com.intellij.openapi.options.UnnamedConfigurable"/>
     </extensionPoint>
+    <extensionPoint qualifiedName="com.intellij.webBrowserSettingsSection"
+                    beanClass="com.intellij.ide.browsers.WebBrowserSettingsSectionEP" dynamic="true">
+      <with attribute="instance" implements="com.intellij.openapi.options.UnnamedConfigurable"/>
+    </extensionPoint>
+    <extensionPoint qualifiedName="com.intellij.editorTabWebBrowserProvider" interface="com.intellij.ide.browsers.EditorTabWebBrowserProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.tipAndTrick" beanClass="com.intellij.ide.util.TipAndTrickBean" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.remote.customDataContextSerializer"
                     interface="com.intellij.ide.CustomDataContextSerializer"
@@ -414,6 +424,9 @@
     <extensionPoint qualifiedName="com.intellij.pluginUpdateHandlerProvider"
                     interface="com.intellij.openapi.updateSettings.impl.PluginUpdateHandlerProvider"
                     dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.smartModeProvider"
+                    interface="com.intellij.openapi.project.SmartModeProvider"
+                    dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.pluginUpdatesProvider"
                     interface="com.intellij.ide.plugins.newui.PluginUpdatesProvider"
                     dynamic="true"/>
@@ -425,7 +438,7 @@
                     dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.managedCacheFactory" interface="com.intellij.util.io.cache.ManagedCacheFactory" dynamic="true" />
     <extensionPoint qualifiedName="com.intellij.editorSkeletonPolicy" interface="com.intellij.openapi.fileEditor.impl.EditorSkeletonPolicy" dynamic="true"/>
-    <extensionPoint qualifiedName="com.intellij.whatsNewPageProvider" interface="com.intellij.ide.actions.WhatsNewPageProvider" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.whatsNewPageProvider" interface="com.intellij.ide.whatsNew.WhatsNewPageProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.frontend.splitComponentProvider" interface="com.intellij.ui.split.SplitComponentProvider"
                     dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.ide.gdpr.traceConsentManager"
@@ -454,6 +467,8 @@
     <extensionPoint qualifiedName="com.intellij.diagnostic.freezeNotifier" interface="com.intellij.diagnostic.FreezeNotifier" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.platform.ide.welcomeScreenAccessPoint"
                     interface="com.intellij.ide.welcomeScreen.WelcomeAccessPoint" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.lightModeProjectMigration"
+                    interface="com.intellij.ide.startup.LightModeProjectMigration" dynamic="true"/>
   </extensionPoints>
   <extensions defaultExtensionNs="com.intellij">
     <iw.actionProvider implementation="com.intellij.openapi.editor.impl.multiverse.CodeInsightContextSwitcherProvider"/>
@@ -469,10 +484,19 @@
     <applicationService serviceInterface="com.intellij.openapi.ui.DialogBackgroundImageProvider" open="true"
                         serviceImplementation="com.intellij.openapi.wm.impl.DialogBackgroundImageProviderImpl"/>
     <applicationLoadHandler implementation="com.intellij.util.imageio.ImageReaderWriterSpiRegistrar"/>
-    <applicationActivity implementation="com.intellij.ide.debug.ImageDebugUtilLoader"/>
+    <postStartupActivity implementation="com.intellij.ide.debug.ImageDebugUtilLoader"/>
+    <applicationActivity implementation="com.intellij.openapi.editor.impl.softwrap.SoftWrapSignFontPreloader"/>
     <applicationService serviceImplementation="com.intellij.ui.WaylandAppIconPatcher"
                         preload="notHeadless"
                         os="linux"/>
+    <registryKey key="toolwindow.layout.save.appearance"
+                 defaultValue="true"
+                 description="Save and restore the appearance settings for tool windows with each layout"
+                 restartRequired="false"/>
+    <registryKey key="ide.frame.guests.legacy.tool.windows"
+                 defaultValue="false"
+                 description="In a frame that shows several projects, a tool window that knows one project gets a project selector"
+                 restartRequired="true"/>
     <registryKey
       key="universal.file.chooser.is.enabled"
       defaultValue="true"
@@ -495,7 +519,7 @@
     />
     <registryKey
       key="ide.welcome.screen.recent.project.vcs.actions"
-      defaultValue="false"
+      defaultValue="true"
       description="Show the VCS actions icon and menu for a recent version control project on the welcome screen"
       restartRequired="true"
     />
@@ -535,6 +559,12 @@
       restartRequired="true"
     />
     <registryKey
+      key="editor.font.families"
+      defaultValue="true"
+      description="Shows the font families of text attributes in the editor. When this is off, the editor shows all text in the editor fonts."
+      restartRequired="false"
+    />
+    <registryKey
       key="ea.diagnostic.endpoint"
       defaultValue=""
       description="Custom ITN error reporting endpoint. Only HTTPS URLs whose host ends with .jetbrains.com are accepted"
@@ -543,6 +573,11 @@
       key="ea.diagnostic.endpoint.public.key"
       defaultValue=""
       description="Pinned public key for the ITN error reporting endpoint. Required when ea.diagnostic.endpoint is set. Accepts Base64-encoded SubjectPublicKeyInfo bytes or PEM text"
+    />
+    <registryKey
+      key="ea.diagnostic.max.request.size.mb"
+      defaultValue="50"
+      description="The size limit, in MiB, of the gzipped body of an error report. A report over the limit skips its JFR snapshot. The report listener rejects a body over 100 MiB"
     />
     <registryKey
       key="ea.auto.report.allowed"
@@ -563,8 +598,6 @@
     <statistics.counterUsagesCollector implementationClass="com.intellij.platform.ide.menu.MainMenuCollector"/>
     <editorEmptyStateComponentProvider implementation="com.intellij.openapi.fileEditor.impl.EditorEmptyTextComponentProvider" order="last"/>
     <editorEmptyTextProvider implementation="com.intellij.openapi.fileEditor.impl.DefaultEditorEmptyTextProvider" order="last"/>
-    <registryKey key="plugin.manager.unified.page" defaultValue="true"
-                 description="Enable the unified Plugins settings page"/>
     <registryKey key="plugin.manager.unified.page.standalone.dialog" defaultValue="true"
                  description="Open the unified Plugins page in its own dialog from the toolbar, menu, search, and welcome screen"
                  restartRequired="false"/>
@@ -580,7 +613,7 @@
     <projectSettings service="com.intellij.ide.ProjectColorInfoManager"/>
     <projectSettings service="com.intellij.platform.OpenProjectSettingsService"/>
     <applicationSettings service="com.intellij.diagnostic.logs.LogLevelConfigurationManager"/>
-    <projectSettings service="com.intellij.openapi.fileEditor.impl.EditorHistoryManager"/>
+    <projectSettings service="com.intellij.openapi.fileEditor.history.EditorHistoryManager"/>
     <applicationSettings service="com.intellij.toolWindow.ButtonsStateService"/>
     <applicationSettings service="com.intellij.toolWindow.ToolWindowDefaultLayoutManager"/>
     <applicationSettings service="com.intellij.notification.impl.RemindLaterManager"/>
@@ -656,6 +689,7 @@
     <applicationService serviceInterface="com.intellij.openapi.vfs.pointers.VirtualFilePointerManager"
                         serviceImplementation="com.intellij.openapi.vfs.impl.VirtualFilePointerManagerImpl"/>
     <vfs.asyncListenerBackgroundable implementation="com.intellij.openapi.vfs.impl.VirtualFilePointerManagerImpl$MyAsyncFileListener"/>
+    <vfs.asyncListenerBackgroundable implementation="com.intellij.openapi.vfs.newvfs.ProjectAsyncFileListenerBridge" order="first"/>
     <persistentFsConnectionListener
       implementation="com.intellij.openapi.vfs.impl.VirtualFilePointerManagerImpl$MyPersistentFsConnectionListener"/>
     <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorsManager"
@@ -674,9 +708,11 @@
                         serviceImplementation="com.intellij.ide.util.AppPropertyService" preload="true"/>
     <projectService serviceInterface="com.intellij.ide.util.PropertiesComponent"
                     serviceImplementation="com.intellij.ide.util.ProjectPropertyService"/>
+    <projectService serviceInterface="com.intellij.openapi.vfs.ProjectBulkFileListenerRegistry"
+                    serviceImplementation="com.intellij.openapi.vfs.impl.ProjectBulkFileListenerRegistryImpl"/>
     <applicationService serviceInterface="com.intellij.openapi.fileTypes.FileTypeManager" open="true"
                         serviceImplementation="com.intellij.openapi.fileTypes.impl.FileTypeManagerImpl"/>
-    <vfs.asyncListener order="first" implementation="com.intellij.openapi.fileTypes.impl.FileTypeManagerImpl$MyAsyncVfsListener"/>
+    <vfs.asyncListenerBackgroundable order="first" implementation="com.intellij.openapi.fileTypes.impl.FileTypeManagerImpl$MyAsyncVfsListener"/>
     <persistentFsConnectionListener implementation="com.intellij.openapi.fileTypes.impl.IgnoredFileCacheCleaner"/>
     <applicationInitializedListener order="first" implementation="com.intellij.util.net.OverrideDefaultJdkProxy"/>
     <applicationService serviceInterface="com.intellij.util.net.ProxySettings"
@@ -720,7 +756,7 @@
         Enable new inspection widget experiment
       </description>
     </experimentalFeature>
-    <pluginInitializationErrorHandler implementation="com.intellij.ide.plugins.DefaultPluginInitializationErrorHandler"/>
+    <pluginLoadingProblemsNotificationHandler implementation="com.intellij.ide.plugins.DefaultPluginLoadingProblemsNotificationHandler"/>
     <applicationService serviceInterface="com.intellij.execution.wsl.WslDistributionManager"
                         serviceImplementation="com.intellij.execution.wsl.WslDistributionManagerImpl"/>
     <virtualFileSystem implementationClass="com.intellij.openapi.vfs.impl.local.AsyncableLocalFileSystemImpl" key="file" physical="true"/>
@@ -791,10 +827,6 @@
                         serviceImplementation="com.intellij.ui.content.ContentFactoryImpl"/>
     <applicationService serviceInterface="com.intellij.ui.TreeUIHelper"
                         serviceImplementation="com.intellij.ui.TreeUIHelperImpl"/>
-    <applicationService serviceInterface="com.intellij.ui.treeStructure.TreeViewModelFactory"
-                        serviceImplementation="com.intellij.ui.tree.TreeViewModelFactoryImpl"/>
-    <applicationService serviceInterface="com.intellij.ui.treeStructure.TreeSwingModelFactory"
-                        serviceImplementation="com.intellij.ui.tree.TreeSwingModelFactoryImpl"/>
     <applicationService serviceInterface="com.intellij.ui.ExpandableItemsHandlerFactory"
                         serviceImplementation="com.intellij.ui.ExpandableItemsHandlerFactoryImpl"/>
     <applicationService serviceInterface="com.intellij.ui.components.JBHtmlPane$ImplService"
@@ -828,12 +860,11 @@
     <trustedProjectsLocator implementation="com.intellij.ide.trustedProjects.impl.DefaultTrustedProjectsLocator"/>
     <trustedProjectsStateProvider implementation="com.intellij.ide.trustedProjects.impl.TrustedPathsStateProvider" order="last"/>
     <activityTracker implementation="com.intellij.openapi.project.DumbServiceTracker"/>
-    <activityTracker implementation="com.intellij.openapi.project.ScanningTracker"/>
     <activityTracker implementation="com.intellij.ide.startup.StartupActivityTracker"/>
     <activityTracker implementation="com.intellij.openapi.vfs.newvfs.VfsActivityTracker"/>
     <activityTracker implementation="com.intellij.configurationStore.SavingTracker"/>
     <dataValidators implementation="com.intellij.ide.impl.PlatformDataValidators"/>
-    <fileEditorProvider implementation="com.intellij.ide.plugins.UIComponentEditorProvider"/>
+    <fileEditorProvider id="ui-component-editor" implementation="com.intellij.ide.plugins.UIComponentEditorProvider"/>
     <fileIconProvider order="first" implementation="com.intellij.ide.plugins.UIComponentVirtualFile$UIComponentVirtualFileIconProvider"/>
     <applicationService serviceInterface="com.intellij.openapi.application.impl.WriteActionPresenceService"
                         serviceImplementation="com.intellij.openapi.application.impl.WriteActionPresenceServiceImpl"/>
@@ -864,6 +895,7 @@
     <applicationSettings service="com.intellij.util.text.DateTimeFormatManager"/>
     <applicationService serviceImplementation="com.intellij.openapi.updateSettings.impl.UpdateSettings"/>
     <applicationService serviceImplementation="com.intellij.platform.ide.impl.feedback.PlatformFeedbackDialogs" open="true"/>
+    <applicationSettings service="com.intellij.featureStatistics.ActionsLocalSummary"/>
     <applicationService serviceInterface="com.intellij.featureStatistics.FeatureUsageTracker"
                         serviceImplementation="com.intellij.featureStatistics.FeatureUsageTrackerImpl"/>
     <applicationService serviceInterface="com.intellij.featureStatistics.ProductivityFeaturesRegistry"
@@ -897,6 +929,7 @@
     <projectService serviceInterface="com.intellij.openapi.util.WindowStateService"
                     serviceImplementation="com.intellij.openapi.util.WindowStateProjectService"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.openapi.fileEditor.impl.IdeScriptEngineUsageCollector"/>
+    <statistics.counterUsagesCollector implementationClass="com.intellij.openapi.fileEditor.impl.FileCacheConflictCollector"/>
     <applicationService serviceInterface="com.intellij.ide.UiActivityMonitor"
                         serviceImplementation="com.intellij.ide.UiActivityMonitorImpl"/>
     <applicationService serviceImplementation="com.intellij.diagnostic.WindowsDefenderChecker" open="true"/>
@@ -909,7 +942,8 @@
                         serviceImplementation="com.intellij.diagnostic.EventWatcherService" headlessImplementation=""
                         open="true"/>
     <applicationService serviceInterface="com.intellij.openapi.fileEditor.FileNavigator"
-                        serviceImplementation="com.intellij.openapi.fileEditor.FileNavigatorImpl"/>
+                        serviceImplementation="com.intellij.openapi.fileEditor.FileNavigatorImpl"
+                        open="true"/>
     <applicationService serviceImplementation="com.intellij.platform.ProjectGeneratorManager" preload="notHeadless"/>
     <projectService serviceInterface="com.intellij.openapi.vfs.ReadonlyStatusHandler"
                     serviceImplementation="com.intellij.openapi.vcs.readOnlyHandler.ReadonlyStatusHandlerImpl"/>
@@ -923,6 +957,8 @@
                     serviceImplementation="com.intellij.ui.content.impl.MessageViewImpl"/>
     <projectService serviceInterface="com.intellij.openapi.project.DumbService"
                     serviceImplementation="com.intellij.openapi.project.DumbServiceImpl"/>
+    <projectService serviceInterface="com.intellij.openapi.project.SmartModeScheduler"
+                    serviceImplementation="com.intellij.openapi.project.SmartModeSchedulerImpl"/>
     <initProjectActivity id="dumbServiceStartup" implementation="com.intellij.openapi.project.DumbServiceStartupActivity" order="last"/>
     <projectService serviceInterface="com.intellij.openapi.project.IncompleteDependenciesService"
                     serviceImplementation="com.intellij.openapi.project.IncompleteDependenciesServiceImpl"/>
@@ -954,6 +990,7 @@
         <projectService serviceImplementation="com.intellij.ide.impl.ProjectUtilService" open="true"/>
     <projectFrameCapabilitiesProvider
       implementation="com.intellij.openapi.wm.impl.welcomeScreen.recentProjects.RecentProjectFrameCapabilitiesProvider"/>
+    <projectFrameCapabilitiesProvider implementation="com.intellij.openapi.wm.impl.LightProjectFrameCapabilitiesProvider"/>
     <welcomeFrameProvider implementation="com.intellij.openapi.wm.impl.welcomeScreen.FlatWelcomeFrameProvider"/>
     <welcomeTabFactory id="ProjectsWelcomeTab" implementation="com.intellij.openapi.wm.impl.welcomeScreen.ProjectsTabFactory"/>
     <statistics.counterUsagesCollector
@@ -982,6 +1019,8 @@
     <themeProvider id="Islands Dark" path="/themes/islands/ManyIslandsDark.theme.json" targetUi="islands"/>
     <themeProvider id="Islands Light" path="/themes/islands/ManyIslandsLight.theme.json" targetUi="islands"/>
     <themeProvider id="Islands Darcula" path="/themes/islands/ManyIslandsDarcula.theme.json" targetUi="islands"/>
+    <registryKey key="ide.show.legacy.themes" defaultValue="true"
+                 description="Show the legacy Dark, Light, Light with Light Header, and Darcula themes in the new UI"/>
     <themeMetadataProvider path="/themes/metadata/IntelliJPlatform.themeMetadata.json"/>
     <themeMetadataProvider path="/themes/metadata/JDK.themeMetadata.json"/>
     <themeRemapper implementation="com.intellij.openapi.application.impl.islands.IslandsThemeRemapper"/>
@@ -1013,6 +1052,7 @@
                              bundle="messages.IdeBundle"
                              key="configurable.notifications.name"/>
     <search.optionContributor implementation="com.intellij.notification.impl.NotificationSearchableOptionContributor"/>
+    <search.optionContributor implementation="com.intellij.ide.soundSignals.SoundSignalsSearchableOptionContributor"/>
     <!-- Accessibility -->
     <applicationConfigurable groupId="appearance"
                              groupWeight="140"
@@ -1106,14 +1146,14 @@
     <applicationService serviceInterface="com.intellij.notification.DoNotAskAppManager"
                         serviceImplementation="com.intellij.notification.impl.DoNotAskAppManagerImpl"/>
     <projectService serviceInterface="com.intellij.notification.DoNotAskProjectManager"
-                    serviceImplementation="com.intellij.notification.impl.DoNotAskProjectManagerImpl"/>
+                    serviceImplementation="com.intellij.notification.impl.DoNotAskProjectManagerImpl" preload="true"/>
     <applicationSettings service="com.intellij.notification.impl.DoNotAskAppManagerImpl"/>
     <projectSettings service="com.intellij.notification.impl.DoNotAskProjectManagerImpl"/>
     <applicationSettings service="com.intellij.notification.impl.NotificationsConfigurationImpl"/>
     <projectService serviceInterface="com.intellij.openapi.vfs.encoding.EncodingProjectManager"
                     serviceImplementation="com.intellij.openapi.vfs.encoding.EncodingProjectManagerImpl"/>
     <postStartupActivity implementation="com.intellij.openapi.vfs.encoding.EncodingProjectManagerStartUpActivity"/>
-    <fileEditorProvider implementation="com.intellij.openapi.fileEditor.impl.http.HttpFileEditorProvider"/>
+    <fileEditorProvider id="httpFileEditor" implementation="com.intellij.openapi.fileEditor.impl.http.HttpFileEditorProvider"/>
     <editorActionHandler action="EditorEscape" implementationClass="com.intellij.codeInsight.hint.EscapeHandler" id="hide-hints"
                          order="before changeSignatureEscape"/>
     <editorActionHandler action="EditorDelete"
@@ -1224,6 +1264,7 @@
       implementationClass="com.intellij.internal.statistic.collectors.fus.ui.SettingsCounterUsagesCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.internal.statistic.collectors.fus.ui.GotItUsageCollectorGroup"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.internal.statistic.collectors.fus.ui.BalloonUsageCollector"/>
+    <statistics.counterUsagesCollector implementationClass="com.intellij.internal.statistic.collectors.fus.ProjectlessLifecycleCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.application.options.colors.ReaderModeStatsCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.application.options.colors.RainbowCollector"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.diagnostic.IdeErrorDialogUsageCollector"/>
@@ -1270,6 +1311,8 @@
                         preload="notHeadless"/>
     <applicationService serviceInterface="com.intellij.ide.soundSignals.SoundSignalPlayer"
                         serviceImplementation="com.intellij.ide.soundSignals.SoundSignalPlayerImpl"/>
+    <applicationService serviceInterface="com.intellij.notification.impl.NotificationSoundPlayer"
+                        serviceImplementation="com.intellij.notification.impl.NotificationSoundPlayerImpl"/>
     <statistics.validation.customValidationRule implementation="com.intellij.ide.soundSignals.SoundSignalIdValidationRule"/>
     <soundSignalProvider implementation="com.intellij.ide.soundSignals.IdeSoundSignalProvider"/>
     <editorSoundSignalDetector implementation="com.intellij.ide.soundSignals.ErrorWarningSoundSignalDetector"/>
@@ -1346,6 +1389,10 @@
     <applicationConfigurable groupId="tools" instance="com.intellij.ide.browsers.BrowserSettings"
                              id="reference.settings.ide.settings.web.browsers"
                              key="browsers.settings" bundle="messages.IdeBundle"/>
+    <applicationConfigurable parentId="reference.settings.ide.settings.web.browsers"
+                             instance="com.intellij.ide.browsers.LivePreviewAndBuiltInServerSettings"
+                             id="reference.settings.ide.settings.web.browsers.live.preview"
+                             key="browsers.live.preview.settings" bundle="messages.IdeBundle"/>
     <selectInTarget implementation="com.intellij.ide.browsers.actions.SelectInDefaultBrowserTarget"/>
     <applicationService serviceInterface="com.intellij.ide.browsers.WebBrowserService"
                         serviceImplementation="com.intellij.ide.browsers.impl.WebBrowserServiceImpl"/>
@@ -1396,8 +1443,10 @@
       implementationClass="com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.WelcomeScreenPerformanceCollector"/>
     <statistics.counterUsagesCollector
       implementationClass="com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.HotProjectReopenStartUpPerformanceCollector"/>
+    <statistics.counterUsagesCollector implementationClass="com.intellij.ide.whatsNew.WhatsNewUsagesCollector"/>
     <postStartupActivity implementation="com.intellij.ide.startup.CheckProjectActivity"/>
     <postStartupActivity implementation="com.intellij.ide.startup.CheckKeysStartupActivity"/>
+    <postStartupActivity implementation="com.intellij.openapi.editor.impl.SmoothCaretAutoEnableActivity"/>
     <environmentKeyProvider implementation="com.intellij.ide.impl.ProjectOpenKeyProvider"/>
     <environmentKeyProvider implementation="com.intellij.ide.plugins.PluginEnvironmentKeyProvider"/>
     <actionConfigurationCustomizer implementation="com.intellij.platform.ide.menu.IdeMainMenuActionCustomizer"/>
@@ -1406,7 +1455,7 @@
     <titleInfoProvider implementation="com.intellij.openapi.wm.impl.simpleTitleParts.SuperUserSuffixTitleInfoProvider"/>
     <titleInfoProvider implementation="com.intellij.openapi.wm.impl.simpleTitleParts.ConfigFolderTitleInfoProvider"/>
     <applicationActivity implementation="com.intellij.ide.plugins.DynamicPluginVfsListenerInitializer"/>
-    <vfs.asyncListener implementation="com.intellij.ide.plugins.DynamicPluginVfsListener"/>
+    <vfs.asyncListenerBackgroundable implementation="com.intellij.ide.plugins.DynamicPluginVfsListener"/>
     <ide.dynamicPluginVetoer implementation="com.intellij.ide.plugins.FallbackPluginVetoer"/>
     <statistics.validation.customValidationRule implementation="com.intellij.ide.ColorValidationRule"/>
     <statistics.projectUsagesCollector implementation="com.intellij.ide.ProjectWindowCustomizerUsagesCollector"/>
@@ -1572,10 +1621,25 @@
     <advancedSetting id="search.everywhere.wait.for.contributors" default="true" groupKey="group.advanced.settings.se"/>
     <advancedSetting id="search.everywhere.show.results.notification" default="true" groupKey="group.advanced.settings.se"/>
     <advancedSetting id="search.everywhere.contributors.wait.timeout" default="2000" groupKey="group.advanced.settings.se"/>
+    <advancedSetting id="search.everywhere.provider.slow.threshold" default="500" groupKey="group.advanced.settings.se"/>
     <advancedSetting id="search.everywhere.recent.at.top" default="true" groupKey="group.advanced.settings.se"/>
     <applicationService serviceImplementation="com.intellij.openapi.options.NonModalSettingsAdvancedSettingService"/>
     <advancedSetting id="ide.ui.non.modal.settings.window" default="true" groupKey="group.advanced.settings.ui"
                      service="com.intellij.openapi.options.NonModalSettingsAdvancedSettingService" property="nonModalSettingsWindow"/>
+    <registryKey
+      key="ide.settings.tool.window.enabled"
+      defaultValue="false"
+      restartRequired="true"
+      description="Show Settings as a tool window with the settings tree at the bottom of the left toolbar, and show the settings page in an editor tab"
+    />
+    <toolWindow id="Settings" anchor="left" icon="AllIcons.General.Settings"
+                factoryClass="com.intellij.openapi.options.newEditor.SettingsToolWindowFactory"/>
+    <defaultToolWindowLayout implementation="com.intellij.openapi.options.newEditor.SettingsToolWindowLayoutExtension" order="last"/>
+    <fileEditorProvider id="settings-editor" implementation="com.intellij.openapi.options.newEditor.SettingsFileEditorProvider"/>
+    <fileIconProvider order="first" implementation="com.intellij.openapi.options.newEditor.SettingsFileIconProvider"/>
+    <postStartupActivity implementation="com.intellij.openapi.options.newEditor.SettingsFrameGuestActivity"/>
+    <editorAutoClosingHandler implementation="com.intellij.openapi.options.newEditor.SettingsTabAutoClosingHandler"/>
+    <virtualFilePreCloseCheck implementation="com.intellij.openapi.options.newEditor.SettingsTabPreCloseCheck"/>
     <advancedSetting id="ide.ui.simplified.splash.image" default="false" groupKey="group.advanced.settings.ui"
                      service="com.intellij.ide.ui.SimplifiedSplashSettingProvider" property="useSimplifiedSplashImage"/>
     <backgroundPostStartupActivity implementation="com.intellij.ide.plugins.DependencyFeatureCollector"/>
@@ -1634,6 +1698,7 @@
     <notificationRouter implementation="com.intellij.notification.impl.LocalNotificationRouter" order="last"/>
     <nonLockedIdeEventQueueDispatcher implementation="com.intellij.ide.ui.laf.LaFMnemonicDispatcher"/>
     <applicationService serviceImplementation="com.intellij.ide.browsers.WebBrowserManager" />
+    <statistics.applicationUsagesCollector implementation="com.intellij.ide.browsers.WebBrowserSettingsCollector"/>
     <applicationService serviceImplementation="com.intellij.ide.impl.TrustedPaths" />
     <applicationService serviceImplementation="com.intellij.ide.impl.TrustedPathsSettings" />
     <applicationService serviceImplementation="com.intellij.ide.trustedProjects.ExternallyOpenedFiles" />
@@ -1642,6 +1707,8 @@
     <statusBarWidgetFactory id="VfsRefresh" implementation="com.intellij.openapi.wm.impl.status.VfsRefreshIndicatorWidgetFactory"
                             order="first"/>
     <statusBarWidgetFactory id="Position" implementation="com.intellij.openapi.wm.impl.status.PositionPanelWidgetFactory"/>
+    <statusBarWidgetFactory id="ScreenReaderSupport" implementation="com.intellij.accessibility.ScreenReaderSupportWidgetFactory"
+                            order="before Position"/>
     <statusBarWidgetFactory id="LineSeparator" implementation="com.intellij.openapi.wm.impl.status.LineSeparatorWidgetFactory"
                             order="after Position"/>
     <statusBarWidgetFactory id="Encoding" implementation="com.intellij.openapi.wm.impl.status.EncodingPanelWidgetFactory"
@@ -1658,6 +1725,8 @@
                             order="after Notifications"/>
     <statusBarWidgetFactory id="Memory" implementation="com.intellij.openapi.wm.impl.status.MemoryIndicatorWidgetFactory"
                             order="last"/>
+    <statusBarWidgetFactory id="DevBuildInfo" implementation="com.intellij.openapi.wm.impl.status.dev.DevBuildInfoWidgetFactory"
+                            order="before Memory"/>
     <statusBarWidgetFactory id="settingsEntryPointWidget" implementation="com.intellij.ide.actions.SettingsEntryPointAction$StatusBarManager"
                             order="last"/>
     <applicationService serviceImplementation="com.intellij.openapi.wm.impl.WindowButtonsConfiguration" headlessImplementation=""
@@ -1700,8 +1769,8 @@
                        key="notification.missing.plugin.update.source.title"/>
     <backgroundPostStartupActivity implementation="com.intellij.openapi.updateSettings.impl.PluginUpdateSourceInitializationActivity"/>
     <registryKey key="update.source.initialization.enabled" defaultValue="true"
-                 description="Enable initialization of update plugin update sources once for an IDE" />
-    <registryKey key="plugin.auto.update.enabler.enabled" defaultValue="false"
+                 description="Enable initialization of update plugin update sources on each IDE start" />
+    <registryKey key="plugin.auto.update.enabler.enabled.in.monolith" defaultValue="true"
                  description="Enable auto-update of plugins after opening a project if possible"/>
     <troubleInfoCollector implementation="com.intellij.ide.plugins.CustomPluginRepositoriesTroubleInfoCollector"/>
     <projectSettings service="com.intellij.openapi.vcs.readOnlyHandler.ReadonlyStatusHandlerImpl"/>
@@ -1842,10 +1911,16 @@
                         serviceImplementation="com.intellij.workspaceModel.ide.impl.GlobalWorkspaceModelCacheImpl"/>
     <projectService serviceInterface="com.intellij.platform.backend.workspace.WorkspaceModelCache"
                     serviceImplementation="com.intellij.workspaceModel.ide.impl.WorkspaceModelCacheImpl"/>
+    <applicationActivity implementation="com.intellij.openapi.wm.impl.FrameClassesWarmUp"/>
+    <applicationActivity implementation="com.intellij.openapi.actionSystem.impl.ActionListenerClassesWarmUp"/>
     <cachesInvalidator implementation="com.intellij.workspaceModel.ide.impl.WorkspaceModelCachesInvalidator"/>
     <recoveryAction implementation="com.intellij.workspaceModel.ide.impl.WorkspaceModelRecoveryAction"/>
     <backgroundPostStartupActivity implementation="com.intellij.workspaceModel.ide.impl.WorkspaceModelCachesInvalidatorBackgroundActivity"/>
     <statistics.counterUsagesCollector implementationClass="com.intellij.workspaceModel.ide.impl.WorkspaceModelFusLogger"/>
+    <registryKey key="ide.workspace.model.facets.init.after.tracked.libraries" defaultValue="true" restartRequired="true"
+                 description="Initialize the facets of a project loaded from the workspace model cache after the tracked libraries and SDKs setup"/>
+    <registryKey key="ide.workspace.model.cache.skip.changelog.on.load" defaultValue="true" restartRequired="true"
+                 description="Do not record an add event for each entity when the workspace model of a project loads from the cache"/>
     <advancedSetting id="se.text.search" default="true" groupKey="group.advanced.settings.se"/>
     <applicationService serviceInterface="com.intellij.openapi.command.undo.UndoManager" open="true"
                         serviceImplementation="com.intellij.openapi.command.impl.UndoManagerImpl" preload="notHeadless"/>
@@ -1911,8 +1986,8 @@
                         serviceImplementation="com.intellij.openapi.client.ClientAppSessionsManager"/>
     <projectService serviceInterface="com.intellij.openapi.client.ClientSessionsManager" open="true"
                     serviceImplementation="com.intellij.openapi.client.ClientProjectSessionsManager"/>
-    <projectService serviceInterface="com.intellij.openapi.fileEditor.ex.IdeDocumentHistory" open="true"
-                    serviceImplementation="com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl" preload="await"/>
+    <projectService serviceInterface="com.intellij.openapi.fileEditor.history.IdeDocumentHistory" open="true"
+                    serviceImplementation="com.intellij.openapi.fileEditor.history.IdeDocumentHistoryImpl" preload="await"/>
     <applicationService
       serviceInterface="com.intellij.formatting.visualLayer.VirtualFormattingInlaysInfo" open="true"
       serviceImplementation="com.intellij.formatting.visualLayer.PlatformVirtualFormattingInlaysInfo" />
@@ -1925,10 +2000,11 @@
     <applicationSettings service="com.intellij.ide.ui.laf.LafManagerImpl"/>
     <projectSettings service="com.intellij.openapi.wm.impl.ToolWindowManagerStateImpl"/>
     <applicationSettings service="com.intellij.openapi.wm.impl.WindowManagerImpl"/>
-    <projectSettings service="com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl"/>
     <applicationService serviceInterface="com.intellij.openapi.project.ProjectManager" open="true"
                         serviceImplementation="com.intellij.openapi.project.impl.ProjectManagerImpl"
                         testServiceImplementation="com.intellij.project.TestProjectManager"/>
+    <applicationService serviceInterface="com.intellij.openapi.workspace.WorkspaceManager"
+                        serviceImplementation="com.intellij.openapi.workspace.impl.ProjectWorkspaceManagerImpl"/>
     <settingsController id="LoggingSettingsController" implementation="com.intellij.ide.actions.LoggingSettingsController"/>
 
     <applicationService serviceInterface="com.intellij.ide.plugins.PluginPermissionService"
@@ -1945,7 +2021,7 @@
               class="com.intellij.internal.statistic.StatisticsRegionSettingsListener"/>
     <listener class="com.intellij.ide.plugins.DynamicPluginsFrameStateListener"
               topic="com.intellij.openapi.application.ApplicationActivationListener"/>
-    <listener class="com.intellij.ide.plugins.PluginInitializationErrorStartupReporter"
+    <listener class="com.intellij.ide.plugins.PluginLoadingProblemsStartupReporter"
               topic="com.intellij.ide.AppLifecycleListener"/>
     <listener class="com.intellij.openapi.updateSettings.impl.PluginAutoUpdateService$PluginAutoUpdateAppLifecycleListener"
               topic="com.intellij.ide.AppLifecycleListener"/>
@@ -1954,6 +2030,8 @@
     <listener class="com.intellij.openapi.keymap.impl.LockOffendersListenerInitializer"
               topic="com.intellij.ide.AppLifecycleListener"/>
     <listener class="com.intellij.diagnostic.DynamicPluginUnloadDiagnosticListener"
+              topic="com.intellij.ide.plugins.DynamicPluginListener"/>
+    <listener class="com.intellij.ide.ClipboardPluginUnloadListener"
               topic="com.intellij.ide.plugins.DynamicPluginListener"/>
     <listener class="com.intellij.ide.plugins.LocalizationPluginListener" activeInHeadlessMode="false" activeInTestMode="false"
               topic="com.intellij.ide.plugins.DynamicPluginListener"/>
@@ -1965,8 +2043,12 @@
               topic="com.intellij.ide.AppLifecycleListener"/>
     <listener class="com.intellij.ide.plugins.CreateAllServicesAndExtensionsActivity"
               topic="com.intellij.ide.AppLifecycleListener" activeInHeadlessMode="false" activeInTestMode="false"/>
+    <listener class="com.intellij.openapi.wm.impl.status.dev.DevBuildInfoAppLifecycleListener"
+              topic="com.intellij.ide.AppLifecycleListener" activeInHeadlessMode="false" activeInTestMode="false"/>
     <listener class="com.intellij.ide.actionsOnSave.impl.CurrentActionListener"
               topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
+    <listener class="com.intellij.openapi.actionSystem.impl.ActionTechnologyFilterListener"
+              topic="com.intellij.openapi.extensions.TechnologyFilterListener"/>
     <listener class="com.intellij.ide.trustedProjects.impl.UntrustedProjectNotificationProvider$TrustedListener"
               topic="com.intellij.ide.trustedProjects.TrustedProjectsListener" activeInHeadlessMode="false" activeInTestMode="false"/>
     <listener class="com.intellij.ide.trustedProjects.impl.UntrustedFileNotificationProvider$TrustedListener"
@@ -2049,10 +2131,14 @@
               activeInTestMode="false" />
     <listener class="com.intellij.openapi.fileEditor.impl.FileDocumentCommonText"
               topic="com.intellij.openapi.fileEditor.FileDocumentManagerListenerBackgroundable"/>
+    <listener class="com.intellij.featureStatistics.ActionsLocalSummaryListener"
+              topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
   </applicationListeners>
   <projectListeners>
-    <listener class="com.intellij.openapi.fileEditor.impl.EditorHistoryManager$MyEditorManagerListener"
+    <listener class="com.intellij.openapi.fileEditor.history.EditorHistoryManager$MyEditorManagerListener"
               topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
+    <listener class="com.intellij.openapi.fileEditor.history.LegacyRecentPlacesListenerBridge"
+              topic="com.intellij.openapi.fileEditor.history.RecentPlacesListener"/>
     <listener class="com.intellij.notification.impl.NotificationsListener"
               activeInHeadlessMode="false"
               activeInTestMode="false"

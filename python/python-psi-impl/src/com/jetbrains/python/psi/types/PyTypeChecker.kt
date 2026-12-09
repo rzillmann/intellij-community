@@ -1,7 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi.types
 
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.util.Computable
+import com.intellij.openapi.util.RecursionGuard
 import com.intellij.openapi.util.RecursionManager
 import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.component1
@@ -16,12 +18,13 @@ import com.jetbrains.python.ProtectionLevel
 import com.jetbrains.python.PyCustomType
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyPsiBundle
-import com.jetbrains.python.PythonRuntimeService
 import com.jetbrains.python.codeInsight.PyCodeInsightCounters
 import com.jetbrains.python.codeInsight.PyCodeInsightCounters.Counter
+import com.jetbrains.python.codeInsight.stdlib.PyStdlibTypeProvider
 import com.jetbrains.python.codeInsight.typing.ProtocolAndSubclassElements
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
-import com.jetbrains.python.codeInsight.typing.getProtocolMembers
+import com.jetbrains.python.codeInsight.typing.getAllProtocolMembers
+import com.jetbrains.python.codeInsight.typing.getProtocolChain
 import com.jetbrains.python.codeInsight.typing.inspectProtocolSubclass
 import com.jetbrains.python.codeInsight.typing.isProtocol
 import com.jetbrains.python.documentation.PythonDocumentationProvider
@@ -34,6 +37,8 @@ import com.jetbrains.python.psi.PyExpression
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyListLiteralExpression
+import com.jetbrains.python.psi.PyNamedParameter
+import com.jetbrains.python.psi.PyQualifiedNameOwner
 import com.jetbrains.python.psi.PySequenceExpression
 import com.jetbrains.python.psi.PyStarExpression
 import com.jetbrains.python.psi.PyTargetExpression
@@ -48,6 +53,8 @@ import com.jetbrains.python.psi.impl.PyPsiUtils
 import com.jetbrains.python.psi.impl.PyTargetExpressionImpl
 import com.jetbrains.python.psi.impl.PyTypeProvider
 import com.jetbrains.python.psi.resolve.PyResolveContext
+import com.jetbrains.python.psi.resolve.pythonInterpreterIfReady
+import com.intellij.python.sdk.backend.languageLevel
 import com.jetbrains.python.psi.types.PyCallableParameterMapping.mapCallableParameters
 import com.jetbrains.python.psi.types.PyInferredVarianceJudgment.getDeclaredOrInferredVariance
 import com.jetbrains.python.psi.types.PyLiteralStringType.Companion.match
@@ -57,13 +64,14 @@ import com.jetbrains.python.psi.types.PyTypeChecker.convertToType
 import com.jetbrains.python.psi.types.PyTypeChecker.expandTupleTypeParameters
 import com.jetbrains.python.psi.types.PyTypeChecker.match
 import com.jetbrains.python.psi.types.PyTypeChecker.recordFrame
+import com.jetbrains.python.psi.types.PyTypeChecker.recordFrameBool
 import com.jetbrains.python.psi.types.PyTypeChecker.recordLeaf
+import com.jetbrains.python.psi.types.PyTypeChecker.withoutRecording
 import com.jetbrains.python.psi.types.PyTypeParameterMapping.Option.USE_DEFAULTS
 import com.jetbrains.python.psi.types.PyTypeUtil.derefOrUnknown
 import com.jetbrains.python.psi.types.PyTypeUtil.toStream
 import com.jetbrains.python.pyi.PyiFile
 import com.jetbrains.python.pyi.PyiUtil
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
 import org.jetbrains.annotations.ApiStatus
 import java.util.Collections
 import java.util.Optional
@@ -73,6 +81,35 @@ import kotlin.jvm.optionals.getOrDefault
 import kotlin.jvm.optionals.getOrElse
 
 object PyTypeChecker {
+  /**
+   * The guard that holds a frame per [match] on the current stack.
+   *
+   * [matchesInProgress] detects a cycle, so the guard never prevents recursion here. The frames stay
+   * because [RecursionGuard.prohibitResultCaching] needs them.
+   */
+  private val matchGuard: RecursionGuard<Pair<PyType?, PyType?>> = RecursionManager.createGuard("PyTypeChecker.match")
+
+  /**
+   * The (expected, actual) pair of every [match] on the current stack, mapped to the instance that
+   * [matchGuard] holds a frame for.
+   *
+   * A recursive type or a self-referential protocol repeats a pair. The match is coinductive. The cycle
+   * holds if nothing along it contradicts it, so a repeat answers `true`. [RecursionManager] answered the
+   * same, but it also throws in a test that asserts on recursion prevention. That assertion cancels the
+   * daemon and fails the highlighting test. See PY-87896.
+   *
+   * The map keeps the instance instead of only the pair, because [RecursionGuard.prohibitResultCaching]
+   * finds the frame of a computation by identity.
+   */
+  private val matchesInProgress: ThreadLocal<MutableMap<Pair<PyType?, PyType?>, Pair<PyType?, PyType?>>> =
+    ThreadLocal.withInitial { HashMap() }
+
+  /**
+   * The largest number of parameter combinations that [matchSingleCallableAgainstOverloads] checks.
+   * Above it, the check is [matchAnyMember] only.
+   */
+  private const val MAX_OVERLOAD_PARAMETER_COMBINATIONS = 24
+
   /**
    * The widest composite type that still gets a per-member breakdown. Past it, matching short-circuits and
    * records one summarizing reason. `0` means no bound.
@@ -150,11 +187,7 @@ object PyTypeChecker {
     anchor: PsiElement? = null,
     substitutions: GenericSubstitutions? = null,
   ): PyTypeMismatchExplanation? {
-    val baseSubstitutions = substitutions?.addToCopy(null, null, null) ?: GenericSubstitutions()
-    val matchContext = MatchContext(context, baseSubstitutions, false)
-    val collector = DiagnosticsCollector()
-    matchContext.diagnostics = collector
-    matchContext.anchor = anchor
+    val (matchContext, collector) = explanationContext(context, anchor, substitutions)
     val matched = match(expected, actual, matchContext).getOrDefault(true)
     if (matched) return null
     val roots = collector.current
@@ -169,6 +202,52 @@ object PyTypeChecker {
       )
     }
   }
+
+  /**
+   * Explains why the type [parameterType] of a parameter does not accept [argumentType], a type that a caller can pass to it.
+   * The breakdown names the parameter as the match of two parameter lists does: by [parameterName], or by [oneBasedIndex]
+   * when the parameter has no name.
+   *
+   * Returns `null` when the types match. [substitutions] is copied, as in [explainMismatch].
+   */
+  @ApiStatus.Internal
+  fun explainParameterMismatch(
+    parameterName: String?,
+    oneBasedIndex: Int?,
+    parameterType: PyType?,
+    argumentType: PyType?,
+    context: TypeEvalContext,
+    anchor: PsiElement?,
+    substitutions: GenericSubstitutions?,
+  ): PyTypeMismatchExplanation? {
+    val (matchContext, collector) = explanationContext(context, anchor, substitutions)
+    val matched = recordFrame(matchContext, { parameterTypeIncompatible(parameterName) }, {
+      PyMismatchStep.ContravariantParameter(parameterName, oneBasedIndex,
+                                            codifiedContravariantType(matchContext, argumentType),
+                                            codifiedContravariantType(matchContext, parameterType))
+    }) {
+      match(parameterType, argumentType, matchContext)
+    }
+    if (matched.getOrDefault(true)) return null
+    return collector.current.singleOrNull()
+  }
+
+  private fun explanationContext(
+    context: TypeEvalContext,
+    anchor: PsiElement?,
+    substitutions: GenericSubstitutions?,
+  ): Pair<MatchContext, DiagnosticsCollector> {
+    val baseSubstitutions = substitutions?.addToCopy(null, null, null) ?: GenericSubstitutions()
+    val collector = DiagnosticsCollector()
+    val matchContext = MatchContext(context, baseSubstitutions, false)
+    matchContext.diagnostics = collector
+    matchContext.anchor = anchor
+    return matchContext to collector
+  }
+
+  private fun parameterTypeIncompatible(parameterName: String?): ProblemMessage =
+    if (parameterName != null) PyPsiBundle.problemMessage("INSP.type.checker.breakdown.parameter.type.incompatible.named", parameterName)
+    else PyPsiBundle.problemMessage("INSP.type.checker.breakdown.parameter.type.incompatible")
 
   /**
    * Runs [body] and, only while a breakdown is being collected, records a node carrying [message]
@@ -348,12 +427,20 @@ object PyTypeChecker {
     return matched
   }
 
-  /** Best-effort reason a protocol member didn't match, used as the breakdown node above the type leaf. */
-  private fun protocolMemberFailureMessage(protocolMember: PyTypeMember, candidates: List<PyTypeMember>): ProblemMessage {
-    val name = protocolMember.name
+  /**
+   * Best-effort reason a protocol member didn't match, used as the breakdown node above the type leaf.
+   * The name of the protocol member links to [subclassMember], the member that this frame checks.
+   */
+  private fun protocolMemberFailureMessage(
+    protocolMember: PyTypeMember,
+    subclassMember: PyTypeMember,
+    candidates: List<PyTypeMember>,
+    context: TypeEvalContext,
+  ): ProblemMessage {
+    val name: Any? = protocolMember.name?.let { memberReference(subclassMember, it) ?: it }
     val candidate = candidates.singleOrNull()
     if (candidate != null) {
-      if (protocolMember.isWritable && !candidate.isWritable) {
+      if (PyTypeUtil.isSettable(protocolMember, context) && !PyTypeUtil.isSettable(candidate, context)) {
         return PyPsiBundle.problemMessage("INSP.type.checker.breakdown.member.not.writable", name)
       }
       if (protocolMember.isClassVar != candidate.isClassVar) {
@@ -363,15 +450,34 @@ object PyTypeChecker {
     return PyPsiBundle.problemMessage("INSP.type.checker.breakdown.member.incompatible", name)
   }
 
+  /** [name] as a link to the declaration of [member], or null when the declaration has no qualified name. */
+  private fun memberReference(member: PyTypeMember, name: String): PyInspectionMessages.CodifiedParam? =
+    (member.element as? PyQualifiedNameOwner)?.let { PyInspectionMessages.CodifiedParam.ofReference(it, name) }
+
   private fun match(expected: PyType?, actual: PyType?, context: MatchContext): Optional<Boolean> {
     PyCodeInsightCounters.inc(Counter.MATCH_STEPS)
+    ProgressManager.checkCanceled()
     PyAnyType.validate(expected)
     PyAnyType.validate(actual)
-    val result = RecursionManager.doPreventingRecursion(expected to actual, false) {
-      matchImpl(expected, actual, context)
+    val key = expected to actual
+    val inProgress = matchesInProgress.get()
+    val enclosing = inProgress.putIfAbsent(key, key)
+    if (enclosing != null) {
+      // Answer the cycle, and keep the caching contract of the guard. An enclosing CachedValue must not
+      // store a result that depends on the assumption.
+      matchGuard.prohibitResultCaching(enclosing)
+      return Optional.of(true)
     }
+    try {
+      val result = matchGuard.doPreventingRecursion(key, false) {
+        matchImpl(expected, actual, context)
+      }
 
-    return result ?: Optional.of(true)
+      return result ?: Optional.of(true)
+    }
+    finally {
+      inProgress.remove(key)
+    }
   }
 
   /**
@@ -418,6 +524,10 @@ object PyTypeChecker {
       return match(expected, actual, context)
     }
 
+    if (actual is PyTypeVarType && actual in context.mySubstitutions.getRigidTypeVars(KeyImpl)) {
+      return Optional.of(matchRigidTypeVar(expected, actual, context))
+    }
+
     if (actual is PyTypeVarTupleType && context.reversedSubstitutions) {
       return Optional.of(match(actual, expected, context))
     }
@@ -430,6 +540,10 @@ object PyTypeChecker {
       return Optional.of(match(actual, expected, context))
     }
 
+    if (expected is PyTypeVarType && expected in context.mySubstitutions.getRigidTypeVars(KeyImpl)) {
+      return Optional.of(matchRigidExpectedTypeVar(expected, actual, context))
+    }
+
     if (expected is PyTypeVarType) {
       return Optional.of(match(expected, actual, context))
     }
@@ -439,6 +553,10 @@ object PyTypeChecker {
     }
 
     if (actual is PySelfType && context.reversedSubstitutions) {
+      return Optional.of(match(actual, expected, context))
+    }
+
+    if (actual is PyParamSpecType && context.reversedSubstitutions) {
       return Optional.of(match(actual, expected, context))
     }
 
@@ -512,6 +630,14 @@ object PyTypeChecker {
       return Optional.of(match(expected, actual, context))
     }
 
+    // `TypeGuard[T]` and `TypeIs[T]` are assignable to `bool`, but `bool` is not assignable to them.
+    if (expected is PyNarrowedType) {
+      recordLeaf(context, { PyMismatchStep.Nominal(codifiedType(context, actual), codifiedType(context, expected)) }) {
+        PyPsiBundle.problemMessage("INSP.type.checker.type.not.assignable", codifiedType(context, actual), codifiedType(context, expected))
+      }
+      return Optional.of(false)
+    }
+
     if (expected is PyClassType && actual is PyClassType) {
       val collector = context.diagnostics
       val reasonsBefore = collector?.current?.size ?: 0
@@ -563,40 +689,34 @@ object PyTypeChecker {
       return match(expected, actual.moduleClassType ?: PyAnyType.unknown, context)
     }
 
-    // Handle PyOverloadType matching. Each branch fans out over candidate overloads; we discard the
-    // per-candidate dead-ends ([withoutRecording]) and record a single summarizing leaf instead.
+    // For assignability, an overload is the intersection of its items: the expected side needs `all` items,
+    // the actual side needs `any` item. A callable class or protocol first gives its `__call__` type.
+    // Each branch discards the per-item dead-ends ([withoutRecording]) and records a single summarizing leaf instead.
     if (expected is PyOverloadType) {
-      if (actual is PyOverloadType) {
-        // When both are overload types, check if all overloads in expected have a match in actual (subset matching)
-        val matched = withoutRecording(context) {
-          expected.items.all { expectedItem ->
-            actual.items.any { actualItem ->
-              match(expectedItem, actualItem, context).getOrDefault(false)
-            }
-          }
+      val matched = withoutRecording(context) {
+        if (actual is PyClassLikeType && actual.isCallable) {
+          matchOverloadWithCallable(expected, actual, context, true)
         }
-        return Optional.of(recordOverloadLeaf(context, expected, actual, matched))
+        else {
+          // An actual overload can match an item with any of its own items, so the choice is arbitrary.
+          matchAllMembers(expected, expected.items, actual, if (actual is PyOverloadType) context.withoutBoundSides() else context)
+        }
       }
-      // If expected is overload but actual is not, check if actual is a callable class/protocol
-      // Extract the __call__ type and compare with the overload
-      if (actual is PyClassLikeType && actual.isCallable) {
-        val matched = withoutRecording(context) { matchOverloadWithCallable(expected, actual, context, true) }
-        return Optional.of(recordOverloadLeaf(context, expected, actual, matched))
-      }
-      return Optional.of(recordOverloadLeaf(context, expected, actual, false))
+      return Optional.of(recordOverloadLeaf(context, expected, actual, matched))
     }
 
     if (actual is PyOverloadType) {
-      // If actual is overload but expected is not, first check if expected is a callable protocol
-      if (expected is PyClassLikeType && expected.isCallable) {
-        val matched = withoutRecording(context) { matchOverloadWithCallable(actual, expected, context, false) }
-        return Optional.of(recordOverloadLeaf(context, expected, actual, matched))
+      if (expected is PyClassLikeType) {
+        val protocolMembers = expected.protocolMembersBesideCall(context.context)
+        if (protocolMembers != null && !matchFunctionAttributes(expected, protocolMembers, actual, context)) {
+          return Optional.of(false)
+        }
       }
-      // Otherwise, check if any overload in actual matches expected.
-      // An overload is tried on a copy first, so that a failed overload does not bind type parameters for the next one.
       val matched = withoutRecording(context) {
-        actual.items.any { item ->
-          matchOnCopy(context) { match(expected, item, it) } == Optional.of(true)
+        when {
+          expected is PyClassLikeType && expected.isCallable -> matchOverloadWithCallable(actual, expected, context, false)
+          expected is PyCallableType && expected !is PyClassLikeType -> matchSingleCallableAgainstOverloads(expected, actual, context)
+          else -> matchAnyMember(expected, actual, actual.items, context, onCopy = true)
         }
       }
       return Optional.of(recordOverloadLeaf(context, expected, actual, matched))
@@ -612,18 +732,60 @@ object PyTypeChecker {
     return Optional.of(numericMatch)
   }
 
+  /**
+   * Matches with the first of [candidates] that [matches] accepts, and keeps its substitutions.
+   * Each candidate is tried on a copy, so that a failed candidate leaves no trace in [context].
+   * When more than one candidate matches, the choice is arbitrary, so the substitutions do not keep their bound sides.
+   */
+  private fun <T> matchFirstCandidate(candidates: Iterable<T>, context: MatchContext, matches: (T, MatchContext) -> Boolean): Boolean {
+    var firstMatch: Pair<T, GenericSubstitutions>? = null
+    for (candidate in candidates) {
+      val substitutions = context.mySubstitutions.copy(KeyImpl)
+      if (!matches(candidate, context.withSubstitutions(substitutions))) continue
+      val first = firstMatch
+      if (first == null) {
+        firstMatch = candidate to substitutions
+        continue
+      }
+      return matchOnCopy(context.withoutBoundSides()) { Optional.of(matches(first.first, it)) } == Optional.of(true)
+    }
+    val (_, firstSubstitutions) = firstMatch ?: return false
+    context.mySubstitutions.replaceWith(firstSubstitutions, KeyImpl)
+    return true
+  }
+
   private fun match(
     expectedNarrowedType: PyNarrowedType,
     actualNarrowedType: PyNarrowedType,
     context: MatchContext,
   ): Optional<Boolean> {
-    if (expectedNarrowedType.typeIs != actualNarrowedType.typeIs) {
+    // The negation of a narrowed type is a plain `bool`.
+    if (expectedNarrowedType.typeIs != actualNarrowedType.typeIs || expectedNarrowedType.negated != actualNarrowedType.negated) {
+      recordLeaf(context, { PyMismatchStep.Nominal(codifiedType(context, actualNarrowedType), codifiedType(context, expectedNarrowedType)) }) {
+        PyPsiBundle.problemMessage("INSP.type.checker.type.not.assignable",
+                                   codifiedType(context, actualNarrowedType), codifiedType(context, expectedNarrowedType))
+      }
       return Optional.of(false)
     }
-    if (expectedNarrowedType.typeIs) {
-      return Optional.of(expectedNarrowedType.narrowedType == actualNarrowedType.narrowedType)
+    val expectedTarget = expectedNarrowedType.narrowedType
+    val actualTarget = actualNarrowedType.narrowedType
+    if (!expectedNarrowedType.typeIs) {
+      return Optional.of(recordTypeArgumentFrame(context, 0, null, null, expectedTarget, actualTarget) {
+        match(expectedTarget, actualTarget, context).getOrElse { false }
+      })
     }
-    return match(expectedNarrowedType.narrowedType, actualNarrowedType.narrowedType, context)
+    return Optional.of(matchInvariant(
+      expectedTarget, actualTarget, context,
+      inFrame = { body -> recordTypeArgumentFrame(context, 0, null, null, expectedTarget, actualTarget, body) },
+    ) {
+      val typeIs = PyInspectionMessages.CodifiedParam("TypeIs", "<code>TypeIs</code>")
+      recordLeaf(context, {
+        PyMismatchStep.Invariant("T", typeIs, codifiedType(context, actualTarget), codifiedType(context, expectedTarget))
+      }) {
+        PyPsiBundle.problemMessage("INSP.type.checker.breakdown.type.argument.invariant",
+                                   "T", typeIs, codifiedType(context, actualTarget), codifiedType(context, expectedTarget))
+      }
+    })
   }
 
   private fun match(expected: PyTypeFormType, actual: PyType?, context: MatchContext): Boolean {
@@ -660,6 +822,51 @@ object PyTypeChecker {
   }
 
   /**
+   * Matches [actual], a rigid type variable (see [rigidSubstitutions]).
+   * A type variable that the match solves takes [actual] as its substitution, and a union matches when one of its members matches.
+   * Otherwise, the bound or the constraints of [actual] must match [expected].
+   */
+  private fun matchRigidTypeVar(expected: PyType?, actual: PyTypeVarType, context: MatchContext): Boolean {
+    if (expected.isAnyOrUnknown) return true
+    if (expected is PyTypeVarType) {
+      return expected !in context.mySubstitutions.getRigidTypeVars(KeyImpl) && match(expected, actual, context)
+    }
+    if (expected is PyUnionType &&
+        withoutDiagnostics(context) { matchOnCopy(context) { Optional.of(match(expected, actual, it)) } }.get()) {
+      return true
+    }
+    val upperBound = upperBound(actual) ?: return true
+    return match(expected, upperBound, context).getOrDefault(true)
+  }
+
+  /**
+   * Matches [actual] with [expected], a rigid type variable (see [rigidSubstitutions]) other than [actual].
+   * Only an unknown type, `Never`, a union of matching members, and a type parameter that the match does not fix match it.
+   * A rigid type variable in [actual] went to [matchRigidTypeVar] before.
+   */
+  private fun matchRigidExpectedTypeVar(expected: PyType, actual: PyType?, context: MatchContext): Boolean {
+    return when {
+      actual.isAnyOrUnknown || actual is PyNeverType || actual is PyTypeParameterType -> true
+      actual is PyUnionType -> match(expected, actual, context)
+      else -> false
+    }
+  }
+
+  /**
+   * The bound or the constraints of [typeVar], or `object` when it has neither.
+   * It is the class object of that type when [typeVar] is a definition.
+   */
+  private fun upperBound(typeVar: PyTypeVarType): PyType? {
+    val bound = typeVar.effectiveBound
+    val upperBound = if (bound.isUnknown) {
+      val anchor = typeVar.scopeOwner ?: typeVar.declarationElement ?: return null
+      PyBuiltinCache.getInstance(anchor).objectType ?: return null
+    }
+    else bound
+    return if (typeVar.isDefinition) convertToClass(upperBound) else upperBound
+  }
+
+  /**
    * Match `actual` versus [PyTypeVarType] expected.
    *
    *
@@ -691,6 +898,7 @@ object PyTypeChecker {
     var safeActual = if (constraints.isEmpty() && bound is PyLiteralStringType) actual else replaceLiteralStringWithStr(actual, context.context)
     safeActual = PyNumericTowerUtil.enrich(safeActual)
 
+    var newBoundSide = context.boundSide
     if (substitutedRef != null) {
       val substitution = substitutedRef.get()
       if (expected == safeActual || expected == substitution) {
@@ -703,6 +911,15 @@ object PyTypeChecker {
       }
       if (expected in context.mySubstitutions.getFrozenTypeVars(KeyImpl)) {
         return false
+      }
+      // A lower bound and an upper bound that are not compatible leave no solution, so widening would hide the error.
+      val substitutionBoundSide = context.mySubstitutions.getTypeVarBoundSide(expected, KeyImpl)
+      if (newBoundSide != null && substitutionBoundSide != null && newBoundSide != substitutionBoundSide) {
+        return false
+      }
+      // A widened substitution keeps the part with no known side, so it gets no side either.
+      if (substitutionBoundSide == null) {
+        newBoundSide = null
       }
       if (!matchHelper.match(safeActual, substitution)) {
         safeActual = PyUnionType.unionOrUnknown(safeActual, substitution)
@@ -731,7 +948,9 @@ object PyTypeChecker {
         if (isWidenBoundsCase(expected, context.context)) PyLiteralType.upcastLiteralToClass(safeActual)
         else safeActual
       else constraints[matchedConstraintIndex]
-      context.mySubstitutions.putTypeVar(expected, Ref(type), KeyImpl)
+      if (!occursIn(expected, type, context.context)) {
+        context.mySubstitutions.putTypeVar(expected, Ref(type), KeyImpl, boundSide = newBoundSide)
+      }
     }
     else {
       val effectiveBound = expected.effectiveBound
@@ -743,6 +962,21 @@ object PyTypeChecker {
     return true
   }
 
+  /**
+   * Returns true if [type] is not [typeVar] itself but contains it, for example `T` in `list[T]`.
+   * A binding of [typeVar] to such a type is cyclic, and a later match against it recurses endlessly.
+   *
+   * TODO: After [MatchContext.reversedSubstitutions] is obsolete (i.e., when CSP is the single instance to
+   *       compute substitutions), re-visit this check and remove it if it is no longer needed.
+   */
+  private fun occursIn(typeVar: PyTypeVarType, type: PyType?, context: TypeEvalContext): Boolean {
+    if (type == null || type == typeVar) {
+      return false
+    }
+    val normalized = if (typeVar.isDefinition) typeVar.toInstance() else typeVar
+    return normalized in type.collectGenerics(context).allTypeParameters
+  }
+
   private fun match(expected: PySelfType, actual: PyType?, context: MatchContext): Boolean {
     if (actual.isAnyOrUnknown) return true
     val selfType = context.mySubstitutions.selfType
@@ -751,6 +985,11 @@ object PyTypeChecker {
       return match(substitution, actual, context).getOrDefault(false)
     }
     if (actual !is PySelfType) {
+      // A class with an `Any` or an unresolved base, such as `NotImplementedType`, matches `Self` as `matchClasses` matches it to a class.
+      if (actual is PyClassType && actual.isDefinition == expected.isDefinition &&
+          PyUtil.hasUnresolvedAncestors(actual.pyClass, context.context)) {
+        return true
+      }
       // A final class has no subclass, so `Self` in it denotes the class itself. A class with own type parameters
       // is excluded: `Self` then denotes the class with those parameters, which the bare scope type cannot express.
       return PyTypingTypeProvider.isFinalClass(expected.pyClass, context.context) &&
@@ -881,6 +1120,12 @@ object PyTypeChecker {
     return true
   }
 
+  /**
+   * Matches the parameters [actual] against `Concatenate[X1, ..., Xn, P]`.
+   * The prefix types are positional-only parameters, so each one needs a parameter of [actual] that takes it as a positional
+   * argument. A parameter is contravariant, so that parameter must accept the prefix type.
+   * The parameters of [actual] after the prefix match `P`.
+   */
   private fun match(expected: PyConcatenateType, actual: PyType?, context: MatchContext): Boolean {
     if (actual == null) return true
     val expectedFirstTypes = expected.firstTypes
@@ -890,45 +1135,77 @@ object PyTypeChecker {
       if (expectedPrefixSize > actual.firstTypes.size) {
         return false
       }
-      val actualFirstTypes = actual.firstTypes.subList(0, expectedPrefixSize)
-      if (!match(expectedFirstTypes, actualFirstTypes, context)) {
+      val prefixMatches = expectedFirstTypes.zip(actual.firstTypes).all { (expectedType, actualType) ->
+        matchParameterType(expectedType, actualType, context).getOrDefault(true)
+      }
+      if (!prefixMatches) {
         return false
       }
       if (expectedParamSpec == null) {
         return true
       }
-      if (actualFirstTypes.size > expectedPrefixSize) {
-        return match(
-          expectedParamSpec,
-          PyConcatenateType(
-            expectedFirstTypes.subList(0, actualFirstTypes.size),
-            actual.paramSpec
-          ), context
-        )
-      }
-      else {
-        return match(expectedParamSpec, actual.paramSpec, context)
-      }
+      val actualRestTypes = actual.firstTypes.subList(expectedPrefixSize, actual.firstTypes.size)
+      val actualRest = if (actualRestTypes.isEmpty()) actual.paramSpec else PyConcatenateType(actualRestTypes, actual.paramSpec)
+      return match(expectedParamSpec, actualRest, context)
     }
     else if (actual is PyCallableParameterListType) {
-      if (expectedPrefixSize > actual.parameters.size) {
-        return false
-      }
-      val actualFirstParamTypes =
-        actual.parameters.subList(0, expectedPrefixSize).map { it.getType(context.context) }
-      if (!match(expectedFirstTypes, actualFirstParamTypes, context)) {
-        return false
-      }
+      val restParameters = matchConcatenatePrefix(expectedFirstTypes, actual.parameters, context) ?: return false
       if (expectedParamSpec == null) {
         return true
       }
-      return match(
-        expectedParamSpec,
-        PyCallableParameterListTypeImpl(ContainerUtil.subList(actual.parameters, expectedPrefixSize)),
-        context
-      )
+      return match(expectedParamSpec, PyCallableParameterListTypeImpl(restParameters), context)
     }
     return false
+  }
+
+  /**
+   * Matches the positional-only [prefixTypes] of a `Concatenate` against the first of [parameters].
+   * Returns the parameters that remain for the `ParamSpec`, or null when the prefix does not match.
+   * A `*args` parameter takes each remaining prefix type and stays in the result, because it takes more positional arguments.
+   */
+  private fun matchConcatenatePrefix(
+    prefixTypes: List<PyType?>,
+    parameters: List<PyCallableParameter>,
+    context: MatchContext,
+  ): List<PyCallableParameter>? {
+    val unpackedParameters = ParamHelper.unpackPositionalContainerParameters(parameters, context.context)
+    var index = 0
+    for (prefixType in prefixTypes) {
+      while (unpackedParameters.getOrNull(index)?.isPositionOnlySeparator == true) {
+        index++
+      }
+      val parameter = unpackedParameters.getOrNull(index) ?: return null
+      if (parameter.isKeywordOnlySeparator || parameter.isKeywordContainer) {
+        return null
+      }
+      val parameterType = parameter.getArgumentType(context.context)
+      if (!parameter.isPositionalContainer) {
+        index++
+      }
+      else if (parameterType is PyPositionalVariadicType) {
+        // A `*args: *Ts` takes positional arguments of the types that solve `Ts`
+        continue
+      }
+      if (!matchParameterType(prefixType, parameterType, context).getOrDefault(true)) {
+        return null
+      }
+    }
+    if (unpackedParameters.getOrNull(index)?.isPositionOnlySeparator == true) {
+      index++
+    }
+    return unpackedParameters.subList(index, unpackedParameters.size)
+  }
+
+  /**
+   * Matches the parameter type [actualType] of the actual callable against the parameter type [expectedType] of the expected one.
+   * A parameter is contravariant: the actual callable must accept every argument that the expected callable accepts.
+   */
+  private fun matchParameterType(expectedType: PyType?, actualType: PyType?, context: MatchContext): Optional<Boolean> {
+    val reversedContext = context.reverseSubstitutions()
+    return if (reversedContext.reversedSubstitutions)
+      match(actualType, expectedType, reversedContext)
+    else
+      match(expectedType, actualType, reversedContext)
   }
 
   private fun match(
@@ -937,14 +1214,60 @@ object PyTypeChecker {
     context: MatchContext,
   ): Boolean {
     if (actual == null) return true
+    if (actual is PyConcatenateType) return matchConcatenateAgainstParameters(expectedParameters.parameters, actual, context)
     if (actual !is PyCallableParameterListType) return false
     return match(expectedParameters, actual, context)
   }
 
+  /**
+   * Matches the actual parameters `Concatenate[X1, ..., Xn, ...]` against [expectedParameters].
+   * A call through the expected callable must pass the first n arguments by position, so each one needs a positional-only
+   * parameter of [expectedParameters], or `*args`, of a type that the prefix type accepts. The `...` takes the other
+   * arguments. A `ParamSpec` in place of the `...` is not matched against a parameter list.
+   */
+  private fun matchConcatenateAgainstParameters(
+    expectedParameters: List<PyCallableParameter>,
+    actual: PyConcatenateType,
+    context: MatchContext,
+  ): Boolean {
+    if (actual.paramSpec != null) return false
+    val parameters = ParamHelper.unpackPositionalContainerParameters(expectedParameters, context.context)
+    val positionOnlySeparatorIndex = parameters.indexOfFirst { it.isPositionOnlySeparator }
+    var index = 0
+    for (prefixType in actual.firstTypes) {
+      while (parameters.getOrNull(index)?.isPositionOnlySeparator == true) {
+        index++
+      }
+      val parameter = parameters.getOrNull(index) ?: return false
+      val parameterType = parameter.getArgumentType(context.context)
+      if (parameter.isPositionalContainer && parameterType is PyPositionalVariadicType) {
+        // A `*args: *Ts` takes positional arguments of the types that solve `Ts`
+        continue
+      }
+      if (!parameter.isPositionalContainer) {
+        val isPositionOnly = index < positionOnlySeparatorIndex || parameter.name == null ||
+                             parameter.protectionLevel == ProtectionLevel.PRIVATE
+        if (!isPositionOnly || parameter.isKeywordOnlySeparator || parameter.isKeywordContainer) {
+          return false
+        }
+        index++
+      }
+      if (!matchParameterType(parameterType, prefixType, context).getOrDefault(true)) {
+        return false
+      }
+    }
+    return true
+  }
+
   /** Whether [composite] is too wide for a per-member breakdown. See [maxBreakdownMembers]. */
   private fun exceedsBreakdownBound(composite: PyCompositeTypeBase): Boolean {
+    return exceedsBreakdownBound(composite.members)
+  }
+
+  /** Whether [members] are too many for a per-member breakdown. See [maxBreakdownMembers]. */
+  private fun exceedsBreakdownBound(members: Collection<PyType?>): Boolean {
     val bound = maxBreakdownMembers()
-    return bound > 0 && composite.members.size > bound
+    return bound > 0 && members.size > bound
   }
 
   private fun match(expected: PyType, actual: PyUnionType, context: MatchContext): Boolean {
@@ -1051,13 +1374,66 @@ object PyTypeChecker {
       PyMismatchStep.NoUnionMember(codifiedType(context, actual), codifiedType(context, expected))
     }) {
       // Past the bound the summary node keeps its line but loses the per-member sub-reasons.
-      if (exceedsBreakdownBound(expected)) {
-        withoutDiagnostics(context) { expected.members.any { type: PyType? -> match(type, actual, context).getOrDefault(true) } }
+      val matchesMember = if (exceedsBreakdownBound(expected)) {
+        withoutDiagnostics(context) { matchAnyUnionMember(expected.members, actual, context) }
       }
       else {
-        expected.members.any { type: PyType? -> match(type, actual, context).getOrDefault(true) }
+        matchAnyUnionMember(expected.members, actual, context)
+      }
+      matchesMember || matchLiteralExpansion(expected, actual, context)
+    }
+  }
+
+  /**
+   * Matches each literal value of [actual] against the union [expected], for example `bool` against `Literal[True, False]`.
+   * A `bool` is one of its two literals, and an enum is one of its members, unless it derives from `enum.Flag`.
+   * The match runs on a copy of the substitutions and only when [expected] has a `bool` literal or a member literal of
+   * the class of [actual].
+   */
+  private fun matchLiteralExpansion(expected: PyUnionType, actual: PyType, context: MatchContext): Boolean {
+    if (actual !is PyClassType || actual is PyLiteralType || actual.isDefinition || actual.isParameterized) return false
+    val actualClass = actual.pyClass
+    val isBool = actualClass == PyBuiltinCache.getInstance(actualClass).boolType?.pyClass
+    val hasLiteralOfActualClass = expected.members.any {
+      it is PyLiteralType && it.pyClass == actualClass && (isBool || it.enumMemberName != null)
+    }
+    if (!hasLiteralOfActualClass) return false
+    val expectedType: PyType = expected
+    val matchesLiteral = { literal: PyType, copy: MatchContext -> match(expectedType, literal, copy).getOrDefault(false) }
+    if (isBool) {
+      val literals = listOf(true, false).map { PyLiteralType.boolLiteral(actualClass, it) ?: return false }
+      return matchOnCopy(context) { copy -> Optional.of(literals.all { matchesLiteral(it, copy) }) } == Optional.of(true)
+    }
+    val typeEvalContext = context.context
+    if (!PyStdlibTypeProvider.isCustomEnum(actualClass, typeEvalContext) || actualClass.isSubclass(PyNames.TYPE_ENUM_FLAG, typeEvalContext)) {
+      return false
+    }
+    return matchOnCopy(context) { copy ->
+      var hasMembers = false
+      val allMatch = PyStdlibTypeProvider.getEnumMembers(actualClass, typeEvalContext).allMatch { hasMembers = true; matchesLiteral(it, copy) }
+      Optional.of(hasMembers && allMatch)
+    } == Optional.of(true)
+  }
+
+  /**
+   * Matches [actual] against any of the expected union [members].
+   * When the match solves type variables and more than one member matches, the choice is arbitrary.
+   * Then the substitutions do not keep their bound sides.
+   */
+  private fun matchAnyUnionMember(members: Collection<PyType?>, actual: PyType, context: MatchContext): Boolean {
+    val matchesMember = { member: PyType?, memberContext: MatchContext -> match(member, actual, memberContext).getOrDefault(true) }
+    // In a reversed match, the type variables to solve are in [actual].
+    if (!context.tracksBoundSides || !actual.hasGenerics(context.context) && members.none { it.hasGenerics(context.context) }) {
+      return members.any { matchesMember(it, context) }
+    }
+    if (matchFirstCandidate(members, context, matchesMember)) return true
+    // Run the failed match again on [context], so that it records the breakdown.
+    if (context.diagnostics != null) {
+      for (member in members) {
+        val _ = matchesMember(member, context)
       }
     }
+    return false
   }
 
   /**
@@ -1065,17 +1441,44 @@ object PyTypeChecker {
    * accepted wherever either member is. Mirrors the expected-side union case.
    */
   private fun match(expected: PyType, actual: PyIntersectionType, context: MatchContext): Boolean {
+    return matchAnyMember(expected, actual, actual.members, context, onCopy = false)
+  }
+
+  /**
+   * Matches [expected] against the provided value [actual] that has all of [members], for example an intersection or an overload.
+   * The quantifier is `any`. With [onCopy], each member runs on a copy of the substitutions.
+   * Then a failed member binds no type parameters for the next member.
+   * When more than one member can match, the choice is arbitrary, so the substitutions do not keep their bound sides.
+   */
+  private fun matchAnyMember(
+    expected: PyType?,
+    actual: PyType?,
+    members: Collection<PyType?>,
+    context: MatchContext,
+    onCopy: Boolean,
+  ): Boolean {
+    val matchesAnyMember = {
+      when {
+        onCopy && context.tracksBoundSides ->
+          matchFirstCandidate(members, context) { member, memberContext -> match(expected, member, memberContext) == Optional.of(true) }
+        onCopy -> members.any { member -> matchOnCopy(context) { match(expected, member, it) } == Optional.of(true) }
+        else -> {
+          val memberContext = if (members.size > 1) context.withoutBoundSides() else context
+          members.any { member -> match(expected, member, memberContext).getOrDefault(false) }
+        }
+      }
+    }
     return recordFrameBool(context, {
       PyPsiBundle.problemMessage("INSP.type.checker.breakdown.intersection.member.not.assignable",
                                  codifiedType(context, actual), codifiedType(context, expected))
     }, {
       PyMismatchStep.NoIntersectionMember(codifiedType(context, expected), codifiedType(context, actual))
     }) {
-      if (exceedsBreakdownBound(actual)) {
-        withoutDiagnostics(context) { actual.members.any { type: PyType? -> match(expected, type, context).getOrDefault(false) } }
+      if (exceedsBreakdownBound(members)) {
+        withoutDiagnostics(context) { matchesAnyMember() }
       }
       else {
-        actual.members.any { type: PyType? -> match(expected, type, context).getOrDefault(false) }
+        matchesAnyMember()
       }
     }
   }
@@ -1085,10 +1488,18 @@ object PyTypeChecker {
    * requirement, and each failing one earns its own frame.
    */
   private fun match(expected: PyIntersectionType, actual: PyType, context: MatchContext): Boolean {
+    return matchAllMembers(expected, expected.members, actual, context)
+  }
+
+  /**
+   * Matches the provided value [actual] against the required [expected] that has all of [members], for example an intersection
+   * or an overload. The quantifier is `all`.
+   */
+  private fun matchAllMembers(expected: PyType?, members: Collection<PyType?>, actual: PyType?, context: MatchContext): Boolean {
     val collector = context.diagnostics
-    if (collector == null || exceedsBreakdownBound(expected)) {
+    if (collector == null || exceedsBreakdownBound(members)) {
       val shortCircuited = withoutDiagnostics(context) {
-        expected.members.all { type: PyType? -> match(type, actual, context).getOrDefault(true) }
+        members.all { type: PyType? -> match(type, actual, context).getOrDefault(true) }
       }
       if (!shortCircuited) {
         recordLeaf(context, {
@@ -1104,7 +1515,7 @@ object PyTypeChecker {
 
     // One walk, one buffer per failing member, as the actual-side union does.
     val failing = mutableListOf<Pair<PyType?, List<PyTypeMismatchExplanation>>>()
-    for (member in expected.members) {
+    for (member in members) {
       val (memberMatched, reasons) = collectInto(collector) { match(member, actual, context).getOrDefault(true) }
       if (!memberMatched) {
         failing.add(member to reasons)
@@ -1137,7 +1548,8 @@ object PyTypeChecker {
   }
 
   private fun match(expected: PyType, actual: PyUnsafeUnionType, context: MatchContext): Boolean {
-    return actual.members.any { type: PyType? -> match(expected, type, context).getOrDefault(false) }
+    val memberContext = if (actual.members.size > 1) context.withoutBoundSides() else context
+    return actual.members.any { type: PyType? -> match(expected, type, memberContext).getOrDefault(false) }
   }
 
   private fun match(expected: PyUnsafeUnionType, actual: PyType, context: MatchContext): Boolean {
@@ -1153,10 +1565,10 @@ object PyTypeChecker {
       PyMismatchStep.NoUnionMember(codifiedType(context, actual), codifiedType(context, expected))
     }) {
       if (exceedsBreakdownBound(expected)) {
-        withoutDiagnostics(context) { expected.members.any { type: PyType? -> match(type, actual, context).getOrDefault(true) } }
+        withoutDiagnostics(context) { matchAnyUnionMember(expected.members, actual, context) }
       }
       else {
-        expected.members.any { type: PyType? -> match(type, actual, context).getOrDefault(true) }
+        matchAnyUnionMember(expected.members, actual, context)
       }
     }
   }
@@ -1242,17 +1654,14 @@ object PyTypeChecker {
     // For class definitions with custom metaclasses, always use protocol matching.
     // Python's data model uses type(obj).__iter__ (metaclass method) for dunder protocols on class objects,
     // so even if the class explicitly inherits from e.g., Iterable via a base class, the metaclass method takes priority.
-    val isDefinitionWithCustomMetaclass = actual.isDefinition && run {
+    val isDefinitionWithCustomMetaclass = actual.isDefinition && !expected.isDefinition && run {
       val metaClassType = actual.getMetaClassType(context, true)
       metaClassType is PyClassType && PyNames.TYPE != metaClassType.name
     }
 
     if (expected.isProtocol(context) &&
         (!subClass.isSubclass(superClass, context) || isDefinitionWithCustomMetaclass)) {
-      return recordFrame(matchContext,
-                         { PyPsiBundle.problemMessage("INSP.type.checker.breakdown.incompatible.with.protocol",
-                                                      codifiedType(matchContext, actual), codifiedType(matchContext, expected)) },
-                         { PyMismatchStep.Protocol(codifiedType(matchContext, actual), codifiedType(matchContext, expected)) }) {
+      return recordProtocolFrame(matchContext, expected, actual) {
         Optional.of(matchProtocols(expected, actual, matchContext))
       }
     }
@@ -1270,17 +1679,43 @@ object PyTypeChecker {
     return Optional.empty()
   }
 
+  /** [recordFrame] for a match of [actual] against the protocol [expected]. */
+  private inline fun recordProtocolFrame(
+    matchContext: MatchContext,
+    expected: PyClassLikeType,
+    actual: PyType,
+    body: () -> Optional<Boolean>,
+  ): Optional<Boolean> =
+    recordFrame(matchContext,
+                { PyPsiBundle.problemMessage("INSP.type.checker.breakdown.incompatible.with.protocol",
+                                             codifiedType(matchContext, actual), codifiedType(matchContext, expected)) },
+                { PyMismatchStep.Protocol(codifiedType(matchContext, actual), codifiedType(matchContext, expected)) },
+                body)
+
+  /** Records that no member of the actual type matches [protocolMember]. A callable protocol member is a method. */
+  private fun recordMissingProtocolMember(matchContext: MatchContext, protocolMember: PyTypeMember) {
+    val memberType = protocolMember.type
+    val isMethod = memberType is PyFunctionType || (memberType as? PyCallableType)?.isCallable == true
+    recordLeaf(matchContext, { protocolMember.name?.let { PyMismatchStep.Missing(it, isMethod) } }) {
+      PyPsiBundle.problemMessage(
+        if (isMethod) "INSP.type.checker.breakdown.method.missing" else "INSP.type.checker.breakdown.member.missing",
+        protocolMember.name)
+    }
+  }
+
   private fun matchProtocols(expected: PyClassType, actual: PyClassType, matchContext: MatchContext): Boolean {
+    // A missing member decides the match. Only a breakdown needs the match of the other members.
+    if (matchContext.diagnostics == null &&
+        inspectProtocolSubclass(expected, actual, matchContext.context).any { (_, members) -> members.isEmpty() }) {
+      return false
+    }
+
     // See https://typing.python.org/en/latest/spec/generics.html#use-in-protocols
     // > If a protocol uses Self in methods or attribute annotations, then a class Foo is assignable to the protocol
     //   if its corresponding methods and attribute annotations use either Self or Foo or any of Foo’s subclasses.
     //
     // It should be equivalent to replacing Self in the protocol with the Foo class we're matching it with.
-    val protocolSubstitutions = GenericSubstitutions()
-    protocolSubstitutions.selfType = actual.toInstance()
-    val protocolContext = MatchContext(matchContext.context, protocolSubstitutions, matchContext.reversedSubstitutions)
-    protocolContext.diagnostics = matchContext.diagnostics
-    protocolContext.anchor = matchContext.anchor
+    val protocolContext = protocolMatchContext(actual, matchContext)
 
     val matchingMembers = getMatchingProtocolMembers(expected, actual, protocolContext)
     val hasMissingMatch = matchingMembers.any { pair -> pair.second.isEmpty() }
@@ -1296,7 +1731,10 @@ object PyTypeChecker {
       // Effectively, we're just copying substitutions for the terminal type parameters e.g.
       // extracting: T@func -> str
       // from: Iterable[T@func] <- Iterable[str]
-      return matchGenericClassesParameterWise(expected, concreteExpected, matchContext)
+      // When more than one overload of a member matches, the substitutions mix their bounds.
+      val isOverloadChoiceArbitrary = matchingMembers.any { (_, members) -> members.size > 1 }
+      return matchGenericClassesParameterWise(expected, concreteExpected,
+                                              if (isOverloadChoiceArbitrary) matchContext.withoutBoundSides() else matchContext)
     }
 
     return true
@@ -1306,6 +1744,7 @@ object PyTypeChecker {
   fun getMatchingProtocolMembers(expected: PyClassType, actual: PyClassType, substitutions: GenericSubstitutions,context: TypeEvalContext): List<ProtocolAndSubclassElements> {
     substitutions.selfType = actual.toInstance()
     val protocolContext = MatchContext(context, substitutions, false)
+    protocolContext.tracksBoundSides = false
     return getMatchingProtocolMembers(expected, actual, protocolContext)
   }
 
@@ -1316,51 +1755,107 @@ object PyTypeChecker {
     val result = mutableListOf<Pair<PyTypeMember, List<PyTypeMember>>>()
 
     for ((protocolMember, subclassElementMembers) in inspectProtocolSubclass(expected, actual, context)) {
-      val matchingMembers = mutableListOf<PyTypeMember>()
+      val matchingMembers = matchProtocolMember(expected, actual, protocolMember, subclassElementMembers,
+                                                expectedSubstitutions, actualSubstitutions, protocolContext)
       result.add(Pair(protocolMember, matchingMembers))
-      if (ContainerUtil.isEmpty(subclassElementMembers)) {
-        // Name the kind of member missing (a callable protocol member is a "method", everything else an "attribute").
-        val memberType = protocolMember.type
-        val isMethod = memberType is PyFunctionType || (memberType as? PyCallableType)?.isCallable == true
-        recordLeaf(protocolContext, { protocolMember.name?.let { PyMismatchStep.Missing(it, isMethod) } }) {
-          PyPsiBundle.problemMessage(
-            if (isMethod) "INSP.type.checker.breakdown.method.missing" else "INSP.type.checker.breakdown.member.missing",
-            protocolMember.name)
-        }
-        continue
-      }
-
-      val rawProtocolElementType = dropSelfInProtocolMember(expected, protocolMember.type, context)
-      val protocolElementType = substitute(rawProtocolElementType, expectedSubstitutions, context)
-
-      for (subclassElementMember in subclassElementMembers) {
-        val isMatchingProtocolMember = recordFrameBool(
-          protocolContext,
-          { protocolMemberFailureMessage(protocolMember, subclassElementMembers) },
-          // The subclass's type for the attribute, so the Attribute step can report the attribute's own types when the
-          // mismatch is buried inside a parameterized type (`list[set[int]]` vs `list[set[None]]`).
-          { protocolMember.name?.let {
-              PyMismatchStep.Attribute(it,
-                                       subclassElementType(expected, actual, subclassElementMember, actualSubstitutions, protocolContext)
-                                         ?.let { t -> codifiedType(protocolContext, t) },
-                                       codifiedType(protocolContext, protocolElementType)) } },
-          { isMatchingProtocolMember(expected, actual, protocolMember, subclassElementMember, protocolElementType, actualSubstitutions, protocolContext) }
-        )
-        if (isMatchingProtocolMember) {
-          matchingMembers.add(subclassElementMember)
-        }
-      }
     }
 
     return result
   }
 
-  private fun isMatchingProtocolMember(expected: PyClassType, actual: PyClassType, protocolMember: PyTypeMember, subclassElementMember: PyTypeMember, protocolElementType: PyType?, actualSubstitutions: GenericSubstitutions, protocolContext: MatchContext): Boolean  {
-    val protocolMemberElement = protocolMember.element
-    val subclassMemberElement = subclassElementMember.element
-    val isWritableProtocolMember = protocolMemberElement is PyTargetExpression && PyExpectedVarianceJudgment.isEffectivelyReadOnly(protocolMemberElement, protocolContext.context)
-    val isWritableSubclassMember = subclassMemberElement is PyTargetExpression && PyExpectedVarianceJudgment.isEffectivelyReadOnly(subclassMemberElement, protocolContext.context)
-    if (isWritableProtocolMember && !isWritableSubclassMember) {
+  /** The members of [subclassElementMembers] that match [protocolMember]. When none matches, the breakdown gets the reason. */
+  private fun matchProtocolMember(
+    expected: PyClassType,
+    actual: PyClassType,
+    protocolMember: PyTypeMember,
+    subclassElementMembers: List<PyTypeMember>,
+    expectedSubstitutions: GenericSubstitutions,
+    actualSubstitutions: GenericSubstitutions,
+    protocolContext: MatchContext,
+  ): List<PyTypeMember> {
+    val context = protocolContext.context
+    if (subclassElementMembers.isEmpty()) {
+      recordMissingProtocolMember(protocolContext, protocolMember)
+      return emptyList()
+    }
+
+    val rawProtocolElementType = dropSelfInProtocolMember(expected, protocolMember.type, context)
+    val protocolElementType = substitute(rawProtocolElementType, expectedSubstitutions, context)
+
+    return subclassElementMembers.filter { subclassElementMember ->
+      recordFrameBool(
+        protocolContext,
+        { protocolMemberFailureMessage(protocolMember, subclassElementMember, subclassElementMembers, context) },
+        // The subclass's type for the attribute, so the Attribute step can report the attribute's own types when the
+        // mismatch is buried inside a parameterized type (`list[set[int]]` vs `list[set[None]]`).
+        { protocolMember.name?.let {
+            PyMismatchStep.Attribute(it,
+                                     subclassElementType(expected, actual, subclassElementMember, subclassElementMember.type, actualSubstitutions, protocolContext)
+                                       ?.let { t -> codifiedType(protocolContext, t) },
+                                     codifiedType(protocolContext, protocolElementType),
+                                     memberReference(subclassElementMember, it)) } },
+        { isMatchingProtocolMember(expected, actual, protocolMember, subclassElementMember, protocolElementType, expectedSubstitutions, actualSubstitutions, protocolContext) }
+      )
+    }
+  }
+
+  /** The context of a match against a protocol: `Self` of the protocol is [actual]. */
+  private fun protocolMatchContext(actual: PyClassType, matchContext: MatchContext): MatchContext {
+    val protocolSubstitutions = GenericSubstitutions()
+    protocolSubstitutions.selfType = actual.toInstance()
+    val protocolContext = MatchContext(matchContext.context, protocolSubstitutions, matchContext.reversedSubstitutions)
+    protocolContext.diagnostics = matchContext.diagnostics
+    protocolContext.anchor = matchContext.anchor
+    protocolContext.tracksBoundSides = false
+    return protocolContext
+  }
+
+  /** The protocol members other than `__call__`, or null when this type is not a protocol with `__call__`. */
+  private fun PyClassLikeType.protocolMembersBesideCall(context: TypeEvalContext): List<PyTypeMember>? {
+    if (!isProtocol(context)) return null
+    if (getProtocolChain(context).none { PyNames.CALL in it.getMemberNames(false, context) }) return null
+    val protocolMembers = getAllProtocolMembers(context)
+    if (protocolMembers.none { it.name == PyNames.CALL }) return null
+    return protocolMembers.filter { it.name != PyNames.CALL }
+  }
+
+  /**
+   * Matches [protocolMembers] of the protocol [expected] against the attributes of a function object, which are the
+   * members of the builtin class `function`. [actual] is the callable that the breakdown names.
+   */
+  private fun matchFunctionAttributes(
+    expected: PyClassLikeType,
+    protocolMembers: List<PyTypeMember>,
+    actual: PyType,
+    matchContext: MatchContext,
+  ): Boolean {
+    val context = matchContext.context
+    if (protocolMembers.isEmpty()) return true
+    val functionType = (expected as? PyClassType)?.let { PyBuiltinCache.getInstance(it.pyClass).getObjectType(PyNames.FUNCTION) }
+    return recordProtocolFrame(matchContext, expected, actual) {
+      if (expected !is PyClassType || functionType == null) return@recordProtocolFrame Optional.of(false)
+      val protocolContext = protocolMatchContext(functionType, matchContext)
+      val expectedSubstitutions = collectTypeSubstitutions(expected, context)
+      val actualSubstitutions = collectTypeSubstitutions(functionType, context)
+      val resolveContext = PyResolveContext.defaultContext(context)
+      var matched = true
+      for (protocolMember in protocolMembers) {
+        val functionMembers = protocolMember.name?.let { functionType.findMember(it, resolveContext) }.orEmpty()
+        if (matchProtocolMember(expected, functionType, protocolMember, functionMembers,
+                                expectedSubstitutions, actualSubstitutions, protocolContext).isEmpty()) {
+          matched = false
+          // While collecting a breakdown, keep going to name each member that does not match
+          if (matchContext.diagnostics == null) break
+        }
+      }
+      Optional.of(matched)
+    }.get()
+  }
+
+  private fun isMatchingProtocolMember(expected: PyClassType, actual: PyClassType, protocolMember: PyTypeMember, subclassElementMember: PyTypeMember, protocolElementType: PyType?, expectedSubstitutions: GenericSubstitutions, actualSubstitutions: GenericSubstitutions, protocolContext: MatchContext): Boolean  {
+    val context = protocolContext.context
+    val isSettableProtocolMember = PyTypeUtil.isSettable(protocolMember, context)
+    if (isSettableProtocolMember && !PyTypeUtil.isSettable(subclassElementMember, context)) {
       return false
     }
     if (protocolMember.isDeletable && !subclassElementMember.isDeletable) {
@@ -1372,20 +1867,35 @@ object PyTypeChecker {
       return false
     }
 
-    val subclassElementType = subclassElementType(expected, actual, subclassElementMember, actualSubstitutions, protocolContext)
-    return match(protocolElementType, subclassElementType, protocolContext).getOrDefault(true)
+    val subclassElementType = subclassElementType(expected, actual, subclassElementMember, subclassElementMember.type, actualSubstitutions, protocolContext)
+    if (!match(protocolElementType, subclassElementType, protocolContext).getOrDefault(true)) {
+      return false
+    }
+    if (isSettableProtocolMember) {
+      // The write type is contravariant. For a plain attribute, it is the member type, so the member is invariant.
+      val protocolWriteType = substitute(dropSelfInProtocolMember(expected, protocolMember.writeType(context), context),
+                                         expectedSubstitutions, context)
+      // An inferred `float` attribute takes an `int` value too, as the enriched `float | int` of an annotation does.
+      val subclassWriteType = subclassElementType(expected, actual, subclassElementMember, subclassElementMember.writeType(context), actualSubstitutions, protocolContext)
+        .widenClassObjectLiteral(context)
+        ?.let(PyNumericTowerUtil::enrich)
+      return match(subclassWriteType, protocolWriteType, protocolContext).getOrDefault(true)
+    }
+    return true
   }
 
   /** The subclass member's element type as compared against the protocol: `self` bound to [actual] and dropped, then
    *  the subclass's own type substitutions applied. */
   private fun subclassElementType(
-    expected: PyClassType, actual: PyClassType, subclassElementMember: PyTypeMember,
+    expected: PyClassType, actual: PyClassType, subclassElementMember: PyTypeMember, subclassElementType: PyType?,
     actualSubstitutions: GenericSubstitutions, protocolContext: MatchContext,
   ): PyType? {
     val context = protocolContext.context
-    var subclassElementType = substituteSelfInProtocolMember(actual, subclassElementMember.type, context)
-    subclassElementType = dropSelfInProtocolMember(expected, subclassElementType, context)
-    return substitute(subclassElementType, actualSubstitutions, context)
+    var result = substituteSelfInProtocolMember(actual, subclassElementType, context)
+    result = dropSelfInProtocolMember(expected, result, context)
+    result = substitute(result, actualSubstitutions, context)
+    // An unannotated attribute can take any value of its class, so its inferred literal type widens to the class.
+    return if (subclassElementMember.isUnannotatedAttribute()) PyLiteralType.upcastLiteralToClassDeep(result, context) else result
   }
 
   private fun match(expectedProtocol: PyClassType, actualModule: PyModuleType, matchContext: MatchContext): Boolean {
@@ -1427,6 +1937,41 @@ object PyTypeChecker {
     return true
   }
 
+  /**
+   * Returns true when the member is a plain attribute without a type annotation.
+   */
+  private fun PyTypeMember.isUnannotatedAttribute(): Boolean {
+    val target = element as? PyTargetExpression ?: return false
+    return target.annotationValue == null && target.typeCommentAnnotation == null
+  }
+
+  /**
+   * Returns the type that the member accepts on a write.
+   * For a property with a setter, it is the type of the value parameter of the setter.
+   * For a plain attribute, it is the member type.
+   */
+  private fun PyTypeMember.writeType(context: TypeEvalContext): PyType? {
+    val setter = setter
+    if (setter is PyFunction && setter !== getter) {
+      val valueParam = setter.parameterList.parameters
+        .filterIsInstance<PyNamedParameter>()
+        .lastOrNull { !it.isSelf }
+      if (valueParam != null) return context.getType(valueParam)
+    }
+    return type
+  }
+
+  /**
+   * Widens a class object of a literal type to a class object of the literal class, for example `type[Literal[1]]` to `type[int]`.
+   */
+  private fun PyType?.widenClassObjectLiteral(context: TypeEvalContext): PyType? {
+    if (this is PyInstantiableType<*> && this.isDefinition) {
+      val widenedInstance = PyLiteralType.upcastLiteralToClassDeep(this.toInstance(), context)
+      return (widenedInstance as? PyInstantiableType<*>)?.toClass() ?: widenedInstance
+    }
+    return this
+  }
+
   private fun dropSelfInProtocolMember(classType: PyClassType, elementType: PyType?, context: TypeEvalContext): PyType? {
     if (elementType is PyCallableType) {
       if (PyUtil.isInitOrNewMethod(elementType.callable) || !classType.isDefinition) {
@@ -1441,6 +1986,12 @@ object PyTypeChecker {
    * For an instance, it also replaces `Self` in the member with [classType].
    */
   private fun substituteSelfInProtocolMember(classType: PyClassType, elementType: PyType?, context: TypeEvalContext): PyType? {
+    // A member of type `Self` has no self parameter to bind, for example `object.__class__`. Bind `Self` directly.
+    if (elementType is PySelfType) {
+      val selfSubstitutions = GenericSubstitutions()
+      selfSubstitutions.selfType = classType.toInstance()
+      return substitute(elementType, selfSubstitutions, context)
+    }
     if (elementType !is PyCallableType) return elementType
     val parameters = elementType.getParameters(context)
     if (parameters.isNullOrEmpty() || !parameters.first().isSelf) return elementType
@@ -1488,6 +2039,10 @@ object PyTypeChecker {
     if (expected is PyNamedTupleType &&
         (actual !is PyNamedTupleType || !actual.pyClass.isSubclass(expected.pyClass, context.context))) {
       return Optional.of(false)
+    }
+    // The fields of a generic named tuple follow from the type arguments of its class, so the type arguments are matched.
+    if (expected is PyNamedTupleType && expected.isParameterized) {
+      return Optional.of(matchGenerics(expected, actual, context))
     }
     if (actual.isHomogeneous) {
       // The type tuple[Any, ...] is consistent with any tuple
@@ -1629,10 +2184,7 @@ object PyTypeChecker {
     // actual callable type could accept more general parameter type
     for ((index, pair) in mapping.mappedTypes.withIndex()) {
       val parameterName = alignedNames?.get(index)
-      val matched = recordFrame(matchContext, {
-        if (parameterName != null) PyPsiBundle.problemMessage("INSP.type.checker.breakdown.parameter.type.incompatible.named", parameterName)
-        else PyPsiBundle.problemMessage("INSP.type.checker.breakdown.parameter.type.incompatible")
-      }, {
+      val matched = recordFrame(matchContext, { parameterTypeIncompatible(parameterName) }, {
         // A callable parameter is contravariant: the actual callable must accept everything the expected one
         // may be called with, so the required type is the expected callable's parameter (`first`) and the
         // narrower provided type is the actual callable's parameter (`second`). Name it, or fall back to its
@@ -1641,10 +2193,7 @@ object PyTypeChecker {
                                               codifiedContravariantType(matchContext, pair.getFirst()),
                                               codifiedContravariantType(matchContext, pair.getSecond()))
       }) {
-        if (matchContext.reverseSubstitutions().reversedSubstitutions)
-          match(pair.getSecond(), pair.getFirst(), matchContext.reverseSubstitutions())
-        else
-          match(pair.getFirst(), pair.getSecond(), matchContext.reverseSubstitutions())
+        matchParameterType(pair.getFirst(), pair.getSecond(), matchContext)
       }
       if (!matched.getOrDefault(true)) {
         return false
@@ -1667,9 +2216,9 @@ object PyTypeChecker {
     val context = matchContext.context
 
     if (expected is PyClassLikeType) {
-      if (isCallableProtocol(expected, context)) {
-        val protocolMembers = expected.getProtocolMembers(context)
-        if (protocolMembers.size != 1 || protocolMembers[0].name != "__call__") {
+      val protocolMembers = expected.protocolMembersBesideCall(context)
+      if (protocolMembers != null) {
+        if (!matchFunctionAttributes(expected, protocolMembers, actual, matchContext)) {
           return Optional.of(false)
         }
       }
@@ -1681,7 +2230,8 @@ object PyTypeChecker {
       }
     }
 
-    if (expected is PyClassType && actual is PyFunctionType && isCallableProtocol(expected, context)) {
+    // Here a class type is a protocol with `__call__`, and its other members match
+    if (expected is PyClassType && actual is PyFunctionType) {
       val expectedOverloads = expected.findMember(PyNames.CALL, PyResolveContext.defaultContext(context)).map { it.type }
       val actualCallable = actual.callable
       val actualOverloads = if (actualCallable is PyFunction) {
@@ -1692,10 +2242,11 @@ object PyTypeChecker {
       else {
         listOf(actual)
       }
+      val overloadContext = if (actualOverloads.size > 1) matchContext.withoutBoundSides() else matchContext
       return Optional.of(expectedOverloads.all { expectedCall ->
         actualOverloads.any { actualCall ->
           match(dropSelfInProtocolMember(expected, expectedCall, context),
-                actualCall, matchContext).getOrDefault(true)
+                actualCall, overloadContext).getOrDefault(true)
         }
       })
     }
@@ -1731,7 +2282,8 @@ object PyTypeChecker {
    * its constructor. When that overload does not match, each constructor overload is tried.
    */
   private fun matchClassAsCallable(expected: PyCallableType, actual: PyCallableType, matchContext: MatchContext): Optional<Boolean> {
-    val firstOverloadMatch = matchOnCopy(matchContext) { match(expected, actual, it) }
+    // Another constructor overload can also match, so the first overload is an arbitrary choice.
+    val firstOverloadMatch = matchOnCopy(matchContext.withoutBoundSides()) { match(expected, actual, it) }
     if (firstOverloadMatch != Optional.of(false)) return firstOverloadMatch
     val constructorType = PyCallExpressionHelper.createCallableFromClass(actual as PyClassType, PyResolveContext.defaultContext(matchContext.context))
     // A failed match runs again on [matchContext], so that it records the breakdown.
@@ -1744,7 +2296,7 @@ object PyTypeChecker {
    */
   private inline fun matchOnCopy(matchContext: MatchContext, body: (MatchContext) -> Optional<Boolean>): Optional<Boolean> {
     val substitutions = matchContext.mySubstitutions.copy(KeyImpl)
-    val result = body(MatchContext(matchContext.context, substitutions, matchContext.reversedSubstitutions))
+    val result = body(matchContext.withSubstitutions(substitutions))
     if (result == Optional.of(true)) {
       matchContext.mySubstitutions.replaceWith(substitutions, KeyImpl)
     }
@@ -1760,15 +2312,6 @@ object PyTypeChecker {
       return PyUtil.getReturnTypeToAnalyzeAsCallType(callable, context)
     }
     return actual.getReturnType(context)
-  }
-
-  private fun match(expected: List<PyType?>, actual: List<PyType?>, matchContext: MatchContext): Boolean {
-    return expected.size == actual.size &&
-           expected.zip(actual).all { (expectedItem, actualItem) -> match(expectedItem, actualItem, matchContext).getOrDefault(true) }
-  }
-
-  private fun isCallableProtocol(expected: PyClassLikeType, context: TypeEvalContext): Boolean {
-    return expected.isProtocol(context) && PyNames.CALL in expected.getMemberNames(false, context)
   }
 
   private fun widenUnionOfTuplesToTupleOfUnions(unionType: PyUnionType, elementCount: Int): PyTupleType? {
@@ -1892,7 +2435,8 @@ object PyTypeChecker {
 
   /** @see [expandTupleTypeParameters] */
   private fun shouldExpandElementwiseCollectionType(classType: PyClassType): Boolean {
-    if (classType is PyTupleType) {
+    // The type arguments of a named tuple belong to its class, not to its elements.
+    if (classType is PyTupleType && classType !is PyNamedTupleType) {
       return !classType.isHomogeneous
     }
     return false
@@ -1961,7 +2505,8 @@ object PyTypeChecker {
     val expectedElementTypes = expected.typeArguments
     val actualElementTypes = actual.typeArguments
     if (context.reversedSubstitutions) {
-      return matchTypeParameters(actual, actualElementTypes, expectedElementTypes, context.resetSubstitutions())
+      // The swap of the sides also swaps the bound sides of the type variables, so they are not recorded.
+      return matchTypeParameters(actual, actualElementTypes, expectedElementTypes, context.resetSubstitutions().withoutBoundSides())
     }
     else {
       return matchTypeParameters(expected, expectedElementTypes, actualElementTypes, context)
@@ -2040,7 +2585,7 @@ object PyTypeChecker {
   private inline fun recordTypeArgumentFrame(
     context: MatchContext,
     typeArgIndex: Int,
-    typeParameter: PyTypeVarType?,
+    typeParameter: PyTypeParameterType?,
     genericType: PyClassType?,
     expected: PyType?,
     actual: PyType?,
@@ -2063,23 +2608,23 @@ object PyTypeChecker {
     }, body)
 
   /**
-   * The declared type variable at [typeArgumentIndex] of [genericType]'s class, or null when there isn't one
-   * (no generic class, a tuple, or a non-[PyTypeVarType] parameter — see PY-89623). Used both to find the
+   * The declared type parameter at [typeArgumentIndex] of [genericType]'s class, or null when there isn't one
+   * (no generic class, a plain tuple, or an index past the declared parameters). Used both to find the
    * variance and to name the parameter in breakdowns.
    */
   private fun findTypeParameter(
     genericType: PyClassType?,
     typeArgumentIndex: Int,
     context: MatchContext,
-  ): PyTypeVarType? {
+  ): PyTypeParameterType? {
     if (genericType == null) return null
-    if (genericType is PyTupleType) return null
+    if (genericType is PyTupleType && genericType !is PyNamedTupleType) return null
     val genericDefType = findGenericDefinitionType(genericType.pyClass, context.context)
-    return genericDefType?.typeArguments?.getOrNull(typeArgumentIndex) as? PyTypeVarType
+    return genericDefType?.typeArguments?.getOrNull(typeArgumentIndex) as? PyTypeParameterType
   }
 
   private fun matchCapturedType(
-    typeParameter: PyTypeVarType?,
+    typeParameter: PyTypeParameterType?,
     genericType: PyClassType?,
     typeArgIndex: Int,
     variance: PyVariance,
@@ -2092,45 +2637,32 @@ object PyTypeChecker {
     }
 
     return when (variance) {
-      PyVariance.INVARIANT -> {
-        // First leg: the actual type argument must be assignable to the expected one. If it isn't, that's an
-        // ordinary subtype failure whose own breakdown ("X is not assignable to Y") is the useful reason, so
-        // run it under the generic type-argument frame.
-        val assignable = recordTypeArgumentFrame(context, typeArgIndex, typeParameter, genericType, expectedType, actualType) { match(expectedType, actualType, context).getOrElse { false } }
-        if (!assignable) {
-          false
-        }
-        else {
-          // Invariance also requires the reverse direction. When only this leg fails, the actual is a strict
-          // subtype (e.g. `list[bool]` where `list[int]` is expected); recording the reversed leg would read
-          // backwards ("int is not assignable to bool"), so discard it and emit one invariance-specific reason.
-          val sameType = withoutRecording(context) { match(actualType, expectedType, context).getOrElse { false } }
-          if (!sameType) {
-            recordLeaf(context, {
-              // The prose form only earns the educational "even though … is a subtype of …" clause here, on the
-              // surprising path: the forward `assignable` leg already succeeded, so the actual argument IS a
-              // subtype of the expected one and invariance is the sole reason. Requires the owner class.
-              val ownerClass = genericType?.pyClass
-              if (ownerClass != null)
-                PyMismatchStep.Invariant(typeParameter?.name ?: (typeArgIndex + 1).toString(),
-                                         PyInspectionMessages.CodifiedParam.ofReference(ownerClass),
-                                         codifiedType(context, actualType), codifiedType(context, expectedType),
-                                         readOnlyAlternativeFor(ownerClass, typeArgIndex))
-              else null
-            }) {
-              // Name the offending type variable and its owner (e.g. "`_T` of `list`"); fall back to the 1-based
-              // position only if the declared parameter can't be resolved (it always can in the invariant case).
-              // The owner class is rendered as a clickable reference; the type variable stays a plain code span
-              // (the tooltip link handler resolves only classes and functions, so a type-variable link is dead).
-              val typeVarName = typeParameter?.name ?: (typeArgIndex + 1).toString()
-              val ownerClass = genericType?.pyClass
-              val owner: Any = if (ownerClass != null) PyInspectionMessages.CodifiedParam.ofReference(ownerClass) else ""
-              PyPsiBundle.problemMessage("INSP.type.checker.breakdown.type.argument.invariant",
-                                         typeVarName, owner,
-                                         codifiedType(context, actualType), codifiedType(context, expectedType))
-            }
-          }
-          sameType
+      PyVariance.INVARIANT -> matchInvariant(
+        expectedType, actualType, context,
+        inFrame = { body -> recordTypeArgumentFrame(context, typeArgIndex, typeParameter, genericType, expectedType, actualType, body) },
+      ) {
+        recordLeaf(context, {
+          // The prose form only earns the educational "even though … is a subtype of …" clause here, on the
+          // surprising path: the forward leg already succeeded, so the actual argument IS a
+          // subtype of the expected one and invariance is the sole reason. Requires the owner class.
+          val ownerClass = genericType?.pyClass
+          if (ownerClass != null)
+            PyMismatchStep.Invariant(typeParameter?.name ?: (typeArgIndex + 1).toString(),
+                                     PyInspectionMessages.CodifiedParam.ofReference(ownerClass),
+                                     codifiedType(context, actualType), codifiedType(context, expectedType),
+                                     readOnlyAlternativeFor(ownerClass, typeArgIndex))
+          else null
+        }) {
+          // Name the offending type variable and its owner (e.g. "`_T` of `list`"); fall back to the 1-based
+          // position only if the declared parameter can't be resolved (it always can in the invariant case).
+          // The owner class is rendered as a clickable reference; the type variable stays a plain code span
+          // (the tooltip link handler resolves only classes and functions, so a type-variable link is dead).
+          val typeVarName = typeParameter?.name ?: (typeArgIndex + 1).toString()
+          val ownerClass = genericType?.pyClass
+          val owner: Any = if (ownerClass != null) PyInspectionMessages.CodifiedParam.ofReference(ownerClass) else ""
+          PyPsiBundle.problemMessage("INSP.type.checker.breakdown.type.argument.invariant",
+                                     typeVarName, owner,
+                                     codifiedType(context, actualType), codifiedType(context, expectedType))
         }
       }
       PyVariance.COVARIANT -> recordTypeArgumentFrame(context, typeArgIndex, typeParameter, genericType, expectedType, actualType) { match(expectedType, actualType, context).getOrElse { false } }
@@ -2140,6 +2672,43 @@ object PyTypeChecker {
       PyVariance.BIVARIANT -> recordTypeArgumentFrame(context, typeArgIndex, typeParameter, genericType, expectedType, actualType) { match(expectedType, actualType, context).getOrElse { false } }
       else -> false
     }
+  }
+
+  /**
+   * Matches [actual] with [expected] at an invariant position, where each must be assignable to the other.
+   * [inFrame] runs the forward leg under the frame of the position, so a failure there keeps its own reason.
+   * When only the reverse leg fails, [actual] is a strict subtype, and its reason would read backwards
+   * ("int is not assignable to bool"). So the reverse leg records nothing, and [recordInvariance] records the reason.
+   */
+  private inline fun matchInvariant(
+    expected: PyType?,
+    actual: PyType?,
+    context: MatchContext,
+    inFrame: (body: () -> Boolean) -> Boolean,
+    recordInvariance: () -> Unit,
+  ): Boolean {
+    if (expected is PyTypeParameterType && actual is PyTypeParameterType) {
+      return inFrame { match(expected, actual, context).getOrElse { false } }
+    }
+    if (!inFrame { match(expected, actual, context).getOrElse { false } }) {
+      return false
+    }
+    val sameType = isUnboundTypeParameterOnActualSide(expected, context) ||
+                   withoutRecording(context) { match(actual, expected, context).getOrElse { false } }
+    if (!sameType) {
+      recordInvariance()
+    }
+    return sameType
+  }
+
+  /**
+   * Returns true if [type] is a type parameter that the reverse leg of an invariance check would see on its actual side.
+   * The forward leg has already bound it. [matchImpl] treats such a [PyTypeVarType] as unknown (see [containsAny]).
+   * A [PyTypeVarTupleType] or a [PyParamSpecType] gets the same treatment here, because the dedicated matchers
+   * for a positional variadic or a `Concatenate` on the expected side run before that check and reject it.
+   */
+  private fun isUnboundTypeParameterOnActualSide(type: PyType?, context: MatchContext): Boolean {
+    return !context.reversedSubstitutions && (type is PyTypeVarType || type is PyTypeVarTupleType || type is PyParamSpecType)
   }
 
   private fun matchNumericTypes(expected: PyType?, actual: PyType?): Boolean {
@@ -2152,7 +2721,7 @@ object PyTypeChecker {
       val subIsFloat = PyNames.TYPE_FLOAT == subName
       val subIsComplex = PyNames.TYPE_COMPLEX == subName
       if (superName == null || subName == null ||
-          superName == subName ||
+          isSameQualifiedClass(expected.pyClass, actual.pyClass) ||
           (PyNames.TYPE_INT == superName && subIsBool) ||
           ((PyNames.TYPE_LONG == superName || PyNames.ABC_INTEGRAL == superName) && (subIsBool || subIsInt)) ||
           ((PyNames.TYPE_FLOAT == superName || PyNames.ABC_REAL == superName) && (subIsBool || subIsInt || subIsLong)) ||
@@ -2166,51 +2735,114 @@ object PyTypeChecker {
   }
 
   /**
-   * Compares an overload type against a callable class/protocol's __call__ type.
-   * Returns true if all expected overload items have a match in the actual overload items.
+   * Compares an overload type against the bound `__call__` type of a callable class or protocol.
+   * Both types match like intersections of their items.
    */
   private fun matchOverloadWithCallable(
     overloadType: PyOverloadType,
     callableType: PyClassLikeType,
-    context: MatchContext,
+    matchContext: MatchContext,
     expectedIsOverload: Boolean,
   ): Boolean {
+    // Any overload can match, so the choice of an overload is arbitrary.
+    val context = matchContext.withoutBoundSides()
     val resolveContext = PyResolveContext.defaultContext(context.context)
     val resolveResults = callableType.resolveMember(PyNames.CALL, null, AccessDirection.READ, resolveContext)
     if (resolveResults.isNullOrEmpty()) {
       return false
     }
 
-    val element = resolveResults[0].element
-    var callType = if (element is PyTypedElement) context.context.getType(element) else null
+    // All overloads of `__call__`, not only the first one, bound to the instance.
+    val callType = PyTypeUtil.getTypeOfBoundMember(callableType, resolveResults, context.context)
 
-    if (callableType is PyClassType) {
-      callType = dropSelfInProtocolMember(callableType, callType, context.context)
+    if (callType !is PyOverloadType && callType !is PyCallableType) {
+      return false
     }
+    // Each expected item needs some actual item, so an overloaded `__call__` on the expected side spreads over its items first.
+    return when {
+      expectedIsOverload -> matchAllMembers(overloadType, overloadType.items, callType, context)
+      callType is PyOverloadType -> matchAllMembers(callType, callType.items, overloadType, context)
+      callType is PyCallableType -> matchSingleCallableAgainstOverloads(callType, overloadType, context)
+      else -> false
+    }
+  }
 
-    when (callType) {
-      is PyOverloadType -> {
-        // If the __call__ is overloaded, compare overload types (subset matching)
-        return overloadType.items.all { expectedItem ->
-          callType.items.any { actualItem ->
-            match(expectedItem, actualItem, context).getOrDefault(false)
-          }
-        }
-      }
-      is PyCallableType -> {
-        // If __call__ is not overloaded, check if any overload matches the single callable
-        return overloadType.items.any { item ->
-          // Match with correct argument order based on which is expected
-          if (expectedIsOverload) {
-            match(item, callType, context).getOrDefault(false)
-          }
-          else {
-            match(callType, item, context).getOrDefault(false)
-          }
-        }
-      }
-      else -> return false
+  /**
+   * Decides whether the overload type [actual] matches the single callable [expected].
+   *
+   * Some overload item must accept each call that [expected] accepts.
+   * First, the check looks for one item that matches all of [expected], as [matchAnyMember] does.
+   * When no item matches, each union parameter of [expected] splits into its members.
+   * Then each combination of the members must match some item.
+   * Thus the items `(x: int) -> int` and `(x: str) -> str` match `(x: int | str) -> int | str`.
+   *
+   * The split keeps the arity of [expected]. Items that cover an optional parameter by their arity do not match.
+   * Above [MAX_OVERLOAD_PARAMETER_COMBINATIONS] combinations, the result is the result of [matchAnyMember].
+   * Each combination is an independent call, so it matches on its own copy of the substitutions.
+   * The split keeps none of these substitutions.
+   */
+  private fun matchSingleCallableAgainstOverloads(
+    expected: PyCallableType,
+    actual: PyOverloadType,
+    context: MatchContext,
+  ): Boolean {
+    if (matchAnyMember(expected, actual, actual.items, context, onCopy = true)) return true
+
+    val combinations = unionParameterCombinations(expected, context.context) ?: return false
+    val typeParameters = expected.getTypeParameters(context.context)
+    val returnType = expected.getReturnType(context.context)
+    return combinations.all { parameters ->
+      val combination = PyCallableTypeImpl(typeParameters, PyCallableParameterListTypeImpl(parameters), returnType,
+                                           expected.callable, expected.modifier)
+      val combinationContext = context.withSubstitutions(context.mySubstitutions.copy(KeyImpl))
+      matchAnyMember(combination, actual, actual.items, combinationContext, onCopy = true)
     }
+  }
+
+  /**
+   * Returns each combination of the members of the union parameters of [callable].
+   * Returns `null` when [callable] has no union parameter, or more than [MAX_OVERLOAD_PARAMETER_COMBINATIONS] combinations.
+   */
+  private fun unionParameterCombinations(callable: PyCallableType, context: TypeEvalContext): List<List<PyCallableParameter>>? {
+    val parameters = callable.getParameters(context) ?: return null
+    val variants = parameters.map { parameter ->
+      distributableUnionMembers(parameter, context)?.map { withParameterType(parameter, it) } ?: listOf(parameter)
+    }
+    var count = 1
+    for (parameterVariants in variants) {
+      // The same as `count * parameterVariants.size > MAX_OVERLOAD_PARAMETER_COMBINATIONS`, with no overflow.
+      if (parameterVariants.size > MAX_OVERLOAD_PARAMETER_COMBINATIONS / count) return null
+      count *= parameterVariants.size
+    }
+    if (count == 1) return null
+    return variants.fold(listOf<List<PyCallableParameter>>(emptyList())) { prefixes, parameterVariants ->
+      prefixes.flatMap { prefix -> parameterVariants.map { prefix + it } }
+    }
+  }
+
+  private fun distributableUnionMembers(parameter: PyCallableParameter, context: TypeEvalContext): List<PyType?>? {
+    if (parameter.isSelf || parameter.isPositionalContainer || parameter.isKeywordContainer ||
+        parameter.isPositionOnlySeparator || parameter.isKeywordOnlySeparator) {
+      return null
+    }
+    val type = parameter.getArgumentType(context)
+    return if (type is PyUnionType && type.members.size > 1) type.members.toList() else null
+  }
+
+  private fun withParameterType(parameter: PyCallableParameter, type: PyType?): PyCallableParameter {
+    return PyCallableParameterImpl(
+      parameter.name,
+      Ref.create(type),
+      parameter.defaultValue,
+      parameter.defaultValueText,
+      parameter.parameter,
+      parameter.isPositionalContainer,
+      parameter.isKeywordContainer,
+      parameter.isSelf,
+      parameter.isKeywordOnlySeparator,
+      parameter.isPositionOnlySeparator,
+      parameter.declarationElement,
+    )
   }
 
   @JvmOverloads
@@ -2284,7 +2916,7 @@ object PyTypeChecker {
           substitutions.putTypeVarTuple(typeParameter, Ref.deref(typeParameter.defaultType), KeyImpl, true)
         }
         is PyParamSpecType -> {
-          substitutions.putParamSpec(typeParameter, Ref.deref(typeParameter.defaultType), KeyImpl, true)
+          substitutions.putParamSpec(typeParameter, Ref.deref(typeParameter.defaultType) as? PyCallableParameterVariadicType, KeyImpl, true)
         }
       }
     }
@@ -2340,7 +2972,7 @@ object PyTypeChecker {
       val isAlreadyBound = existingSubstitutions.paramSpecs.containsKey(paramSpecType)
       if (isResolvable && !isAlreadyBound) {
         if (paramSpecType.defaultType != null) {
-          existingSubstitutions.putParamSpec(paramSpecType, Ref.deref<PyCallableParameterVariadicType?>(paramSpecType.defaultType), KeyImpl)
+          existingSubstitutions.putParamSpec(paramSpecType, Ref.deref(paramSpecType.defaultType) as? PyCallableParameterVariadicType, KeyImpl)
         }
         else {
           existingSubstitutions.putParamSpec(paramSpecType, PyCallableParameterListTypeImpl(
@@ -2421,6 +3053,7 @@ object PyTypeChecker {
     substitutions: GenericSubstitutions,
     context: TypeEvalContext,
   ): PyType? {
+    ProgressManager.checkCanceled()
     return PyCloningTypeVisitor.clone(type, object : PyCloningTypeVisitor(context) {
       // Type variables currently being expanded along the active substitution path. A substitution map can be
       // mutually recursive (e.g. {T: S, S: T}) or self-referential (e.g. {T: list[T]}), and the transformations
@@ -2428,6 +3061,9 @@ object PyTypeChecker {
       // identity-based cycle guard never trips on them. This equality-based, path-scoped set breaks such cycles
       // to avoid a StackOverflowError.
       val typeVarsBeingSubstituted = HashSet<PyTypeVarType>()
+
+      // The same guard for TypeVarTuples, for example {Ts: *tuple[*Ts]} from the invalid default in `class C[*Ts = *tuple[*Ts]]`.
+      val typeVarTuplesBeingSubstituted = HashSet<PyTypeVarTupleType>()
 
       fun flattenUnpackedTuple(type: PyType?): List<PyType?> {
         return if (type is PyUnpackedTupleType && !type.isUnbound) {
@@ -2450,7 +3086,15 @@ object PyTypeChecker {
         }
         val substitution = substitutions.typeVarTuples[typeVarTupleType]
         if (typeVarTupleType != substitution && substitution.hasGenerics(context)) {
-          return clone(substitution)
+          if (!typeVarTuplesBeingSubstituted.add(typeVarTupleType)) {
+            return typeVarTupleType
+          }
+          try {
+            return clone(substitution)
+          }
+          finally {
+            typeVarTuplesBeingSubstituted.remove(typeVarTupleType)
+          }
         }
         // TODO This should happen in getSubstitutionsWithUnresolvedReturnGenerics, but it won't work for inherited constructors
         //   as in testVariadicGenericCheckTypeAliasesRedundantParameter, investigate why
@@ -2504,6 +3148,7 @@ object PyTypeChecker {
           if (substitution is PyTypeVarType) {
             val sameScopeSubstitution = substitutions.typeVars.keys.firstOrNull { typeVarType2 ->
               (typeVarType2 != substitution) && typeVarType2.declarationElement != null && typeVarType2.declarationElement == substitution.declarationElement
+              && typeVarType2.scopeOwner === substitution.scopeOwner
             }
 
             if (sameScopeSubstitution != null && substitution.defaultType != null) {
@@ -2530,6 +3175,7 @@ object PyTypeChecker {
         if (paramSpecType !in substitutions.paramSpecs) {
           val sameScopeSubstitution = substitutions.paramSpecs.keys.firstOrNull { typeVarType ->
             typeVarType.declarationElement != null && typeVarType.declarationElement == paramSpecType.declarationElement
+            && (paramSpecType.scopeOwner == null || typeVarType.scopeOwner === paramSpecType.scopeOwner)
           }
 
           if (sameScopeSubstitution != null) {
@@ -2610,6 +3256,10 @@ object PyTypeChecker {
           typedDictType.declaredTypeParameters,
           substituteTypeArguments(typedDictType.typeArgumentsOrDeclaredParameters.orEmpty()),
         )
+      }
+
+      override fun visitPyNamedTupleType(namedTupleType: PyNamedTupleType): PyType {
+        return namedTupleType.mapTypes({ clone(it) }, { substituteTypeArguments(it) })
       }
 
       override fun visitPyTupleType(tupleType: PyTupleType): PyType {
@@ -2709,7 +3359,7 @@ object PyTypeChecker {
         val firstParamTypeSubs = concatenateType.firstTypes.flatMap {
           flattenUnpackedTuple(clone(it))
         }
-        if (concatenateType.paramSpec == null) return PyAnyType.unknown
+        if (concatenateType.paramSpec == null) return PyConcatenateType(firstParamTypeSubs, null)
         val paramSpecSubs = when (val it = clone<PyType?>(concatenateType.paramSpec)) {
           is PyCallableParameterVariadicType -> it
           else if it.isUnknown -> null
@@ -2729,6 +3379,8 @@ object PyTypeChecker {
               paramSpecSubs.paramSpec
             )
           }
+          // An unknown `ParamSpec`, such as the `...` of `Alias[...]`, keeps the prefix
+          null -> PyConcatenateType(firstParamTypeSubs, null)
           else -> PyAnyType.unknown
         }
       }
@@ -2738,32 +3390,64 @@ object PyTypeChecker {
   @JvmStatic
   fun unifyGenericCall(arguments: Map<PyCallableArgument, PyCallableParameter>, context: TypeEvalContext): GenericSubstitutions? {
     val substitutions = GenericSubstitutions()
+    return if (matchArguments(arguments, substitutions, context)) substitutions else null
+  }
+
+  private fun matchArguments(
+    arguments: Map<PyCallableArgument, PyCallableParameter>,
+    substitutions: GenericSubstitutions,
+    context: TypeEvalContext,
+    expandedParamSpecs: Set<PyParamSpecType> = emptySet(),
+  ): Boolean {
     for ((argument, parameter) in PyCallExpressionHelper.getRegularMappedParameters(arguments).entries) {
       val expectedType = parameter.getArgumentType(context)
       val promotedToLiteral = argument.expression?.let { PyLiteralType.promoteToLiteral(it, expectedType, context, substitutions) }
       val actualType = promotedToLiteral?.takeUnless { it.isUnknown } ?: argument.getType(context)
       val matchedByTypes = match(expectedType, actualType, context, substitutions)
       if (!matchedByTypes) {
-        return null
+        return false
       }
     }
-    if (!matchContainer(
-        PyCallExpressionHelper.getMappedPositionalContainer(arguments),
+    var paramSpec: PyParamSpecType? = null
+    val forwardedArguments = mutableListOf<PyCallableArgument>()
+    val containers = listOf(
+      PyCallExpressionHelper.getMappedPositionalContainer(arguments) to
         PyCallExpressionHelper.getArgumentsMappedToPositionalContainer(arguments),
-        substitutions,
-        context
-      )
-    ) {
-      return null
+      PyCallExpressionHelper.getMappedKeywordContainer(arguments) to
+        PyCallExpressionHelper.getArgumentsMappedToKeywordContainer(arguments),
+    )
+    for ((container, containerArguments) in containers) {
+      val containerType = container?.getArgumentType(context)
+      if (containerType is PyParamSpecType) {
+        paramSpec = containerType
+        forwardedArguments += containerArguments
+      }
+      else if (!matchContainer(container, containerArguments, substitutions, context)) {
+        return false
+      }
     }
-    if (!matchContainer(
-        PyCallExpressionHelper.getMappedKeywordContainer(arguments), PyCallExpressionHelper.getArgumentsMappedToKeywordContainer(arguments),
-        substitutions, context
-      )
-    ) {
-      return null
-    }
-    return substitutions
+    return paramSpec == null || matchParamSpecArguments(paramSpec, forwardedArguments, substitutions, context, expandedParamSpecs)
+  }
+
+  /**
+   * Matches the arguments for `*args: P.args` and `**kwargs: P.kwargs` against the parameters of `P`.
+   * The other arguments of the call solve `P`. If they do not solve it, nothing is checked.
+   * The match fails if an argument has no parameter of `P`, or a required parameter of `P` has no argument.
+   * [expandedParamSpecs] stops the recursion when the parameters of `P` refer to `P` again.
+   */
+  private fun matchParamSpecArguments(
+    paramSpec: PyParamSpecType,
+    arguments: List<PyCallableArgument>,
+    substitutions: GenericSubstitutions,
+    context: TypeEvalContext,
+    expandedParamSpecs: Set<PyParamSpecType>,
+  ): Boolean {
+    if (paramSpec in expandedParamSpecs) return true
+    val parameters = substitutions.paramSpecs[paramSpec] as? PyCallableParameterListType ?: return true
+    val mapping = PyCallExpressionHelper.analyzeArguments(arguments, parameters, context)
+    return mapping.unmappedArguments.isEmpty() &&
+           mapping.unmappedParameters.isEmpty() &&
+           matchArguments(mapping.mappedParameters, substitutions, context, expandedParamSpecs + paramSpec)
   }
 
   private fun matchContainer(
@@ -2783,6 +3467,19 @@ object PyTypeChecker {
     }
     return match(expectedArgumentType, PyUnionType.unionOrUnknown(actualArgumentTypes), context, substitutions)
   }
+
+  /**
+   * Returns substitutions that make each of [typeVars] rigid in a match.
+   * A rigid type variable is one fixed type of its bound, as in the body of its generic function. The match does not solve it.
+   * In the actual type, it matches itself, a type variable that the match solves, and a supertype of its bound.
+   * In the expected type, it accepts itself, but no other known type.
+   * A reversed match swaps the sides of type arguments, so use a rigid type variable only in a match that is not reversed.
+   * A `TypeVarTuple` or a `ParamSpec` cannot be rigid.
+   */
+  @ApiStatus.Internal
+  @JvmStatic
+  fun rigidSubstitutions(typeVars: Set<PyTypeVarType>): GenericSubstitutions =
+    GenericSubstitutions().also { it.setRigidTypeVars(typeVars, KeyImpl) }
 
   @Deprecated(message = "Use PyTypeChecker.unifyReceiver(PyType, TypeEvalContext)")
   @JvmStatic
@@ -2810,15 +3507,27 @@ object PyTypeChecker {
                subClass.isSubclass(superClass, context) ||
                PyABCUtil.isSubclass(subClass, superClass, context) ||
                isStrUnicodeMatch(subClass, superClass) ||
-               isBytearrayBytesStringMatch(subClass, superClass) ||
+               isPython2BytearrayStrMatch(subClass, superClass) ||
                PyUtil.hasUnresolvedAncestors(subClass, context)
     ) {
       true
     }
     else {
-      val superName = superClass.name
-      superName != null && superName == subClass.name
+      isSameQualifiedClass(superClass, subClass)
     }
+  }
+
+  /**
+   * Returns true when two class declarations declare one class.
+   * They have the same qualified name, or one of them is the class of the `.pyi` stub of the other.
+   * Two classes with only the same short name, such as `a.Foo` and `b.Foo`, are different classes.
+   * A class without a qualified name, such as a class in a function, is only the same as itself.
+   */
+  private fun isSameQualifiedClass(first: PyClass, second: PyClass): Boolean {
+    if (first.name != second.name) return false
+    val qualifiedName = first.qualifiedName
+    if (qualifiedName != null && qualifiedName == second.qualifiedName) return true
+    return PyiUtil.getPythonStub(first) == second || PyiUtil.getPythonStub(second) == first
   }
 
   private fun isStrUnicodeMatch(subClass: PyClass, superClass: PyClass): Boolean {
@@ -2826,18 +3535,18 @@ object PyTypeChecker {
     return PyNames.TYPE_STR == subClass.name && PyNames.TYPE_UNICODE == superClass.name
   }
 
-  private fun isBytearrayBytesStringMatch(subClass: PyClass, superClass: PyClass): Boolean {
-    if (PyNames.TYPE_BYTEARRAY != subClass.name) return false
+  /** Python 2 accepts a `bytearray` where a `str` is expected. */
+  private fun isPython2BytearrayStrMatch(subClass: PyClass, superClass: PyClass): Boolean {
+    if (PyNames.TYPE_BYTEARRAY != subClass.name || PyNames.TYPE_STR != superClass.name) return false
 
     val subClassFile = subClass.containingFile
 
     val isPy2 = if (subClassFile is PyiFile)
-      PythonRuntimeService.getInstance().getLanguageLevelForSdk(PythonSdkUtil.findPythonSdk(subClassFile)).isPython2
+      (subClassFile.pythonInterpreterIfReady()?.languageLevel ?: LanguageLevel.getDefault()).isPython2
     else
       LanguageLevel.forElement(subClass).isPython2
 
-    val superClassName = superClass.name
-    return isPy2 && PyNames.TYPE_STR == superClassName || !isPy2 && PyNames.TYPE_BYTES == superClassName
+    return isPy2
   }
 
   @JvmStatic
@@ -3180,6 +3889,10 @@ object PyTypeChecker {
 
     private var frozenTypeVars: Set<PyTypeVarType> = emptySet()
 
+    private var rigidTypeVars: Set<PyTypeVarType> = emptySet()
+
+    private val myTypeVarBoundSides: MutableMap<PyTypeVarType, TypeVarBoundSide> = HashMap()
+
     constructor(typeParameters: Map<PyTypeParameterType, PyType?>) : this() {
       for ((key, value) in typeParameters) {
         when (key) {
@@ -3235,7 +3948,14 @@ object PyTypeChecker {
       if (paramSpecs != null) {
         newParamSpecs.putAll(paramSpecs)
       }
-      return GenericSubstitutions(newTypeVars, newTypeVarTuples, newParamSpecs, selfType)
+      val result = GenericSubstitutions(newTypeVars, newTypeVarTuples, newParamSpecs, selfType)
+      result.rigidTypeVars = rigidTypeVars
+      for ((typeVar, boundSide) in myTypeVarBoundSides) {
+        if (typeVars == null || typeVar !in typeVars) {
+          result.myTypeVarBoundSides[typeVar] = boundSide
+        }
+      }
+      return result
     }
 
     fun simplify(context: TypeEvalContext) : GenericSubstitutions {
@@ -3262,6 +3982,9 @@ object PyTypeChecker {
       myParamSpecs.putAll(other.myParamSpecs)
       selfType = other.selfType
       frozenTypeVars = other.frozenTypeVars
+      rigidTypeVars = other.rigidTypeVars
+      myTypeVarBoundSides.clear()
+      myTypeVarBoundSides.putAll(other.myTypeVarBoundSides)
     }
 
     @ApiStatus.Internal
@@ -3269,11 +3992,35 @@ object PyTypeChecker {
       frozenTypeVars = value
     }
 
+    /** The type variables that a match does not solve. See [rigidSubstitutions]. */
     @ApiStatus.Internal
-    fun putTypeVar(typeVar: PyTypeVarType, substitute: Ref<PyType?>?, @Suppress("unused") key: Key, ifAbsent: Boolean = false) {
-      val safeSubstitute: Ref<PyType?>? = substitute?.let { Ref(PyNumericTowerUtil.enrich(it.derefOrUnknown())) }
-      if (ifAbsent) myTypeVars.putIfAbsent(typeVar, safeSubstitute)
-      else myTypeVars[typeVar] = safeSubstitute
+    fun getRigidTypeVars(@Suppress("unused") key: Key): Set<PyTypeVarType> = rigidTypeVars
+
+    @ApiStatus.Internal
+    fun setRigidTypeVars(value: Set<PyTypeVarType>, @Suppress("unused") key: Key) {
+      rigidTypeVars = value
+    }
+
+    /**
+     * The side of the bound that gave the substitution of [typeVar].
+     * It is null when the substitution is not a bound of a match, for example a class type argument or a default.
+     * It is also null when the substitution comes from an arbitrary choice among overloads or union members.
+     */
+    @ApiStatus.Internal
+    fun getTypeVarBoundSide(typeVar: PyTypeVarType, @Suppress("unused") key: Key): TypeVarBoundSide? = myTypeVarBoundSides[typeVar]
+
+    @ApiStatus.Internal
+    fun putTypeVar(
+      typeVar: PyTypeVarType,
+      substitute: Ref<PyType?>?,
+      @Suppress("unused") key: Key,
+      ifAbsent: Boolean = false,
+      boundSide: TypeVarBoundSide? = null,
+    ) {
+      if (ifAbsent && myTypeVars[typeVar] != null) return
+      myTypeVars[typeVar] = substitute?.let { Ref(PyNumericTowerUtil.enrich(it.derefOrUnknown())) }
+      if (boundSide != null) myTypeVarBoundSides[typeVar] = boundSide
+      else myTypeVarBoundSides.remove(typeVar)
     }
 
     @ApiStatus.Internal
@@ -3305,6 +4052,10 @@ object PyTypeChecker {
   sealed class Key
   private object KeyImpl : Key()
 
+  /** The side of a type variable that a match constrains: `actual <: T` gives a lower bound, `T <: expected` an upper. */
+  @ApiStatus.Internal
+  enum class TypeVarBoundSide { LOWER, UPPER }
+
   private class MatchContext(
     val context: TypeEvalContext,
     val mySubstitutions: GenericSubstitutions,
@@ -3328,14 +4079,41 @@ object PyTypeChecker {
     @JvmField
     var anchor: PsiElement? = null
 
+    /**
+     * Whether a type variable match records the bound side of its substitution.
+     * When it is true, a match also rejects a bound on the other side that the substitution does not satisfy.
+     * It is false after an arbitrary choice among overloads or union members, because another choice can give a compatible bound.
+     * It is also false inside protocol members, and in a reversed match of a generic class, which swaps the sides.
+     */
+    @JvmField
+    var tracksBoundSides: Boolean = true
+
+    /** The bound that a match of a type variable in the expected type gives, or null when [tracksBoundSides] is false. */
+    val boundSide: TypeVarBoundSide?
+      get() = when {
+        !tracksBoundSides -> null
+        reversedSubstitutions -> TypeVarBoundSide.UPPER
+        else -> TypeVarBoundSide.LOWER
+      }
+
     fun reverseSubstitutions(): MatchContext {
       return MatchContext(context, mySubstitutions, !reversedSubstitutions)
-        .also { it.diagnostics = diagnostics; it.anchor = anchor }
+        .also { it.diagnostics = diagnostics; it.anchor = anchor; it.tracksBoundSides = tracksBoundSides }
     }
 
     fun resetSubstitutions(): MatchContext {
       return MatchContext(context, mySubstitutions, false)
-        .also { it.diagnostics = diagnostics; it.anchor = anchor }
+        .also { it.diagnostics = diagnostics; it.anchor = anchor; it.tracksBoundSides = tracksBoundSides }
+    }
+
+    fun withoutBoundSides(): MatchContext {
+      return MatchContext(context, mySubstitutions, reversedSubstitutions)
+        .also { it.diagnostics = diagnostics; it.anchor = anchor; it.tracksBoundSides = false }
+    }
+
+    /** A context on [substitutions] that records no breakdown. */
+    fun withSubstitutions(substitutions: GenericSubstitutions): MatchContext {
+      return MatchContext(context, substitutions, reversedSubstitutions).also { it.tracksBoundSides = tracksBoundSides }
     }
   }
 

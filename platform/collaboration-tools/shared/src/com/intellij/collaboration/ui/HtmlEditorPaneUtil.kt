@@ -13,6 +13,7 @@ import com.intellij.ui.components.JBHtmlPaneStyleConfiguration
 import com.intellij.util.ui.ExtendableHTMLViewFactory
 import com.intellij.util.ui.GraphicsUtil
 import com.intellij.util.ui.JBInsets
+import icons.DvcsImplIcons
 import org.intellij.lang.annotations.Language
 import org.jetbrains.annotations.ApiStatus
 import java.awt.Graphics
@@ -41,17 +42,42 @@ fun SimpleHtmlPane(
   baseUrl: URL? = null,
   aClass: Class<*> = HtmlEditorPaneUtil::class.java,
 ): JEditorPane =
+  createHtmlPane(additionalStyleSheet, additionalStyleSheetProvider, addBrowserListener, customImageLoader, baseUrl, aClass,
+                 keepParagraphPadding = false)
+
+/**
+ * Read-only editor pane intended to display rich text, such as a review comment, a review description or a commit description.
+ * Unlike [SimpleHtmlPane], the pane keeps the paragraph padding, so two adjacent paragraphs have a space between them.
+ */
+@Suppress("FunctionName")
+fun RichTextHtmlPane(
+  addBrowserListener: Boolean = true,
+  customImageLoader: AsyncHtmlImageLoader? = null,
+  baseUrl: URL? = null,
+): JEditorPane =
+  createHtmlPane(null, null, addBrowserListener, customImageLoader, baseUrl, HtmlEditorPaneUtil::class.java,
+                 keepParagraphPadding = true)
+
+private const val NO_PARAGRAPH_PADDING_STYLE = "p { padding: 0 0 0 0; }\n"
+private const val CUSTOM_IMAGE_STYLE = "p.custom_image { padding: 4px 0 4px 0; }"
+
+/**
+ * @param keepParagraphPadding keeps the default paragraph padding of [JBHtmlPane].
+ * The padding of two adjacent paragraphs makes the space between them.
+ */
+private fun createHtmlPane(
+  additionalStyleSheet: StyleSheet?,
+  additionalStyleSheetProvider: ((JBHtmlPane) -> StyleSheet)?,
+  addBrowserListener: Boolean,
+  customImageLoader: AsyncHtmlImageLoader?,
+  baseUrl: URL?,
+  aClass: Class<*>,
+  keepParagraphPadding: Boolean,
+): JEditorPane =
   JBHtmlPane(
     JBHtmlPaneStyleConfiguration.builder().build(),
     JBHtmlPaneConfiguration.builder()
-      .customStyleSheet("""
-        p {
-            padding: 0 0 0 0;
-        }
-        p.custom_image {
-            padding: 4px 0 4px 0;
-        }
-      """.trimIndent())
+      .customStyleSheet(if (keepParagraphPadding) CUSTOM_IMAGE_STYLE else NO_PARAGRAPH_PADDING_STYLE + CUSTOM_IMAGE_STYLE)
       .customStyleSheetProvider { additionalStyleSheet ?: StyleSheet() }
       .customStyleSheetProvider { pane -> additionalStyleSheetProvider?.invoke(pane) ?: StyleSheet() }
       .extensions(ExtendableHTMLViewFactory.Extensions.WORD_WRAP,
@@ -158,7 +184,7 @@ object HtmlEditorPaneUtil {
 
 private object ContentTooltipExtension : ExtendableHTMLViewFactory.Extension {
   override fun invoke(elem: Element, defaultView: View): View? {
-    if (defaultView !is InlineView) return null
+    if (defaultView.javaClass != InlineView::class.java) return null
 
     return object : InlineView(elem) {
       override fun getToolTipText(x: Float, y: Float, allocation: Shape?): String? {
@@ -220,3 +246,8 @@ private object ScalingImageExtension : ExtendableHTMLViewFactory.Extension {
     return view
   }
 }
+
+// this is a trip-wire to ensure these icons are available to the clients of the panel
+// TODO: a better way to ensure icons are accessible (platform extension mb?)
+@Suppress("unused")
+private val IMPORT_STUB = DvcsImplIcons.BranchLabel

@@ -26,15 +26,17 @@ class CodeToInline(
     val alwaysKeepMainExpression: Boolean,
     val extraComments: CommentHolder?,
 ) {
+    class SideReceiverUsage(val label: Name? = null)
+
     companion object {
         val PARAMETER_USAGE_KEY: Key<Name> = Key("PARAMETER_USAGE")
 
         /**
          * `calleeContextParameterName to containerContextParameterName`
          */
-        val CONTEXT_PARAMETER_USAGE_KEY: Key<Map<Name, Name>?> = Key("CONTEXT_PARAMETER_USAGE")
+        val CONTEXT_PARAMETER_USAGE_KEY: Key<List<Pair<Name, Name>>> = Key("CONTEXT_PARAMETER_USAGE")
         val TYPE_PARAMETER_USAGE_KEY: Key<Name> = Key("TYPE_PARAMETER_USAGE")
-        val SIDE_RECEIVER_USAGE_KEY: Key<Unit> = Key("SIDE_RECEIVER_USAGE")
+        val SIDE_RECEIVER_USAGE_KEY: Key<SideReceiverUsage> = Key("SIDE_RECEIVER_USAGE")
         val DELETE_RECEIVER_USAGE_KEY: Key<Unit> = Key("DELETE_RECEIVER_USAGE")
 
         // hack to fix Java resolve (KTIJ-245)

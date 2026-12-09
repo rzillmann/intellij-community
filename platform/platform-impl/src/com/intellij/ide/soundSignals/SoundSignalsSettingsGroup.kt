@@ -3,20 +3,32 @@ package com.intellij.ide.soundSignals
 
 import com.intellij.ide.IdeBundle
 import com.intellij.notification.impl.boundGroupIds
-import com.intellij.openapi.observable.util.whenFocusGained
+import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.AncestorListenerAdapter
+import com.intellij.ui.ClickListener
 import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.Panel
+import com.intellij.ui.dsl.builder.Row
+import com.intellij.ui.dsl.builder.RowLayout
+import com.intellij.ui.dsl.builder.TopGap
 import com.intellij.ui.dsl.builder.actionListener
-import com.intellij.ui.dsl.gridLayout.UnscaledGapsY
+import com.intellij.ui.dsl.gridLayout.GridLayout
+import com.intellij.ui.dsl.gridLayout.HorizontalAlign
+import com.intellij.ui.dsl.gridLayout.builders.RowsGridBuilder
+import com.intellij.ui.hover.HoverStateListener
+import com.intellij.ui.paint.useCopy
+import com.intellij.ui.soundPreviewButton
+import com.intellij.util.ui.GraphicsUtil
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.ThreeStateCheckBox
 import org.jetbrains.annotations.Nls
-import java.awt.event.FocusEvent
+import java.awt.Component
+import java.awt.Graphics
+import java.awt.event.MouseEvent
 import javax.swing.JCheckBox
+import javax.swing.JPanel
 import javax.swing.event.AncestorEvent
-
-private const val SIGNAL_ROW_GAP = 3
-private const val SIGNAL_SECTION_GAP = 8
 
 internal fun Panel.soundSignalsGroup(screenReaderSupportCheckbox: JCheckBox) {
   if (!isSoundSignalsFeatureEnabled()) return
@@ -25,12 +37,11 @@ internal fun Panel.soundSignalsGroup(screenReaderSupportCheckbox: JCheckBox) {
   group(IdeBundle.message("sound.signals.group.title")) {
     val signals = getSoundSignals().filter(::isShownInSettings)
     for ((index, signal) in signals.distinctBy { it.group ?: it }.withIndex()) {
-      val topGap = if (index == 0) SIGNAL_ROW_GAP else SIGNAL_ROW_GAP + SIGNAL_SECTION_GAP
+      val addTopGap = index != 0
       val group = signal.group
       when {
-        group == null -> signalCheckBox(signal.title, listOf(signal), pending, topGap)
-        group.collapsed -> signalCheckBox(group.title, signals.filter { it.group === group }, pending, topGap)
-        else -> groupCheckBoxes(group, signals.filter { it.group === group }, pending, topGap)
+        group == null -> signalCheckBox(signal, pending, addTopGap)
+        else -> groupCheckBoxes(group, signals.filter { it.group === group }, pending, addTopGap)
       }
     }
 
@@ -46,24 +57,23 @@ internal fun Panel.soundSignalsGroup(screenReaderSupportCheckbox: JCheckBox) {
   }
 }
 
-private fun isShownInSettings(signal: SoundSignal): Boolean =
+internal fun isShownInSettings(signal: SoundSignal): Boolean =
   signal.group !== IdeSoundSignals.EVENTS_GROUP || boundGroupIds(signal.id).isNotEmpty()
 
-private fun Panel.groupCheckBoxes(group: SoundSignalGroup, signals: List<SoundSignal>, pending: PendingSoundSignals, topGap: Int) {
-  lateinit var groupCheckBox: SoundSignalGroupCheckBox
+private fun Panel.groupCheckBoxes(group: SoundSignalGroup, signals: List<SoundSignal>, pending: PendingSoundSignals, addTopGap: Boolean) {
+  val groupCheckBox = SoundSignalGroupCheckBox(group.title)
   lateinit var children: List<JBCheckBox>
-  row {
-    groupCheckBox = cell(SoundSignalGroupCheckBox(group.title))
+  soundSignalRow(groupCheckBox, addTopGap) {
+    cell(groupCheckBox)
       .accessibleDescription(IdeBundle.message("sound.signals.group.accessible.description"))
       .actionListener { _, component ->
         val selected = component.state == ThreeStateCheckBox.State.SELECTED
         pending.choose(signals.associate { it.id to selected })
       }
-      .component
-  }.customize(UnscaledGapsY(top = topGap))
+  }
   indent {
     children = signals.map { signal ->
-      signalCheckBox(signal.title, listOf(signal), pending, accessibleGroup = group)
+      signalCheckBox(signal, pending, accessibleGroup = group)
     }
   }
   fun updateGroupState() {
@@ -79,40 +89,78 @@ private fun Panel.groupCheckBoxes(group: SoundSignalGroup, signals: List<SoundSi
   }
 }
 
-/** Previews only the first of [signals]. */
 private fun Panel.signalCheckBox(
-  title: @Nls String,
-  signals: List<SoundSignal>,
+  signal: SoundSignal,
   pending: PendingSoundSignals,
-  topGap: Int = SIGNAL_ROW_GAP,
+  addTopGap: Boolean = false,
   accessibleGroup: SoundSignalGroup? = null,
 ): JBCheckBox {
-  val player = SoundSignalPlayer.getInstance()
-  val previewSignal = signals.first()
-  lateinit var checkBox: JBCheckBox
-  row {
-    checkBox = checkBox(title)
+  val checkBox = JBCheckBox(signal.title)
+  soundSignalRow(checkBox, addTopGap) {
+    cell(checkBox)
+      .resizableColumn()
       .apply {
         accessibleGroup?.let { accessibleDescription(IdeBundle.message("sound.signals.group.member.accessible.description", it.title)) }
       }
-      .actionListener { _, component ->
-        pending.choose(signals.associate { it.id to component.isSelected })
-        player.preview(previewSignal)
-      }
-      .applyToComponent {
-        whenFocusGained { e ->
-          when (e.cause) {
-            FocusEvent.Cause.TRAVERSAL_FORWARD, FocusEvent.Cause.TRAVERSAL_BACKWARD -> player.preview(previewSignal)
-            else -> {}
-          }
-        }
-      }
-      .component
-  }.customize(UnscaledGapsY(top = topGap))
-  pending.view { policy -> checkBox.isSelected = signals.all { policy.isSignalOn(it.id) } }
+      .actionListener { _, component -> pending.choose(mapOf(signal.id to component.isSelected)) }
+    soundPreviewButton { SoundSignalPlayer.getInstance().preview(signal) }
+      .accessibleName(IdeBundle.message("sound.preview.button.accessible.name", signal.title))
+  }
+  pending.view { policy -> checkBox.isSelected = policy.isSignalOn(signal.id) }
   return checkBox
+}
+
+private fun Panel.soundSignalRow(checkBox: JCheckBox, addTopGap: Boolean, init: Row.() -> Unit) {
+  checkBox.isOpaque = false
+  val rowPanel = SoundSignalRowPanel(com.intellij.ui.dsl.builder.panel { row(init = init) })
+  object : ClickListener() {
+    override fun onClick(event: MouseEvent, clickCount: Int): Boolean {
+      if (event.button != MouseEvent.BUTTON1) return false
+      checkBox.requestFocusInWindow()
+      checkBox.doClick()
+      return true
+    }
+  }.installOn(rowPanel)
+  row {
+    cell(rowPanel).align(AlignX.FILL)
+    cell() // Keep the row panel in the first column so the empty column takes the extra width.
+    if (addTopGap) {
+      topGap(TopGap.SMALL)
+    }
+  }.layout(RowLayout.PARENT_GRID)
+}
+
+private class SoundSignalRowPanel(content: DialogPanel) : JPanel(GridLayout()) {
+  private var hovered = false
+
+  init {
+    isOpaque = false
+    border = JBUI.Borders.empty(0, HOVER_INSET_LEFT, 0, HOVER_INSET_RIGHT)
+    content.isOpaque = false
+    RowsGridBuilder(this).cell(content, horizontalAlign = HorizontalAlign.FILL, resizableColumn = true)
+    object : HoverStateListener() {
+      override fun hoverChanged(component: Component, hovered: Boolean) {
+        this@SoundSignalRowPanel.hovered = hovered
+        repaint()
+      }
+    }.addTo(this)
+  }
+
+  override fun paintComponent(g: Graphics) {
+    if (!hovered) return
+    g.useCopy { g2 ->
+      GraphicsUtil.setupAAPainting(g2)
+      g2.color = JBUI.CurrentTheme.List.Hover.background(false)
+      val arc = JBUI.CurrentTheme.Popup.Selection.ARC.get()
+      // The row is 1 px taller than the checkbox and the preview button need, and this 1px is put below them, so subtract it.
+      g2.fillRoundRect(0, 0, width, height - 1, arc, arc)
+    }
+  }
 }
 
 private class SoundSignalGroupCheckBox(text: @Nls String) : ThreeStateCheckBox(text, State.NOT_SELECTED) {
   override fun nextState(): State = if (state == State.SELECTED) State.NOT_SELECTED else State.SELECTED
 }
+
+private const val HOVER_INSET_LEFT = 6
+private const val HOVER_INSET_RIGHT = 3

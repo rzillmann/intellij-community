@@ -1,0 +1,61 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.python.console` start
+content_module_jar(module = ":console")
+### auto-generated section `dev intellij.python.console` end
+
+### auto-generated section `build intellij.python.console` start
+create_kotlinc_options(
+    name = "custom_console",
+    warn = "error",
+    x_warning_level = ["DEPRECATION:warning"],
+)
+
+jvm_library(
+    name = "console",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+            "gen/**/*.kt",
+            "gen/**/*.java",
+        ],
+        allow_empty = True,
+    ),
+    kotlinc_opts = ":custom_console",
+    module_name = "intellij.python.console",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "@lib//:slf4j-jdk14",
+        "//platform/core-api:core",
+    ],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "@lib//:slf4j-api",
+        "//libraries/javax/annotation",
+        "//libraries/jetbrains/annotations",
+        "//libraries/libthrift",
+        "//libraries/netty/buffer",
+        "//libraries/netty/codec-http:libraries-netty-codec-http",
+        "//platform/util",
+    ],
+)
+### auto-generated section `build intellij.python.console` end
+
+### auto-generated section `iml intellij.python.console` start
+jps_module(
+    name = "intellij.python.console",
+    descriptors = ["resources/intellij.python.console.xml"],
+    target = "console",
+)
+### auto-generated section `iml intellij.python.console` end

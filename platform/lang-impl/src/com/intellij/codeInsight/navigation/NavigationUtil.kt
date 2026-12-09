@@ -56,6 +56,7 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.Strings
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.ide.navigation.NavigationOptions
+import com.intellij.platform.ide.navigation.impl.IdeNavigationServiceExecutor
 import com.intellij.platform.ide.navigation.requestNavigate
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
@@ -211,7 +212,8 @@ fun openFileWithPsiElement(element: PsiElement, searchForOpen: Boolean, requestF
   return false
 }
 
-internal suspend fun openFileWithPsiElementAsync(element: PsiElement, searchForOpen: Boolean, requestFocus: Boolean): Boolean {
+@ApiStatus.Internal
+suspend fun openFileWithPsiElementAsync(element: PsiElement, searchForOpen: Boolean, requestFocus: Boolean): Boolean {
   val openAsNative = shouldOpenAsNative(element)
   val hasDecompiler = readAction { hasBinaryDecompiler(element) }
   val commandProcessor = (serviceAsync<CommandProcessor>() as CommandProcessorEx)
@@ -397,7 +399,8 @@ private suspend fun doNavigateAsync(
   val navigationItem = element as NavigationItem
   val canNavigate = readAction { navigationItem.canNavigate() }
   if (canNavigate) {
-    withContext(Dispatchers.EDT) { navigationItem.navigate(requestFocus) }
+    val options = NavigationOptions.defaultOptions().requestFocus(requestFocus)
+    IdeNavigationServiceExecutor.getInstanceAsync(element.project).navigate(navigationItem, options)
     return true
   }
   return false
@@ -764,7 +767,7 @@ private data class NavigationSnapshot(
   }
 
   companion object {
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun capture(project: Project): NavigationSnapshot {
       val fem = FileEditorManager.getInstance(project)
       val editor = fem.selectedTextEditor

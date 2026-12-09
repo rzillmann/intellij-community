@@ -26,6 +26,7 @@ import com.intellij.database.run.ui.DataAccessType;
 import com.intellij.database.run.ui.DataGridRequestPlace;
 import com.intellij.database.run.ui.FloatingPagingManager;
 import com.intellij.database.run.ui.HierarchicalTableResultPanel;
+import com.intellij.database.run.ui.ResultViewWithCells;
 import com.intellij.database.run.ui.TableResultPanel;
 import com.intellij.database.run.ui.grid.CellAttributesKey;
 import com.intellij.database.run.ui.grid.GridPasteProvider.TableDataParseResult;
@@ -41,10 +42,9 @@ import com.intellij.database.run.ui.grid.renderers.DefaultNumericRendererFactory
 import com.intellij.database.run.ui.grid.renderers.DefaultTextRendererFactory;
 import com.intellij.database.run.ui.grid.renderers.GridCellRendererFactories;
 import com.intellij.database.run.ui.grid.renderers.GridCellRendererFactory;
-import com.intellij.database.run.ui.treetable.TreeTableResultView;
 import com.intellij.database.settings.DataGridAppearanceSettings;
 import com.intellij.database.settings.DataGridSettings;
-import com.intellij.database.util.Out;
+import com.intellij.util.io.Out;
 import com.intellij.database.vfs.fragment.TableDataFragmentFile;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.IdeBundle;
@@ -75,7 +75,9 @@ import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.impl.EditorImpl;
 import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.fileEditor.FileEditor;
+import com.intellij.openapi.fileEditor.FileEditorComposite;
 import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.Task;
@@ -124,8 +126,6 @@ import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.Action;
-import javax.swing.ActionMap;
 import javax.swing.Icon;
 import javax.swing.JComponent;
 import javax.swing.border.Border;
@@ -135,7 +135,6 @@ import javax.swing.event.HyperlinkListener;
 import java.awt.Component;
 import java.awt.Insets;
 import java.awt.Point;
-import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
@@ -152,6 +151,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -252,7 +252,7 @@ public class GridUtil extends GridUtilCore {
   }
 
   public static boolean isFailedToLoad(Object value) {
-    return value instanceof String && StringUtil.startsWith((String)value, FAILED_TO_LOAD_PREFIX);
+    return value instanceof String string && StringUtil.startsWith(string, FAILED_TO_LOAD_PREFIX);
   }
 
   public static boolean showIgnoreUnsubmittedChangesYesNoDialog(@NotNull DataGrid grid) {
@@ -579,11 +579,11 @@ public class GridUtil extends GridUtilCore {
 
   public static @NlsContexts.ColumnName @NotNull String getRowName(@NotNull DataGrid grid, int relativeIndex) {
     GridDataHookUp<GridRow, GridColumn> dataHookup = grid.getDataHookup();
-    boolean trueRows = dataHookup instanceof CsvDocumentDataHookUp && ((CsvDocumentDataHookUp)dataHookup).getFormat().rowNumbers;
+    boolean trueRows = dataHookup instanceof CsvDocumentDataHookUp csvHookup && csvHookup.getFormat().rowNumbers;
     ModelIndex<GridRow> rowIndex = trueRows ? ViewIndex.forRow(grid, relativeIndex).toModel(grid) : ModelIndex.forRow(grid, relativeIndex);
     GridRow row = grid.getDataModel(DATA_WITH_MUTATIONS).getRow(rowIndex);
-    if (row instanceof NamedRow) {
-      return ((NamedRow)row).name;
+    if (row instanceof NamedRow namedRow) {
+      return namedRow.name;
     }
     if (row == null) return DataGridBundle.message("column.name.not.applicable");
     if (isInsertedRow(grid, rowIndex)) return String.valueOf(getInsertedRowIdx(grid, relativeIndex));
@@ -634,21 +634,10 @@ public class GridUtil extends GridUtilCore {
   }
 
   public static Pair<RelativePoint, Balloon.Position> getBestPositionForBalloon(@NotNull DataGrid grid) {
-    ResultView view = grid.getResultView();
-    RelativePoint point;
-    Balloon.Position position = Balloon.Position.below;
-    if (grid.getPresentationMode() == GridPresentationMode.TABLE) {
-      point = JBPopupFactory.getInstance().guessBestPopupLocation(view.getComponent());
-    }
-    else if (view instanceof TreeTableResultView) {
-      point = JBPopupFactory.getInstance().guessBestPopupLocation(((TreeTableResultView)view).getComponent().getTree());
-    }
-    else {
-      JBLoadingPanel component = grid.getPanel().getComponent();
-      point = new RelativePoint(component, new Point(component.getWidth() / 3, component.getHeight()));
-      position = Balloon.Position.above;
-    }
-    return new Pair<>(point, position);
+    RelativePoint point = grid.getResultView().getBestPopupLocation();
+    if (point != null) return new Pair<>(point, Balloon.Position.below);
+    JBLoadingPanel component = grid.getPanel().getComponent();
+    return new Pair<>(new RelativePoint(component, new Point(component.getWidth() / 3, component.getHeight())), Balloon.Position.above);
   }
 
   public static @NotNull Function<Integer, ObjectFormatterConfig> getConfigProvider(@NotNull DataGrid dataGrid) {
@@ -815,7 +804,7 @@ public class GridUtil extends GridUtilCore {
   }
 
   public static @Nullable VirtualFile getVirtualFile(@Nullable GridDataHookUp<?, ?> hookup) {
-    return hookup instanceof HookUpVirtualFileProvider ? ((HookUpVirtualFileProvider)hookup).getVirtualFile() : null;
+    return hookup instanceof HookUpVirtualFileProvider fileProvider ? fileProvider.getVirtualFile() : null;
   }
 
   public static @NotNull PsiElement getPsiElementForSelection(@NotNull DataGrid grid) {
@@ -1007,14 +996,11 @@ public class GridUtil extends GridUtilCore {
       @Override
       public void actionPerformed(@NotNull AnActionEvent e) {
         KeyEvent keyEvent = (KeyEvent)e.getInputEvent();
-        JComponent gridComponent = grid.getPreferredFocusedComponent();
-        ActionMap actionMap = gridComponent.getActionMap();
-        Action action = up.getFirstKeyStroke().getKeyCode() == keyEvent.getKeyCode()
-                        ? actionMap.get("selectPreviousRow")
-                        : actionMap.get("selectNextRow");
-        if (action == null) return;
-        action.actionPerformed(
-          new ActionEvent(gridComponent, keyEvent.getID(), keyEvent.toString(), keyEvent.getWhen(), keyEvent.getModifiers()));
+        if (keyEvent == null) return;
+        boolean isUp = up.getFirstKeyStroke().getKeyCode() == keyEvent.getKeyCode();
+        // Cell editors open only in a view with cells.
+        ResultViewWithCells view = (ResultViewWithCells)grid.getResultView();
+        view.moveLead(isUp ? ResultViewWithCells.LeadMove.PREVIOUS_ROW : ResultViewWithCells.LeadMove.NEXT_ROW);
       }
     };
     registerAction(editor, action, new CustomShortcutSet(up, down));
@@ -1049,21 +1035,23 @@ public class GridUtil extends GridUtilCore {
         }
         VfsUtil.markDirtyAndRefresh(false, false, false, virtualFile);
         ApplicationManager.getApplication().invokeLater(() -> {
-          showFile(myProject, virtualFile);
+          requestShowFile(myProject, virtualFile);
         });
       });
     }
 
-    private static void showFile(@NotNull Project project, @NotNull VirtualFile virtualFile) {
+    private static @Nullable CompletableFuture<FileEditorComposite> requestShowFile(@NotNull Project project, @NotNull VirtualFile virtualFile) {
       if (virtualFile.isDirectory()) {
         RevealFileAction.openDirectory(VfsUtilCore.virtualToIoFile(virtualFile));
-        return;
+        return null;
       }
       if (SingleRootFileViewProvider.isTooLargeForIntelligence(virtualFile) || virtualFile.getFileType().isBinary()) {
         RevealFileAction.openFile(VfsUtilCore.virtualToIoFile(virtualFile));
-        return;
+        return null;
       }
-      FileEditorManager.getInstance(project).openEditor(new OpenFileDescriptor(project, virtualFile), true);
+      OpenFileDescriptor descriptor = new OpenFileDescriptor(project, virtualFile);
+      return FileEditorManager.getInstance(project)
+        .requestOpenEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(true));
     }
   }
 

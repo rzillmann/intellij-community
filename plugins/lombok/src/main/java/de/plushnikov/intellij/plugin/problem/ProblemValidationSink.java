@@ -1,8 +1,9 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.problem;
 
 import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.codeInspection.util.InspectionMessage;
-import de.plushnikov.intellij.plugin.LombokBundle;
+import com.intellij.lombok.shared.LombokBundle;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.HashSet;

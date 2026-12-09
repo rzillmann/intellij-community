@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,7 +23,7 @@ jvm_library(
         ["src/main/resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = ["//platform/util-ex"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -33,41 +34,14 @@ jvm_library(
         "//platform/util",
         "//platform/core-api:core",
         "//platform/core-impl",
-        "//platform/util-ex",
-    ],
-)
-
-jvm_library(
-    name = "properties_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.grazie.properties",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":properties",
-        "//plugins/grazie/src:core_test_lib",
-        "//plugins/properties:properties-backend_test_lib",
-        "//plugins/properties/properties-psi-api:psi_test_lib",
-        "//plugins/properties/properties-common:properties_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//platform/backend:backend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.grazie.properties` end
 
 ### auto-generated section `iml intellij.grazie.properties` start
-exports_files(
-    [
-        "intellij.grazie.properties.iml",
-        "src/main/resources/intellij.grazie.properties.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.grazie.properties",
+    descriptors = ["src/main/resources/intellij.grazie.properties.xml"],
+    target = "properties",
 )
 ### auto-generated section `iml intellij.grazie.properties` end

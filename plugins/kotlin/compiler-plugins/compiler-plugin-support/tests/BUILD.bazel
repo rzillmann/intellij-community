@@ -1,25 +1,21 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
+load("@community//plugins/kotlin:kotlin_test_dependencies.bzl", "all_test_dep_targets")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
-### auto-generated section `build intellij.kotlin.compilerPlugins.support.tests` start
-jvm_library(
-    name = "tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.kotlin.compilerPlugins.support.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "//plugins/kotlin:kotlin-plugin-community-main",
-        "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common",
-        "//plugins/kotlin/base/facet",
-    ],
+jps_test(
+    name = "tests_test",
+    data = [
+        "@community//plugins/kotlin/base/facet:testData",
+        "@community//plugins/kotlin/idea/tests:testData",
+    ] + all_test_dep_targets,
+    tags = ["kotlin-tests"],
+    runtime_deps = [":tests_test_lib"],
 )
 
+### skip generation section `test intellij.kotlin.compilerPlugins.support.tests`
+
+### auto-generated section `build intellij.kotlin.compilerPlugins.support.tests` start
 jvm_library(
     name = "tests_test_lib",
     testonly = True,
@@ -35,54 +31,41 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":tests",
-        "//plugins/kotlin:kotlin-plugin-community-main_test_lib",
+        "//plugins/kotlin:kotlin-plugin-community-main",
+        "//platform/structuralsearch/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//aether-dependency-resolver/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//platform/testRunner/plugin",
+        "//platform/vcs/plugin",
+        "//xml/plugin",
     ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common_test_lib",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation-cli-options:libraries-kotlinc-kotlin-analysis-api-implementation-cli-options",
+        "//plugins/kotlin/jps/util/runtime",
         "//java/testFramework",
-        "//java/testFramework:testFramework_test_lib",
         "//platform/lang-core",
-        "//platform/lang-core:lang-core_test_lib",
         "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//plugins/kotlin/base/facet",
-        "//plugins/kotlin/base/facet:facet_test_lib",
-        "//plugins/kotlin/base/facet/tests",
         "//plugins/kotlin/base/facet/tests:tests_test_lib",
         "//plugins/kotlin/compiler-plugins/compiler-plugin-support/common:kotlin-compilerPlugins-support",
-        "//plugins/kotlin/compiler-plugins/compiler-plugin-support/common:kotlin-compilerPlugins-support_test_lib",
         "//plugins/kotlin/base/plugin",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
         "//plugins/kotlin/base/testFramework",
-        "//plugins/kotlin/base/testFramework:testFramework_test_lib",
         "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
+        "//platform/scratch/plugin",
     ],
 )
 ### auto-generated section `build intellij.kotlin.compilerPlugins.support.tests` end
 
 ### auto-generated section `iml intellij.kotlin.compilerPlugins.support.tests` start
-exports_files(
-    [
-        "intellij.kotlin.compilerPlugins.support.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.compilerPlugins.support.tests",
+    resources = False,
+    target = "tests_test_lib",
 )
 ### auto-generated section `iml intellij.kotlin.compilerPlugins.support.tests` end
-
-### auto-generated section `test intellij.kotlin.compilerPlugins.support.tests` start
-jps_test(
-    name = "tests_test",
-    runtime_deps = [":tests_test_lib"],
-)
-### auto-generated section `test intellij.kotlin.compilerPlugins.support.tests` end

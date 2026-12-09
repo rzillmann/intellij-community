@@ -59,12 +59,14 @@ import com.intellij.openapi.vfs.newvfs.AsyncEventSupport;
 import com.intellij.openapi.vfs.newvfs.AsyncableFileSystem;
 import com.intellij.openapi.vfs.newvfs.AttributeInputStream;
 import com.intellij.openapi.vfs.newvfs.AttributeOutputStream;
+import com.intellij.openapi.vfs.newvfs.BackgroundEventSupport;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
 import com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable;
 import com.intellij.openapi.vfs.newvfs.ChildInfoImpl;
 import com.intellij.openapi.vfs.newvfs.CompoundVFileEvent;
 import com.intellij.openapi.vfs.newvfs.FileAttribute;
 import com.intellij.openapi.vfs.newvfs.FileDeletedException;
+import com.intellij.openapi.vfs.newvfs.FileStateUnknownException;
 import com.intellij.openapi.vfs.newvfs.NewVirtualFile;
 import com.intellij.openapi.vfs.newvfs.NewVirtualFileSystem;
 import com.intellij.openapi.vfs.newvfs.RefreshQueue;
@@ -221,6 +223,7 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
                                                                    HashingStrategy.caseInsensitive());
 
     AsyncEventSupport.startListening();
+    BackgroundEventSupport.startListening();
 
     app.getMessageBus().simpleConnect().subscribe(DynamicPluginListener.TOPIC, new DynamicPluginListener() {
       @Override
@@ -516,12 +519,23 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
   @Override
   @ApiStatus.Internal
   public @Unmodifiable @NotNull List<? extends ChildInfo> listAll(@NotNull VirtualFile dir) {
+    return listAllChildren(dir).children();
+  }
+
+  /// The children of a directory, and whether they are all its children
+  @ApiStatus.Internal
+  public record DirectoryChildren(@Unmodifiable @NotNull List<? extends ChildInfo> children, boolean complete) {}
+
+  /// [#listAll] that also tells whether the answer is complete. It is not complete if the FS cannot list `dir` now:
+  /// then the answer is the children known so far, and the directory is not marked as having all its children cached
+  @ApiStatus.Internal
+  public @NotNull PersistentFSImpl.DirectoryChildren listAllChildren(@NotNull VirtualFile dir) {
     checkReadAccess();
 
     int dirId = fileId(dir);
     ListResult childrenList = vfsPeer.list(dirId);
     if (childrenList.allChildrenCached()) {
-      return childrenList.children;
+      return new DirectoryChildren(childrenList.children, /*complete: */ true);
     }
 
     //children are not (all) cached yet: request the actual children from FS, and cache them:
@@ -534,7 +548,11 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
     String[] childrenNames;
     Map<String, FileAttributes> childrenWithAttributes;
     if (fs instanceof BatchingFileSystem batchingFileSystem) {
-      childrenWithAttributes = batchingFileSystem.listWithAttributes(dir);
+      childrenWithAttributes = listWithAttributesOrNull(batchingFileSystem, dir);
+      if (childrenWithAttributes == null) {
+        // an unknown listing is not an empty one: keep the children as they are, and do not mark them all cached
+        return new DirectoryChildren(childrenList.children, /*complete: */ false);
+      }
       childrenNames = VfsUtil.filterNames(ArrayUtil.toStringArray(childrenWithAttributes.keySet()));
     }
     else {
@@ -595,7 +613,19 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
       /*setAllChildrenCached: */ true  //=we're sure we load all the children at this point
     );
 
-    return savedChildren.children;
+    return new DirectoryChildren(savedChildren.children, /*complete: */ true);
+  }
+
+  /// @return the children of `dir` with their attributes, or null if the FS cannot list `dir` now
+  private static @Nullable Map<String, FileAttributes> listWithAttributesOrNull(@NotNull BatchingFileSystem fs, @NotNull VirtualFile dir) {
+    try {
+      return fs.listWithAttributes(dir);
+    }
+    catch (FileStateUnknownException e) {
+      // the error ends here, and the FS that threw it does not have to log it
+      THROTTLED_LOG.info("listWithAttributes: the listing failed, the directory keeps the children known so far: " + dir + ": " + e.getMessage());
+      return null;
+    }
   }
 
   private @NotNull List<ChildInfo> createNewChildrenRecords(@NotNull VirtualFile dir,
@@ -1339,20 +1369,24 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
       private void writeToDisk(@NotNull NewVirtualFileSystem fs,
                                @NotNull VFileContentChangeEvent event,
                                @NotNull List<VFileEvent> events) throws IOException {
-        long resolvedTimeStamp = (timeStamp > 0) ? timeStamp : System.currentTimeMillis();
-        try (OutputStream ioFileStream = fs.getOutputStream(file, requestor, modStamp, resolvedTimeStamp)) {
+        boolean writeFails = false;
+        try (OutputStream ioFileStream = fs.getOutputStream(file, requestor, modStamp, timeStamp)) {
           ioFileStream.write(buf, 0, count);
+        }
+        catch (Throwable t) {
+          writeFails = true;
+          throw t;
         }
         finally {
           closed = true;
 
           FileAttributes attributes = fs.getAttributes(file);
-          // due to timestamps rounding in FS, the timestamp of the file can differ from the resolvedTimeStamp just set
+          // due to FS rounding, the timestamp of the file can differ from the timeStamp just set => re-query it
           long newTimestamp = attributes != null ? attributes.lastModified : DEFAULT_TIMESTAMP;
           //TODO RC: why we even read attribute.length here -- (how) could it be (file.length != count)?
           long newLength = attributes != null ? attributes.length : DEFAULT_LENGTH;
 
-          executeTouch(file, false, event.getModificationStamp(), newLength, newTimestamp);
+          executeTouch(file, /*reloadContentFromFS: */ writeFails, event.getModificationStamp(), newLength, newTimestamp);
           fireAfterEvents(getPublisherEdt(), getPublisherBackgroundable(), AsyncEventSupport.ChangeAppliers.EMPTY, events);
         }
       }
@@ -1436,56 +1470,11 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
     return Cancellation.withNonCancelableSection();
   }
 
-  private static void runSuppressing(@NotNull Runnable r1,
-                              @NotNull Runnable r2,
-                              @NotNull Runnable r3) {
-    runSuppressing(r1, r2, r3, EmptyRunnable.INSTANCE, EmptyRunnable.INSTANCE, EmptyRunnable.INSTANCE);
-  }
-
-  private static void runSuppressing(@NotNull Runnable r1,
-                                     @NotNull Runnable r2,
-                                     @NotNull Runnable r3,
-                                     @NotNull Runnable r4,
-                                     @NotNull Runnable r5,
-                                     @NotNull Runnable r6) {
+  private static void runSuppressing(@NotNull Runnable @NotNull ... runnables) {
     Throwable t = null;
-    try {
-      r1.run();
-    }
-    catch (Throwable e) {
-      t = Suppressions.addSuppressed(t, e);
-    }
-    try {
-      r2.run();
-    }
-    catch (Throwable e) {
-      t = Suppressions.addSuppressed(t, e);
-    }
-    try {
-      r3.run();
-    }
-    catch (Throwable e) {
-      t = Suppressions.addSuppressed(t, e);
-    }
-    if (r4 != EmptyRunnable.INSTANCE) {
+    for (Runnable runnable : runnables) {
       try {
-        r4.run();
-      }
-      catch (Throwable e) {
-        t = Suppressions.addSuppressed(t, e);
-      }
-    }
-    if (r5 != EmptyRunnable.INSTANCE) {
-      try {
-        r5.run();
-      }
-      catch (Throwable e) {
-        t = Suppressions.addSuppressed(t, e);
-      }
-    }
-    if (r6 != EmptyRunnable.INSTANCE) {
-      try {
-        r6.run();
+        runnable.run();
       }
       catch (Throwable e) {
         t = Suppressions.addSuppressed(t, e);
@@ -1813,6 +1802,24 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
     }
   }
 
+  @ApiStatus.Internal
+  @RequiresWriteLock
+  public void fireEventsImpl(@NotNull List<? extends @NotNull VFileEvent> events, @NotNull Runnable applyAction) {
+    if (events.isEmpty()) {
+      applyAction.run();
+      return;
+    }
+    List<Runnable> applyActions = applyAction == EmptyRunnable.getInstance() ? List.of() : List.of(applyAction);
+    applyMultipleEvents(
+      getPublisherEdt(),
+      getPublisherBackgroundable(),
+      AsyncEventSupport.ChangeAppliers.EMPTY,
+      applyActions,
+      events,
+      /*excludeAsyncListeners: */ false
+    );
+  }
+
   private static void applyMultipleEvents(@NotNull BulkFileListener publisher,
                                           @NotNull BulkFileListenerBackgroundable publisherBackgroundable,
                                           @NotNull AsyncEventSupport.ChangeAppliers earlyAfterEventChangeAppliers,
@@ -1863,25 +1870,37 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
   private static void fireBeforeEvents(@NotNull BulkFileListener publisherEdt,
                                        @NotNull BulkFileListenerBackgroundable publisherBackgroundable,
                                        @NotNull List<? extends VFileEvent> toSend) {
-    runSuppressing(
-      () -> runActionOnBackgroundRegardlessOfCurrentThread(() -> publisherBackgroundable.before(toSend)),
-      () -> runActionOnEdtRegardlessOfCurrentThread(() -> publisherEdt.before(toSend)),
-      () -> ((BulkFileListener)VirtualFilePointerManager.getInstance()).before(toSend)
-    );
+    BackgroundEventSupport.markBeforeProcessed(toSend);
+    try {
+      runSuppressing(
+        () -> runActionOnBackgroundRegardlessOfCurrentThread(() -> publisherBackgroundable.before(toSend)),
+        () -> runActionOnEdtRegardlessOfCurrentThread(() -> publisherEdt.before(toSend)),
+        () -> ((BulkFileListener)VirtualFilePointerManager.getInstance()).before(toSend)
+      );
+    }
+    finally {
+      BackgroundEventSupport.unmarkBeforeProcessed(toSend);
+    }
   }
 
   private static void fireAfterEvents(@NotNull BulkFileListener publisherEdt,
                                       @NotNull BulkFileListenerBackgroundable publisherBackgroundable,
                                       @NotNull AsyncEventSupport.ChangeAppliers earlyAfterEventChangeAppliers,
                                       @NotNull List<? extends VFileEvent> toSend) {
-    runSuppressing(
-      () -> CachedFileType.clearCache(),
-      () -> afterVfsChange(earlyAfterEventChangeAppliers),
-      () -> ((BulkFileListener)VirtualFilePointerManager.getInstance()).after(toSend),
-      () -> AsyncEventSupport.drainEarlyAppliers(toSend),
-      () -> runActionOnEdtRegardlessOfCurrentThread(() -> publisherEdt.after(toSend)),
-      () -> runActionOnBackgroundRegardlessOfCurrentThread(() -> publisherBackgroundable.after(toSend))
-    );
+    BackgroundEventSupport.markAfterProcessed(toSend);
+    try {
+      runSuppressing(
+        () -> CachedFileType.clearCache(),
+        () -> afterVfsChange(earlyAfterEventChangeAppliers),
+        () -> ((BulkFileListener)VirtualFilePointerManager.getInstance()).after(toSend),
+        () -> AsyncEventSupport.drainEarlyAppliers(toSend),
+        () -> runActionOnEdtRegardlessOfCurrentThread(() -> publisherEdt.after(toSend)),
+        () -> runActionOnBackgroundRegardlessOfCurrentThread(() -> publisherBackgroundable.after(toSend))
+      );
+    }
+    finally {
+      BackgroundEventSupport.unmarkAfterProcessed(toSend);
+    }
   }
 
   // remove children from specified directories using VirtualDirectoryImpl.removeChildren() optimised for bulk removals
@@ -1913,10 +1932,7 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
       detachChildrenBeforeDeletion(parent, parentId, deleted, childrenIdsDeleted, childrenNamesDeleted);
       for (VFileDeleteEvent event : deleteEvents) {
         VirtualFile child = event.getFile();
-        int childId = fileId(child);
-
-        vfsPeer.deleteRecordRecursively(childId);
-        invalidateSubtree((VirtualFileSystemEntry)child, "Bulk file deletions", event);
+        deleteSubtree((VirtualFileSystemEntry)child, "Bulk file deletions", event);
       }
     }
   }
@@ -1951,43 +1967,66 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
                                             @NotNull Collection<VFileCreateEvent> createEvents) {
     int parentId = fileId(parent);
     NewVirtualFile vf = findFileById(parentId);
-    if (!(vf instanceof VirtualDirectoryImpl)) {
+    if (!(vf instanceof VirtualDirectoryImpl parentDir)) {
       return;
     }
-    parent = (VirtualDirectoryImpl)vf;
-    NewVirtualFileSystem fs = fileSystemOf(parent);
+    NewVirtualFileSystem fs = fileSystemOf(parentDir);
+    boolean caseSensitive = parentDir.isCaseSensitive();
 
-    List<ChildInfo> childrenAdded = new ArrayList<>(createEvents.size());
+    // Collect child attributes outside the vfsPeer.update()'s lock:
+    record PreparedCreation(VFileCreateEvent event, Pair<@NotNull FileAttributes, String> childData) { }
+    Map<String, PreparedCreation> preparedCreations = createFilePathMap(createEvents.size(), caseSensitive);
     for (VFileCreateEvent createEvent : createEvents) {
       createEvent.resetCache();
       String name = createEvent.getChildName();
       Pair<@NotNull FileAttributes, String> childData =
         getChildData(fs, createEvent.getParent(), name, createEvent.getAttributes(), createEvent.getSymlinkTarget());
       if (childData != null) {
-        ChildInfo child = makeChildRecord(parent, parentId, name, childData, fs, createEvent.getChildren(), createEvent.isAllChildren());
-        childrenAdded.add(child);
+        preparedCreations.putIfAbsent(name, new PreparedCreation(createEvent, childData));
       }
     }
-    childrenAdded.sort(ChildInfo.BY_ID);
-    boolean caseSensitive = parent.isCaseSensitive();
+    var childrenToInitialize = new ArrayList<ChildInfo>(preparedCreations.size());
+    vfsPeer.update(parentDir, parentId, oldChildren -> {
+      // Child name uniqueness is already checked in dir.validateChildrenToCreate(createEvents) before events are processed,
+      // but children could change a) in 'before' listeners, after validation b) by parallel dir.findChild(name) lookup without
+      // RA around (aka 'local refresh'). So we _must_ re-check it again, under exclusive lock:
+      Map<String, ChildInfo> existingChildren = createFilePathMap(oldChildren.children.size(), caseSensitive);
+      for (ChildInfo child : oldChildren.children) {
+        existingChildren.put(child.getName().toString(), child);
+      }
+      for (PreparedCreation prepared : preparedCreations.values()) {
+        VFileCreateEvent event = prepared.event();
+        String name = event.getChildName();
+        ChildInfo existing = existingChildren.get(name);
+        if (existing == null) {
+          childrenToInitialize.add(makeChildRecord(parentDir, parentId, name, prepared.childData(), fs, event.getChildren(), event.isAllChildren()));
+        }
+        else {
+          FileAttributes fileAttributes = prepared.childData().first;
+          String symLinkTarget = prepared.childData().second;
+          childrenToInitialize.add(new ChildInfoImpl(existing.getId(), existing.getNameId(), fileAttributes,
+                                                     event.getChildren(), symLinkTarget, event.isAllChildren()));
+        }
+      }
+      childrenToInitialize.sort(ChildInfo.BY_ID);
+      return oldChildren.merge(vfsPeer, childrenToInitialize, caseSensitive);
+    }, /*setAllChildrenCached: */ false);
     //@formatter:off
-    vfsPeer.update(parent, parentId, oldChildren -> oldChildren.merge(vfsPeer, childrenAdded, caseSensitive), /*setAllChildrenCached: */ false);
-    parent.initializeAndAddChildren(childrenAdded, /*allChildrenLoaded: */ false, (__, ___) -> { });
+    parentDir.initializeAndAddChildren(childrenToInitialize, /*allChildrenLoaded: */ false, (__, ___) -> { });
     //@formatter:on
 
-    saveScannedChildrenRecursively(createEvents, fs, parent.isCaseSensitive());
+    saveScannedChildrenRecursively(createEvents, fs);
   }
 
   private void saveScannedChildrenRecursively(@NotNull Collection<VFileCreateEvent> createEvents,
-                                              @NotNull NewVirtualFileSystem fs,
-                                              boolean isCaseSensitive) {
+                                              @NotNull NewVirtualFileSystem fs) {
     for (VFileCreateEvent createEvent : createEvents) {
       ChildInfo[] children = createEvent.getChildren();
       if (children == null || !createEvent.isDirectory()) continue;
       // todo avoid expensive findFile
       VirtualFile createdDir = createEvent.getFile();
       if (createdDir instanceof VirtualDirectoryImpl) {
-        saveScannedChildrenRecursively((VirtualDirectoryImpl)createdDir, children, createEvent.isAllChildren(), fs, isCaseSensitive);
+        saveScannedChildrenRecursively((VirtualDirectoryImpl)createdDir, children, createEvent.isAllChildren(), fs);
       }
     }
   }
@@ -1995,39 +2034,70 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
   private void saveScannedChildrenRecursively(@NotNull VirtualDirectoryImpl createdDirectory,
                                               @NotNull ChildInfo[] children,
                                               boolean allChildren,
-                                              @NotNull NewVirtualFileSystem fs,
-                                              boolean isCaseSensitive) {
+                                              @NotNull NewVirtualFileSystem fs) {
     record ScannedChildren(VirtualDirectoryImpl directory, ChildInfo[] children, boolean allChildren) { }
+    // Keep scanned descendants together with attributes prepared before the parent lock is taken
+    record PreparedChild(ChildInfo childInfo, Pair<@NotNull FileAttributes, String> childData) { }
     Queue<ScannedChildren> queue = new ArrayDeque<>();
     queue.add(new ScannedChildren(createdDirectory, children, allChildren));
     while (!queue.isEmpty()) {
       ScannedChildren queued = queue.remove();
       VirtualDirectoryImpl directory = queued.directory();
+      boolean isCaseSensitive = directory.isCaseSensitive();
       List<ChildInfo> scannedChildren = Arrays.asList(queued.children());
       int directoryId = directory.getId();
-      List<ChildInfo> added = new ArrayList<>(scannedChildren.size());
+      var preparedChildren = new ArrayList<PreparedChild>(scannedChildren.size());
       for (ChildInfo childInfo : scannedChildren) {
         CharSequence childName = childInfo.getName();
         Pair<@NotNull FileAttributes, String> childData =
           getChildData(fs, directory, childName.toString(), childInfo.getFileAttributes(), childInfo.getSymlinkTarget());
         if (childData != null) {
-          added.add(makeChildRecord(directory, directoryId, childName, childData, fs, childInfo.getChildren(), childInfo.isAllChildren()));
+          preparedChildren.add(new PreparedChild(childInfo, childData));
         }
       }
 
-      added.sort(ChildInfo.BY_ID);
+      var childrenToInitialize = new ArrayList<ChildInfo>(preparedChildren.size());
       // set "all children cached" only when the scanned list is complete; partial lists must stay partial
-      vfsPeer.update(
+      ListResult persistedChildren = vfsPeer.update(
         directory, directoryId,
-        oldChildren -> oldChildren.merge(vfsPeer, added, isCaseSensitive),
+        oldChildren -> {
+          //See comment in applyCreateEventsInDirectory about why we need to re-check children names uniqueness here:
+          Map<String, ChildInfo> existingChildren = createFilePathMap(oldChildren.children.size(), isCaseSensitive);
+          for (ChildInfo child : oldChildren.children) {
+            existingChildren.put(child.getName().toString(), child);
+          }
+          var processedNames = createFilePathSet(preparedChildren.size(), isCaseSensitive);
+          for (PreparedChild prepared : preparedChildren) {
+            ChildInfo scanned = prepared.childInfo();
+            String name = scanned.getName().toString();
+            if (!processedNames.add(name)) continue;
+            ChildInfo existing = existingChildren.get(name);
+            if (existing == null) {
+              childrenToInitialize.add(makeChildRecord(directory, directoryId, name, prepared.childData(), fs,
+                                                        scanned.getChildren(), scanned.isAllChildren()));
+            }
+            else {
+              childrenToInitialize.add(new ChildInfoImpl(existing.getId(), existing.getNameId(), prepared.childData().first,
+                                                         scanned.getChildren(), prepared.childData().second, scanned.isAllChildren()));
+            }
+          }
+          childrenToInitialize.sort(ChildInfo.BY_ID);
+          return oldChildren.merge(vfsPeer, childrenToInitialize, isCaseSensitive);
+        },
         /*setAllChildrenCached: */ queued.allChildren()
       );
-      directory.initializeAndAddChildren(added, /*allChildrenLoaded: */ queued.allChildren(), (childCreated, childInfo) -> {
-        // enqueue recursive children
-        if (childCreated instanceof VirtualDirectoryImpl && childInfo.getChildren() != null) {
-          queue.add(new ScannedChildren((VirtualDirectoryImpl)childCreated, childInfo.getChildren(), childInfo.isAllChildren()));
+      // A lookup can persist extra children after the scan; leave them available for a later load
+      boolean allChildrenInMemory = queued.allChildren() && childrenToInitialize.size() == persistedChildren.children.size();
+      directory.initializeAndAddChildren(childrenToInitialize, /*allChildrenLoaded: */ allChildrenInMemory, (_, _) -> { });
+      // enqueue recursive children, including descendants of directories that were already loaded
+      for (PreparedChild prepared : preparedChildren) {
+        ChildInfo childInfo = prepared.childInfo();
+        if (childInfo.getChildren() == null) continue;
+        VirtualFile child = directory.findChildIfCached(childInfo.getName().toString());
+        if (child instanceof VirtualDirectoryImpl childDirectory) {
+          queue.add(new ScannedChildren(childDirectory, childInfo.getChildren(), childInfo.isAllChildren()));
         }
-      });
+      }
     }
   }
 
@@ -2573,7 +2643,7 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
         if (children != null && createdFile instanceof VirtualDirectoryImpl) {
           NewVirtualFileSystem fs = fileSystemOf(ce.getNewParent());
           saveScannedChildrenRecursively(
-            (VirtualDirectoryImpl)createdFile, children, ce.isAllChildren(), fs, ce.getNewParent().isCaseSensitive()
+            (VirtualDirectoryImpl)createdFile, children, ce.isAllChildren(), fs
           );
         }
       }
@@ -2584,7 +2654,13 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
         VirtualFile file = propertyChangeEvent.getFile();
         Object newValue = propertyChangeEvent.getNewValue();
         switch (propertyChangeEvent.getPropertyName()) {
-          case VirtualFile.PROP_NAME -> executeRename(file, (String)newValue);
+          // A PROP_NAME event with the same old and new name is a reparse request, see FileContentUtilCore.createReparseEvents.
+          // It changes nothing in the VFS, and its file can be outside the persistent FS.
+          case VirtualFile.PROP_NAME -> {
+            if (!newValue.equals(propertyChangeEvent.getOldValue())) {
+              executeRename(file, (String)newValue);
+            }
+          }
           case VirtualFile.PROP_WRITABLE -> {
             executeSetWritable(file, ((Boolean)newValue).booleanValue());
             if (LOG.isDebugEnabled()) {
@@ -2595,6 +2671,10 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
           case VirtualFile.PROP_SYMLINK_TARGET -> executeSetTarget(file, (String)newValue);
           case VirtualFile.PROP_CHILDREN_CASE_SENSITIVITY ->
             executeChangeCaseSensitivity((VirtualDirectoryImpl)file, ((CaseSensitivity)newValue).toBooleanOrFail());
+          // PROP_ENCODING has no case here: VirtualFile.setCharset() already stored the charset before it sent the event.
+          // The charset cannot wait for this method. Charset detection runs on any thread, often under a read lock only,
+          // and the caller decodes the content with the new charset at once.
+          // So the event is after-only. See VirtualFile.PROP_ENCODING.
         }
       }
     }
@@ -2837,23 +2917,36 @@ public final class PersistentFSImpl extends PersistentFS implements Disposable {
                                    List.of(file.getNameSequence()));
     }
 
-    vfsPeer.deleteRecordRecursively(fileIdToDelete);
-    invalidateSubtree((VirtualFileSystemEntry)file, "File deleted", event);
+    deleteSubtree((VirtualFileSystemEntry)file, "File deleted", event);
 
     incStructuralModificationCount();
   }
 
   /**
-   * Invalidates the root and all its descendants, recursively: deepest nodes are invalidated first, the root is the last.
-   * Invalidation is done only in in-memory VFS structures ({@link VfsData}) -- persistent VFS structures (FSRecords) are not touched.
+   * Deletes the root and all its descendants, keeping the invariant "a .children list points only to valid (not-yet-removed) children"
+   * on all levels of the subtree.
+   * (With this invariant, even a reader without RA never finds a deleted record via a .children list)
    */
-  private static void invalidateSubtree(@NotNull VirtualFileSystemEntry root, @NotNull Object source, @NotNull Object reason) {
-    if (root.isDirectory()) {
-      for (VirtualFile child : root.getCachedChildren()) {
-        invalidateSubtree((VirtualFileSystemEntry)child, source, reason);
-      }
+  private void deleteSubtree(@NotNull VirtualFileSystemEntry root, @NotNull Object source, @NotNull Object reason) {
+    //To keep the invariant, the deletion is done in 3 steps:
+    // 1) clear the in-memory .children lists of the root and of all cached descendant directories
+    // 2) mark the file records of the subtree as 'deleted'
+    // 3) invalidate the cached files: the deepest first, the root last
+    //Steps 1 and 3 touch only VfsData (in-memory) structures
+
+    List<VirtualFileSystemEntry> cachedSubtree = new ArrayList<>();
+    cachedSubtree.add(root);
+    if (root instanceof VirtualDirectoryImpl rootDir) {
+      rootDir.detachCachedSubtree(cachedSubtree);
     }
-    invalidateSingleNode(root, source, reason);
+
+    //persistence still has the hierarchy that we just detach in-memory
+    vfsPeer.deleteRecordRecursively(fileId(root));
+
+    // The list is parents-first: go backwards to invalidate the deepest nodes first
+    for (int i = cachedSubtree.size() - 1; i >= 0; i--) {
+      invalidateSingleNode(cachedSubtree.get(i), source, reason);
+    }
   }
 
   private static void invalidateSingleNode(@NotNull VirtualFileSystemEntry file, @NotNull Object source, @NotNull Object reason) {

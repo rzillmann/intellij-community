@@ -8,12 +8,14 @@ import com.intellij.codeWithMe.ClientId.Companion.current
 import com.intellij.codeWithMe.ClientId.Companion.isCurrentlyUnderLocalId
 import com.intellij.codeWithMe.ClientId.Companion.isLocal
 import com.intellij.ide.highlighter.HighlighterFactory
+import com.intellij.injected.editor.VirtualFileWindow
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.readAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.client.ClientKind
 import com.intellij.openapi.client.ClientSessionsManager.Companion.getProjectSession
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
@@ -59,13 +61,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.jdom.Element
 import java.awt.Component
+import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import javax.swing.JComponent
 
 internal class TestEditorManagerImpl(override val project: Project) : FileEditorManagerEx(), Disposable {
   companion object {
-    private val LOG = logger<TestEditorManagerImpl>()
-    private val LIGHT_VIRTUAL_FILE = MyLightVirtualFile()
+    private val LOG: Logger = logger<TestEditorManagerImpl>()
+    private val LIGHT_VIRTUAL_FILE: MyLightVirtualFile = MyLightVirtualFile()
     private val stubProvider: FileEditorProvider
       get() {
         return object : FileEditorProvider {
@@ -88,9 +91,9 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
       }
   }
 
-  private val testEditorSplitter = TestEditorSplitter()
-  private var counter = 0
-  private val virtualFileToEditor = HashMap<VirtualFile, Editor?>()
+  private val testEditorSplitter: TestEditorSplitter = TestEditorSplitter()
+  private var counter: Int = 0
+  private val virtualFileToEditor: MutableMap<VirtualFile?, Editor?> = Collections.synchronizedMap(HashMap<VirtualFile, Editor?>())
   private var activeFile: VirtualFile? = null
 
   private class MyLightVirtualFile : LightVirtualFile("Dummy.java") {
@@ -159,11 +162,8 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
 
   private suspend fun openInEditorNow(descriptor: FileEditorNavigatable, request: FileEditorOpenRequest): FileEditorComposite {
     checkRequest(request)
-    val effectiveDescriptor = readAction {
-      normalizeFileEditorDescriptor(descriptor)
-    }
     return withContext(Dispatchers.EDT) {
-      doOpenFile(effectiveDescriptor, buildFileEditorOpenOptions(request))
+      doOpenFile(descriptor, buildFileEditorOpenOptions(request))
     }
   }
 
@@ -316,7 +316,7 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
       return clientManager.getComposite(file)?.selectedWithProvider
     }
 
-    return testEditorSplitter.getEditorAndProvider(file)?.let {
+    return testEditorSplitter.getEditorAndProvider(hostFile(file))?.let {
       FileEditorWithProvider(it.first, it.second)
     }
   }
@@ -368,7 +368,7 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
       val clientManager = clientFileEditorManager ?: return false
       return clientManager.isFileOpen(file)
     }
-    return getEditor(file) != null
+    return getEditor(hostFile(file)) != null
   }
 
   override fun isFileOpenWithRemotes(file: VirtualFile): Boolean {
@@ -386,7 +386,7 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
     return arrayOf(getSelectedEditor(file) ?: return FileEditor.EMPTY_ARRAY)
   }
 
-  override fun getAllEditorList(file: VirtualFile): MutableList<FileEditor> {
+  override fun getAllEditorList(file: VirtualFile): List<FileEditor> {
     val result = ArrayList<FileEditor>()
     result.addAll(getEditorList(file))
     for (clientManager in allClientFileEditorManagers) {
@@ -496,7 +496,7 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
       if (!isCurrentlyUnderLocalId) {
         return (clientFileEditorManager ?: return VirtualFile.EMPTY_ARRAY).getAllFiles().toTypedArray()
       }
-      return VfsUtilCore.toVirtualFileArray(virtualFileToEditor.keys)
+      return synchronized(virtualFileToEditor) { VfsUtilCore.toVirtualFileArray(virtualFileToEditor.keys) }
     }
 
   fun getEditor(file: VirtualFile): Editor? = virtualFileToEditor.get(file)
@@ -505,7 +505,8 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
     get() {
       val result = ArrayList<FileEditor>()
 
-      result += virtualFileToEditor.keys.mapNotNull {
+      val files = synchronized(virtualFileToEditor) { virtualFileToEditor.keys.toList() }
+      result += files.mapNotNull {
         testEditorSplitter.getEditorAndProvider(it)?.first
       }
       for (clientManager in allClientFileEditorManagers) {
@@ -520,21 +521,22 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
 
   @Suppress("OVERRIDE_DEPRECATION")
   override fun openTextEditor(descriptor: OpenFileDescriptor, focusEditor: Boolean): Editor? {
-    for ((editor, _) in doOpenFile(descriptor, FileEditorOpenOptions(requestFocus = focusEditor)).allEditorsWithProviders) {
-      if (editor is TextEditor) {
-        return editor.editor
+    for ((fileEditor, _) in doOpenFile(descriptor, FileEditorOpenOptions(requestFocus = focusEditor)).allEditorsWithProviders) {
+      if (fileEditor is TextEditor) {
+        return fileEditor.editor
       }
     }
     return null
   }
 
   private fun doOpenFile(descriptor: FileEditorNavigatable, options: FileEditorOpenOptions): FileEditorComposite {
-    val composite = openFileImpl3(descriptor, options)
-    for ((editor, provider) in composite.allEditorsWithProviders) {
-      if (editor is NavigatableFileEditor && descriptor.file == editor.file) {
-        if (editor.canNavigateTo(descriptor)) {
-          setSelectedEditor(file = descriptor.file, fileEditorProviderId = provider.editorTypeId)
-          editor.navigateTo(descriptor)
+    val hostDescriptor = runReadActionBlocking { normalizeFileEditorDescriptor(descriptor) }
+    val composite = openFileImpl3(hostDescriptor, options)
+    for ((fileEditor, provider) in composite.allEditorsWithProviders) {
+      if (fileEditor is NavigatableFileEditor && hostDescriptor.file == fileEditor.file) {
+        if (fileEditor.canNavigateTo(hostDescriptor)) {
+          setSelectedEditor(file = hostDescriptor.file, fileEditorProviderId = provider.editorTypeId)
+          fileEditor.navigateTo(hostDescriptor)
         }
         break
       }
@@ -580,10 +582,16 @@ internal class TestEditorManagerImpl(override val project: Project) : FileEditor
       return clientFileEditorManager?.getComposite(file)
     }
 
-    return testEditorSplitter.getEditorAndProvider(file)?.let {
+    return testEditorSplitter.getEditorAndProvider(hostFile(file))?.let {
       TestEditorComposite(it.first, it.second)
     }
   }
+
+  /**
+   * Returns the host file for a [VirtualFileWindow], as [FileEditorManagerImpl.getComposite] does.
+   * The open methods open the host file, so the lookup methods must find it for a window file too.
+   */
+  private fun hostFile(file: VirtualFile): VirtualFile = if (file is VirtualFileWindow) file.delegate else file
 
   override val windowSplitCount: Int
     get() = 0

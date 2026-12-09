@@ -35,12 +35,14 @@ import org.jetbrains.intellij.build.impl.PluginRepositorySpec
 import org.jetbrains.intellij.build.impl.SUPPORTED_DISTRIBUTIONS
 import org.jetbrains.intellij.build.impl.buildHelpPlugin
 import org.jetbrains.intellij.build.impl.buildKeymapPlugin
+import org.jetbrains.intellij.build.impl.buildPublishedPlatformVariantResources
 import org.jetbrains.intellij.build.impl.dir
 import org.jetbrains.intellij.build.impl.executableFileUnixMode
 import org.jetbrains.intellij.build.impl.generatePluginRepositoryMetaFile
 import org.jetbrains.intellij.build.impl.handleCustomPlatformSpecificAssets
 import org.jetbrains.intellij.build.impl.nonBundledPluginsStageDir
 import org.jetbrains.intellij.build.impl.projectStructureMapping.DistributionFileEntry
+import org.jetbrains.intellij.build.impl.regularFileUnixMode
 import org.jetbrains.intellij.build.impl.validateCoScramblePluginsAreNotPublished
 import org.jetbrains.intellij.build.io.W_CREATE_NEW
 import org.jetbrains.intellij.build.io.ZipArchiver
@@ -53,6 +55,7 @@ import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
 import tools.jackson.jr.ob.JSON
 import java.nio.ByteBuffer
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -100,7 +103,9 @@ private fun buildNonBundledPlugins(
   }
   validateCoScramblePluginsAreNotPublished(pluginsToPublish)
 
-  val buildKeymapPluginsTask = if (context.options.buildStepsToSkip.contains(BuildOptions.KEYMAP_PLUGINS_STEP)) {
+  val isPlanOnly = context.options.planOnlyPackaging
+  // A planned pack archives no plugin, and only the repository of archived plugins reads the keymap plugins.
+  val buildKeymapPluginsTask = if (isPlanOnly || context.options.buildStepsToSkip.contains(BuildOptions.KEYMAP_PLUGINS_STEP)) {
     null
   }
   else {
@@ -147,6 +152,7 @@ private fun buildNonBundledPlugins(
       platformEntriesProvider = platformEntriesProvider,
       searchableOptionSet = searchableOptionSet,
       descriptorCacheContainer = descriptorCacheContainer,
+      nativeFilesInPluginDir = true,
       context = context,
     ) { pluginBuildResult, layout, pluginDirOrFile ->
       val pluginXml = checkNotNull(descriptorCacheContainer.forPlugin(pluginDirOrFile).getCachedFileData(PLUGIN_XML_RELATIVE_PATH)) {
@@ -184,6 +190,10 @@ private fun buildNonBundledPlugins(
       val destFile = targetDirectory.resolve("$pluginDirectoryName-$pluginVersion.zip")
       pluginSpecs.add(PluginRepositorySpec(destFile, pluginXml))
 
+      if (layout != null && os != null && arch != null && !isPlanOnly) {
+        buildPublishedPlatformVariantResources(plugin = layout, os = os, arch = arch, pluginDir = pluginDirOrFile, context = context)
+      }
+
       val entries = if (layout != null) {
         handleCustomPlatformSpecificAssets(
           layout = layout,
@@ -192,6 +202,7 @@ private fun buildNonBundledPlugins(
           pluginDir = pluginDirOrFile,
           classicDev = context.options.isDevDistribution,
           runCustomAssetShimTasks = false,
+          write = !isPlanOnly,
         )
       }
       else {
@@ -200,7 +211,10 @@ private fun buildNonBundledPlugins(
 
       if (isPluginArchiveEnabled) {
         archivePlugin(
-          optimizedZip = layout == null || !layout.enableSymlinksAndExecutableResources,
+          optimizedZip = (layout == null || !layout.enableSymlinksAndExecutableResources && layout.executableDeclarations.isEmpty()) &&
+                         pluginBuildResult.fileModes.isEmpty(),
+          executables = layout?.executableDeclarations?.map { it.path }.orEmpty(),
+          fileModes = pluginBuildResult.fileModes,
           source = pluginDirOrFile,
           target = destFile,
           compress = compressPluginArchive,
@@ -209,15 +223,8 @@ private fun buildNonBundledPlugins(
           json = json,
         )
 
-        if (isPluginValidationEnabled && pluginBuildResult.mainModule != "intellij.air.plugin") {
-          spanBuilder("plugin validation").use { span ->
-            if (Files.notExists(destFile)) {
-              span.addEvent("doesn't exist, skipped", Attributes.of(AttributeKey.stringKey("path"), destFile.invariantSeparatorsPathString))
-            }
-            else {
-              validatePlugin(file = destFile, span = span, context = context)
-            }
-          }
+        if (isPluginValidationEnabled) {
+          validatePublishedPlugin(file = destFile, mainModule = pluginBuildResult.mainModule, context = context)
         }
       }
 
@@ -250,25 +257,31 @@ private fun buildNonBundledPlugins(
   }
 
   if (prepareCustomPluginRepository) {
-    val list = pluginSpecs.sortedBy { it.pluginZip }
-    if (list.isNotEmpty()) {
-      tasks.fork("generate plugin repository meta file") {
-        generatePluginRepositoryMetaFile(pluginSpecs = list, targetDir = context.nonBundledPlugins, buildNumber = context.buildNumber)
-      }
-    }
-
-    val pluginsToBePublished = list.filter { it.pluginZip.startsWith(context.nonBundledPluginsToBePublished) }
-    if (pluginsToBePublished.isNotEmpty()) {
-      tasks.fork("generate plugin repository meta file for the published plugins") {
-        generatePluginRepositoryMetaFile(pluginSpecs = pluginsToBePublished, targetDir = context.nonBundledPluginsToBePublished, buildNumber = context.buildNumber)
-      }
+    tasks.fork("generate plugin repository meta files") {
+      writeCustomPluginRepositories(pluginSpecs = pluginSpecs, context = context)
     }
   }
 
   return mappings
 }
 
-private fun readPluginVersion(pluginXml: ByteArray): String? {
+/**
+ * Writes `plugins.xml` of the custom plugin repository: one in [BuildContext.nonBundledPlugins] for every plugin of
+ * [pluginSpecs], and one in [BuildContext.nonBundledPluginsToBePublished] for the plugins whose zip is in that directory.
+ */
+internal fun writeCustomPluginRepositories(pluginSpecs: Collection<PluginRepositorySpec>, context: BuildContext) {
+  val list = pluginSpecs.sortedBy { it.pluginZip }
+  if (list.isNotEmpty()) {
+    generatePluginRepositoryMetaFile(pluginSpecs = list, targetDir = context.nonBundledPlugins, buildNumber = context.buildNumber)
+  }
+
+  val pluginsToBePublished = list.filter { it.pluginZip.startsWith(context.nonBundledPluginsToBePublished) }
+  if (pluginsToBePublished.isNotEmpty()) {
+    generatePluginRepositoryMetaFile(pluginSpecs = pluginsToBePublished, targetDir = context.nonBundledPluginsToBePublished, buildNumber = context.buildNumber)
+  }
+}
+
+internal fun readPluginVersion(pluginXml: ByteArray): String? {
   return readXmlAsModel(pluginXml).getChild("version")?.content
 }
 
@@ -316,6 +329,8 @@ private fun archivePlugin(
   target: Path,
   compress: Boolean,
   optimizedZip: Boolean,
+  executables: List<String>,
+  fileModes: Map<String, Int>,
   withBlockMap: Boolean,
   json: Lazy<JSON>,
   context: BuildContext,
@@ -325,7 +340,15 @@ private fun archivePlugin(
     .setAttribute("outputFile", target.toString())
     .setAttribute("optimizedZip", optimizedZip)
     .use {
-      archivePlugin(optimized = optimizedZip, target = target, compress = compress, source = source, context = context)
+      archivePlugin(
+        optimized = optimizedZip,
+        target = target,
+        compress = compress,
+        source = source,
+        executables = executables,
+        fileModes = fileModes,
+        context = context,
+      )
     }
   if (withBlockMap) {
     spanBuilder("build plugin blockmap").setAttribute("file", target.toString()).use {
@@ -334,7 +357,19 @@ private fun archivePlugin(
   }
 }
 
-private fun archivePlugin(optimized: Boolean, target: Path, compress: Boolean, source: Path, context: BuildContext) {
+/**
+ * A file gets the mode from [fileModes] when it has an entry there. [fileModes] comes from the `ij_plugin` Bazel rule.
+ * When [fileModes] is not empty, the disk is not read, because Bazel writes each output file with the mode `0555`.
+ */
+private fun archivePlugin(
+  optimized: Boolean,
+  target: Path,
+  compress: Boolean,
+  source: Path,
+  executables: List<String>,
+  fileModes: Map<String, Int>,
+  context: BuildContext,
+) {
   if (optimized) {
     writeNewZipWithoutIndex(target, compress) { zipCreator ->
       val archiver = ZipArchiver()
@@ -352,8 +387,14 @@ private fun archivePlugin(optimized: Boolean, target: Path, compress: Boolean, s
     writeNewFile(target) { outFileChannel ->
       NoDuplicateZipArchiveOutputStream(outFileChannel, context.options.compressZipFiles).use { out ->
         out.setUseZip64(Zip64Mode.Never)
-        out.dir(startDir = source, prefix = "${source.fileName}/", entryCustomizer = { entry, file, _ ->
-          if (Files.isExecutable(file)) {
+        val fileSystem = FileSystems.getDefault()
+        val matchers = executables.map { fileSystem.getPathMatcher("glob:$it") }
+        out.dir(startDir = source, prefix = "${source.fileName}/", entryCustomizer = { entry, file, relativePath ->
+          val fileMode = fileModes.get(relativePath)
+          if (fileMode != null) {
+            entry.unixMode = regularFileUnixMode(fileMode)
+          }
+          else if (fileModes.isEmpty() && Files.isExecutable(file) || matchers.any { it.matches(Path.of(relativePath)) }) {
             entry.unixMode = executableFileUnixMode
           }
         })
@@ -362,7 +403,7 @@ private fun archivePlugin(optimized: Boolean, target: Path, compress: Boolean, s
   }
 }
 
-private fun buildKeymapPlugins(targetDir: Path, context: BuildContext): List<Pair<Path, ByteArray>> {
+internal fun buildKeymapPlugins(targetDir: Path, context: BuildContext): List<Pair<Path, ByteArray>> {
   val keymapDir = context.paths.communityHomeDir.resolve("platform/platform-resources/src/keymaps")
   Files.createDirectories(targetDir)
   return spanBuilder("build keymap plugins").use {
@@ -382,7 +423,7 @@ private fun buildKeymapPlugins(targetDir: Path, context: BuildContext): List<Pai
 /**
  * Builds a blockmap and hash files for a plugin.
  */
-private fun buildBlockMap(file: Path, json: JSON) {
+internal fun buildBlockMap(file: Path, json: JSON) {
   val algorithm = "SHA-256"
   val bytes = Files.newInputStream(file).use { input ->
     json.asBytes(BlockMap(input, algorithm))
@@ -398,6 +439,25 @@ private fun buildBlockMap(file: Path, json: JSON) {
   Files.newInputStream(file).use { input ->
     Files.newOutputStream(hashFile, *W_CREATE_NEW.toTypedArray()).use { output ->
       json.write(FileHash(input, algorithm), output)
+    }
+  }
+}
+
+/**
+ * Validates the archive [file] of the published plugin of [mainModule] with the plugin structure checks and
+ * [org.jetbrains.intellij.build.ProductProperties.validatePlugin], and reports each problem as a build problem. The Air
+ * plugin is not validated. A missing archive is skipped.
+ */
+internal fun validatePublishedPlugin(file: Path, mainModule: String, context: BuildContext) {
+  if (mainModule == "intellij.air.plugin") {
+    return
+  }
+  spanBuilder("plugin validation").use { span ->
+    if (Files.notExists(file)) {
+      span.addEvent("doesn't exist, skipped", Attributes.of(AttributeKey.stringKey("path"), file.invariantSeparatorsPathString))
+    }
+    else {
+      validatePlugin(file = file, span = span, context = context)
     }
   }
 }
@@ -451,7 +511,10 @@ private fun buildHelpPlugin(
       descriptorCacheContainer = descriptorCacheContainer,
       context = context
     )
-    zipWithCompression(targetFile = destFile, dirs = mapOf(targetDir to ""))
+    // a planned pack writes no jar into the directory, so it has nothing to archive
+    if (!context.options.planOnlyPackaging) {
+      zipWithCompression(targetFile = destFile, dirs = mapOf(targetDir to ""))
+    }
     null
   }
   return PluginRepositorySpec(pluginZip = destFile, pluginXml = pluginXml.encodeToByteArray())

@@ -1,7 +1,6 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.packaging.toolwindow.modules
 
-import com.intellij.python.sdk.backend.ref
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -12,7 +11,6 @@ import com.intellij.openapi.fileEditor.FileEditorManagerListener.FILE_EDITOR_MAN
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.platform.util.coroutines.childScope
-import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.components.JBList
 import com.intellij.util.asDisposable
@@ -31,7 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import javax.swing.DefaultListModel
 import javax.swing.JList
-import javax.swing.JScrollPane
 import javax.swing.ListSelectionModel
 import javax.swing.event.ListSelectionListener
 import kotlinx.coroutines.withContext
@@ -68,8 +65,6 @@ internal class PyPackagesSdkController(private val project: Project) : Disposabl
     addListSelectionListener(selectionListener)
   }
 
-  val mainScrollPane: JScrollPane = ScrollPaneFactory.createScrollPane(sdkList, true)
-
   private val fileEditorListener = object : FileEditorManagerListener {
     override fun selectionChanged(event: FileEditorManagerEvent) {
       val file = event.newFile ?: return
@@ -101,7 +96,7 @@ internal class PyPackagesSdkController(private val project: Project) : Disposabl
   /** The interpreters of every Python project, as the list holds them. */
   private suspend fun loadItems(): List<PyInterpreterItem> = allInterpreters().map { (_, item) -> item }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun refreshModuleList(items: List<PyInterpreterItem>) {
     (sdkList.model as DefaultListModel<PyInterpreterItem>).apply {
       removeAllElements()

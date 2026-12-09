@@ -1,4 +1,4 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.jps
 
 import com.intellij.compiler.server.BuildProcessParametersProvider
@@ -12,11 +12,14 @@ import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.util.PathUtil
 import org.jetbrains.kotlin.idea.base.plugin.KotlinBasePluginBundle
+import org.jetbrains.kotlin.idea.compiler.configuration.JpsVersionSupport
 import org.jetbrains.kotlin.idea.compiler.configuration.KotlinArtifactsDownloader
 import org.jetbrains.kotlin.idea.compiler.configuration.KotlinJpsPluginSettings
 import org.jetbrains.kotlin.idea.compiler.configuration.LazyKotlinJpsPluginClasspathDownloader
 import java.nio.file.Path
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.isDirectory
 
@@ -26,15 +29,26 @@ private const val BTA_IMPL_HOME_PROPERTY = "kotlin.jps.build.tools.impl.home"
 private val LOG = logger<KotlinJpsBuildProcessParametersProvider>()
 
 /**
- * Provide a correct JPS plugin classpath and home for JPS plugin specified in options.
- * Fails the build if it's not possible to download a correct version.
- * JPS plugin is usually downloaded in [org.jetbrains.kotlin.idea.jps.SetupKotlinJpsPluginBeforeCompileTask],
- * but before compile tasks do not work for "Build Project Automatically" +
- * we'd really like to fail the build if it's not possible to download the correct version of JPS plugin
+ * Provides the Kotlin JPS builder and its home to the build process.
+ *
+ * With the `kotlin.jps.use.build.tools.api` registry key, the build process gets the builder that the IDE bundles, see
+ * [KotlinJpsBuilderClasspath], and the Build Tools API implementation of the project's Kotlin version. Without the
+ * key, it gets the legacy JPS plugin of the project's Kotlin version.
+ *
+ * The provider checks the version before it downloads anything. It fails the build with the message of the check
+ * when the check rejects the version. The check covers "Build Project Automatically" too: before-compile tasks do
+ * not run for it, so [SetupKotlinJpsPluginBeforeCompileTask] cannot report there.
+ *
+ * The provider also fails the build when it cannot download what the version needs. The download usually happens in
+ * [SetupKotlinJpsPluginBeforeCompileTask].
  */
 class KotlinJpsBuildProcessParametersProvider(private val project: Project) : BuildProcessParametersProvider() {
     override fun getClassPath(): List<String> {
-        val version = KotlinJpsPluginSettings.jpsVersion(project)
+        val version = supportedJpsVersionOrThrow()
+
+        if (KotlinArtifactsDownloader.isBuildToolsApiEnabled(version)) {
+            return KotlinJpsBuilderClasspath.get()
+        }
 
         val existingJpsPluginClasspath = LazyKotlinJpsPluginClasspathDownloader(version).getDownloadedIfUpToDateOrEmpty()
         val jpsPluginClassPath = existingJpsPluginClasspath.ifEmpty {
@@ -50,14 +64,16 @@ class KotlinJpsBuildProcessParametersProvider(private val project: Project) : Bu
             jpsPluginClasspathAfterDownloading
         }
 
-        return jpsPluginClassPath.map { it.canonicalPath } + listOf(PathUtil.getJarPathForClass(com.intellij.util.PathUtil::class.java))
+        return jpsPluginClassPath.map { it.canonicalPath } + listOf(PathUtil.getJarPathForClass(PathUtil::class.java))
     }
 
     override fun getPathParameters(): List<Pair<String, Path>> {
-        val version = KotlinJpsPluginSettings.jpsVersion(project)
+        val version = supportedJpsVersionOrThrow()
 
+        // The `KOTLIN_BUNDLED` path macro of the project model points to the dist of the project version, as in the IDE.
+        // The macro expands to the standard library and to the compiler plugins, which must match the compiler.
         @Suppress("IO_FILE_USAGE")
-        val kotlinDist = KotlinArtifactsDownloader.getUnpackedKotlinDistPath(project).toPath()
+        val kotlinDist = KotlinArtifactsDownloader.getUnpackedKotlinDistPath(version).toPath()
 
         if (!kotlinDist.isDirectory()) {
             // jps plugin dist of `version` is not yet downloaded
@@ -68,24 +84,40 @@ class KotlinJpsBuildProcessParametersProvider(private val project: Project) : Bu
             }
         }
 
-        return buildList {
-            add(Pair("-Djps.kotlin.home=", kotlinDist))
-            // The Kotlin dist does not contain the implementation, so the BTA impl is passed via [BTA_IMPL_HOME_PROPERTY]
-            // It's downloaded by the before-compile task
-            if (KotlinArtifactsDownloader.isBuildToolsApiEnabled()) {
-                KotlinArtifactsDownloader.getBuildToolsImplDirectory(version).takeIf { it.isDirectory() }?.let {
-                    LOG.debug { "Kotlin JPS gets the Build Tools API implementation from $it" }
-                    add(Pair("-D$BTA_IMPL_HOME_PROPERTY=", it))
-                }
+        if (!KotlinArtifactsDownloader.isBuildToolsApiEnabled(version)) {
+            return listOf(Pair("-Djps.kotlin.home=", kotlinDist))
+        }
+
+        val implementation = KotlinArtifactsDownloader.getBuildToolsImplDirectory(version)
+        if (!implementation.isDirectory()) {
+            downloadOrThrow(version)
+
+            if (!implementation.isDirectory()) {
+                error("Unable to download the Kotlin Build Tools API implementation $version: it is not available after downloading at $implementation")
             }
         }
+        LOG.debug { "Kotlin JPS gets the Build Tools API implementation from $implementation" }
+
+        return listOf(
+            Pair("-Djps.kotlin.home=", kotlinDist),
+            Pair("-D$BTA_IMPL_HOME_PROPERTY=", implementation),
+        )
     }
 
     override fun getVMArguments(): List<String> =
-        if (Registry.`is`("kotlin.jps.instrument.bytecode", false))
-            listOf("-Dkotlin.jps.instrument.bytecode=true")
+        if (Registry.`is`(INSTRUMENT_BYTECODE_REGISTRY_KEY, false))
+            listOf("-D$INSTRUMENT_BYTECODE_REGISTRY_KEY=true")
         else
             emptyList()
+
+    /**
+     * The project's JPS version to build with, after the checks of [KotlinJpsPluginSettings.checkJpsVersion].
+     * Fails the build with the message of the check when the check rejects the version, before any download starts.
+     */
+    private fun supportedJpsVersionOrThrow(): String = when (val support = KotlinJpsPluginSettings.supportedJpsVersion(project)) {
+        is JpsVersionSupport.Supported -> support.version
+        is JpsVersionSupport.Unsupported -> error(support.message)
+    }
 
     private fun downloadOrThrow(version: String) {
         val future = CompletableFuture<Unit>()
@@ -114,6 +146,17 @@ class KotlinJpsBuildProcessParametersProvider(private val project: Project) : Bu
             }
         })
 
-        future.get()
+        try {
+            future.get()
+        } catch (_: CancellationException) {
+            error("Unable to download required Kotlin JPS plugin version $version: the download was cancelled")
+        } catch (e: ExecutionException) {
+            val cause = e.cause
+            error("Unable to download required Kotlin JPS plugin version $version: ${cause?.message ?: "unknown error"}")
+        }
+    }
+
+    companion object {
+        const val INSTRUMENT_BYTECODE_REGISTRY_KEY: String = "kotlin.jps.instrument.bytecode"
     }
 }

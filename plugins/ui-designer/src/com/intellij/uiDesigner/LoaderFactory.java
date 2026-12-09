@@ -2,6 +2,7 @@
 package com.intellij.uiDesigner;
 
 import com.intellij.compiler.instrumentation.InstrumentationClassFinder;
+import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
@@ -10,19 +11,18 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleUtilCore;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.projectRoots.JavaSdk;
-import com.intellij.openapi.projectRoots.JavaSdkVersion;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.roots.ModuleRootEvent;
 import com.intellij.openapi.roots.ModuleRootListener;
 import com.intellij.openapi.roots.ModuleRootManager;
 import com.intellij.openapi.roots.OrderEnumerator;
+import com.intellij.openapi.roots.OrderRootType;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.jrt.JrtFileSystem;
 import com.intellij.uiDesigner.compiler.Utils;
 import com.intellij.uiDesigner.core.Spacer;
 import com.intellij.uiDesigner.lw.AsmClassPropertiesProvider;
 import com.intellij.uiDesigner.lw.LwRootContainer;
-import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.lang.UrlClassLoader;
 import com.intellij.util.messages.MessageBusConnection;
 import org.jetbrains.annotations.NotNull;
@@ -56,8 +56,8 @@ public final class LoaderFactory implements Disposable {
 
   public LoaderFactory(final Project project) {
     myProject = project;
-    myModule2ClassLoader = CollectionFactory.createConcurrentWeakMap();
-    myModule2ClassFinder = CollectionFactory.createConcurrentWeakMap();
+    myModule2ClassLoader = ConcurrentCollectionFactory.createConcurrentWeakMap();
+    myModule2ClassFinder = ConcurrentCollectionFactory.createConcurrentWeakMap();
     myConnection = myProject.getMessageBus().connect();
     myConnection.subscribe(ModuleRootListener.TOPIC, new ModuleRootListener() {
       @Override
@@ -189,13 +189,23 @@ public final class LoaderFactory implements Disposable {
 
   /**
    * Classes of JDK 9 and later are not reachable through the classpath, they need an explicit {@code jrt:} root.
+   * The root comes from the class roots of the SDK, not from its home: the home of an IntelliJ Platform Plugin SDK is
+   * the IDE installation, and its JDK classes come from an internal JDK.
    */
   public static URL @Nullable [] getPlatformUrls(@NotNull Module module) {
     Sdk sdk = ModuleRootManager.getInstance(module).getSdk();
-    if (sdk == null || sdk.getHomePath() == null || !JavaSdk.getInstance().isOfVersionOrHigher(sdk, JavaSdkVersion.JDK_1_9)) {
+    if (sdk == null) {
       return null;
     }
-    return createPlatformUrls(sdk.getHomePath());
+    for (VirtualFile root : sdk.getRootProvider().getFiles(OrderRootType.CLASSES)) {
+      if (root.getFileSystem() instanceof JrtFileSystem jrtFileSystem) {
+        VirtualFile jdkHome = jrtFileSystem.getLocalByEntry(root);
+        if (jdkHome != null) {
+          return createPlatformUrls(jdkHome.getPath());
+        }
+      }
+    }
+    return null;
   }
 
   private static URL @Nullable [] createPlatformUrls(@Nullable String jdkHomePath) {

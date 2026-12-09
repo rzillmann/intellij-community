@@ -15,16 +15,23 @@
  */
 package com.siyeh.ig.performance;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public class TailRecursionInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new TailRecursionInspection();
-  }
+@AnalysisHostTest
+public class TailRecursionInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new TailRecursionInspection());
 
-  public void testLambdaWithReturnStmt() { doTest(); }
-  public void testTailRecursion() { doTest(); }
+  @Test
+  public void testLambdaWithReturnStmt() { inspectionFixture.get().doTest(); }
+  @Test
+  public void testTailRecursion() { inspectionFixture.get().doTest(); }
 }

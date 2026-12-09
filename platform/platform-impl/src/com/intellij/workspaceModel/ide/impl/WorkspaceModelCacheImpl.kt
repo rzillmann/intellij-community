@@ -17,6 +17,7 @@ import com.intellij.platform.backend.workspace.WorkspaceModelSerializerHook
 import com.intellij.platform.backend.workspace.WorkspaceModelTopics
 import com.intellij.platform.backend.workspace.impl.WorkspaceModelInternal
 import com.intellij.platform.diagnostic.telemetry.helpers.MillisecondsMeasurer
+import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.platform.workspace.storage.ImmutableEntityStorage
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.VersionedStorageChange
@@ -51,7 +52,7 @@ import kotlin.time.measureTimedValue
 @Internal
 class WorkspaceModelCacheImpl(private val project: Project, coroutineScope: CoroutineScope) : WorkspaceModelCache {
   override val enabled: Boolean
-    get() = forceEnableCaching || !ApplicationManager.getApplication().isUnitTestMode
+    get() = forceEnableCaching || (!ApplicationManager.getApplication().isUnitTestMode && !IdeProductMode.isMonolithLight)
 
   private val isCacheSaved = AtomicBoolean(true)
   private val saveRequests = MutableSharedFlow<Unit>(replay=1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -182,15 +183,22 @@ class WorkspaceModelCacheImpl(private val project: Project, coroutineScope: Coro
 
   override fun loadCache(): MutableEntityStorage? {
     val (cache, time) = measureTimedValue {
-      cacheSerializer.loadCacheFromFile(cacheFile, invalidateCachesMarkerFile, invalidateProjectCacheMarkerFile)
+      cacheSerializer.loadCacheFromFile(cacheFile, invalidateCachesMarkerFile, invalidateProjectCacheMarkerFile, populateChangeLogOnLoad())
     }
     WorkspaceModelFusLogger.logCacheLoading(if (cache != null) time.inWholeMilliseconds else -1)
     return cache
   }
 
   override fun loadUnloadedEntitiesCache(): MutableEntityStorage? {
-    return cacheSerializer.loadCacheFromFile(unloadedEntitiesCacheFile, invalidateCachesMarkerFile, invalidateProjectCacheMarkerFile)
+    return cacheSerializer.loadCacheFromFile(
+      unloadedEntitiesCacheFile, invalidateCachesMarkerFile, invalidateProjectCacheMarkerFile, populateChangeLogOnLoad(),
+    )
   }
+
+  /**
+   * [WorkspaceModelImpl] only takes a snapshot of a loaded cache, so it does not need the add events in the change log.
+   */
+  private fun populateChangeLogOnLoad(): Boolean = !Registry.`is`("ide.workspace.model.cache.skip.changelog.on.load", true)
 
   override fun setVirtualFileUrlManager(vfuManager: VirtualFileUrlManager) {
     virtualFileUrlManager = vfuManager

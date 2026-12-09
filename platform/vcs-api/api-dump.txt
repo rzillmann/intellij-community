@@ -307,7 +307,6 @@ a:com.intellij.openapi.vcs.ProjectLevelVcsManager
 - bf:getAllVersionedRootsDoNotUse():com.intellij.openapi.vfs.VirtualFile[]
 - a:getAnnotationLocalChangesListener():com.intellij.openapi.vcs.changes.VcsAnnotationLocalChangesListener
 - a:getCompositeCheckoutListener():com.intellij.openapi.vcs.CheckoutProvider$Listener
-- a:getConsolidatedVcsName():java.lang.String
 - a:getContentRevisionCache():com.intellij.openapi.vcs.impl.ContentRevisionCache
 - a:getDirectoryMappingFor(com.intellij.openapi.vcs.FilePath):com.intellij.openapi.vcs.VcsDirectoryMapping
 - a:getDirectoryMappings():java.util.List
@@ -2114,12 +2113,6 @@ c:com.intellij.vcsUtil.VcsSelection
 com.intellij.vcsUtil.VcsSelectionProvider
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - a:getSelection(com.intellij.openapi.actionSystem.DataContext):com.intellij.vcsUtil.VcsSelection
-f:com.intellij.vcsUtil.VcsUIUtil
-- sf:INSTANCE:com.intellij.vcsUtil.VcsUIUtil
-- f:showPopupAbove(com.intellij.openapi.ui.popup.JBPopup,java.awt.Component):V
-- f:showPopupAbove(com.intellij.openapi.ui.popup.JBPopup,java.awt.Component,java.lang.Integer):V
-f:com.intellij.vcsUtil.VcsUIUtilKt
-- sf:showAbove(com.intellij.openapi.ui.popup.JBPopup,java.awt.Component):V
 f:com.intellij.vcsUtil.VcsUtil
 - sf:MAX_VCS_LOADED_SIZE_KB:java.lang.String
 - <init>():V

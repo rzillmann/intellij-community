@@ -19,24 +19,12 @@ class GradientTextureCache: Disposable {
   private var x: Int = 0
   private var y: Int = 0
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun getHorizontalTexture(graphics: Graphics2D, width: Int, colorStart: Color, colorEnd: Color, x: Int = 0, y: Int = 0): TexturePaint {
     val realWidth = floor(JBUIScale.sysScale(graphics) * width).toInt()
 
     return if (realWidth != texture?.image?.width || checkValues(colorStart, colorEnd, x, y)) {
       AppUIUtil.createHorizontalGradientTexture(graphics, colorStart, colorEnd, width, x, y).also {
-        cacheValues(it, colorStart, colorEnd, x, y)
-      }
-    }
-    else texture!!
-  }
-
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  fun getVerticalTexture(graphics: Graphics2D, height: Int, colorStart: Color, colorEnd: Color, x: Int = 0, y: Int = 0): TexturePaint {
-    val realHeight = floor(JBUIScale.sysScale(graphics) * height).toInt()
-
-    return if (realHeight != texture?.image?.height || checkValues(colorStart, colorEnd, x, y)) {
-      AppUIUtil.createVerticalGradientTexture(graphics, colorStart, colorEnd, height, x, y).also {
         cacheValues(it, colorStart, colorEnd, x, y)
       }
     }

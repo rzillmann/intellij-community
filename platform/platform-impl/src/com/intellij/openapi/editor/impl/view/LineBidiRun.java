@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.impl.view;
 
-import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.util.BitUtil;
 import com.intellij.util.SmartList;
 import org.jetbrains.annotations.NotNull;
@@ -93,6 +93,21 @@ final class LineBidiRun {
     }
   }
 
+  /**
+   * Returns the largest font families metric of the chunks that were laid out, see {@link LineChunk#getFontFamiliesMetric}.
+   * Returns -1 when no chunk was laid out, also before the run creates its chunks.
+   */
+  int getFontFamiliesMetric(boolean descent) {
+    List<LineChunk> chunks = this.chunks;
+    int max = -1;
+    if (chunks != null) {
+      for (int i = 0; i < chunks.size(); i++) {
+        max = Math.max(max, chunks.get(i).getFontFamiliesMetric(descent));
+      }
+    }
+    return max;
+  }
+
   // text == null && startOffsetInText == 0
   @NotNull List<LineChunk> getChunks(CharSequence text, int startOffsetInText) {
     List<LineChunk> chunks = this.chunks;
@@ -114,6 +129,7 @@ final class LineBidiRun {
 
   @NotNull LineBidiRun subRun(
     @NotNull EditorView view,
+    @NotNull EditorViewSnapshot viewSnapshot,
     int line,
     int targetStartOffset,
     int targetEndOffset,
@@ -124,9 +140,9 @@ final class LineBidiRun {
     int start = Math.max(getStartOffset(), targetStartOffset);
     int end = Math.min(getEndOffset(), targetEndOffset);
     List<LineChunk> subChunks = new SmartList<>();
-    Document document = view.getDocument();
-    List<LineChunk> chunks = getChunks(document.getImmutableCharSequence(), document.getLineStartOffset(line));
-    for (int i = (start - getStartOffset()) / CHUNK_CHARACTERS; i < chunks.size(); i++) {
+    DocumentText document = viewSnapshot.document();
+    List<LineChunk> chunks = getChunks(document.chars(), document.lineStartOffset(line));
+    for (int i = (start - getStartOffset()) / CHUNK_CHARACTERS, size = chunks.size(); i < size; i++) {
       LineChunk chunk = chunks.get(i);
       if (chunk.getEndOffset() <= start) {
         continue;
@@ -134,12 +150,12 @@ final class LineBidiRun {
       if (chunk.getStartOffset() >= end) {
         break;
       }
-      LineChunk subChunk = chunk.subChunk(view, line, start, end, getLevel(), quickEvaluationListener);
+      LineChunk subChunk = chunk.subChunk(view, viewSnapshot, line, start, end, getLevel(), quickEvaluationListener);
       subChunks.add(subChunk);
     }
     int visualColumn = (isRtl() ? end == getEndOffset() : start == getStartOffset())
                        ? getVisualStartLogicalColumn()
-                       : view.offsetToLogicalColumn(line, isRtl() ? end : start);
+                       : viewSnapshot.offsetToLogicalColumn(line, isRtl() ? end : start);
     return new LineBidiRun(start, end, getLevel(), visualColumn, subChunks);
   }
 

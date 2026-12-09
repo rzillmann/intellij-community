@@ -4,10 +4,10 @@
 package org.jetbrains.intellij.build.kotlin
 
 import io.opentelemetry.api.trace.Span
+import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.ProductProperties
 import org.jetbrains.intellij.build.createBuildTasks
-import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.impl.DataPluginVersionEvaluator
 import org.jetbrains.intellij.build.impl.DescriptorMarker
 import org.jetbrains.intellij.build.impl.DescriptorMarkerPatcher
@@ -24,22 +24,17 @@ abstract class KotlinPluginBuilder(val kind: KotlinPluginKind = System.getProper
      * Module which contains META-INF/plugin.xml
      */
     const val MAIN_KOTLIN_PLUGIN_MODULE: String = "intellij.kotlin.plugin"
+    const val BASIC_KOTLIN_PLUGIN_MODULE: String = "intellij.kotlin.basic.plugin"
 
     private val KOTLINC_LIBRARY_MODULES = java.util.List.of(
-      "intellij.libraries.kotlinc.analysis.api",
-      "intellij.libraries.kotlinc.analysis.api.impl.base",
-      "intellij.libraries.kotlinc.analysis.api.k2",
-      "intellij.libraries.kotlinc.analysis.api.platform.interface",
-      "intellij.libraries.kotlinc.kotlin.compiler.fir",
-      "intellij.libraries.kotlinc.kotlin.compiler.ir",
-      "intellij.libraries.kotlinc.kotlin.jps.common",
+      "intellij.libraries.kotlinc.kotlin.analysis.api.implementation",
+      "intellij.libraries.kotlinc.kotlin.analysis.api.platform.interface",
+      "intellij.libraries.kotlinc.kotlin.analysis.api.scripting.support",
       "intellij.libraries.kotlinc.kotlin.script.runtime",
       "intellij.libraries.kotlinc.kotlin.scripting.common",
       "intellij.libraries.kotlinc.kotlin.scripting.compiler.impl",
       "intellij.libraries.kotlinc.kotlin.scripting.dependencies",
       "intellij.libraries.kotlinc.kotlin.scripting.jvm",
-      "intellij.libraries.kotlinc.low.level.api.fir",
-      "intellij.libraries.kotlinc.symbol.light.classes",
       "intellij.libraries.kotlinc.allopen.compiler.plugin",
       "intellij.libraries.kotlinc.noarg.compiler.plugin",
       "intellij.libraries.kotlinc.sam.with.receiver.compiler.plugin",
@@ -63,6 +58,8 @@ abstract class KotlinPluginBuilder(val kind: KotlinPluginKind = System.getProper
     private val LIBRARIES = java.util.List.of(
       "vavr",
       "javax-inject",
+      // The IDE hands the jar of this library over to the build process, so the library cannot be part of the main jar
+      "kotlinc.kotlin-build-tools-api-jps",
     )
 
   }
@@ -74,8 +71,15 @@ abstract class KotlinPluginBuilder(val kind: KotlinPluginKind = System.getProper
 
       basePluginsAndLibraries(spec)
 
+      // The legacy Kotlin JPS plugin of the bundled Kotlin version, which a project of that version builds with, see
+      // KotlinPluginLayout.jpsPluginClasspath. `jps/` is not on the plugin classpath: the IDE hands the jar over to the
+      // build process itself.
       spec.withProjectLibrary("kotlinc.kotlin-jps-plugin-classpath", "jps/kotlin-jps-plugin.jar")
+      spec.withModule("intellij.libraries.kotlinc.kotlin.main.kts", "main-kts/kotlin-main-kts.jar")
       withKotlincInPluginDirectory(spec = spec)
+      for (script in listOf("kotlin", "kotlinc", "kotlinc-js", "kotlinc-jvm")) {
+        spec.withExecutable("kotlinc/bin/$script")
+      }
 
       spec.withCustomVersion(KotlinPluginVersion(kind))
 
@@ -94,6 +98,14 @@ abstract class KotlinPluginBuilder(val kind: KotlinPluginKind = System.getProper
 
       addition?.invoke(spec)
     }
+  }
+
+  fun kotlinBasicPlugin(): PluginLayout {
+    return PluginLayout.pluginAuto(listOf(
+      BASIC_KOTLIN_PLUGIN_MODULE,
+      "intellij.libraries.kotlinc.kotlin.analysis.api.syntax.implementation",
+      "intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface",
+    ))
   }
 
   fun basePluginsAndLibraries(spec: PluginLayout.PluginLayoutSpec) {
@@ -115,30 +127,34 @@ abstract class KotlinPluginBuilder(val kind: KotlinPluginKind = System.getProper
         options = BuildOptions(enableEmbeddedFrontend = false),
         lifetime = lifetime,
       )
-      createBuildTasks(context).buildNonBundledPlugins(listOf(MAIN_KOTLIN_PLUGIN_MODULE))
+      createBuildTasks(context).buildNonBundledPlugins(listOf(BASIC_KOTLIN_PLUGIN_MODULE, MAIN_KOTLIN_PLUGIN_MODULE))
     }
   }
 
   fun kotlinScriptingPlugin(addition: ((PluginLayout.PluginLayoutSpec) -> Unit)? = null): PluginLayout {
     val mainModuleName = "intellij.kotlin.jsr223.plugin"
-    return PluginLayout.pluginAutoWithCustomDirName(mainModuleName) { spec ->
+    return PluginLayout.pluginWithCustomLayout(mainModuleName) { spec ->
       spec.directoryName = "KotlinScripting"
       spec.mainJarName = "kotlin-scripting-plugin.jar"
 
       spec.withModule("intellij.kotlin.jsr223")
+      spec.withModule("intellij.kotlin.ide.kotlinc")
+      spec.withModule("intellij.libraries.kotlinc.kotlin.analysis.api.implementation")
+      spec.withModule("intellij.libraries.kotlinc.kotlin.analysis.api.platform.interface")
+      spec.withModule("intellij.libraries.kotlinc.kotlin.analysis.api.scripting.support")
+      spec.withModule("intellij.libraries.kotlinc.kotlin.analysis.api.syntax.implementation")
+      spec.withModule("intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface")
 
       withKotlincInPluginDirectory(spec = spec)
 
       spec.withProjectLibraryUnpackedIntoJar("kotlinc.kotlin-build-tools-api", spec.mainJarName)
       spec.withProjectLibraryUnpackedIntoJar("kotlinc.kotlin-build-tools-impl", spec.mainJarName)
+      spec.withProjectLibraryUnpackedIntoJar("kotlinc.kotlin-build-tools-cri-impl", spec.mainJarName)
 
       addition?.invoke(spec)
     }
   }
 }
-
-private const val KOTLINC_KOTLIN_COMPILER_COMMON_MODULE = "intellij.libraries.kotlinc.kotlin.compiler.common"
-private const val KOTLINC_KOTLIN_COMPILER_COMMON_JAR = "intellij.libraries.kotlinc.kotlin.compiler.common.jar"
 
 private fun withKotlincInPluginDirectory(libName: String = "kotlin-dist", target: String = "kotlinc", spec: PluginLayout.PluginLayoutSpec) {
   val distLibName = "kotlinc.$libName"
@@ -150,7 +166,7 @@ object CommunityKotlinPluginBuilder : KotlinPluginBuilder()
 /**
  * The Kotlin plugin's version: the IDE build version, then the plugin kind.
  *
- * A class and not a lambda, so that the dev-distribution descriptor plan can state [versionSuffix] as data. [evaluate]
+ * A class and not a lambda, so that the distribution descriptor plan can state [versionSuffix] as data. [evaluate]
  * keeps the two branches a released build needs. A `kotlin.plugin.since` and `kotlin.plugin.until` pair states a
  * compatibility range of its own, and a build version that already holds `IJ` takes the kind spliced in rather than
  * appended. A Bazel dev fragment sets no such property and stamps a build version of the `<baseline>.<date>.<counter>`

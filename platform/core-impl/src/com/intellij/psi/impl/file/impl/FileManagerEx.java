@@ -81,6 +81,17 @@ public interface FileManagerEx extends FileManager {
    */
   void processFileTypesChanged(boolean clearViewProviders);
 
+  /**
+   * Removes all view providers, also the ones of a {@link com.intellij.testFramework.LightVirtualFile}.
+   * {@link #processFileTypesChanged} keeps the view providers of a light file.
+   * Call this when the classes that build the PSI of a language change, for example after a module loads or unloads.
+   * A light file that keeps its view provider keeps the PSI classes of the old module set otherwise.
+   * <p>
+   * Also fires property-change-event with PsiTreeChangeEvent.PROP_FILE_TYPES.
+   */
+  default void processPsiClassesChanged() {
+    processFileTypesChanged(true);
+  }
 
   /**
    * Originally, all PSI was invalidated on root change, to avoid UI freeze (IDEA-172762),
@@ -93,9 +104,22 @@ public interface FileManagerEx extends FileManager {
    * Then, when someone calls "isValid" (hopefully not for all cached PSI at once, and hopefully in a background thread),
    * we check if the old PSI is equivalent to the one that would be re-created in its place.
    * If yes, we return valid. If no, we invalidate the old PSI forever and return the new one.
+   * <p>
+   * {@link EagerViewProviderRevalidation} switches to another model, in which {@code isValid} takes no lock and does no IO.
+   * In this model, this function schedules a revalidation process in a background thread and applies its result in a later write action.
+   * Until the pass ends, a changed file keeps its old PSI.
    */
   @RequiresWriteLock
   void possiblyInvalidatePhysicalPsi();
+
+  /**
+   * @return {@code true} while a revalidation of {@link EagerViewProviderRevalidation} waits or runs.
+   * @see #possiblyInvalidatePhysicalPsi()
+   */
+  @TestOnly
+  default boolean isRevalidationInProgress() {
+    return false;
+  }
 
   void dispatchPendingEvents();
 

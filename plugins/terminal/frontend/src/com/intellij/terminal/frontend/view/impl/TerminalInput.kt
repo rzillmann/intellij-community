@@ -17,28 +17,28 @@ import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.terminal.block.reworked.TerminalSessionModel
 import org.jetbrains.plugins.terminal.block.ui.sanitizeLineSeparators
-import org.jetbrains.plugins.terminal.fus.ReworkedTerminalUsageCollector
-import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
-import org.jetbrains.plugins.terminal.fus.TerminalTabOpeningWay
-import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.impl.TerminalClearBufferEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalInputEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalResizeEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
 import org.jetbrains.plugins.terminal.session.impl.TerminalWriteBytesEvent
+import org.jetbrains.plugins.terminal.session.impl.dto.TerminalGridGeometryDto
 import org.jetbrains.plugins.terminal.util.getNow
+import org.jetbrains.plugins.terminal.util.wrapInBracketedPaste
 import org.jetbrains.plugins.terminal.view.impl.TerminalSendTextOptions
 import java.awt.event.KeyEvent
 import java.nio.charset.StandardCharsets
-import kotlin.time.TimeMark
 
+/**
+ * @param onInputChannelReady is called once, when the input channel of the shell is ready.
+ */
 @ApiStatus.Internal
 class TerminalInput(
   private val terminalSessionDeferred: Deferred<TerminalSession>,
   private val sessionModel: TerminalSessionModel,
-  startupFusInfo: TerminalStartupFusInfo?,
   coroutineScope: CoroutineScope,
   private val encodingManager: TerminalKeyEncodingManager,
+  onInputChannelReady: () -> Unit = {},
 ) {
   companion object {
     val DATA_KEY: DataKey<TerminalInput> = DataKey.Companion.create("TerminalInput")
@@ -64,11 +64,9 @@ class TerminalInput(
     val job = coroutineScope.launch {
       val targetChannel = inputChannelDeferred.await()
 
-      if (startupFusInfo?.triggerTime != null) {
-        // Report it only after receiving the input channel.
-        // Only now we can consider that the shell is fully started, se we can send the input to it.
-        reportShellStartingLatency(startupFusInfo.triggerTime!!, startupFusInfo.way)
-      }
+      // Report it only after receiving the input channel.
+      // Only now we can consider that the shell is fully started, se we can send the input to it.
+      onInputChannelReady()
 
       try {
         for (event in bufferChannel) {
@@ -109,7 +107,7 @@ class TerminalInput(
     text = sanitizeLineSeparators(text)
 
     if (options.useBracketedPasteMode && terminalState.isBracketedPasteMode) {
-      text = "\u001b[200~$text\u001b[201~"
+      text = wrapInBracketedPaste(text)
     }
 
     if (options.shouldExecute && !text.endsWith('\r')) {
@@ -168,12 +166,13 @@ class TerminalInput(
   }
 
   /**
-   * Note that resize events sent before the terminal session is initialized will be ignored.
+   * Sends [newGeometry] to the session and returns `true` if the session is initialized.
+   * Otherwise, sends nothing and returns `false`.
    */
-  fun sendResize(newSize: TerminalGridSize) {
-    terminalSessionDeferred.getNow() ?: return
-    val event = TerminalResizeEvent(newSize)
-    sendEvent(event)
+  fun sendResize(newGeometry: TerminalGridGeometryDto): Boolean {
+    terminalSessionDeferred.getNow() ?: return false
+    sendEvent(TerminalResizeEvent(newGeometry))
+    return true
   }
 
   fun sendEvent(event: TerminalInputEvent) {
@@ -187,11 +186,5 @@ class TerminalInput(
     else if (result.isFailure) {
       LOG.error("Failed to send input event: $event", result.exceptionOrNull())
     }
-  }
-
-  private fun reportShellStartingLatency(triggerTime: TimeMark, openingWay: TerminalTabOpeningWay) {
-    val latency = triggerTime.elapsedNow()
-    ReworkedTerminalUsageCollector.logStartupShellStartingLatency(openingWay, latency)
-    LOG.info("Reworked terminal startup shell starting latency: ${latency.inWholeMilliseconds} ms")
   }
 }

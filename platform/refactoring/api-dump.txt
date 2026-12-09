@@ -214,6 +214,7 @@ a:com.intellij.refactoring.BaseRefactoringProcessor
 - p:preprocessUsages(com.intellij.openapi.util.Ref):Z
 - p:previewRefactoring(com.intellij.usageView.UsageInfo[]):V
 - s:processConflicts(com.intellij.openapi.project.Project,com.intellij.util.containers.MultiMap):Z
+- s:recordPreviewInTests(java.util.function.Consumer,com.intellij.openapi.Disposable):V
 - p:refreshElements(com.intellij.psi.PsiElement[]):V
 - f:run():V
 - s:runWithDisabledPreview(com.intellij.util.ThrowableRunnable):V
@@ -396,14 +397,18 @@ f:com.intellij.refactoring.listeners.RefactoringEventData
 - sf:CONFLICTS_KEY:com.intellij.openapi.util.Key
 - sf:PSI_ELEMENT_ARRAY_KEY:com.intellij.openapi.util.Key
 - sf:PSI_ELEMENT_KEY:com.intellij.openapi.util.Key
+- sf:RENAMES_KEY:com.intellij.openapi.util.Key
 - sf:STRING_PROPERTIES:com.intellij.openapi.util.Key
+- sf:TARGET_ELEMENT_KEY:com.intellij.openapi.util.Key
 - sf:USAGE_INFOS_KEY:com.intellij.openapi.util.Key
 - <init>():V
 - addElement(com.intellij.psi.PsiElement):V
 - addElements(java.util.Collection):V
 - addElements(com.intellij.psi.PsiElement[]):V
 - addMembers(java.lang.Object[],com.intellij.util.Function):V
+- addRenames(java.util.Map):V
 - addStringProperties(java.lang.String[]):V
+- addTargetElement(com.intellij.psi.PsiElement):V
 - addUsages(java.util.Collection):V
 com.intellij.refactoring.listeners.RefactoringEventListener
 - sf:REFACTORING_EVENT_TOPIC:com.intellij.util.messages.Topic

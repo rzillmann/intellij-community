@@ -2,6 +2,8 @@
 package com.intellij.platform.debugger.impl.rpc
 
 import com.intellij.execution.RunContentDescriptorIdImpl
+import com.intellij.ide.rpc.awaitWithOptionalLocalFallback
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.editor.impl.EditorId
 import com.intellij.platform.project.ProjectId
 import com.intellij.platform.rpc.Id
@@ -32,8 +34,7 @@ interface XDebuggerManagerApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XDebuggerManagerApi {
-      // TODO: IJPL-252054
-      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XDebuggerManagerApi>())
+      return LiteRemoteApiProviderService.awaitWithOptionalLocalFallback(remoteApiDescriptor<XDebuggerManagerApi>()) { serviceOrNull<XDebuggerManagerApi>() }
     }
   }
 }

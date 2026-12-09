@@ -12,6 +12,7 @@
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.ide.core.impl"/>
+    <module name="intellij.platform.indexing"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.projectModel.impl"/>
     <module name="intellij.platform.workspace.jps"/>
@@ -26,11 +27,15 @@
     <applicationService serviceImplementation="com.jetbrains.python.documentation.PyDocumentationSettings$AppService"/>
     <applicationService serviceInterface="com.jetbrains.python.PythonCodeStyleService"
                         serviceImplementation="com.jetbrains.python.PythonCodeStyleServiceImpl"/>
+    <projectService serviceInterface="com.jetbrains.python.debugger.PySignatureCacheManager"
+                    serviceImplementation="com.jetbrains.python.debugger.PyEmptySignatureCacheManager"
+                    open="true"/>
     <workspaceModel.customImlComponentNameContributor
       implementation="com.jetbrains.python.documentation.PyDocumentationSettingsImlComponentNameContributor"/>
 
     <lang.formatter language="Python" implementationClass="com.jetbrains.python.formatter.PythonFormattingModelBuilder"/>
     <preFormatProcessor implementation="com.jetbrains.python.formatter.PyPreFormatProcessor"/>
+    <preFormatProcessor implementation="com.jetbrains.python.formatter.PyLongAssignedValuePreFormatProcessor"/>
     <postFormatProcessor implementation="com.jetbrains.python.formatter.PyTrailingCommasPostFormatProcessor"/>
     <postFormatProcessor implementation="com.jetbrains.python.formatter.PyTrailingBlankLinesPostFormatProcessor"/>
     <postFormatProcessor implementation="com.jetbrains.python.formatter.PyFromImportPostFormatProcessor"/>

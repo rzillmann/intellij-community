@@ -1,2 +1,6 @@
 f:com.intellij.openapi.fileChooser.universal.FileBrowser
 - sf:INSTANCE:com.intellij.openapi.fileChooser.universal.FileBrowser
+f:com.intellij.openapi.fileChooser.universal.UniversalFileChooser
+- sf:INSTANCE:com.intellij.openapi.fileChooser.universal.UniversalFileChooser
+- sf:canUseIn(com.intellij.openapi.project.Project):Z
+- sf:create(com.intellij.openapi.project.Project,java.awt.Component,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.openapi.fileChooser.universal.UniversalFileChooser$Dialog

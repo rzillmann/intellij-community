@@ -16,9 +16,9 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.testFramework.TemporaryDirectoryExtension
 import com.intellij.testFramework.createOrLoadProject
 import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.replaceService
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.engine.ApplicationEngine
@@ -42,11 +42,9 @@ class JarHttpDownloaderJpsTest {
   private val TEST_MAVEN_LOCAL_REPOSITORY_MACRO = "REPOSITORY_LIBRARY_UTILS_TEST_LOCAL_MAVEN_REPOSITORY"
   private val TEST_REMOTE_REPOSITORIES_ROOT_MACRO = "REPOSITORY_LIBRARY_UTILS_TEST_REMOTE_REPOSITORIES_ROOT"
 
-  @JvmField
-  @RegisterExtension
-  val m2DirectoryExtension = TemporaryDirectoryExtension()
+  private val m2Directory = tempPathFixture()
 
-  private val m2DirectoryPath by lazy { m2DirectoryExtension.createDir() }
+  private val m2DirectoryPath by lazy { m2Directory.get() }
 
   private val authUsername = "user"
 
@@ -88,10 +86,6 @@ class JarHttpDownloaderJpsTest {
     Disposer.register(disposable) {
       pathMacros.setMacro(TEST_REMOTE_REPOSITORIES_ROOT_MACRO, null)
     }
-    JarRepositoryManager.setLocalRepositoryPath(m2DirectoryPath.toFile())
-    Disposer.register(disposable) {
-      JarRepositoryManager.setLocalRepositoryPath(null)
-    }
 
     val repo = PathMacros.getInstance().getValue("MAVEN_REPOSITORY")
     PathMacros.getInstance().setMacro("MAVEN_REPOSITORY", m2DirectoryPath.toString())
@@ -120,9 +114,7 @@ class JarHttpDownloaderJpsTest {
     Disposer.dispose(disposable)
   }
 
-  @RegisterExtension
-  @JvmField
-  val projectDirectory = TemporaryDirectoryExtension()
+  private val projectDirectory = tempPathFixture()
 
   @Test
   fun happy_case() = testRepositoryLibraryUtils(projectTestData) { project, utils ->
@@ -220,7 +212,7 @@ class JarHttpDownloaderJpsTest {
 
     doNotEnableExternalStorageByDefaultInTests {
       runBlocking {
-        createOrLoadProject(projectDirectory, ::copyProjectFiles, loadComponentState = true, useDefaultProjectSettings = false) { project ->
+        createOrLoadProject(projectDirectory.get(), ::copyProjectFiles, loadComponentState = true, useDefaultProjectSettings = false) { project ->
           project.withMavenRepoReplace {
             val utils = RepositoryLibraryUtils.getInstance(project)
             utils.setTestCoroutineScope(this)

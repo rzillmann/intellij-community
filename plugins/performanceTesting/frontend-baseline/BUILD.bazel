@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,40 +23,23 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    deps = [
-        # do not sort,
-        "//platform/platform-frontend:frontend",
-        "//platform/statistics",
-        "//platform/core-api:core",
-        "@lib//:kotlin-stdlib",
-    ],
-)
-
-jvm_library(
-    name = "frontend-baseline_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.performanceTesting.frontend.baseline",
-    visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":frontend-baseline",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//platform/core-api:core_test_lib",
+        "//platform/platform-frontend:frontend",
+        "//platform/core-api:core",
+    ],
+    deps = [
+        # do not sort,
+        "//platform/statistics",
+        "@lib//:kotlin-stdlib",
     ],
 )
 ### auto-generated section `build intellij.performanceTesting.frontend.baseline` end
 
 ### auto-generated section `iml intellij.performanceTesting.frontend.baseline` start
-exports_files(
-    [
-        "intellij.performanceTesting.frontend.baseline.iml",
-        "resources/intellij.performanceTesting.frontend.baseline.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.performanceTesting.frontend.baseline",
+    descriptors = ["resources/intellij.performanceTesting.frontend.baseline.xml"],
+    target = "frontend-baseline",
 )
 ### auto-generated section `iml intellij.performanceTesting.frontend.baseline` end

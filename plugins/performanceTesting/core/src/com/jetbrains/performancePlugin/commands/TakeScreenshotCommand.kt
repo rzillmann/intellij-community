@@ -10,6 +10,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.playback.PlaybackContext
 import com.intellij.openapi.ui.playback.commands.PlaybackCommandCoroutineAdapter
+import com.intellij.util.io.PreemptiveSafeFileOutputStream
 import com.intellij.util.system.OS
 import com.intellij.util.ui.ImageUtil
 import com.intellij.util.ui.StartupUiUtil
@@ -67,24 +68,101 @@ class TakeScreenshotCommand(text: String, line: Int) : PlaybackCommandCoroutineA
 }
 
 fun takeScreenshotWithAwtRobot(fullPathToFile: String, formatName: String = "jpg") {
-  val rectangle = Rectangle(Toolkit.getDefaultToolkit().screenSize)
-  try {
-    val robot = Robot()
-    val img = robot.createScreenCapture(rectangle)
-    val screenshotFile = File(fullPathToFile)
+  val image = captureScreenWithAwtRobot() ?: return
+  writeScreenshot(image, formatName, File(fullPathToFile))
+}
 
-    ImageIO.write(img, formatName, screenshotFile)
-    if (screenshotFile.exists()) {
-      LOG.info("Screenshot saved: $fullPathToFile")
-    }
+private fun captureScreenWithAwtRobot(): BufferedImage? {
+  try {
+    return Robot().createScreenCapture(Rectangle(Toolkit.getDefaultToolkit().screenSize))
   }
   catch (e: AWTException) {
     LOG.info("Exceptions occurs at attempt to create Robot for taking screenshot")
     LOG.info(e)
+    return null
+  }
+}
+
+private fun writeScreenshot(image: BufferedImage, formatName: String, file: File) {
+  try {
+    writeScreenshotAtomically(image, formatName, file)
+    if (file.exists()) {
+      LOG.info("Screenshot saved: ${file.absolutePath}")
+    }
   }
   catch (e: IOException) {
     LOG.info("Exceptions occurs at attempt to write screenshot to file")
     LOG.info(e)
+  }
+}
+
+/**
+ * Publishes the image only after encoding succeeds. Aborts the temporary output if encoding fails.
+ *
+ * The IDE can encode a screenshot while a separate test process collects attachments.
+ * Encoding uses a `.tmp` file. An atomic rename publishes the completed image at [file].
+ * Screenshot collectors must ignore `.tmp` files and `~` backups.
+ * IDE Starter's `com.intellij.ide.starter.report.TimeoutAnalyzer` follows this convention for timeout screenshots.
+ * See [AT-5703](https://youtrack.jetbrains.com/issue/AT-5703).
+ *
+ * [ImageIO.write] returns `false` when no registered writer supports [formatName] and the image type.
+ * It can also throw an [IOException] during encoding.
+ *
+ * Concurrent calls must use different target paths. Callers must serialize writes to the same [file].
+ */
+internal fun writeScreenshotAtomically(image: BufferedImage, formatName: String, file: File) {
+  val output = PreemptiveSafeFileOutputStream(file.toPath())
+  var complete = false
+  try {
+    val encoded = ImageIO.write(image, formatName, output)
+    if (encoded) {
+      complete = true
+    }
+    else {
+      throw IOException("No image writer for $formatName")
+    }
+  }
+  finally {
+    if (complete) output.close()
+    else output.abort()
+  }
+}
+
+private fun isBlack(image: BufferedImage): Boolean {
+  val row = IntArray(image.width)
+  for (y in 0 until image.height) {
+    image.getRGB(0, y, image.width, 1, row, 0, image.width)
+    if (row.any { (it and 0xFFFFFF) != 0 }) return false
+  }
+  return true
+}
+
+// paints each showing window at its place on the screen
+private fun paintShowingWindows(width: Int, height: Int): BufferedImage {
+  val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+  // on the EDT, invokeAndWait paints at once
+  ApplicationManager.getApplication().invokeAndWait({ paintShowingWindowsInto(image) }, ModalityState.any())
+  return image
+}
+
+private fun paintShowingWindowsInto(image: BufferedImage) {
+  val graphics = image.createGraphics()
+  try {
+    // the order of creation, so that a dialog or a popup is usually painted over its frame
+    for (window in Window.getWindows()) {
+      if (!window.isShowing || window.width == 0 || window.height == 0) continue
+      val location = window.locationOnScreen
+      val windowGraphics = graphics.create(location.x, location.y, window.width, window.height)
+      try {
+        window.paint(windowGraphics)
+      }
+      finally {
+        windowGraphics.dispose()
+      }
+    }
+  }
+  finally {
+    graphics.dispose()
   }
 }
 
@@ -99,7 +177,7 @@ suspend fun captureComponent(component: Component, file: File) {
   component.paint(g)
   withContext(Dispatchers.IO) {
     try {
-      ImageIO.write(image, "png", file)
+      writeScreenshotAtomically(image, "png", file)
     }
     catch (e: IOException) {
       LOG.info(e)
@@ -131,7 +209,10 @@ internal fun takeFullScreenshot(childFolder: String? = null): String? {
   var screenshotPath = LogDirHandler.currentLogDir().resolve("screenshots").resolve(childFolder ?: "default").toFile()
   screenshotPath = getNextFolder(screenshotPath)
   val screenshotPathWithFile = screenshotPath.resolve("full_screen.png")
-  takeScreenshotWithAwtRobot(screenshotPathWithFile.absolutePath, "png")
+  val screenCapture = captureScreenWithAwtRobot() ?: return null
+  // the screen capture is black when the IDE runs on a desktop that is not on the screen, such as a hidden Windows desktop
+  val image = if (isBlack(screenCapture)) paintShowingWindows(screenCapture.width, screenCapture.height) else screenCapture
+  writeScreenshot(image, "png", screenshotPathWithFile)
   if (screenshotPathWithFile.exists()) {
     return screenshotPathWithFile.absolutePath
   }

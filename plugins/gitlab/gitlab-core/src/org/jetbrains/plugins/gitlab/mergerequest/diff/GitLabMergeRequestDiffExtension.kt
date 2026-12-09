@@ -33,6 +33,7 @@ import com.intellij.diff.tools.util.DiffNotifications
 import com.intellij.diff.tools.util.base.DiffViewerBase
 import com.intellij.diff.util.DiffUtil
 import com.intellij.diff.util.LineRange
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
@@ -47,9 +48,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.Nls
 import org.jetbrains.plugins.gitlab.GitLabSettings
 import org.jetbrains.plugins.gitlab.api.dto.GitLabUserDTO
 import org.jetbrains.plugins.gitlab.data.GitLabImageLoader
+import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestParsedChanges
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabNoteLocation
 import org.jetbrains.plugins.gitlab.mergerequest.ui.diff.GitLabMergeRequestDiffDiscussionViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.diff.GitLabMergeRequestDiffDraftNoteViewModel
@@ -63,8 +66,13 @@ import org.jetbrains.plugins.gitlab.util.GitLabBundle
 import org.jetbrains.plugins.gitlab.util.GitLabStatistics
 
 class GitLabMergeRequestDiffExtension : DiffExtension() {
-  private val emptyDiffNotificationProvider by lazy {
-    DiffNotifications.createNotificationProvider(GitLabBundle.message("merge.request.diff.empty.patch.warning"))
+  /**
+   * One provider per reason, because [DiffUtil.addNotificationIfAbsent] compares the providers to drop a repeat.
+   */
+  private val diffUnavailableNotificationProviders by lazy {
+    GitLabMergeRequestParsedChanges.EmptyPatchReason.entries.associateWith { reason ->
+      DiffNotifications.createNotificationProvider(diffUnavailableMessage(reason))
+    }
   }
 
   override fun onViewerCreated(viewer: FrameDiffTool.DiffViewer, context: DiffContext, request: DiffRequest) {
@@ -75,8 +83,8 @@ class GitLabMergeRequestDiffExtension : DiffExtension() {
     val reviewVm = context.getUserData(GitLabMergeRequestDiffViewModel.KEY) ?: return
     val change = request.getUserData(RefComparisonChange.KEY) ?: return
 
-    if (request.getUserData(GitLabMergeRequestDiffChangeViewModel.EMPTY_PATCH_KEY) == true) {
-      DiffUtil.addNotificationIfAbsent(emptyDiffNotificationProvider, request)
+    request.getUserData(GitLabMergeRequestDiffChangeViewModel.EMPTY_PATCH_KEY)?.let { reason ->
+      DiffUtil.addNotificationIfAbsent(diffUnavailableNotificationProviders.getValue(reason), request)
     }
 
     project.service<InlaysController>().installInlays(reviewVm, change, viewer)
@@ -87,7 +95,7 @@ class GitLabMergeRequestDiffExtension : DiffExtension() {
     fun installInlays(reviewVm: GitLabMergeRequestDiffViewModel, change: RefComparisonChange, viewer: DiffViewerBase) {
       val glSettings = GitLabSettings.getInstance()
       cs.launchNow {
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.EDT) {
           reviewVm.getViewModelFor(change).collectScoped { changeVm ->
             if (changeVm == null) return@collectScoped
             GitLabStatistics.logMrDiffOpened(project, changeVm.isCumulativeChange)
@@ -153,7 +161,7 @@ private class DiffEditorModel(
   private val diffReviewVm: GitLabMergeRequestDiffReviewViewModel,
   private val locationToLine: (DiffLineLocation) -> Int?,
   private val lineToLocation: (Int) -> DiffLineLocation?,
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */) private val lineToUnified: (Int) -> UnifiedCodeReviewItemPosition,
+  @RequiresEdt private val lineToUnified: (Int) -> UnifiedCodeReviewItemPosition,
 ) : GitLabReviewDiffEditorModel {
   private val discussions = diffReviewVm.discussions
     .transformConsecutiveSuccesses { mapStatefulToStateful { MappedDiscussion(it) } }
@@ -201,7 +209,7 @@ private class DiffEditorModel(
 
   override fun canCreateComment(lineRange: LineRange): Boolean {
     if (!diffReviewVm.canAddMultilinePositionalNotes) return false
-    if (!diffReviewVm.isCumulativeChange) return false
+    if (!diffReviewVm.canAddMultilineNotesInThisChange) return false
     val gutterControls = gutterControlsState.value ?: return false
     return gutterControls.isLineCommentable(lineRange.start) &&
            gutterControls.isLineCommentable(lineRange.end)
@@ -273,7 +281,7 @@ private class DiffEditorModel(
     override val line: StateFlow<Int?> = range.mapState { it?.end }
     override val adjustmentDisabledReason =
       MutableStateFlow(AdjustmentDisabledReason.UNSUPPORTED_VERSION.takeIf { !vm.isMultilinePositionSupported }
-                       ?: AdjustmentDisabledReason.SINGLE_COMMIT_REVIEW.takeIf { !diffReviewVm.isCumulativeChange })
+                       ?: AdjustmentDisabledReason.SINGLE_COMMIT_REVIEW.takeIf { !diffReviewVm.canAddMultilineNotesInThisChange })
 
     override fun adjustRange(newStart: Int?, newEnd: Int?) {
       if (newStart == null && newEnd == null) return
@@ -296,6 +304,12 @@ private class DiffEditorModel(
   ) : CodeReviewEditorGutterControlsModel.ControlsState {
     override fun isLineCommentable(lineIdx: Int): Boolean = lineToLocation(lineIdx) != null
   }
+}
+
+private fun diffUnavailableMessage(reason: GitLabMergeRequestParsedChanges.EmptyPatchReason): @Nls String = when (reason) {
+  GitLabMergeRequestParsedChanges.EmptyPatchReason.TOO_LARGE -> GitLabBundle.message("merge.request.diff.too.large.warning")
+  GitLabMergeRequestParsedChanges.EmptyPatchReason.COLLAPSED_NO_LOCAL -> GitLabBundle.message("merge.request.diff.collapsed.warning")
+  GitLabMergeRequestParsedChanges.EmptyPatchReason.UNKNOWN -> GitLabBundle.message("merge.request.diff.empty.patch.warning")
 }
 
 private fun GitLabNoteLocation.toLineRange(locationToLine: (DiffLineLocation) -> Int?): LineRange? {

@@ -35,6 +35,7 @@
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.core.impl"/>
     <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.observable"/>
     <module name="intellij.platform.ide.progress"/>
     <module name="intellij.platform.ide.ui"/>
     <module name="intellij.platform.ide.util.netty"/>
@@ -88,6 +89,7 @@
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij">
+    <httpRequestHandler implementation="org.jetbrains.plugins.github.authentication.GHOAuthServicePkceImpl$GHOAuthCallbackHandler"/>
     <httpRequestHandler implementation="org.jetbrains.plugins.github.authentication.GHOAuthCallbackHandler"/>
 
     <applicationService serviceImplementation="org.jetbrains.plugins.github.util.GithubSettings"/>
@@ -127,7 +129,7 @@
 
     <virtualFileSystem key="ghpr" implementationClass="org.jetbrains.plugins.github.pullrequest.GHPRVirtualFileSystem"/>
     <fileIconProvider implementation="org.jetbrains.plugins.github.pullrequest.GHPRVirtualFileIconProvider" order="first"/>
-    <fileEditorProvider implementation="org.jetbrains.plugins.github.pullrequest.GHPREditorProvider"/>
+    <fileEditorProvider id="GHPR" implementation="org.jetbrains.plugins.github.pullrequest.GHPREditorProvider"/>
     <editorTabTitleProvider implementation="org.jetbrains.plugins.github.pullrequest.GHPRDiffVirtualFile$TitleProvider"/>
 
     <toolWindow id="Pull Requests" icon="org.jetbrains.plugins.github.GithubIcons.PullRequestsToolWindow"
@@ -146,12 +148,15 @@
 
     <registryKey key="github.jdk11.api.client" defaultValue="true" restartRequired="true"
                  description="Use a newer JDK11 HTTP client to access GitHub API"/>
+    <registryKey key="github.api.max.concurrent.requests" defaultValue="50"
+                 description="Maximum number of concurrent GitHub API requests to one server"/>
     <registryKey defaultValue="true" description="Applying suggested changes" key="github.suggested.changes.apply"/>
 
     <registryKey defaultValue="14" description="Clear 'last seen state' after this many days" key="github.clear.last.seen.state.days"/>
     <registryKey defaultValue="5000"
                  description="Milliseconds margin used when comparing known last seen date with last updated at date for PRs"
                  key="github.last.seen.state.margin.millis"/>
+    <registryKey defaultValue="true" description="Use PKCE to authenticate with GitHub" key="github.pkce.oauth"/>
 
     <vcs.github.gistContentsCollector
       implementation="org.jetbrains.plugins.github.DefaultGithubGistContentsCollector"
@@ -247,6 +252,7 @@
       <add-to-group group-id="ConsoleEditorPopupMenu"/>
     </action>
     <group id="GitHub.MainMenu" popup="true" icon="AllIcons.Vcs.Vendors.Github">
+      <override-text place="GoToAction"/>
       <reference ref="Github.Create.Pull.Request"/>
       <reference ref="Github.View.Pull.Request"/>
       <reference ref="Github.Sync.Fork"/>
@@ -279,8 +285,10 @@
       <reference ref="Github.PullRequest.Open.Link"/>
       <reference ref="Github.PullRequest.Copy.Link"/>
       <separator/>
-      <action id="Github.PullRequest.List.Reload"
-              class="org.jetbrains.plugins.github.pullrequest.action.GHPRReloadListAction" use-shortcut-of="Refresh"/>
+      <action id="Github.PullRequest.List.Reload" icon="AllIcons.Actions.Refresh"
+              class="org.jetbrains.plugins.github.pullrequest.action.GHPRReloadListAction" use-shortcut-of="Refresh">
+        <override-text place="GoToAction"/>
+      </action>
     </group>
     <group id="Github.PullRequest.Details.Popup">
       <reference ref="Github.PullRequest.Details.Reload"/>
@@ -317,7 +325,7 @@
         <override-text place="Diff.EditorPopupMenu" use-text-of-place="EditorPopupMenu"/>
       </action>
       <separator/>
-      <group id="Github.PullRequest.Details.Commit.Tree.ViewOptions" icon="AllIcons.Actions.Show" popup="true">
+      <group id="Github.PullRequest.Details.Commit.Tree.ViewOptions" searchable="false" icon="AllIcons.Actions.Show" popup="true">
         <reference ref="ChangesView.GroupBy"/>
       </group>
       <reference ref="ExpandAll"/>

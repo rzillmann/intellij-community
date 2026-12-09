@@ -20,11 +20,11 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
 import com.intellij.openapi.editor.HighlighterColors
 import com.intellij.openapi.editor.colors.CodeInsightColors
-import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiMethod
 import com.intellij.psi.util.PsiTreeUtil
@@ -35,6 +35,8 @@ import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.html.HtmlGenerator
+import org.intellij.markdown.parser.LinkMap
 import org.intellij.markdown.parser.MarkdownParser
 import org.jetbrains.annotations.Nls
 import org.jetbrains.kotlin.idea.KotlinLanguage
@@ -56,7 +58,6 @@ import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtTypeParameterListOwner
 import org.jetbrains.kotlin.psi.psiUtil.findDescendantOfType
 import org.jetbrains.kotlin.psi.psiUtil.getChildrenOfType
-import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 
 
 object KDocRenderer {
@@ -153,12 +154,12 @@ object KDocRenderer {
             ?.let { textAttributesKeyForKtElement(it)?.attributesKey }
             ?.let { getTargetLinkElementAttributes(it) }
             ?: TextAttributes().apply {
-                foregroundColor = EditorColorsManager.getInstance().globalScheme.getColor(DefaultLanguageHighlighterColors.DOC_COMMENT_LINK)
+                foregroundColor = QuickDocHighlightingHelper.getColorScheme().getColor(DefaultLanguageHighlighterColors.DOC_COMMENT_LINK)
             }
     }
 
     private fun getTargetLinkElementAttributes(key: TextAttributesKey): TextAttributes {
-        return tuneAttributesForLink(EditorColorsManager.getInstance().globalScheme.getAttributes(key))
+        return tuneAttributesForLink(QuickDocHighlightingHelper.getAttributes(key))
     }
 
     private fun highlightQualifiedName(qualifiedName: String, lastSegmentAttributes: TextAttributes): String {
@@ -179,7 +180,7 @@ object KDocRenderer {
     }
 
     private fun KDocLink.getTargetElement(): PsiElement? {
-        return getChildrenOfType<KDocName>().last().references.firstIsInstanceOrNull<KDocReference>()
+        return getChildrenOfType<KDocName>().last().references.firstNotNullOfOrNull { it as? KDocReference }
             ?.resolveToElement()
     }
 
@@ -345,8 +346,10 @@ object KDocRenderer {
         val markdownTree = MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(comment.getContent())
         val markdownNode = MarkdownNode(markdownTree, null, comment)
 
-        // Avoid wrapping the entire converted contents in a <p> tag if it's just a single paragraph
+        // Avoid wrapping the entire converted contents in a <p> tag if it's just a single paragraph.
+        // An HTML block keeps its line breaks, so it is not joined into a single line.
         val maybeSingleParagraph = markdownNode.children.singleOrNull { it.type != MarkdownTokenTypes.EOL }
+            ?.takeIf { it.type != MarkdownElementTypes.HTML_BLOCK }
 
         val firstParagraphOmitted = when {
             maybeSingleParagraph != null && !allowSingleParagraph -> {
@@ -387,6 +390,7 @@ object KDocRenderer {
         }
 
         val sb = StringBuilder()
+        val baseUrl = comment.containingFile.originalFile.virtualFile?.url?.let(VfsUtilCore::convertToURL)
         visit { node, processChildren ->
             fun wrapChildren(tag: String, newline: Boolean = false) {
                 sb.append("<$tag>")
@@ -445,7 +449,8 @@ object KDocRenderer {
                     )
                 }
 
-                MarkdownTokenTypes.FENCE_LANG, MarkdownTokenTypes.CODE_LINE, MarkdownTokenTypes.CODE_FENCE_CONTENT -> {
+                MarkdownTokenTypes.FENCE_LANG, MarkdownTokenTypes.CODE_LINE, MarkdownTokenTypes.CODE_FENCE_CONTENT,
+                MarkdownElementTypes.LINK_DEFINITION -> {
                     // skip
                 }
 
@@ -463,7 +468,7 @@ object KDocRenderer {
                         } else {
                             comment.findDescendantOfType<KDocName> { it.text == label }
                                 ?.references
-                                ?.firstIsInstanceOrNull<KDocReference>()
+                                ?.firstNotNullOfOrNull { it as? KDocReference }
                                 ?.resolveToElement()
                                 ?.let { resolvedLinkElement ->
                                     DocumentationManagerUtil.createHyperlink(
@@ -478,6 +483,14 @@ object KDocRenderer {
                     } else {
                         sb.append(node.text)
                     }
+                }
+
+                MarkdownElementTypes.IMAGE -> {
+                    val content = comment.getContent()
+                    val root = generateSequence(node) { it.parent }.last().node
+                    val providers = GFMFlavourDescriptor().createHtmlGeneratingProviders(LinkMap.buildLinkMap(root, content), null)
+                    val image = HtmlGenerator(content, node.node, providers).generateHtml()
+                    sb.append(KDocHtmlSanitizer.sanitize(image, baseUrl))
                 }
 
                 MarkdownElementTypes.INLINE_LINK -> {
@@ -502,12 +515,22 @@ object KDocRenderer {
                 MarkdownTokenTypes.EXCLAMATION_MARK,
                 GFMTokenTypes.CHECK_BOX,
                 GFMTokenTypes.GFM_AUTOLINK,
-                GFMTokenTypes.DOLLAR -> {
+                GFMTokenTypes.DOLLAR,
+                GFMTokenTypes.EQUALS -> {
                     sb.append(nodeText)
                 }
 
                 MarkdownTokenTypes.EOL -> {
                     sb.append(" ")
+                }
+
+                MarkdownTokenTypes.HARD_LINE_BREAK -> {
+                    sb.append("<br>")
+                }
+
+                MarkdownTokenTypes.HTML_TAG,
+                MarkdownElementTypes.HTML_BLOCK -> {
+                    sb.append(KDocHtmlSanitizer.sanitize(nodeText, baseUrl))
                 }
 
                 MarkdownTokenTypes.GT -> sb.append("&gt;")
@@ -607,7 +630,7 @@ object KDocRenderer {
      * In this case we should change link color to standard hyperlink color which we believe is apriori different.
      */
     private fun tuneAttributesForLink(attributes: TextAttributes): TextAttributes {
-        val globalScheme = EditorColorsManager.getInstance().globalScheme
+        val globalScheme = QuickDocHighlightingHelper.getColorScheme()
         if (attributes.foregroundColor == globalScheme.getAttributes(HighlighterColors.TEXT).foregroundColor
             || attributes.foregroundColor == globalScheme.getAttributes(DefaultLanguageHighlighterColors.IDENTIFIER).foregroundColor
         ) {
@@ -669,7 +692,7 @@ object KDocRenderer {
 
             private fun resolveKey(key: TextAttributesKey): TextAttributesAdapter {
                 return TextAttributesAdapter(
-                    EditorColorsManager.getInstance().globalScheme.getAttributes(key)
+                    QuickDocHighlightingHelper.getAttributes(key)
                 )
             }
 

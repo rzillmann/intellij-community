@@ -1,0 +1,10 @@
+# Used to prefetch Gradle versions to TeamCity build agents
+# Keep in sync with com.intellij.gradle.testFramework.GradleTestVersions.SUPPORTED_GRADLE_VERSIONS
+6.0.1
+6.9.4
+7.0.2
+7.6.6
+8.0.2
+8.14.8
+9.0.0
+9.9.3

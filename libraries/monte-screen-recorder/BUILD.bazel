@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.monte.screen.recorder` start
@@ -12,26 +13,12 @@ jvm_library(
     exports = ["@lib//:libraries-monte-screen-recorder-github-stephenc-monte-screen-recorder"],
     runtime_deps = ["@lib//:libraries-monte-screen-recorder-github-stephenc-monte-screen-recorder"],
 )
-
-jvm_library(
-    name = "monte-screen-recorder_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.libraries.monte.screen.recorder",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-monte-screen-recorder-github-stephenc-monte-screen-recorder"],
-    runtime_deps = [":monte-screen-recorder"],
-)
 ### auto-generated section `build intellij.libraries.monte.screen.recorder` end
 
 ### auto-generated section `iml intellij.libraries.monte.screen.recorder` start
-exports_files(
-    [
-        "intellij.libraries.monte.screen.recorder.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.monte.screen.recorder",
+    resources = False,
+    target = "monte-screen-recorder",
 )
 ### auto-generated section `iml intellij.libraries.monte.screen.recorder` end

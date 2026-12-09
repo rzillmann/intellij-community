@@ -5,11 +5,14 @@ package org.jetbrains.plugins.gradle.util
 
 import com.intellij.ide.impl.ProjectViewSelectInTarget
 import com.intellij.ide.projectView.impl.ProjectViewPane
-import com.intellij.ide.util.EditorHelper
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationListener
 import com.intellij.notification.NotificationType.INFORMATION
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemJdkUtil
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.projectRoots.impl.SdkVersionUtil
@@ -51,6 +54,8 @@ fun validateJavaHome(project: Project, externalProjectPath: Path, gradleVersion:
   val gradleProperties = GradlePropertiesFile.getProperties(project, externalProjectPath)
   val javaHomeProperty = gradleProperties.javaHomeProperty
   if (javaHomeProperty != null) {
+    // The validation runs `bin/java` of the path. The path of an untrusted project can point to any program.
+    if (!TrustedProjects.isProjectTrusted(project)) return
     val javaHome = javaHomeProperty.value
     when (val validationStatus = validateGradleJavaHome(project, gradleVersion, javaHome)) {
       JavaHomeValidationStatus.Invalid -> notifyInvalidGradleJavaHomeInfo(project, javaHomeProperty, validationStatus)
@@ -119,8 +124,11 @@ private fun notifyInvalidGradleJvmInfo(project: Project, @NlsContexts.HintText n
     override fun hyperlinkActivated(notification: Notification, e: HyperlinkEvent) {
       val file = StandardFileSystems.local().findFileByPath(e.description) ?: return
       ProjectViewSelectInTarget.select(project, file, ProjectViewPane.ID, null, file, true)
-      val psiFile = PsiManager.getInstance(project).findFile(file) ?: return
-      EditorHelper.openInEditor(psiFile)
+      if (PsiManager.getInstance(project).findFile(file) == null) return
+      // submit on the EDT, so a Shift+click on the link still opens the file in a new window
+      val descriptor = OpenFileDescriptor(project, file)
+      val fileEditorManager = FileEditorManager.getInstance(project)
+      fileEditorManager.requestOpenTextEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor))
     }
   }
   GradleNotification.gradleNotificationGroup.createNotification(notificationTitle, notificationContent, INFORMATION)

@@ -2,8 +2,9 @@
 
 //! The JUnit XML report Bazel reads from `XML_OUTPUT_FILE`.
 
+use crate::classes::Classes;
 use crate::event::{Outcome, TestResult};
-use crate::report::Report;
+use crate::report::{Counts, Report, counts_of};
 use std::io::{self, Write};
 
 /// The message of a test which failed and wrote nothing this tool can summarize.
@@ -23,7 +24,7 @@ const MESSAGE_LIMIT: usize = 500;
 const TIME_LIMIT_MESSAGE: &str = "the test exceeded its time limit";
 
 /// The class name of a test which sits at the root of its crate. libtest names it the same way.
-const ROOT_CLASS_NAME: &str = "crate";
+pub(crate) const ROOT_CLASS_NAME: &str = "crate";
 
 /// What a test case reports when it did not pass.
 struct Problem {
@@ -32,34 +33,70 @@ struct Problem {
     body: Option<String>,
 }
 
-/// Writes the report of one run. `seconds` is how long the whole run took.
-pub(crate) fn write_report(report: &Report, seconds: f64, out: &mut impl Write) -> io::Result<()> {
-    let counts = report.counts();
-    let totals = format!(
+/// Writes the report of one run. `seconds` is how long the whole run took. A test case with a class of `classes` is
+/// named by the last segment of its test name.
+///
+/// The report holds one suite, named by the suite of `report`, and its time is the time of the whole run. When
+/// `classes` maps a module, the tests of each class of a module get a suite named by the class, as in the report of a
+/// JUnit run. TeamCity then names a test `<class>.<case>`, and `bt` judges the time of each class. The other tests stay
+/// in the suite of `report`. The time of each suite is then the span of its tests, as the time of a JUnit class is.
+/// The tests of a class run in parallel and can wait for one shared setup, so the sum of their times would count that
+/// wait once for each test. A report without the times of the run takes the sum.
+pub(crate) fn write_report(report: &Report, seconds: f64, classes: &Classes, out: &mut impl Write) -> io::Result<()> {
+    writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
+    writeln!(out, "<testsuites {}>", totals(&report.counts(), seconds))?;
+    for (suite, results) in suites(report, classes) {
+        let time = if classes.maps_modules() {
+            report
+                .span(results.iter().map(|result| result.name.as_str()))
+                .unwrap_or_else(|| results.iter().filter_map(|result| result.seconds).sum())
+        } else {
+            seconds
+        };
+        let counts = counts_of(results.iter().copied());
+        writeln!(out, r#"  <testsuite name="{}" {}>"#, escape(suite), totals(&counts, time))?;
+        for result in results {
+            write_test_case(result, classes.class_of(&result.name), out)?;
+        }
+        writeln!(out, "  </testsuite>")?;
+    }
+    writeln!(out, "</testsuites>")
+}
+
+/// The attributes of a suite with `counts` and `seconds`.
+fn totals(counts: &Counts, seconds: f64) -> String {
+    format!(
         r#"tests="{}" failures="{}" errors="{}" skipped="{}" time="{}""#,
         counts.total,
         counts.failures,
         counts.errors,
         counts.skipped,
         duration(seconds),
-    );
-
-    writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
-    writeln!(out, "<testsuites {totals}>")?;
-    writeln!(
-        out,
-        r#"  <testsuite name="{}" {totals}>"#,
-        escape(report.suite())
-    )?;
-    for result in report.results() {
-        write_test_case(result, out)?;
-    }
-    writeln!(out, "  </testsuite>")?;
-    writeln!(out, "</testsuites>")
+    )
 }
 
-fn write_test_case(result: &TestResult, out: &mut impl Write) -> io::Result<()> {
-    let (class_name, name) = split_name(&result.name);
+/// The suites of the report and their results, in the order of the first result of each. A report without a result
+/// holds the suite of `report`, so a run of no test still writes one suite.
+fn suites<'a>(report: &'a Report, classes: &'a Classes) -> Vec<(&'a str, Vec<&'a TestResult>)> {
+    let mut suites: Vec<(&str, Vec<&TestResult>)> = Vec::new();
+    for result in report.results() {
+        let suite = classes.module_class(&result.name).unwrap_or(report.suite());
+        match suites.iter_mut().find(|(name, _)| *name == suite) {
+            Some((_, results)) => results.push(result),
+            None => suites.push((suite, vec![result])),
+        }
+    }
+    if suites.is_empty() {
+        suites.push((report.suite(), Vec::new()));
+    }
+    suites
+}
+
+fn write_test_case(result: &TestResult, class: Option<&str>, out: &mut impl Write) -> io::Result<()> {
+    let (class_name, name) = match class {
+        Some(class) => (class, case_name(&result.name)),
+        None => split_name(&result.name),
+    };
     let case = format!(
         r#"    <testcase classname="{}" name="{}" time="{}""#,
         escape(class_name),
@@ -133,18 +170,9 @@ fn failure_message(result: &TestResult) -> String {
 /// An output which holds a panic gives the line of the panic and the line after it. Every other output
 /// gives its first line, which is where a test that returned an error puts the error.
 fn summary_of(stdout: &str) -> Option<String> {
-    let lines = || {
-        stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-    };
+    let lines = || stdout.lines().map(str::trim).filter(|line| !line.is_empty());
     let summary = match lines().position(|line| line.contains(PANIC_MARKER)) {
-        Some(panic) => lines()
-            .skip(panic)
-            .take(PANIC_LINES)
-            .collect::<Vec<&str>>()
-            .join(" "),
+        Some(panic) => lines().skip(panic).take(PANIC_LINES).collect::<Vec<&str>>().join(" "),
         None => lines().next()?.to_owned(),
     };
     Some(truncate(summary.trim(), MESSAGE_LIMIT))
@@ -166,6 +194,11 @@ fn split_name(name: &str) -> (&str, &str) {
         Some(position) => (&name[..position], &name[position + 2..]),
         None => (ROOT_CLASS_NAME, name),
     }
+}
+
+/// The name of a test without its module path: the name of its case when the report has one class.
+pub(crate) fn case_name(name: &str) -> &str {
+    split_name(name).1
 }
 
 /// A duration as JUnit writes it.
@@ -197,5 +230,4 @@ fn escape(value: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "junit_test.rs"]
-mod test;
+mod tests;

@@ -7,27 +7,28 @@ import kotlinx.collections.immutable.plus
 import org.jetbrains.intellij.build.BuildPaths.Companion.COMMUNITY_ROOT
 import org.jetbrains.intellij.build.impl.createBuildContext
 import org.jetbrains.intellij.build.impl.qodana.QodanaProductProperties
-import org.jetbrains.intellij.build.io.copyDir
 import org.jetbrains.intellij.build.io.copyFileToDir
-import org.jetbrains.intellij.build.kotlin.KotlinBinaries
 import org.jetbrains.intellij.build.productLayout.CommunityModuleSets
 import org.jetbrains.intellij.build.productLayout.CommunityProductFragments
 import org.jetbrains.intellij.build.productLayout.ProductModulesContentSpec
 import org.jetbrains.intellij.build.productLayout.productModules
 import java.nio.file.Path
 
-val MAVEN_ARTIFACTS_ADDITIONAL_MODULES: PersistentList<String> = persistentListOf(
+val IDEA_COMMUNITY_MAVEN_ARTIFACTS_ADDITIONAL_MODULES: PersistentList<String> = persistentListOf(
   "intellij.tools.jps.build.standalone",
   "intellij.devkit.jps",
   "intellij.idea.community.build.tasks",
   "intellij.platform.debugger.testFramework",
+  "intellij.platform.execution.testFramework",
   "intellij.platform.vcs.testFramework",
   "intellij.platform.externalSystem.testFramework",
   "intellij.platform.uast.testFramework",
+  "intellij.platform.testFramework.buildView",
+  "intellij.platform.testFramework.structureView",
   "intellij.maven.testFramework",
   "intellij.tools.reproducibleBuilds.diff",
   "intellij.space.java.jps",
-) + JewelMavenArtifacts.STANDALONE.keys
+) + JewelMavenArtifacts.STANDALONE.keys + StandaloneMavenArtifacts.LAYERS
 
 internal fun createCommunityBuildContext(
   options: BuildOptions,
@@ -67,21 +68,19 @@ open class IdeaCommunityProperties(private val communityHomeDir: Path) : JetBrai
     productLayout.prepareCustomPluginRepositoryForPublishedPlugins = false
     productLayout.buildAllCompatiblePlugins = true
     productLayout.pluginLayouts = lazy {
-      getCommunityRepositoryPlugins() + persistentListOf(
-        JavaPluginLayout.javaPlugin(),
-        groovyPlugin()
-      ) + androidPlugin()
+      getCommunityRepositoryPlugins() + JavaPluginLayout.javaPluginLayouts() + groovyPlugin() + androidPlugin()
     }
 
     productLayout.skipUnresolvedContentModules = true
 
     mavenArtifacts.forIdeModules = true
-    mavenArtifacts.additionalModules += MAVEN_ARTIFACTS_ADDITIONAL_MODULES
+    mavenArtifacts.additionalModules += IDEA_COMMUNITY_MAVEN_ARTIFACTS_ADDITIONAL_MODULES
     mavenArtifacts.squashedModules += persistentListOf(
       "intellij.platform.util.base",
       "intellij.platform.util.base.multiplatform",
       "intellij.platform.util.zip",
     )
+    mavenArtifacts.isPomOnlyArtifact = StandaloneMavenArtifacts::isLayer
     mavenArtifacts.validateForMavenCentralPublication = { module ->
       JewelMavenArtifacts.isPublishedJewelModule(module) || JewelMavenArtifacts.isPublishedPlatformDependency(module)
     }
@@ -97,9 +96,6 @@ open class IdeaCommunityProperties(private val communityHomeDir: Path) : JetBrai
         else -> dependencies
       }
     }
-    mavenArtifacts.inlineModuleDependency = { module, dependency ->
-      JewelMavenArtifacts.isPublishedJewelModule(module) && JewelMavenArtifacts.isInlinedLibraryModule(dependency)
-    }
     mavenArtifacts.addPomMetadata = { module, model ->
       when {
         JewelMavenArtifacts.isPublishedJewelModule(module) -> JewelMavenArtifacts.addPomMetadata(module, model)
@@ -112,9 +108,10 @@ open class IdeaCommunityProperties(private val communityHomeDir: Path) : JetBrai
     }
     mavenArtifacts.validate = { context, artifacts ->
       JewelMavenArtifacts.validate(context, artifacts)
+      StandaloneMavenArtifacts.validate(artifacts)
     }
 
-    versionCheckerConfig = CE_CLASS_VERSIONS
+    classFileRules = ideaCommunityClassFileRules(communityHomeDir)
     baseDownloadUrl = "https://download.jetbrains.com/idea/"
     buildDocAuthoringAssets = true
 
@@ -136,11 +133,6 @@ open class IdeaCommunityProperties(private val communityHomeDir: Path) : JetBrai
     copyFileToDir(context.paths.communityHomeDir.resolve("LICENSE.txt"), targetDir)
     copyFileToDir(context.paths.communityHomeDir.resolve("NOTICE.txt"), targetDir)
 
-    copyDir(
-      sourceDir = context.paths.communityHomeDir.resolve("build/conf/ideaCE/common/bin"),
-      targetDir = targetDir.resolve("bin"),
-    )
-
     bundleExternalPlugins(context, targetDir)
   }
 
@@ -151,6 +143,8 @@ open class IdeaCommunityProperties(private val communityHomeDir: Path) : JetBrai
   override fun createLinuxCustomizer(projectHome: Path): LinuxDistributionCustomizer = ideaCommunityLinuxCustomizer(communityHomeDir)
 
   override fun createMacCustomizer(projectHome: Path): MacDistributionCustomizer = ideaCommunityMacCustomizer(communityHomeDir)
+
+  override fun createOhosCustomizer(projectHome: Path): OhosDistributionCustomizer = ideaOhosCustomizer()
 
   override fun getSystemSelector(appInfo: ApplicationInfoProperties, buildNumber: String): String {
     return "IdeaIC${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
@@ -203,6 +197,7 @@ fun intellijCommunityBaseFragment(platformPrefix: String? = null): ProductModule
   alias("com.intellij.modules.java-capable")
   alias("com.intellij.modules.python-core-capable")
   alias("com.intellij.modules.python-in-non-pycharm-ide-capable")
+  alias("com.intellij.modules.python-classic-capable")
 
   if (platformPrefix != "AndroidStudio") {
     alias("com.intellij.platform.ide.provisioner")
@@ -210,8 +205,6 @@ fun intellijCommunityBaseFragment(platformPrefix: String? = null): ProductModule
 
   include(CommunityProductFragments.javaIdeBaseFragment())
 
-  module("intellij.platform.coverage")
-  module("intellij.platform.coverage.agent")
   module("intellij.xml.xmlbeans")
   module("intellij.libraries.log4j.to.slf4j")
   module("intellij.libraries.xmlbeans")
@@ -276,11 +269,6 @@ inline fun ideaCommunityMacCustomizer(
 
   rootDirectoryName { _, _ -> "IntelliJ IDEA OSS.app" }
 
-  executableFilePatterns { base, _, _, _ ->
-    val kotlinExecutables = KotlinBinaries.kotlinCompilerExecutables
-    (base + kotlinExecutables).filterNot { it == "plugins/**/*.sh" }
-  }
-
   configure()
 }
 
@@ -291,9 +279,12 @@ inline fun ideaCommunityLinuxCustomizer(
 
   rootDirectoryName { _, _ -> "idea-oss" }
 
-  executableFilePatterns { base, _, _, _, _ ->
-    base.plus(KotlinBinaries.kotlinCompilerExecutables).filterNot { it == "plugins/**/*.sh" }
-  }
-
   configure()
+}
+
+fun ideaOhosCustomizer(): OhosDistributionCustomizer = object : OhosDistributionCustomizer() {
+  init {
+    // Not supported
+    additionalVmOptions = persistentListOf("-Didea.suppressed.plugins.id=org.intellij.plugins.markdown,com.intellij.mermaid,com.intellij.compose")
+  }
 }

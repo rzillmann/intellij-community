@@ -31,6 +31,7 @@ import org.eclipse.lsp4j.DocumentLinkCapabilities
 import org.eclipse.lsp4j.DocumentSymbolCapabilities
 import org.eclipse.lsp4j.ExecuteCommandCapabilities
 import org.eclipse.lsp4j.FailureHandlingKind
+import org.eclipse.lsp4j.FileOperationsWorkspaceCapabilities
 import org.eclipse.lsp4j.FoldingRangeCapabilities
 import org.eclipse.lsp4j.FoldingRangeKind
 import org.eclipse.lsp4j.FoldingRangeKindSupportCapabilities
@@ -40,7 +41,9 @@ import org.eclipse.lsp4j.GeneralClientCapabilities
 import org.eclipse.lsp4j.HoverCapabilities
 import org.eclipse.lsp4j.ImplementationCapabilities
 import org.eclipse.lsp4j.InlayHintCapabilities
+import org.eclipse.lsp4j.InlayHintResolveSupportCapabilities
 import org.eclipse.lsp4j.InlayHintWorkspaceCapabilities
+import org.eclipse.lsp4j.InsertTextMode
 import org.eclipse.lsp4j.MarkupKind
 import org.eclipse.lsp4j.OnTypeFormattingCapabilities
 import org.eclipse.lsp4j.ParameterInformationCapabilities
@@ -71,6 +74,7 @@ import org.eclipse.lsp4j.WindowClientCapabilities
 import org.eclipse.lsp4j.WindowShowMessageRequestCapabilities
 import org.eclipse.lsp4j.WorkspaceClientCapabilities
 import org.eclipse.lsp4j.WorkspaceEditCapabilities
+import org.eclipse.lsp4j.WorkspaceSymbolResolveSupportCapabilities
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 
 internal fun createClientCapabilities(lspCustomization: LspCustomization): ClientCapabilities = ClientCapabilities().apply {
@@ -84,6 +88,7 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
       resourceOperations = listOf(ResourceOperationKind.Create, ResourceOperationKind.Rename, ResourceOperationKind.Delete)
       failureHandling = FailureHandlingKind.Abort
       normalizesLineEndings = true
+      snippetEditSupport = true
     }
     didChangeWatchedFiles = DidChangeWatchedFilesCapabilities(true).apply {
       relativePatternSupport = true
@@ -104,6 +109,11 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
       symbolKind = SymbolKindCapabilities().apply {
         valueSet = lspCustomization.symbolKindCustomizer.supportedKinds
       }
+      resolveSupport = WorkspaceSymbolResolveSupportCapabilities(listOf("location.range"))
+    }
+    fileOperations = FileOperationsWorkspaceCapabilities().apply {
+      dynamicRegistration = true
+      willRename = true
     }
   }
 
@@ -117,19 +127,27 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
       willSaveWaitUntil = false
       didSave = true
     }
-    inlayHint = InlayHintCapabilities(true)
+    inlayHint = InlayHintCapabilities(true).apply {
+      resolveSupport = InlayHintResolveSupportCapabilities(listOf("label.location", "tooltip", "label.tooltip"))
+    }
     documentHighlight = DocumentHighlightCapabilities(true)
-    diagnostic = DiagnosticCapabilities(true)
+    diagnostic = DiagnosticCapabilities(true).apply {
+      codeDescriptionSupport = true
+    }
     definition = DefinitionCapabilities().apply {
+      dynamicRegistration = true
       linkSupport = true
     }
     typeDefinition = TypeDefinitionCapabilities().apply {
+      dynamicRegistration = true
       linkSupport = true
     }
     implementation = ImplementationCapabilities().apply {
+      dynamicRegistration = true
       linkSupport = true
     }
     completion = CompletionCapabilities().apply {
+      dynamicRegistration = true
       completionItem = CompletionItemCapabilities().apply {
         documentationFormat = listOf(MarkupKind.MARKDOWN, MarkupKind.PLAINTEXT)
         deprecatedSupport = true
@@ -137,6 +155,7 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
         insertReplaceSupport = true
         labelDetailsSupport = true
         snippetSupport = true
+        insertTextMode = InsertTextMode.AsIs
         resolveSupport = CompletionItemResolveSupportCapabilities().apply {
           properties = listOf("documentation")
         }
@@ -150,6 +169,7 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
       }
     }
     hover = HoverCapabilities().apply {
+      dynamicRegistration = true
       contentFormat = listOf(MarkupKind.MARKDOWN, MarkupKind.PLAINTEXT)
     }
     signatureHelp = SignatureHelpCapabilities(true).apply {
@@ -186,6 +206,7 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
     val semanticTokensSupport = lspCustomization.semanticTokensCustomizer
     if (semanticTokensSupport is LspSemanticTokensSupport) {
       semanticTokens = SemanticTokensCapabilities().apply {
+        dynamicRegistration = true
         requests = SemanticTokensClientCapabilitiesRequests().apply {
           range = Either.forLeft(false)
           full = Either.forRight(SemanticTokensClientCapabilitiesRequestsFull().apply {
@@ -203,10 +224,12 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
 
     publishDiagnostics = PublishDiagnosticsCapabilities().apply {
       versionSupport = true
+      codeDescriptionSupport = true
       tagSupport = Either.forRight(DiagnosticsTagSupport(listOf(DiagnosticTag.Unnecessary, DiagnosticTag.Deprecated)))
       dataSupport = true
     }
     codeAction = CodeActionCapabilities().apply {
+      dynamicRegistration = true
       codeActionLiteralSupport = CodeActionLiteralSupportCapabilities().apply {
         codeActionKind = CodeActionKindCapabilities(
             listOf(
@@ -219,6 +242,7 @@ internal fun createClientCapabilities(lspCustomization: LspCustomization): Clien
             )
         )
       }
+      isPreferredSupport = true
       disabledSupport = true
       dataSupport = true
       resolveSupport = CodeActionResolveSupportCapabilities().apply {

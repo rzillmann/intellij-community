@@ -138,6 +138,16 @@ public interface IdeaPlugin extends DomElement {
   @SubTagList("incompatible-with")
   @NotNull List<GenericDomValue<IdeaPlugin>> getIncompatibilities();
 
+  @SubTagList("technology")
+  @NotNull List<? extends Technology> getTechnologies();
+
+  /**
+   * {@code <technology-neutral/>}: the plugin or the content module needs no technology of its dependencies, only the
+   * technologies that it declares.
+   */
+  @SubTag(value = "technology-neutral", indicator = true)
+  @NotNull GenericDomValue<Boolean> getTechnologyNeutral();
+
   @Stubbed
   @SubTagList("module")
   @NotNull List<? extends PluginModule> getModules();
@@ -186,4 +196,7 @@ public interface IdeaPlugin extends DomElement {
    */
   @SubTagList("projectListeners")
   @NotNull List<? extends Listeners> getProjectListeners();
+
+  @SubTagList("workspaceListeners")
+  @NotNull List<? extends Listeners> getWorkspaceListeners();
 }

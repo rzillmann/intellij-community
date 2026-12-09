@@ -8,22 +8,19 @@ import com.intellij.idea.AppMode
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.MultiProjectToolWindowFactory
 import com.intellij.openapi.wm.ToolWindow
-import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
 import com.intellij.openapi.wm.ex.ProjectFrameCapability
 import com.intellij.platform.projectView.window.ProjectViewToolWindowService
 import javax.swing.Icon
 
-internal class ProjectViewToolWindowFactory : ToolWindowFactory, DumbAware {
+internal class ProjectViewToolWindowFactory : MultiProjectToolWindowFactory, DumbAware {
   override val icon: Icon
     get() = AllIcons.Toolwindows.ToolWindowProject
 
-  override suspend fun isApplicableAsync(project: Project): Boolean {
-    return !serviceAsync<ProjectFrameCapabilitiesService>().has(project, ProjectFrameCapability.SUPPRESS_PROJECT_VIEW) &&
-           isProjectViewSplitAsync()
-  }
+  override suspend fun isApplicableAsync(project: Project): Boolean = isSplitProjectViewApplicable(project)
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     ProjectViewToolWindowService.getInstance(project).setupToolWindow(toolWindow)
@@ -34,4 +31,12 @@ internal class ProjectViewToolWindowFactory : ToolWindowFactory, DumbAware {
       ProjectViewToolWindowService.getInstance(toolWindow.project).manageToolWindow(toolWindow)
     }
   }
+}
+
+/**
+ * Returns `true` if the project has the split Project View tool window.
+ */
+internal suspend fun isSplitProjectViewApplicable(project: Project): Boolean {
+  return !serviceAsync<ProjectFrameCapabilitiesService>().has(project, ProjectFrameCapability.SUPPRESS_PROJECT_VIEW) &&
+         isProjectViewSplitAsync()
 }

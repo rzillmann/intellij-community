@@ -77,12 +77,21 @@ open class CachedImageIcon private constructor(
   private val colorPatcher: ColorPatcherStrategy = GlobalColorPatcherStrategy,
   private val toolTip: Supplier<String?>? = null,
   private val scaleContext: ScaleContext? = null,
-  @Internal val originalLoader: ImageDataLoader = loader,
+  originalLoader: ImageDataLoader = loader,
   // Do not use it directly for rendering - use `getEffectiveAttributes`
   // isDark is not defined in most cases, and we use a global state at the call moment.
   private val attributes: IconAttributes = IconAttributes(),
   private val iconCache: ScaledIconCache = ScaledIconCache(),
 ) : CopyableIcon, ScalableIcon, DarkIconProvider, IconPathProvider, IconWithToolTip, IconWithShape {
+  /**
+   * The loader before a path patch. A path transform change resets [loader] to it.
+   * [detachClassLoader] replaces it with an [EmptyImageDataLoader], so the icon holds no class loader after the detach.
+   */
+  @Internal
+  @Volatile
+  var originalLoader: ImageDataLoader = originalLoader
+    private set
+
   private var pathTransformModCount = -1
   private var loaderModCount = -1
 
@@ -121,6 +130,18 @@ open class CachedImageIcon private constructor(
 
   @ApiStatus.Experimental
   fun getCoords(): Pair<String, ClassLoader>? = loader.getCoords()
+
+  /**
+   * The coordinates of the original image before a path patch, when the icon paints that image as it is: without a filter,
+   * a color patcher, a scale or a fixed dark state. Otherwise `null`.
+   */
+  @Internal
+  fun getPlainImageCoords(): Pair<String, ClassLoader>? {
+    if (localFilterSupplier != null || colorPatcher !== GlobalColorPatcherStrategy || scaleContext != null || attributes.flags != 0) {
+      return null
+    }
+    return originalLoader.getCoords()
+  }
 
   override fun getToolTip(composite: Boolean): String? = toolTip?.get()
 
@@ -248,9 +269,8 @@ open class CachedImageIcon private constructor(
   @Internal
   fun getObjScale(): Double? = scaleContext?.getScale(ScaleType.OBJ_SCALE)
 
-  fun scale(scaleContext: ScaleContext): Icon {
-    return iconCache.getOrScaleIcon(host = this, scaleContext = scaleContext, attributes = getEffectiveAttributes())
-  }
+  /** This icon at [scaleContext]. The current path patch of the theme applies, as for [getIconWidth] and a paint. */
+  fun scale(scaleContext: ScaleContext): Icon = resolveActualIcon(scaleContext)
 
   fun scale(scale: Float, ancestor: Component? = null, isDark: Boolean? = null): CachedImageIcon {
     if (scale == 1.0f && ancestor == null) {
@@ -354,6 +374,14 @@ open class CachedImageIcon private constructor(
     return copy(colorPatcher = CustomColorPatcherStrategy(colorPatcher), attributes = newAttributes)
   }
 
+  /**
+   * The SVG color patcher this icon loads with: the theme palette ([SVGLoader.colorPatcherProvider]) at the moment of the
+   * call, or the patcher given to [createWithPatcher].
+   */
+  @get:Internal
+  val svgColorPatcher: SVGLoader.SvgElementColorPatcherProvider?
+    get() = colorPatcher.colorPatcher
+
   internal fun createStrokeIcon(): CachedImageIcon = copy(attributes.copy(useStroke = true))
 
   private fun getFilters(): List<ImageFilter> {
@@ -373,8 +401,14 @@ open class CachedImageIcon private constructor(
     val loader = loader
     if (loader is EmptyImageDataLoader) return null
 
-    val image = loader.loadImage(parameters = getLoadIconParameters(attributes),
-                                 scaleContext = scaleContext)
+    ImageDataLoaderStatisticsService.getInstance()?.loadImageStarted(loader)
+    val image = try {
+      loader.loadImage(parameters = getLoadIconParameters(attributes),
+                       scaleContext = scaleContext)
+    }
+    finally {
+      ImageDataLoaderStatisticsService.getInstance()?.loadImageFinished()
+    }
     if (start != -1L) {
       IconLoadMeasurer.findIconLoad.end(start)
     }
@@ -403,7 +437,9 @@ open class CachedImageIcon private constructor(
         return false
       }
 
-      this.loader = EmptyImageDataLoader
+      val detached = EmptyImageDataLoader(path = originalLoader.path, expUIPath = originalLoader.expUIPath)
+      this.loader = detached
+      this.originalLoader = detached
       iconCache.clear()
       return true
     }
@@ -419,8 +455,22 @@ open class CachedImageIcon private constructor(
     return ProtoBuf.encodeToByteArray(descriptor)
   }
 
+  /**
+   * The flags of the image that the icon loads. The path patch can change them.
+   */
   val imageFlags: Int
-    get() = loader.flags
+    get() = synchronized(iconCache) {
+      checkPathTransform()
+      loader.flags
+    }
+
+  /**
+   * Finds the custom version of the image that the icon loads. The path patch can change it.
+   */
+  internal fun getCustomVersion(width: Int, height: Int): ImageCustomVersion = synchronized(iconCache) {
+    checkPathTransform()
+    loader.getCustomVersion(width = width, height = height)
+  }
 
   override fun equals(other: Any?): Boolean = when {
     this === other -> true

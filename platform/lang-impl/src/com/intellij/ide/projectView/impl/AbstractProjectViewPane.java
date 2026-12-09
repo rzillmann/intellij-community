@@ -50,6 +50,7 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.extensions.ExtensionPointListener;
 import com.intellij.openapi.extensions.PluginDescriptor;
 import com.intellij.openapi.extensions.ProjectExtensionPointName;
+import com.intellij.openapi.extensions.TechnologyAware;
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleUtilCore;
@@ -137,7 +138,6 @@ import static com.intellij.ide.projectView.impl.ProjectViewUtilKt.getSelectedLib
 import static com.intellij.ide.projectView.impl.ProjectViewUtilKt.moduleContext;
 import static com.intellij.ide.projectView.impl.ProjectViewUtilKt.moduleContexts;
 import static com.intellij.ide.projectView.impl.ProjectViewUtilKt.unloadedModules;
-import static com.intellij.ui.tree.project.ProjectViewUpdateCauseUtilKt.guessProjectViewUpdateCauseByCaller;
 
 /**
  * Allows to add additional panes to the Project view.
@@ -146,6 +146,7 @@ import static com.intellij.ui.tree.project.ProjectViewUpdateCauseUtilKt.guessPro
  * @see AbstractProjectViewPaneWithAsyncSupport
  * @see ProjectViewPane
  */
+@TechnologyAware
 public abstract class AbstractProjectViewPane implements UiCompatibleDataProvider, Disposable, BusyObject {
   private static final Logger LOG = Logger.getInstance(AbstractProjectViewPane.class);
   public static final ProjectExtensionPointName<AbstractProjectViewPane> EP
@@ -177,8 +178,6 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
   private DnDTarget myDropTarget;
   private DnDSource myDragSource;
 
-  @Nullable ProjectViewUpdateCause updateFromRootCause;
-
   protected AbstractProjectViewPane(@NotNull Project project) {
     myProject = project;
     Disposer.register(project, this);
@@ -208,7 +207,7 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
   }
 
   private void rebuildCompletely(boolean wait) {
-    ActionCallback callback = updateFromRoot(true, ProjectViewUpdateCause.EXTENSIONS_CHANGED);
+    ActionCallback callback = updateFromRoot(true);
     if (wait) {
       callback.waitFor(5000);
     }
@@ -304,51 +303,45 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
     myTreeStructure = null;
   }
 
-  @ApiStatus.Internal
-  public @NotNull ActionCallback updateFromRoot(boolean restoreExpandedPaths, @NotNull ProjectViewUpdateCause cause) {
-    updateFromRootCause = cause;
-    try {
-      return updateFromRoot(restoreExpandedPaths);
-    }
-    finally {
-      updateFromRootCause = null;
-    }
-  }
-
   /**
    * Refreshes the entire tree asynchronously.
-   * <p>
-   *   Note: this method is for plugin developers only. For internal use,
-   *   call {@link #updateFromRoot(boolean, ProjectViewUpdateCause)} and specify the update cause explicitly.
-   * </p>
    * @param restoreExpandedPaths determines whether the currently expanded paths should be preserved after refresh if possible
    * @return a callback that will be invoked when the refresh is done
    */
   public abstract @NotNull ActionCallback updateFromRoot(boolean restoreExpandedPaths);
 
   /**
+   * @deprecated The Project View ignores the update cause. Call {@link #updateFromRoot(boolean)} instead.
+   */
+  @ApiStatus.Internal
+  @Deprecated
+  public @NotNull ActionCallback updateFromRoot(boolean restoreExpandedPaths, @NotNull ProjectViewUpdateCause cause) {
+    return updateFromRoot(restoreExpandedPaths);
+  }
+
+  /**
    * Refreshes the specified node asynchronously.
-   * <p>
-   *   Note: this method is for plugin developers only. For internal use,
-   *   call {@link #updateFrom(Object, boolean, boolean, ProjectViewUpdateCause)} and specify the update cause explicitly.
-   * </p>
    * @param forceResort not used, kept for compatibility reasons
    * @param updateStructure if {@code true}, then all children are updated recursively as well
    */
   public void updateFrom(Object element, boolean forceResort, boolean updateStructure) {
-    updateFrom(element, forceResort, updateStructure, guessProjectViewUpdateCauseByCaller(AbstractProjectViewPane.class));
-  }
-
-  @ApiStatus.Internal
-  public void updateFrom(Object element, boolean forceResort, boolean updateStructure, @NotNull ProjectViewUpdateCause cause) {
     if (element instanceof PsiElement) {
       var support = getAsyncSupport();
-      if (support != null) support.updateByElement((PsiElement)element, updateStructure, List.of(cause));
+      if (support != null) support.updateByElement((PsiElement)element, updateStructure);
     }
     else if (element instanceof TreePath) {
       var support = getAsyncSupport();
-      if (support != null) support.update((TreePath)element, updateStructure, List.of(cause));
+      if (support != null) support.update((TreePath)element, updateStructure);
     }
+  }
+
+  /**
+   * @deprecated The Project View ignores the update cause. Call {@link #updateFrom(Object, boolean, boolean)} instead.
+   */
+  @ApiStatus.Internal
+  @Deprecated
+  public void updateFrom(Object element, boolean forceResort, boolean updateStructure, @NotNull ProjectViewUpdateCause cause) {
+    updateFrom(element, forceResort, updateStructure);
   }
 
   public abstract void select(Object element, VirtualFile file, boolean requestFocus);
@@ -762,7 +755,7 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
     }
     else if (myTree.isSelectionEmpty()) {
       TreeUtil.promiseSelectFirst(myTree);
-      myProject.getService(ProjectViewInitNotifier.class).initCompleted();
+      ProjectViewInitNotifier.getInstance(myProject).initCompleted();
     }
   }
 
@@ -968,33 +961,50 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
 
   protected void enableDnD() {
     if (!ApplicationManager.getApplication().isHeadlessEnvironment()) {
-      myDropTarget = new ProjectViewDropTarget(myTree, myProject) {
-        @Override
-        protected @Nullable PsiElement getPsiElement(@NotNull TreePath path) {
-          return getFirstElementFromNode(path.getLastPathComponent());
-        }
-
-        @Override
-        protected @Nullable Module getModule(@NotNull PsiElement element) {
-          return getNodeModule(element);
-        }
-
-        @Override
-        public void cleanUpOnLeave() {
-          beforeDnDLeave();
-          super.cleanUpOnLeave();
-        }
-
-        @Override
-        public boolean update(DnDEvent event) {
-          beforeDnDUpdate(event);
-          return super.update(event);
-        }
-      };
+      myDropTarget = createDropTarget();
       myDragSource = new MyDragSource();
       DnDManager dndManager = DnDManager.getInstance();
       dndManager.registerSource(myDragSource, myTree);
       dndManager.registerTarget(myDropTarget, myTree);
+    }
+  }
+
+  /**
+   * Creates the drop target of the tree of this pane. A pane that handles a drop of its own returns a subclass of
+   * {@link PaneDropTarget}, and gives each other drop to it.
+   */
+  @ApiStatus.Internal
+  protected @NotNull ProjectViewDropTarget createDropTarget() {
+    return new PaneDropTarget();
+  }
+
+  /** The drop target of the tree of this pane: it moves or copies the dragged elements into the element of the target row. */
+  @ApiStatus.Internal
+  protected class PaneDropTarget extends ProjectViewDropTarget {
+    public PaneDropTarget() {
+      super(myTree, myProject);
+    }
+
+    @Override
+    protected @Nullable PsiElement getPsiElement(@NotNull TreePath path) {
+      return getFirstElementFromNode(path.getLastPathComponent());
+    }
+
+    @Override
+    protected @Nullable Module getModule(@NotNull PsiElement element) {
+      return getNodeModule(element);
+    }
+
+    @Override
+    public void cleanUpOnLeave() {
+      beforeDnDLeave();
+      super.cleanUpOnLeave();
+    }
+
+    @Override
+    public boolean update(DnDEvent event) {
+      beforeDnDUpdate(event);
+      return super.update(event);
     }
   }
 
@@ -1155,7 +1165,12 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
     @Override
     protected Boolean hideEmptyMiddlePackages(@NotNull DataContext dataContext) {
       Project project = dataContext.getData(CommonDataKeys.PROJECT);
-      return project != null && ProjectView.getInstance(project).isHideEmptyMiddlePackages(AbstractProjectViewPane.this.getId());
+      if (project == null) return false;
+      // The action update runs on a background thread, and the Project View builds Swing components in its
+      // constructor. Use the existing instance only, because the creation of a new one needs the EDT.
+      ProjectView projectView = ProjectView.getInstanceIfCreated(project);
+      if (projectView == null) return false;
+      return projectView.isHideEmptyMiddlePackages(AbstractProjectViewPane.this.getId());
     }
   };
 
@@ -1216,12 +1231,12 @@ public abstract class AbstractProjectViewPane implements UiCompatibleDataProvide
 
     @Override
     public void treeStateCachedStateRestored(@NotNull TreeExpansionEvent event) {
-      myProject.getService(ProjectViewInitNotifier.class).initCachedNodesLoaded();
+      ProjectViewInitNotifier.getInstance(myProject).initCachedNodesLoaded();
     }
 
     @Override
     public void treeStateRestoreFinished(@NotNull TreeExpansionEvent event) {
-      myProject.getService(ProjectViewInitNotifier.class).initCompleted();
+      ProjectViewInitNotifier.getInstance(myProject).initCompleted();
       myTree.removeTreeExpansionListener(this);
     }
 

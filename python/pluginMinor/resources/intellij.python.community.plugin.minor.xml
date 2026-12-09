@@ -14,20 +14,12 @@
     <module name="intellij.platform.lang.core"/>
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.projectModel"/>
-    <module name="intellij.python.community.core.impl"/>
     <module name="intellij.python.community.plugin.impl"/>
+    <module name="intellij.python.sdk.backend"/>
   </dependencies>
   <!-- endregion -->
 
   <extensions defaultExtensionNs="com.intellij">
-    <projectConfigurable groupId="build"
-                         id="com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable"
-                         bundle="messages.PyBundle"
-                         key="configurable.PyActiveSdkModuleConfigurable.python.interpreter.display.name"
-                         instance="com.intellij.python.community.plugin.minor.facet.PyPluginSdkModuleConfigurable"
-                         groupWeight="118"/> <!-- id is used in InterpreterSettingsQuickFix.showPythonInterpreterSettings -->
-
-    <facetType implementation="com.intellij.python.community.plugin.minor.facet.MinorPythonFacetType"/>
     <applicationService serviceImplementation="com.intellij.python.community.plugin.minor.facet.PySdkToFacetSetterMinorImpl" serviceInterface="com.jetbrains.python.module.PySdkToFacetSetter"/>
   </extensions>
 

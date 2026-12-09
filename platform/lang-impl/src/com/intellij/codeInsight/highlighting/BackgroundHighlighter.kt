@@ -12,6 +12,7 @@ import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingManagerImpl
 import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingResult.Companion.EMPTY_RESULT
 import com.intellij.codeInsight.daemon.impl.IdentifierHighlightingResult.Companion.WRONG_DOCUMENT_VERSION
 import com.intellij.codeInsight.daemon.impl.UpdateHighlightersUtil
+import com.intellij.codeInsight.highlighting.BackgroundHighlighter.Companion.waitForIdentifierHighlighting
 import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.codeInsight.template.Template
 import com.intellij.codeInsight.template.TemplateEditingAdapter
@@ -31,8 +32,10 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.readAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
@@ -63,10 +66,12 @@ import com.intellij.openapi.util.UserDataHolderEx
 import com.intellij.openapi.util.getAndUpdateUserData
 import com.intellij.openapi.util.registry.Registry.Companion.intValue
 import com.intellij.platform.util.coroutines.childScope
+import com.intellij.profile.codeInspection.InspectionProjectProfileManager
 import com.intellij.psi.PsiFile
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil
 import com.intellij.psi.util.PsiUtilBase
 import com.intellij.util.Alarm
+import com.intellij.util.SlowOperations
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -146,7 +151,7 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
 
         val oldRange = e.oldRange
         val newRange = e.newRange
-        if (oldRange != null && newRange != null && oldRange.isEmpty == newRange.isEmpty) {
+        if (oldRange.isEmpty == newRange.isEmpty) {
           // don't update braces in case of active/absent selection.
           return
         }
@@ -237,7 +242,7 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun updateHighlighted(project: Project, hostEditor: Editor, coroutineScope: CoroutineScope) {
     ThreadingAssertions.assertEventDispatchThread()
     val hostDocument = hostEditor.document
@@ -263,7 +268,7 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
       else {
         null
       }
-      // launch nested coroutines that finish only after the main job is finished, to be able to wait for identifier highlighting to apply, see waitForIdentifierHighlighting
+      /** launch nested coroutines that finish only after the main job is finished, to be able to wait for identifier highlighting to apply, see [waitForIdentifierHighlighting] */
       launch(Dispatchers.EDT + modalityState) {
         if (isEditorUpToDate(hostEditor, offsetBefore, newEditor, newPsiFile, documentModStampBefore, job)) {
           applyBraceMatching(project, newEditor, newPsiFile, maybeMatch, needMatching)
@@ -290,9 +295,12 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
         }
         catch (_: IndexNotReadyException) {
         }
+        if (infos.isNotEmpty()) {
+          project.serviceAsync<InspectionProjectProfileManager>()
+        }
+        val group = (project.serviceAsync<IdentifierHighlightingManager>() as IdentifierHighlightingManagerImpl).getPassId()
         launch(Dispatchers.EDT + modalityState) {
           if (isEditorUpToDate(hostEditor, offsetBefore, newEditor, newPsiFile, documentModStampBefore, job)) {
-            val group = (IdentifierHighlightingManager.getInstance(project) as IdentifierHighlightingManagerImpl).getPassId()
             UpdateHighlightersUtil.setHighlightersToSingleEditor(project,
                                                                  hostEditor,
                                                                  0,
@@ -318,8 +326,8 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  private suspend fun isEditorUpToDate(
+  @RequiresEdt
+  private fun isEditorUpToDate(
     hostEditor: Editor,
     offsetBefore: Int,
     newEditor: Editor,
@@ -332,11 +340,11 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
            && hostEditor.caretModel.offset == offsetBefore
            && (newEditor == hostEditor || BackgroundHighlightingUtil.isValidEditor(newEditor))
            && hostEditor.document.modificationStamp == documentModStampBefore
-           && readAction { newPsiFile.isValid() }
+           && isValid(newPsiFile)
            && hostEditor.getUserData(BACKGROUND_TASK_KEY) == job
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun applyBraceMatching(
     project: Project,
     newEditor: Editor,
@@ -354,6 +362,14 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
       val fileType = PsiUtilBase.getPsiFileAtOffset(newPsiFile, maybeMatch.first.startOffset).fileType
       BraceHighlightingHandler.clearBraceHighlighters(newEditor)
       handler.highlightBraces(maybeMatch.first, maybeMatch.second, matched = true, scopeHighlighting = false, fileType = fileType)
+    }
+  }
+
+  private fun isValid(file: PsiFile): Boolean {
+    return SlowOperations.knownIssue("IJPL-162400").use {
+      runReadActionBlocking {
+        file.isValid
+      }
     }
   }
 
@@ -399,7 +415,7 @@ class BackgroundHighlighter(coroutineScope: CoroutineScope) {
     private val BACKGROUND_TASK_KEY: Key<Job> = Key.create("BACKGROUND_TASK")
 
     @TestOnly
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun waitForIdentifierHighlighting(editor: Editor) {
       ThreadingAssertions.assertEventDispatchThread()
       val hostEditor = InjectedLanguageEditorUtil.getTopLevelEditor(editor)
@@ -422,7 +438,7 @@ private val LOG: Logger = Logger.getInstance(BackgroundHighlighter::class.java)
 @ApiStatus.Internal
 class BackgroundHighlighterPerProject(@JvmField val coroutineScope: CoroutineScope) : Disposable.Default
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun selectionRangeToFind(editor: Editor): TextRange? {
   ThreadingAssertions.assertEventDispatchThread()
   val document = editor.document
@@ -451,7 +467,7 @@ private fun selectionRangeToFind(editor: Editor): TextRange? {
   return caret.selectionRange
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun highlightSelection(project: Project, editor: Editor, executor: Executor): Boolean {
   ThreadingAssertions.assertEventDispatchThread()
   val document = editor.document
@@ -476,7 +492,7 @@ private fun highlightSelection(project: Project, editor: Editor, executor: Execu
   val threshold = intValue("editor.highlight.selected.text.max.occurrences.threshold", 50)
   ReadAction.nonBlocking<List<FindResult>> {
     if (!BackgroundHighlightingUtil.isValidEditor(editor)) return@nonBlocking emptyList()
-    val sequence = document.charsSequence
+    val sequence = document.immutableCharSequence
     var result = findManager.findString(sequence, 0, findModel, null)
     val results = ArrayList<FindResult>()
     var count = 0
@@ -503,15 +519,13 @@ private fun highlightSelection(project: Project, editor: Editor, executor: Execu
       val highlighters = ArrayList<RangeHighlighter>()
       val markupModel = editor.markupModel
       for (result in results) {
-        val startOffset = result.startOffset
-        val endOffset = result.endOffset
-        if (TextRange.areSegmentsEqual(selectionRange, result)) {
-          continue
+        val coerced = BraceHighlightingHandler.coerceToDocumentRange(result, document)
+        if (!TextRange.areSegmentsEqual(selectionRange, coerced)) {
+          highlighters.add(markupModel.addRangeHighlighter(EditorColors.IDENTIFIER_UNDER_CARET_ATTRIBUTES, coerced.startOffset,
+                                                           coerced.endOffset,
+                                                           HighlighterLayer.ELEMENT_UNDER_CARET,
+                                                           HighlighterTargetArea.EXACT_RANGE))
         }
-
-        highlighters.add(markupModel.addRangeHighlighter(EditorColors.IDENTIFIER_UNDER_CARET_ATTRIBUTES, startOffset, endOffset,
-                                                         HighlighterLayer.ELEMENT_UNDER_CARET,
-                                                         HighlighterTargetArea.EXACT_RANGE))
       }
       editor.putUserData(SELECTION_HIGHLIGHTS, SelectionHighlights(toFind, highlighters))
     }
@@ -519,7 +533,7 @@ private fun highlightSelection(project: Project, editor: Editor, executor: Execu
   return true
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun removeSelectionHighlights(editor: Editor) {
   ThreadingAssertions.assertEventDispatchThread()
   val highlighters = (editor as UserDataHolderEx).getAndUpdateUserData(SELECTION_HIGHLIGHTS) { null }?.highlighters ?: return
@@ -531,6 +545,6 @@ private fun removeSelectionHighlights(editor: Editor) {
 
 private class SelectionHighlights(val text: String, val highlighters: Collection<RangeHighlighter>)
 
-private val SELECTION_HIGHLIGHTS = Key<SelectionHighlights>("SELECTION_HIGHLIGHTS")
+private val SELECTION_HIGHLIGHTS: Key<SelectionHighlights> = Key<SelectionHighlights>("SELECTION_HIGHLIGHTS")
 
 private class HighlightSelectionKey

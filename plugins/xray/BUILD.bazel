@@ -1,0 +1,42 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `build intellij.xray` start
+jvm_library(
+    name = "xray",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.xray",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `build intellij.xray` end
+
+### auto-generated section `plugin intellij.xray` start
+ij_plugin(
+    name = "xray_plugin",
+    descriptor_module = ":xray",
+    content_modules = [
+        # do not sort,
+        "//plugins/xray/frontend",
+        "//plugins/xray/shared",
+        "//plugins/xray/backend",
+    ],
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.xray` end
+
+### auto-generated section `iml intellij.xray` start
+jps_module(
+    name = "intellij.xray",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "xray",
+)
+### auto-generated section `iml intellij.xray` end

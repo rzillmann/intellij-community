@@ -15,21 +15,28 @@
  */
 package com.siyeh.ig.bugs;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
+@AnalysisHostTest
 @SuppressWarnings("CollectionAddedToSelf")
-public class CollectionAddedToSelfInspectionTest extends LightJavaInspectionTestCase {
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new CollectionAddedToSelfInspection();
-  }
+public class CollectionAddedToSelfInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new CollectionAddedToSelfInspection(), getEnvironmentClasses());
 
+  @Test
   public void testSimple() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              import java.util.*;
 
              class CollectionAddedToSelf {
@@ -48,8 +55,9 @@ public class CollectionAddedToSelfInspectionTest extends LightJavaInspectionTest
              }""");
   }
 
+  @Test
   public void testSomeOtherMethods() {
-    doTest("import java.util.*;\n" +
+    inspectionFixture.get().doTest("import java.util.*;\n" +
            "class X {" +
            "  void m(ArrayDeque ad) {" +
            "    ad.addFirst(/*'addFirst()' called on collection 'ad' with itself as argument*/ad/**/);" +
@@ -61,8 +69,7 @@ public class CollectionAddedToSelfInspectionTest extends LightJavaInspectionTest
            "}");
   }
 
-  @Override
-  protected String[] getEnvironmentClasses() {
+  private static String[] getEnvironmentClasses() {
     return new String[] {
       "package java.util;" +
       "public interface Deque<E> extends Collection<E>{" +

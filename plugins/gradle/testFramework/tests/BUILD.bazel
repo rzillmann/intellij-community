@@ -1,0 +1,57 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+jps_test(
+    name = "tests_test",
+    tags = ["gradle-tests"],
+    runtime_deps = [":tests_test_lib"],
+)
+### skip generation section `test intellij.gradle.testFramework.tests`
+
+### auto-generated section `build intellij.gradle.testFramework.tests` start
+jvm_library(
+    name = "tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSources/**/*.kt",
+            "testSources/**/*.java",
+            "testSources/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = ["//plugins/gradle/testFramework"],
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//plugins/gradle",
+        "//plugins/gradle/tooling-extension-api:toolingExtension",
+        "//libraries/gradle",
+        "//platform/core-api:core",
+        "//platform/observable",
+        "//platform/testFramework",
+        "//platform/testFramework/junit5",
+        "//libraries/assertj-core",
+        "//libraries/junit4",
+        "//libraries/junit6",
+        "//libraries/junit6-params",
+        "//libraries/mockito",
+        "//libraries/mockito-kotlin",
+    ],
+)
+### auto-generated section `build intellij.gradle.testFramework.tests` end
+
+### auto-generated section `iml intellij.gradle.testFramework.tests` start
+jps_module(
+    name = "intellij.gradle.testFramework.tests",
+    resources = False,
+    target = "tests_test_lib",
+)
+### auto-generated section `iml intellij.gradle.testFramework.tests` end

@@ -10,18 +10,20 @@ import com.intellij.modcommand.Presentation
 import com.intellij.psi.util.parentOfType
 import com.intellij.util.containers.addIfNotNull
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.diagnostics.KaDiagnosticWithPsi
 import org.jetbrains.kotlin.analysis.api.diagnostics.diagnostics
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
-import org.jetbrains.kotlin.analysis.api.renderer.render
-import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.rendering.KaRenderer
+import org.jetbrains.kotlin.analysis.api.rendering.renderToString
 import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleOrMultiCall
+import org.jetbrains.kotlin.analysis.api.resolution.calls
 import org.jetbrains.kotlin.analysis.api.resolution.function
 import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulCall
 import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulSymbol
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveCall
 import org.jetbrains.kotlin.analysis.api.resolution.variable
 import org.jetbrains.kotlin.analysis.api.scopes.memberScope
 import org.jetbrains.kotlin.analysis.api.session.analyze
@@ -45,7 +47,7 @@ import org.jetbrains.kotlin.analysis.api.types.classId
 import org.jetbrains.kotlin.analysis.api.types.commonSupertype
 import org.jetbrains.kotlin.analysis.api.types.restore
 import org.jetbrains.kotlin.analysis.api.types.semanticallyEquals
-import org.jetbrains.kotlin.analysis.api.types.typeCreation.typeCreator
+import org.jetbrains.kotlin.analysis.api.types.typeCreation.copy
 import org.jetbrains.kotlin.analysis.api.types.withNullability
 import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.idea.base.projectStructure.languageVersionSettings
@@ -55,17 +57,22 @@ import org.jetbrains.kotlin.idea.codeinsight.api.applicators.fixes.KotlinQuickFi
 import org.jetbrains.kotlin.idea.codeinsights.impl.base.CallableReturnTypeUpdaterUtils
 import org.jetbrains.kotlin.idea.codeinsights.impl.base.CallableReturnTypeUpdaterUtils.updateType
 import org.jetbrains.kotlin.idea.k2.refactoring.changeSignature.quickFix.ChangeSignatureFixFactory.toFunctionType
+import org.jetbrains.kotlin.idea.k2.refactoring.introduce.extractionEngine.hasTypeParametersOutOfScope
 import org.jetbrains.kotlin.idea.k2.refactoring.introduce.extractionEngine.isResolvableInScope
 import org.jetbrains.kotlin.idea.quickfix.ChangeTypeFixUtils
 import org.jetbrains.kotlin.idea.quickfix.NumberConversionFix
 import org.jetbrains.kotlin.idea.references.mainReference
+import org.jetbrains.kotlin.idea.util.withShortNames
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtDeclarationWithInitializer
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
@@ -83,11 +90,12 @@ import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
 import org.jetbrains.kotlin.psi.psiUtil.getParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isNull
 import org.jetbrains.kotlin.resolution.KtResolvableCall
-import org.jetbrains.kotlin.types.Variance
 
 internal object ChangeTypeQuickFixFactories {
     enum class TargetType {
@@ -96,6 +104,7 @@ internal object ChangeTypeQuickFixFactories {
         ENCLOSING_DECLARATION,
         CALLED_FUNCTION,
         VARIABLE,
+        PARAMETER,
     }
 
     private class UpdateTypeQuickFix<E : KtCallableDeclaration>(
@@ -141,8 +150,13 @@ internal object ChangeTypeQuickFixFactories {
         return ktType.toFunctionType() ?: ktType.approximateToDenotableSupertypeOrSelf(position)
     }
 
+    /**
+     * The common supertype of [candidateType] and the types of the expressions which this declaration returns.
+     *
+     * @param replacedExpression a returned expression whose new type [candidateType] already is, so its current type is skipped.
+     */
     context(_: KaSession)
-    private fun KtElement.returnTypeWithCandidate(candidateType: KaType): KaType {
+    private fun KtElement.returnTypeWithCandidate(candidateType: KaType, replacedExpression: KtExpression? = null): KaType {
         val (initializers, functionOrGetter) = when (this) {
             is KtNamedFunction -> listOfNotNull(this.initializer) to this
             is KtProperty -> listOfNotNull(this.initializer, this.getter?.initializer) to this.getter
@@ -157,7 +171,7 @@ internal object ChangeTypeQuickFixFactories {
                 .plus(initializers)
         } else {
             initializers
-        }.map { KtPsiUtil.safeDeparenthesize(it) }
+        }.map { KtPsiUtil.safeDeparenthesize(it) }.filter { it != replacedExpression }
 
         returnedExpressions.singleOrNull()?.let {
             if (it.isNull() || this is KtCallableDeclaration && this.typeReference == null || this is KtPropertyAccessor && this.typeReference == null) return candidateType
@@ -167,7 +181,8 @@ internal object ChangeTypeQuickFixFactories {
         val returnTypes = buildList {
             addAll(returnedExpressions.mapNotNull { returnExpr ->
                 val propertyInitializerType = property?.getPropertyInitializerType()
-                (propertyInitializerType ?: returnExpr.expressionType)?.let { getActualType(it, this@returnTypeWithCandidate) }
+                val ownType = propertyInitializerType ?: (returnExpr as? KtLambdaExpression)?.typeWithOwnReturnType()
+                (ownType ?: returnExpr.expressionType)?.let { getActualType(it, this@returnTypeWithCandidate) }
                     ?.takeUnless { it is KaErrorType }
             })
             if (candidateType.classId != KaStandardTypeClassIds.UNIT) {
@@ -177,19 +192,41 @@ internal object ChangeTypeQuickFixFactories {
         return if (returnTypes.isNotEmpty()) returnTypes.commonSupertype else candidateType
     }
 
-    context(session: KaSession)
+    /**
+     * The function type of this lambda with the return type that its body has, not the return type that the expected type gives.
+     * For `{ 1 }` with the expected type `() -> String`, this is `() -> Int`.
+     * The body type is the common supertype of the last statement and the `return@label` values of this lambda.
+     */
+    context(_: KaSession)
+    private fun KtLambdaExpression.typeWithOwnReturnType(): KaType? {
+        val functionType = expressionType as? KaFunctionType ?: return null
+        if (functionType.returnType.classId == KaStandardTypeClassIds.UNIT) return null
+        val lambdaSymbol = functionLiteral.symbol
+        val bodyTypes = buildList {
+            bodyExpression?.statements?.lastOrNull()?.expressionType?.let(::add)
+            functionLiteral
+                .collectDescendantsOfType<KtReturnExpression> { it.resolveSuccessfulSymbol() == lambdaSymbol }
+                .forEach { add(it.returnedExpression?.expressionType ?: return null) }
+        }
+        if (bodyTypes.isEmpty() || bodyTypes.any { it is KaErrorType }) return null
+        return functionType.changeReturnType(bodyTypes.commonSupertype)
+    }
+
+    context(_: KaSession)
     private fun KtProperty.getPropertyInitializerType(): KaType? {
         val initializer = initializer
-        return if (typeReference != null && initializer != null) {
-            //copy property initializer to calculate initializer's type without property's declared type
-            val newExpression = KtPsiFactory(project).createExpressionCodeFragment(initializer.text, this).getContentElement() ?: return null
+        return if (typeReference != null && initializer != null) initializer.typeWithoutExpectedType() else null
+    }
 
-            // A new expression has to be analyzed in the context of the newly created file. To go back to the outer session, a workaround with
-            // converting a type to a pointer and back can be used
+    context(_: KaSession)
+    private fun KtExpression.typeWithoutExpectedType(): KaType? {
+        //copy the expression to calculate its type without the expected type from the context
+        val newExpression = KtPsiFactory(project).createExpressionCodeFragment(text, this).getContentElement() ?: return null
 
-            val typePointer = analyze(newExpression) { newExpression.expressionType?.createPointer() }
-            typePointer?.restore()
-        } else null
+        // A new expression has to be analyzed in the context of the newly created file. To go back to the outer session, a workaround with
+        // converting a type to a pointer and back can be used
+        val typePointer = analyze(newExpression) { newExpression.expressionType?.createPointer() }
+        return typePointer?.restore()
     }
 
     val returnTypeMismatch =
@@ -198,22 +235,11 @@ internal object ChangeTypeQuickFixFactories {
                 ?: return@ModCommandBased emptyList()
             val diagnosticsPsi = diagnostic.psi
 
-            val declaration = element as? KtCallableDeclaration ?: (element as? KtPropertyAccessor)?.property
-            ?: return@ModCommandBased emptyList()
-
             val actualType = diagnostic.actualType
             val expectedType = diagnostic.expectedType
 
             buildList {
-                if (element !is KtFunctionLiteral) {
-                    add(
-                        UpdateTypeQuickFix(
-                            declaration,
-                            if (element is KtPropertyAccessor) TargetType.VARIABLE else TargetType.ENCLOSING_DECLARATION,
-                            createTypeInfo(element.returnTypeWithCandidate(getActualType(actualType, declaration)))
-                        )
-                    )
-                }
+                addIfNotNull(createEnclosingDeclarationTypeFix(element, getActualType(actualType, element)))
 
                 addIfNotNull(returnTypeMismatchReportedFromLambdaFix(element, actualType))
 
@@ -225,6 +251,18 @@ internal object ChangeTypeQuickFixFactories {
                 )
             }
         }
+
+    context(_: KaSession)
+    private fun createEnclosingDeclarationTypeFix(element: KtElement, candidateType: KaType): ModCommandAction? = when (element) {
+        is KtFunctionLiteral -> null
+        is KtCallableDeclaration ->
+            UpdateTypeQuickFix(element, TargetType.ENCLOSING_DECLARATION, createTypeInfo(element.returnTypeWithCandidate(candidateType)))
+
+        is KtPropertyAccessor ->
+            UpdateTypeQuickFix(element.property, TargetType.VARIABLE, createTypeInfo(element.returnTypeWithCandidate(candidateType)))
+
+        else -> null
+    }
 
     context(session: KaSession)
     private fun returnTypeMismatchReportedFromLambdaFix(element: KtElement, actualType: KaType): ModCommandAction? {
@@ -238,13 +276,14 @@ internal object ChangeTypeQuickFixFactories {
         val enclosingDeclaration = expression?.parentOfType<KtDeclaration>()
         val lambdaDeclarationIsProperty = enclosingDeclaration is KtPropertyAccessor
         if (enclosingDeclaration !is KtCallableDeclaration && !lambdaDeclarationIsProperty) return null
+        if (!expression.isReturnedFrom(enclosingDeclaration)) return null
 
         val newExpressionType =
             (expression.expressionType as? KaFunctionType)?.changeReturnType(actualType) ?:
             return null
 
         val candidateType = getActualType(newExpressionType, enclosingDeclaration)
-        val ktType = enclosingDeclaration.returnTypeWithCandidate(candidateType)
+        val ktType = enclosingDeclaration.returnTypeWithCandidate(candidateType, replacedExpression = expression)
         val typeInfo = createTypeInfo(ktType)
 
         val target =
@@ -256,6 +295,16 @@ internal object ChangeTypeQuickFixFactories {
         return UpdateTypeQuickFix(target, targetType, typeInfo)
     }
 
+    context(_: KaSession)
+    private fun KtLambdaExpression.isReturnedFrom(declaration: KtDeclaration): Boolean {
+        val expression = getOutermostParenthesizerOrThis()
+        return when (val parent = expression.parent) {
+            is KtReturnExpression -> parent.resolveSuccessfulSymbol()?.psi == declaration
+            is KtDeclarationWithInitializer -> parent == declaration && parent.initializer == expression
+            else -> false
+        }
+    }
+
     context(session: KaSession)
     internal fun createTypeFixesForCalledDeclaration(
         expression: KtExpression,
@@ -264,7 +313,7 @@ internal object ChangeTypeQuickFixFactories {
     ): List<ModCommandAction> {
         val resolvedCall = (expression as? KtResolvableCall)?.resolveSuccessfulCall() ?: return emptyList()
 
-        if (!isResolvableInScope(expectedType, expression, mutableSetOf())) return emptyList()
+        if (!isResolvableInScope(expectedType, expression)) return emptyList()
         return buildList {
             addIfNotNull(createUpdateTypeFixForCalledFunction(resolvedCall, expectedType))
             addAll(createUpdateTypeFixesForCalledVariable(resolvedCall, expression, actualType, expectedType))
@@ -291,16 +340,10 @@ internal object ChangeTypeQuickFixFactories {
     }
 
     context(session: KaSession)
-    private fun KaFunctionType.changeReturnType(newReturnType: KaType) : KaFunctionType {
-        val type = this
-        // TODO: could be simplified when KT-85037 is fixed
-        return typeCreator.functionType {
-            receiverType = type.receiverType
-            for (parameterType in type.parameterTypes) {
-                valueParameter(null, parameterType)
-            }
+    private fun KaFunctionType.changeReturnType(newReturnType: KaType) : KaFunctionType? {
+        return copy {
             returnType = newReturnType
-        }
+        } as? KaFunctionType
     }
 
 
@@ -420,13 +463,80 @@ internal object ChangeTypeQuickFixFactories {
             registerVariableTypeFixes(property, actualType, expectedType)
         }
 
+    val unresolvedCollectionLiteral =
+        KotlinQuickFixFactory.ModCommandBased { diagnostic: KaFirDiagnostic.UnresolvedCollectionLiteral ->
+            val literal = diagnostic.psi
+            val expression = literal.getOutermostParenthesizerOrThis()
+            when (val parent = expression.parent) {
+                is KtProperty -> {
+                    if (parent.initializer !== expression) return@ModCommandBased emptyList()
+
+                    val initializerType = parent.getPropertyInitializerType() ?: return@ModCommandBased emptyList()
+                    val actualType = getActualType(initializerType, parent)
+                    if (actualType is KaErrorType) return@ModCommandBased emptyList()
+
+                    registerVariableTypeFixes(parent, actualType, diagnostic.incompatibleBound)
+                }
+
+                is KtValueArgument -> createParameterTypeFix(literal, expression)
+
+                is KtReturnExpression -> {
+                    val declaration = parent.resolveSuccessfulSymbol()?.psi as? KtElement ?: return@ModCommandBased emptyList()
+                    createReturnTypeFix(literal, declaration)
+                }
+
+                is KtNamedFunction, is KtPropertyAccessor -> {
+                    if (parent.bodyExpression !== expression) return@ModCommandBased emptyList()
+                    createReturnTypeFix(literal, parent)
+                }
+
+                else -> emptyList()
+            }
+        }
+
+    context(session: KaSession)
+    private fun createReturnTypeFix(
+        literal: KtCollectionLiteralExpression,
+        element: KtElement,
+    ): List<ModCommandAction> {
+        val literalType = literal.typeWithoutExpectedType() ?: return emptyList()
+        val actualType = getActualType(literalType, element)
+        if (actualType is KaErrorType) return emptyList()
+        if (!isResolvableInScope(actualType, element) || hasTypeParametersOutOfScope(actualType, element)) return emptyList()
+
+        return listOfNotNull(createEnclosingDeclarationTypeFix(element, actualType))
+    }
+
+    context(session: KaSession)
+    private fun createParameterTypeFix(
+        literal: KtCollectionLiteralExpression,
+        argument: KtExpression,
+    ): List<ModCommandAction> {
+        val callElement = argument.parentOfType<KtCallElement>() ?: return emptyList()
+        val functionCall = (callElement as? KtResolvableCall)?.tryResolveCall()?.calls?.singleOrNull()?.function
+            ?: return emptyList()
+        if (functionCall.symbol.allOverriddenSymbols.any()) return emptyList()
+
+        val parameterSymbol = functionCall.valueArgumentMapping[argument]?.symbol ?: return emptyList()
+        if (parameterSymbol.isVararg) return emptyList()
+        val parameter = parameterSymbol.psi as? KtParameter ?: return emptyList()
+        if (!parameter.isWritable) return emptyList()
+
+        val literalType = literal.typeWithoutExpectedType() ?: return emptyList()
+        val actualType = getActualType(literalType, parameter)
+        if (actualType is KaErrorType) return emptyList()
+        if (!isResolvableInScope(actualType, parameter) || hasTypeParametersOutOfScope(actualType, parameter)) return emptyList()
+
+        return listOf(UpdateTypeQuickFix(parameter, TargetType.PARAMETER, createTypeInfo(actualType)))
+    }
+
     context(session: KaSession)
     private fun registerVariableTypeFixes(
         declaration: KtProperty,
         actualType: KaType,
         expectedTypeFromDiagnostics: KaType
     ): List<ModCommandAction> {
-        if (!isResolvableInScope(expectedTypeFromDiagnostics, declaration, mutableSetOf())) return emptyList()
+        if (!isResolvableInScope(expectedTypeFromDiagnostics, declaration)) return emptyList()
         val expectedTypeFromDeclaration = declaration.returnType
         val expression = declaration.initializer ?: return emptyList()
         return buildList {
@@ -470,10 +580,7 @@ internal object ChangeTypeQuickFixFactories {
                     val elementContext = prepareNumberConversionElementContext(actualType, expectedType)
                     add(NumberConversionFix(expression, elementContext))
                     if (isRoundNumberFixAvailable(expression, expectedType)) {
-                        val renderedExpectedType = expectedType.render(
-                            renderer = KaTypeRendererForSource.WITH_SHORT_NAMES,
-                            position = Variance.INVARIANT
-                        )
+                        val renderedExpectedType = KaRenderer.withShortNames.renderToString(expectedType)
                         add(RoundNumberFix(expression, renderedExpectedType))
                     }
                 }
@@ -605,6 +712,8 @@ internal object ChangeTypeQuickFixFactories {
                 val containerName = declaration.parentOfType<KtClassOrObject>()?.nameAsName?.takeUnless { it.isSpecial }?.asString()
                 "'${containerName?.let { "$containerName." } ?: ""}${declaration.name}'"
             }
+
+            TargetType.PARAMETER -> "'${declaration.name}'"
         }
     }
 

@@ -1,22 +1,16 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.inspections
 
-import com.jetbrains.python.project.PyProject.Companion.asPyProject
 import com.intellij.codeInspection.LocalQuickFix
 import com.intellij.codeInspection.ProblemDescriptor
 import com.intellij.ide.DataManager
-import com.intellij.ide.actions.ShowSettingsUtilImpl
 import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.module.Module
-import com.intellij.openapi.module.ModuleManager
-import com.intellij.openapi.options.ex.ConfigurableExtensionPointUtil
-import com.intellij.openapi.options.ex.ConfigurableVisitor
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ModuleRootManager
-import com.intellij.openapi.roots.ProjectRootManager
-import com.intellij.openapi.roots.ui.configuration.ProjectSettingsService
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.use
@@ -26,31 +20,36 @@ import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.psi.PsiFile
 import com.intellij.python.pyproject.model.api.CreateSdkNotFilesResult
-import com.intellij.python.pyproject.model.api.ModuleSdkState
 import com.intellij.python.pyproject.model.api.InterpreterConfigurationError
 import com.intellij.python.pyproject.model.api.InterpreterConfigurationResult
+import com.intellij.python.pyproject.model.api.ModuleSdkState
 import com.intellij.python.pyproject.model.api.autoConfigureSdkDoNotCreateFiles
 import com.intellij.python.pyproject.model.api.getModuleSdkState
+import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
+import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
 import com.intellij.python.pyproject.statistics.PyProjectTomlCollector
 import com.intellij.python.pytools.backend.PyTool
 import com.intellij.python.pytools.backend.performToolInstallation
+import com.intellij.python.sdk.backend.PySdkBundle
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.DropDownLink
 import com.intellij.util.PlatformUtils
 import com.jetbrains.python.PyBundle
-import com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable
+import com.jetbrains.python.configuration.interpreter.PyWorkspaceStructureConfigurable
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.errorProcessing.emit
-import com.jetbrains.python.impl.getRootModuleOrNull
+import com.jetbrains.python.impl.getToolRootPyProject
+import com.jetbrains.python.project.PyProject.Companion.asPyProject
+import com.jetbrains.python.project.asPyProjectCandidate
+import com.jetbrains.python.project.asPyProjectOrCandidate
+import com.jetbrains.python.project.contentRoots
 import com.jetbrains.python.sdk.ModuleOrProject
-import com.jetbrains.python.sdk.createAddInterpreterActionGroup
 import com.jetbrains.python.sdk.configuration.CreateInterpreterInfo
 import com.jetbrains.python.sdk.configuration.CreateSdkInfoWithTool
 import com.jetbrains.python.sdk.configuration.getInterpreterCreator
 import com.jetbrains.python.sdk.configuration.suppressors.suppressTipAndInspectionsFor
-import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
-import com.intellij.python.sdk.backend.PySdkBundle
+import com.jetbrains.python.sdk.createAddInterpreterActionGroup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -113,39 +112,17 @@ class InterpreterSettingsQuickFix(private val myModule: Module?) : LocalQuickFix
   }
 
   companion object {
+    /** Opens the Workspace page, where each module of a Python project sets its interpreter, with [module] selected. */
     fun showPythonInterpreterSettings(project: Project, module: Module?) {
-      // Ask each registered navigator (typically the redesigned "Workspace Structure" page in
-      // `intellij.pycharm.community.ide.impl`) before falling back to the legacy configurable. The
-      // lower-level module here has no back-dependency on the concrete Configurable classes, so the
-      // routing runs through an extension point instead of a hardcoded FQN.
-      val target = module?.let { ModuleOrProject.ModuleAndProject(it) } ?: ModuleOrProject.ProjectOnly(project)
-      if (PythonInterpreterSettingsNavigator.getInstance()?.tryNavigate(target) == true) return
-
-      val group = ConfigurableExtensionPointUtil.getConfigurableGroup(project, true)
-      val configurable = ConfigurableVisitor.findById(PyActiveSdkModuleConfigurable.CONFIGURABLE_ID, listOf(group))
-      if (configurable != null) {
-        ShowSettingsUtilImpl.showSettings(project, listOf(group), configurable)
-        return
+      ShowSettingsUtil.getInstance().showSettingsDialog(project, PyWorkspaceStructureConfigurable::class.java) { configurable ->
+        module?.let(configurable::selectModule)
       }
-
-      val settingsService = ProjectSettingsService.getInstance(project)
-      if (module == null || justOneModuleInheritingSdk(project, module)) {
-        settingsService.openProjectSettings()
-      }
-      else {
-        settingsService.openModuleSettings(module)
-      }
-    }
-
-    private fun justOneModuleInheritingSdk(project: Project, module: Module): Boolean {
-      return ProjectRootManager.getInstance(project).projectSdk == null &&
-             ModuleRootManager.getInstance(module).isSdkInherited &&
-             ModuleManager.getInstance(project).modules.size < 2
     }
   }
 }
 
-internal fun createInterpreterCacheLoader(): suspend (Module) -> InspectionRunnerResult = { module ->
+@ApiStatus.Internal
+fun createInterpreterCacheLoader(): suspend (Module) -> InspectionRunnerResult = { module ->
   val fixes = when (val r = module.getQuickFixBySdkSuggestion()) {
     is FindQuickFixResult.SdkAppliedAutomatically -> emptyList()
     is FindQuickFixResult.ShowUserFix -> buildList {
@@ -197,7 +174,9 @@ private class UseProvidedInterpreterFix(
         withBackgroundProgress(project, myCreateSdkInfo.createSdkInfo.intentionName, false) {
           lifetime.use { setSdkUsingCreateSdkInfo(myModule, myCreateSdkInfo) }
         }
-        RefreshQueue.getInstance().refresh(recursive = false, files = ModuleRootManager.getInstance(myModule).contentRoots.toList())
+        val pyProject = myModule.asPyProjectOrCandidate()
+        val contentRoots = readAction { pyProject?.contentRoots.orEmpty() }
+        RefreshQueue.getInstance().refresh(recursive = false, files = contentRoots)
       }
     }
   }
@@ -226,20 +205,25 @@ private class SuggestToolInstallationFix(
 }
 
 private suspend fun Module.getQuickFixBySdkSuggestion(): FindQuickFixResult {
+  // The snapshot does not wait for the JPS model, so a module with an interpreter gets its answer while the project opens.
+  if (EvoPyProjectModel.getInstance(project).snapshot().forModule(this)?.interpreter != null) return FindQuickFixResult.SdkAppliedAutomatically
+  // The configuration below can write the interpreter of the module. `asPyProject` waits for the JPS model first, because
+  // the synchronization with it replaces the module.
   // A module that is not a Python project has no suggestion, but it still needs an interpreter.
   val pyProject = asPyProject() ?: return FindQuickFixResult.ShowUserFix(null)
-  return when (val r = pyProject.getModuleSdkState()) {
-    is ModuleSdkState.HasSdk -> FindQuickFixResult.SdkAppliedAutomatically
-    is ModuleSdkState.NoSdk -> {
-      r.sdkConfigInstruction?.let { instruction ->
-        when (val r = instruction.autoConfigureSdkDoNotCreateFiles()) {
-          is InterpreterConfigurationResult.ToolNotInstalled, is InterpreterConfigurationResult.NotConfigured -> r
-          is InterpreterConfigurationResult.ParentHasNoInterpreter -> r.reason
-          is InterpreterConfigurationResult.Configured -> return FindQuickFixResult.SdkAppliedAutomatically // SDK was configured automatically (e.g. existing env attached)
-        }
-      }?.toQuickFix(this).let { FindQuickFixResult.ShowUserFix(it) }
-    }
+  val instruction = when (val r = pyProject.getModuleSdkState()) {
+    is ModuleSdkState.HasSdk -> return FindQuickFixResult.SdkAppliedAutomatically
+    is ModuleSdkState.NoSdk -> r.sdkConfigInstruction
+    // The module names an interpreter whose environment is gone: install its tool, or make the environment again.
+    is ModuleSdkState.Unavailable -> r.sdkConfigInstruction
   }
+  return instruction?.let {
+    when (val r = it.autoConfigureSdkDoNotCreateFiles()) {
+      is InterpreterConfigurationResult.ToolNotInstalled, is InterpreterConfigurationResult.NotConfigured -> r
+      is InterpreterConfigurationResult.ParentHasNoInterpreter -> r.reason
+      is InterpreterConfigurationResult.Configured -> return FindQuickFixResult.SdkAppliedAutomatically // SDK was configured automatically (e.g. existing env attached)
+    }
+  }?.toQuickFix(this).let { FindQuickFixResult.ShowUserFix(it) }
 }
 
 private sealed interface FindQuickFixResult {
@@ -287,15 +271,22 @@ private suspend fun setSdkUsingCreateSdkInfo(module: Module, createSdkInfoWithTo
         // This specific CreateSdkInfo is only supposed to be used for proposing tool installation,
         // it never should be used for SDK creation.
         PyResult.localizedError(PySdkBundle.message("python.sdk.cannot.create.tool.should.be.installed"))
-      is CreateInterpreterInfo.ExistingEnv, is CreateInterpreterInfo.WillCreateEnv -> createSdkInfo.getInterpreterCreator(module).createInterpreter()
+      is CreateInterpreterInfo.ExistingEnv, is CreateInterpreterInfo.WillCreateEnv -> createSdkInfo.getInterpreterCreator(module.name).createInterpreter()
     }.getOr {
       ErrorSink().emit(it.error, module.project)
       return@withContext
     }
 
     // Before the waiter releases its callers, so they read the new interpreter from the snapshot.
-    module.getRootModuleOrNull(createSdkInfoWithTool.toolId)?.asPyProject()?.setPythonInterpreter(sdk)
-    module.asPyProject()?.setPythonInterpreter(sdk)
+    // The tool root sets it first, so it registers the interpreter it owns, and the module then uses that one.
+    val set = module.asPyProjectCandidate()?.getToolRootPyProject(createSdkInfoWithTool.toolId)?.setPythonInterpreter(sdk)?.getOr {
+      ErrorSink().emit(it.error, module.project)
+      return@withContext
+    } ?: sdk
+    module.asPyProject()?.setPythonInterpreter(set)?.getOr {
+      ErrorSink().emit(it.error, module.project)
+      return@withContext
+    }
     logger.debug("Successfully configured sdk using ${createSdkInfoWithTool.toolId}")
   }
 }

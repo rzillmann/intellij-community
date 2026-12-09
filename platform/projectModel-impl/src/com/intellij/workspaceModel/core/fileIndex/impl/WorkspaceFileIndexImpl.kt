@@ -11,7 +11,6 @@ import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ContentIteratorEx
 import com.intellij.openapi.roots.impl.DirectoryIndexImpl
-import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.LowMemoryWatcher
 import com.intellij.openapi.vfs.VfsUtil.findFileByUrlIfCached
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -19,14 +18,16 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileFilter
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.VirtualFileVisitor
-import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable
 import com.intellij.openapi.vfs.newvfs.CacheAvoidingVirtualFile
 import com.intellij.openapi.vfs.newvfs.NewVirtualFile
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.backend.workspace.impl.VirtualFileUrlWithVirtualFile
 import com.intellij.platform.backend.workspace.workspaceModel
+import com.intellij.platform.workspace.storage.ImmutableEntityStorage
 import com.intellij.platform.workspace.storage.WorkspaceEntity
+import com.intellij.platform.workspace.storage.impl.url.VirtualFileUrlImpl
 import com.intellij.platform.workspace.storage.impl.url.VirtualFileUrlManagerImpl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.psi.search.GlobalSearchScope
@@ -42,10 +43,12 @@ import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileKind
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSet
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetData
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileSetWithCustomData
+import com.intellij.workspaceModel.core.fileIndex.impl.EmptyWorkspaceFileIndexData.Companion.NOT_INITIALIZED_VERSION
 import com.intellij.workspaceModel.core.fileIndex.impl.WorkspaceFileInternalInfo.NonWorkspace
 import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.annotations.ApiStatus
 import java.util.concurrent.TimeUnit.MINUTES
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
@@ -73,13 +76,14 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
   }
 
   private val project: Project
+  private val changeCounter = AtomicInteger(NOT_INITIALIZED_VERSION)
   private val indexDataReference: AtomicReference<WorkspaceFileIndexData> =
     AtomicReference<WorkspaceFileIndexData>(EmptyWorkspaceFileIndexData.NOT_INITIALIZED)
   private val throttledLogger: ThrottledLogger = ThrottledLogger(thisLogger(), MINUTES.toMillis(1))
 
   constructor(project: Project, coroutineScope: CoroutineScope) {
     this.project = project
-    project.messageBus.simpleConnect().subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+    project.messageBus.simpleConnect().subscribe(VirtualFileManager.VFS_CHANGES_BG, object : BulkFileListenerBackgroundable {
       override fun after(events: List<VFileEvent>) {
         if (DirectoryIndexImpl.shouldResetOnEvents(events)) {
           indexData.clearPackageDirectoryCache()
@@ -90,7 +94,7 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
       }
     })
     LowMemoryWatcher.register({ indexData.onLowMemory() }, project)
-    EP_NAME.addChangeListener(coroutineScope) { indexData = EmptyWorkspaceFileIndexData.RESET }
+    EP_NAME.addChangeListener(coroutineScope) { indexDataReference.set(EmptyWorkspaceFileIndexData(changeCounter.incrementAndGet())) }
   }
 
   @NonInjectable
@@ -99,21 +103,8 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
     indexDataReference.set(indexData)
   }
 
-  override var indexData: WorkspaceFileIndexData
+  override val indexData: WorkspaceFileIndexData
     get() = indexDataReference.get()
-    set(newValue) {
-      fun WorkspaceFileIndexData.dispose() {
-        if (this is Disposable) Disposer.dispose(this)
-      }
-
-      val current = indexDataReference.get()
-      if (indexDataReference.compareAndSet(current, newValue)) {
-        current.dispose()
-      }
-      else {
-        newValue.dispose()
-      }
-    }
 
   override fun isInWorkspace(file: VirtualFile): Boolean = findFileSet(
     file, honorExclusion = true, includeContentSets = true, includeContentNonIndexableSets = true, includeExternalSets = true,
@@ -190,7 +181,15 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
     return false
   }
 
+  override fun ensureIsUpToDate() {
+    getMainIndexData().ensureIsUpToDate()
+  }
+
   override fun getFileSetsAt(url: VirtualFileUrl): WorkspaceFileSets {
+    if (url is VirtualFileUrlImpl && !url.isRegistered()) {
+      return WorkspaceFileSets.EMPTY
+    }
+
     val file = (url as? VirtualFileUrlWithVirtualFile)?.getCachedVirtualFile() ?: findFileByUrlIfCached(url.url)
     if (file != null) {
       return getMainIndexData().getFileSetsAt(file)
@@ -204,8 +203,11 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
     customFilter: VirtualFileFilter?,
     fileSetFilter: (WorkspaceFileSetWithCustomData<*>) -> Boolean,
   ): Boolean {
-    return processContentUnderDirectory(fileOrDir, processor, customFilter, fileSetFilter, true, 0)
+    return processContentUnderDirectory(fileOrDir, processor, customFilter.withoutAll(), fileSetFilter, true, 0)
   }
+
+  /** [VirtualFileFilter.ALL] accepts each file, so the walk does not take a read action per file to call it. */
+  private fun VirtualFileFilter?.withoutAll(): VirtualFileFilter? = takeUnless { it === VirtualFileFilter.ALL }
 
   override fun processIndexableContentUnderDirectory(
     fileOrDir: VirtualFile,
@@ -213,7 +215,7 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
     customFilter: VirtualFileFilter?,
     fileSetFilter: (WorkspaceFileSetWithCustomData<*>) -> Boolean,
   ): Boolean {
-    return processContentUnderDirectory(fileOrDir, processor, customFilter, fileSetFilter, false, 0)
+    return processContentUnderDirectory(fileOrDir, processor, customFilter.withoutAll(), fileSetFilter, false, 0)
   }
 
   private fun processContentUnderDirectory(
@@ -403,25 +405,18 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
 
   override suspend fun initialize() {
     if (indexData is EmptyWorkspaceFileIndexData) {
-      val contributors = EP_NAME.extensionList
-      indexData = initWorkspaceFileIndexData(
-        contributorList = contributors,
-        project = project,
-      )
+      getMainIndexData(assertInitialized = false)
     }
   }
 
   override fun initializeBlocking() {
     if (indexData is EmptyWorkspaceFileIndexData) {
-      indexData = doInitializeBlocking()
+      getMainIndexData(assertInitialized = false)
     }
   }
 
   override val isInitialized: Boolean
     get() = indexData !== EmptyWorkspaceFileIndexData.NOT_INITIALIZED
-
-  private fun doInitializeBlocking(): WorkspaceFileIndexDataImpl =
-    blockingInitWorkspaceFileIndexData(project, contributorList = EP_NAME.extensionList)
 
   override fun <D : WorkspaceFileSetData> findFileSetWithCustomData(
     file: VirtualFile,
@@ -517,17 +512,21 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
       includeExternalNonIndexableSets, includeCustomKindSets
     )
     return when (info) {
-      is WorkspaceFileSetImpl -> listOfNotNull(resolveEntity(info))
-      is MultipleWorkspaceFileSets -> info.fileSets.mapNotNull { fileSet ->
-        (fileSet as? StoredFileSet?)?.let { resolveEntity(it) }
+      is WorkspaceFileSetImpl -> listOfNotNull(resolveEntity(info, WorkspaceModel.getInstance(project).currentSnapshot))
+      is MultipleWorkspaceFileSets -> {
+        // one snapshot for the whole call: fetching the service per file set costs more than the resolution
+        val snapshot = WorkspaceModel.getInstance(project).currentSnapshot
+        info.fileSets.mapNotNull { fileSet ->
+          (fileSet as? StoredFileSet?)?.let { resolveEntity(it, snapshot) }
+        }
       }
       is NonWorkspace -> emptyList()
     }
   }
 
-  private fun resolveEntity(fileSet: StoredFileSet): WorkspaceEntity? {
+  private fun resolveEntity(fileSet: StoredFileSet, snapshot: ImmutableEntityStorage): WorkspaceEntity? {
     if (fileSet.entityStorageKind != EntityStorageKind.MAIN) return null
-    return fileSet.entityPointer.resolve(WorkspaceModel.getInstance(project).currentSnapshot)
+    return fileSet.entityPointer.resolve(snapshot)
   }
 
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
@@ -545,10 +544,11 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
 
   override fun getFilesByPackageName(packageName: String): Query<VirtualFile> = getMainIndexData().getFilesByPackageName(packageName)
 
-  private fun getMainIndexData(): WorkspaceFileIndexData {
-    val indexData = indexData
-    when (indexData) {
-      EmptyWorkspaceFileIndexData.NOT_INITIALIZED -> {
+  private fun getMainIndexData(assertInitialized: Boolean = true): WorkspaceFileIndexData {
+    while (true) {
+      val currentData = indexData
+      if (currentData !is EmptyWorkspaceFileIndexData) return currentData
+      if (assertInitialized && currentData == EmptyWorkspaceFileIndexData.NOT_INITIALIZED) {
         if (project.isDefault) {
           throttledLogger.warn("WorkspaceFileIndex must not be queried for the default project", Throwable())
         }
@@ -561,14 +561,14 @@ class WorkspaceFileIndexImpl : WorkspaceFileIndexEx, Disposable.Default {
           )
         }
       }
-      EmptyWorkspaceFileIndexData.RESET -> {
-        return doInitializeBlocking().also { this.indexData = it }
+      val newData = blockingInitWorkspaceFileIndexData(project, contributorList = EP_NAME.extensionList)
+      if (indexDataReference.compareAndSet(currentData, newData)) {
+        return newData
       }
     }
-    return indexData
   }
 
   override fun reset() {
-    indexData = EmptyWorkspaceFileIndexData.RESET
+    indexDataReference.set(EmptyWorkspaceFileIndexData(changeCounter.incrementAndGet()))
   }
 }

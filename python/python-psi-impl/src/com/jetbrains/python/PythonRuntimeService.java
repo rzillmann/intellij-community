@@ -7,10 +7,10 @@ import com.intellij.openapi.module.Module;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiPolyVariantReference;
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import com.jetbrains.python.documentation.docstrings.DocStringFormat;
 import com.jetbrains.python.parsing.console.PythonConsoleData;
-import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyReferenceExpression;
 import com.jetbrains.python.psi.resolve.PyResolveContext;
 import org.jetbrains.annotations.ApiStatus;
@@ -27,16 +27,13 @@ public class PythonRuntimeService {
     return false;
   }
 
-  public @Nullable Sdk getConsoleSdk(@NotNull PsiElement foothold) {
+  /** The interpreter of the Python console that {@code foothold} is in, or {@code null} outside a console. */
+  public @Nullable PythonInterpreter getConsoleInterpreter(@NotNull PsiElement foothold) {
     return null;
   }
 
   public @Nls String createPydevDoc(PsiElement element, PsiElement originalElement) {
     return null;
-  }
-
-  public @NotNull LanguageLevel getLanguageLevelForSdk(@Nullable Sdk sdk) {
-    return LanguageLevel.getDefault();
   }
 
   public PsiPolyVariantReference getPydevConsoleReference(@NotNull PyReferenceExpression element,

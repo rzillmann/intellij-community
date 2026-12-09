@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -32,14 +33,20 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/backend",
+        "//platform/usageView",
+        "//platform/usageView-impl",
+        "//platform/refactoring",
+        "//platform/progress/shared:ide-progress",
+    ],
     deps = [
         # do not sort,
         "//platform/searchEverywhere/shared:searchEverywhere",
         "//libraries/jetbrains/annotations",
         "@lib//:kotlin-stdlib",
         "//libraries/kotlinx/coroutines/core",
-        "//platform/kernel/shared:kernel",
         "//platform/kernel/rpc.backend",
         "//platform/core-api:core",
         "//platform/project/shared:project",
@@ -49,94 +56,31 @@ jvm_library(
         "//platform/core-ui",
         "//platform/util:util-ui",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/usageView",
         "//platform/util/text-matching",
         "//platform/execution",
         "//platform/execution-impl",
-        "//platform/usageView-impl",
-        "//platform/refactoring",
         "//platform/indexing-api:indexing",
         "//platform/scopes",
         "//platform/platform-api:ide",
         "//platform/ide-core",
-        "//platform/progress/shared:ide-progress",
         "//platform/lang-api:lang",
         "//platform/platform-impl:ide-impl",
         "//platform/analysis-api:analysis",
         "//platform/projectModel-api:projectModel",
         "//platform/welcome-screen",
-        "//fleet/rhizomedb",
-    ],
-)
-
-jvm_library(
-    name = "backend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.searchEverywhere.backend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":backend",
-        "//platform/searchEverywhere/shared:searchEverywhere_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/kernel/shared:kernel_test_lib",
-        "//platform/kernel/rpc.backend:rpc.backend_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/project/shared:project_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//platform/platform-impl/rpc:rpc_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/usageView:usageView_test_lib",
-        "//platform/util/text-matching:text-matching_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/usageView-impl:usageView-impl_test_lib",
-        "//platform/refactoring:refactoring_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/scopes:scopes_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/progress/shared:ide-progress_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/welcome-screen:welcome-screen_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.searchEverywhere.backend` end
 
 ### auto-generated section `iml intellij.platform.searchEverywhere.backend` start
-exports_files(
-    [
-        "intellij.platform.searchEverywhere.backend.iml",
-        "resources/intellij.platform.searchEverywhere.backend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.searchEverywhere.backend",
+    descriptors = ["resources/intellij.platform.searchEverywhere.backend.xml"],
+    target = "backend",
 )
 ### auto-generated section `iml intellij.platform.searchEverywhere.backend` end
 
 ### auto-generated section `build intellij.platform.searchEverywhere.backend.tests` start
-jvm_library(
-    name = "backend-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.searchEverywhere.backend.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "backend-tests_test_lib",
     testonly = True,
@@ -148,38 +92,43 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/searchEverywhere/backend",
-        "//platform/searchEverywhere/backend:backend_test_lib",
-    ],
+    module_name = "intellij.platform.searchEverywhere.backend.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [":backend-tests"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
     deps = [
         # do not sort,
+        "//platform/searchEverywhere/backend",
         "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
         "@lib//:kotlin-stdlib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
         "//libraries/mockito",
-        "//libraries/mockito:mockito_test_lib",
         "//platform/lang-api:lang",
-        "//platform/lang-api:lang_test_lib",
         "//platform/lang-impl",
-        "//platform/lang-impl:lang-impl_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/util",
-        "//platform/util:util_test_lib",
+        "//libraries/kotlinx/coroutines/core",
+        "//platform/searchEverywhere/shared:searchEverywhere",
+        "//platform/testFramework/junit5",
+        "//platform/testFramework",
+        "//platform/execution",
+        "//platform/execution-impl",
+        "//platform/platform-api:ide",
+        "//platform/util:util-ui",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/ide-core",
+        "//platform/core-ui",
     ],
 )
 ### auto-generated section `build intellij.platform.searchEverywhere.backend.tests` end
 
 ### auto-generated section `iml intellij.platform.searchEverywhere.backend.tests` start
-exports_files(
-    [
-        "intellij.platform.searchEverywhere.backend.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.searchEverywhere.backend.tests",
+    resources = False,
+    target = "backend-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.searchEverywhere.backend.tests` end

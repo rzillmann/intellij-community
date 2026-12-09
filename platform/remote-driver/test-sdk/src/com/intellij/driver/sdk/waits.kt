@@ -3,20 +3,17 @@ package com.intellij.driver.sdk
 import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.printableString
 import com.intellij.openapi.diagnostic.fileLogger
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 private val LOG get() = fileLogger()
 
 /**
  * Waits for a condition to be met within a specified timeout period.
+ *
+ * To report the actual value on failure, use the `waitFor` overload with `getter` and `checker`.
+ * It adds the last value to the error, so you do not need [errorMessage].
  *
  * @throws WaitForException if the condition is not met within the specified timeout
  *
@@ -62,33 +59,9 @@ fun <T> waitNotNull(
 ): T {
   return waitFor(message = message, timeout = timeout,
                  interval = interval,
-                 errorMessage = if (errorMessage == null) {
-                   null
-                 }
-                 else { it -> errorMessage.invoke(it) },
+                 errorMessage = errorMessage ?: { _ -> failure("Await not null", message, null) },
                  getter = getter,
                  checker = { it != null }
-  )!!
-}
-
-/** See [waitNotNull] */
-suspend fun <T> waitNotNullAsync(
-  message: String? = null,
-  timeout: Duration = 5.seconds,
-  interval: Duration = 1.seconds,
-  errorMessage: ((T?) -> String)? = null,
-  getter: suspend () -> T?,
-): T {
-  return waitForAsync(
-    message = message,
-    timeout = timeout,
-    interval = interval,
-    errorMessage = if (errorMessage == null) {
-      null
-    }
-    else { it -> errorMessage.invoke(it) },
-    getter = getter,
-    checker = { it != null }
   )!!
 }
 
@@ -107,13 +80,31 @@ fun <T> waitAny(
 ): List<T> {
   return waitFor(message = message, timeout = timeout,
                  interval = interval,
-                 errorMessage = if (errorMessage == null) {
-                   null
-                 }
-                 else { it -> errorMessage.invoke(it) },
-                 getter = getter,
-                 checker = { it.any { checker(it) } }
-  ).filter { checker(it) }
+                 errorMessage = { (all, _, notSuitable) ->
+                   errorMessage?.invoke(all)
+                   ?: (failure("Await any", message, null) + section("not suitable", notSuitable))
+                 },
+                 getter = { observe(getter(), checker) },
+                 checker = { it.suitable.isNotEmpty() }
+  ).suitable
+}
+
+private data class Observation<C, T>(val all: C, val suitable: List<T>, val notSuitable: List<T>) {
+  override fun toString(): String = "suitable: $suitable, not suitable: $notSuitable"
+}
+
+private fun <C : Collection<T>, T> observe(all: C, checker: (T) -> Boolean): Observation<C, T> {
+  val (suitable, notSuitable) = all.partition(checker)
+  return Observation(all, suitable, notSuitable)
+}
+
+private fun failure(await: String?, message: String?, details: String?): String {
+  val header = listOfNotNull(message, await).joinToString(": ").ifEmpty { null }
+  return listOfNotNull(header, details).joinToString(". ")
+}
+
+private fun section(label: String, elements: List<*>): String {
+  return "\n\t$label:\n\t\t" + if (elements.isEmpty()) "none" else printableString(elements.joinToString("\n\t\t"))
 }
 
 private fun logAwaitStart(message: String?, timeout: Duration) {
@@ -129,6 +120,9 @@ private fun <T> logAwaitFinish(message: String?, result: T, passedTime: Duration
 
 /**
  * Waits for a condition to be met within a specified timeout period.
+ *
+ * The time the current thread pauses on the indicators during the wait does not count against [timeout],
+ * see [countAsPauseOnIndicators].
  *
  * @return the value retrieved by the getter function after the condition is met
  * @throws WaitForException if the condition is not met within the specified timeout
@@ -146,65 +140,33 @@ fun <T> waitFor(
   checker: (T) -> Boolean,
 ): T {
   logAwaitStart(message, timeout)
-  // TODO It's NOT a monotonic timer, so it can be a reason of some sporadic incorrect test timeouts.
-  //  use System.nanoTime instead.
-  val startTime = System.currentTimeMillis()
-  val endTime = startTime + timeout.inWholeMilliseconds
-  var result = getter()
-  while (endTime > System.currentTimeMillis() && checker(result).not()) {
-    Thread.sleep(interval.inWholeMilliseconds)
-    result = getter()
-  }
-  if (checker(result).not()) {
-    throw WaitForException(timeout,
-                           errorMessage = errorMessage?.invoke(result)
-                                          ?: ("Failed: $message" + if (result !is Boolean) ". Actual: $result" else ""))
-      .also { LOG.warn(it) }
-  }
-  else {
-    val passedTime = (System.currentTimeMillis() - startTime).milliseconds
-    if (result !is Boolean || passedTime > 10.seconds) {
-      logAwaitFinish(message, result, passedTime)
-    }
-    return result
-  }
-}
-
-/** See docs for another [waitFor] */
-suspend fun <T> waitForAsync(
-  message: String? = null,
-  timeout: Duration = 5.seconds,
-  interval: Duration = 1.seconds,
-  errorMessage: ((T) -> String)? = null,
-  getter: suspend () -> T,
-  checker: suspend (T) -> Boolean,
-): T {
-  var result: T? = null
-  return try {
-    withTimeout(timeout) {
-      val startTime = System.nanoTime()
-      while (true) {
-        result = getter()
-        if (checker(result)) {
-          break
-        }
-        delay(interval)
-      }
-      val passedTime = (System.nanoTime() - startTime).nanoseconds
+  val start = TimeSource.Monotonic.markNow()
+  val pausedAtStart = pauseOnIndicatorsTime()
+  while (true) {
+    val result = getter()
+    if (checker(result)) {
+      val passedTime = start.elapsedNow()
       if (result !is Boolean || passedTime > 10.seconds) {
         logAwaitFinish(message, result, passedTime)
       }
-      result
+      logPauseOnIndicators(message, pauseOnIndicatorsTime() - pausedAtStart)
+      return result
     }
+    val paused = pauseOnIndicatorsTime() - pausedAtStart
+    if (start.elapsedNow() - paused >= timeout) {
+      logPauseOnIndicators(message, paused)
+      throw WaitForException(timeout,
+                             errorMessage = errorMessage?.invoke(result)
+                                            ?: failure(null, message, if (result !is Boolean) "Actual: $result" else null))
+        .also { LOG.warn(it) }
+    }
+    Thread.sleep(interval.inWholeMilliseconds)
   }
-  catch (_: TimeoutCancellationException) {
-    currentCoroutineContext().ensureActive()
-    val errorMessage =
-      if (errorMessage != null && result != null) errorMessage.invoke(result)
-      else ("Failed: $message" + if (result !is Boolean) ". Actual: $result" else "")
-    val exception = WaitForException(timeout, errorMessage)
-    LOG.warn(exception)
-    throw exception
+}
+
+private fun logPauseOnIndicators(message: String?, paused: Duration) {
+  if (paused > Duration.ZERO) {
+    LOG.info("Await: '${message ?: ""}' left $paused of the pause on the indicators out of its timeout")
   }
 }
 
@@ -222,33 +184,25 @@ fun <T> waitForOne(
   getter: () -> Collection<T>,
   checker: (T) -> Boolean = { true },
 ): T {
-  logAwaitStart(message, timeout)
-  var resultList = getter()
-  var filteredResultList = resultList.filter { checker(it) }
-  val startTime = System.currentTimeMillis()
-  val endTime = startTime + timeout.inWholeMilliseconds
-  while (endTime > System.currentTimeMillis() && filteredResultList.size != 1) {
-    Thread.sleep(interval.inWholeMilliseconds)
-    resultList = getter()
-    filteredResultList = resultList.filter { checker(it) }
-  }
-  if (filteredResultList.size != 1) {
-    val resultListString = if (resultList.isEmpty()) "none" else resultList.joinToString("\n\t")
-    throw WaitForException(timeout,
-                           errorMessage = errorMessage?.invoke(resultList)
-                                          ?: ("Failed: $message. " +
-                                              "\n\tExpected one suitable instance, but got:" +
-                                              "\n\t$resultListString"))
-      .also { LOG.warn(it) }
-  }
-  else {
-    return filteredResultList.single().also {
-      val passedTime = (System.currentTimeMillis() - startTime).milliseconds
-      logAwaitFinish(message, it, passedTime)
-    }
-  }
+  return waitFor(message = message, timeout = timeout,
+                 interval = interval,
+                 errorMessage = { (all, suitable, notSuitable) ->
+                   errorMessage?.invoke(all)
+                   ?: (failure("Await one", message, null) + section("suitable", suitable) + section("not suitable", notSuitable))
+                 },
+                 getter = { observe(getter(), checker) },
+                 checker = { it.suitable.size == 1 }
+  ).suitable.single()
 }
 
+/**
+ * Calls [f] up to [times] times until it completes without an exception.
+ *
+ * A retry can hide a real problem. Find the cause of the failure first, and wait for the correct UI state instead.
+ * Do not add a retry to a test-sdk helper. If a test really needs a retry, keep it in the test module.
+ *
+ * @throws RetryException if all attempts fail
+ */
 fun <T> withRetries(message: String? = null, times: Int, onError: () -> Unit = {}, f: () -> T): T {
   message?.let { LOG.info("With $times attempts: $it") }
   require(times > 0)
@@ -265,7 +219,8 @@ fun <T> withRetries(message: String? = null, times: Int, onError: () -> Unit = {
   throw RetryException(lastException!!).also { LOG.warn(it) }
 }
 
-class WaitForException(val timeout: Duration, val errorMessage: String, cause: Throwable? = null) : IllegalStateException("Timeout($timeout): $errorMessage", cause)
+class WaitForException(val timeout: Duration, val errorMessage: String, cause: Throwable? = null)
+  : IllegalStateException(if (errorMessage.isEmpty()) "Timeout($timeout)" else "Timeout($timeout): $errorMessage", cause)
 class RetryException(cause: Exception) : RuntimeException(cause)
 
 fun <T : UiComponent> T.wait(timeout: Duration): T {

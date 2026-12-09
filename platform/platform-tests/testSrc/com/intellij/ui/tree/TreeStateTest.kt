@@ -9,7 +9,8 @@ import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.testFramework.common.timeoutRunBlocking
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.ui.treeStructure.CachingTreePath
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.asDisposable
@@ -22,19 +23,27 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.assertj.core.api.Assertions.assertThat
+import org.jdom.Element
 import org.jetbrains.annotations.Unmodifiable
 import org.jetbrains.concurrency.AsyncPromise
 import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.await
+import org.junit.jupiter.api.Test
 import java.beans.PropertyChangeListener
 import javax.swing.tree.TreeModel
 import javax.swing.tree.TreePath
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 
-internal class TreeStateTest : BasePlatformTestCase() {
-  override fun runInDispatchThread(): Boolean = false // otherwise coroutines deadlock
+@TestApplication
+internal class TreeStateTest {
+  companion object {
+    private val projectFixture = projectFixture()
+  }
 
+  private val project get() = projectFixture.get()
+
+  @Test
   fun `test restore cached presentation - same state`() {
     cachedPresentationTest(
       inputToSave = """
@@ -56,6 +65,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation with deeper children - same state`() {
     cachedPresentationTest(
       inputToSave = """
@@ -79,6 +89,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation when root is already loaded`() {
     cachedPresentationTest(
       inputToSave = """
@@ -101,6 +112,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - no children to restore`() {
     cachedPresentationTest(
       inputToSave = """
@@ -129,6 +141,34 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
+  fun `test an expanded node without children stays expanded after a save and a load`() {
+    val element = saveCachedPresentation("""
+     +root
+      +a1
+      -a2
+       *a2.1
+    """.trimIndent())
+    val root = checkNotNull(TreeState.createFrom(element).cachedPresentationData)
+    assertThat(root.isExpanded).`as`("the root with children").isTrue()
+    assertThat(root.children.map { it.pathElement.id to it.isExpanded }).containsExactly("a1" to true, "a2" to false)
+  }
+
+  @Test
+  fun `test a state saved without the expanded flag expands only the nodes with children`() {
+    val element = saveCachedPresentation("""
+     +root
+      +a1
+      +a2
+       *a2.1
+    """.trimIndent())
+    element.removeExpandedFlags()
+    val root = checkNotNull(TreeState.createFrom(element).cachedPresentationData)
+    assertThat(root.isExpanded).`as`("the root with children").isTrue()
+    assertThat(root.children.map { it.pathElement.id to it.isExpanded }).containsExactly("a1" to false, "a2" to true)
+  }
+
+  @Test
   fun `test restore selection - the selected child is found`() {
     syncSelectionTest(
       inputToSave = """
@@ -151,6 +191,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - extra cached siblings in the beginning and the end`() {
     cachedPresentationTest(
       inputToSave = """
@@ -183,6 +224,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - extra cached siblings in the middle`() {
     cachedPresentationTest(
       inputToSave = """
@@ -216,6 +258,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - missing cached siblings in the beginning and the end`() {
     cachedPresentationTest(
       inputToSave = """
@@ -250,6 +293,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - missing cached siblings in the middle`() {
     cachedPresentationTest(
       inputToSave = """
@@ -286,6 +330,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - replaced siblings in the beginning and the end`() {
     cachedPresentationTest(
       inputToSave = """
@@ -322,6 +367,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore cached presentation - replaced siblings in the middle`() {
     cachedPresentationTest(
       inputToSave = """
@@ -358,6 +404,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore selection - the selected child is removed`() {
     syncSelectionTest(
       inputToSave = """
@@ -379,6 +426,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore selection - the selected child is removed, and it's the last child`() {
     syncSelectionTest(
       inputToSave = """
@@ -400,6 +448,7 @@ internal class TreeStateTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun `test restore selection - all children are removed`() {
     syncSelectionTest(
       inputToSave = """
@@ -443,6 +492,17 @@ internal class TreeStateTest : BasePlatformTestCase() {
       })
     }
     assertThat(actualLoadedNodes).isEqualTo(expectedLoadedNodes)
+  }
+
+  /**
+   * Expands the initially expanded nodes of the [input] tree and saves its state with the cached presentation.
+   */
+  private fun saveCachedPresentation(input: String): Element = timeoutRunBlocking(context = Dispatchers.UiWithModelAccess) {
+    val tree = createTree(input, this, async = true)
+    expandInitiallyExpanded(tree)
+    Element("state").also { element ->
+      TreeState.createOn(tree, true, false, true).writeExternal(element)
+    }
   }
 
   private suspend fun loadRoot(tree: Tree) {
@@ -519,6 +579,16 @@ private fun TreePath.toTestString(): String {
 }
 
 private fun TreeModel.getChildren(node: Any): List<Any> = (0 until getChildCount(node)).map { getChild(node, it) }
+
+/**
+ * Makes the saved state look like a state saved before the expanded flag existed.
+ */
+private fun Element.removeExpandedFlags() {
+  removeAttribute("isExpanded")
+  for (child in children) {
+    child.removeExpandedFlags()
+  }
+}
 
 private fun createSyncTreeModel(root: UserObject, coroutineScope: CoroutineScope) =
   SyncTreeModel(root, coroutineScope)

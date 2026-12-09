@@ -47,6 +47,8 @@ import org.jetbrains.jps.model.JpsGlobal
 import org.jetbrains.jps.model.JpsModel
 import org.jetbrains.jps.model.JpsProject
 import org.jetbrains.jps.model.java.JpsJavaClasspathKind
+import org.jetbrains.jps.model.java.JpsJavaDependenciesEnumerator
+import org.jetbrains.jps.model.java.JpsJavaDependencyScope
 import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import org.jetbrains.jps.model.java.JpsJavaSdkType
 import org.jetbrains.jps.model.library.JpsOrderRootType
@@ -186,11 +188,6 @@ private fun doCreateCompilationContext(
   val mavenLibrariesDownloadLocation = options.mavenLibrariesDownloadLocation
   val mavenRepositoryPath = when {
     mavenLibrariesDownloadLocation != null -> mavenLibrariesDownloadLocation.absolutePathString()
-    // A manifest-backed Bazel build must not inspect ~/.m2, MAVEN_OPTS or a system Maven installation. The project
-    // model still needs a value for $MAVEN_REPOSITORY$, so point it at a deliberately absent path in declared scratch.
-    BazelBuildInputs.isConfigured -> requireNotNull(customBuildPaths) {
-      "Manifest-backed Bazel builds must declare scratch build paths"
-    }.tempDir.resolve("maven-repository-do-not-use").absolutePathString()
     // set this to a missing path, so the code won't access library downloaded by maven
     isBazelBacked -> getMavenRepositoryPath() + "-do-not-use-maven-repository-with-bazel"
     else -> getMavenRepositoryPath()
@@ -373,12 +370,7 @@ class CompilationContextImpl internal constructor(
   }
 
   override fun getModuleRuntimeClasspath(module: JpsModule, forTests: Boolean): Collection<Path> {
-    return JpsJavaExtensionService.dependencies(module).recursively()
-      // if a project requires different SDKs, they all shouldn't be added to the test classpath
-      .also { if (forTests) it.withoutSdk() }
-      .includedIn(JpsJavaClasspathKind.runtime(forTests))
-      .classes()
-      .paths
+    return moduleRuntimeDependenciesWithoutProvided(module, forTests).classes().paths
   }
 
   override fun findFileInModuleSources(moduleName: String, relativePath: String, forTests: Boolean): Path? {
@@ -408,6 +400,16 @@ class CompilationContextImpl internal constructor(
     }
     messages.artifactBuilt(pathToReport)
   }
+}
+
+internal fun moduleRuntimeDependenciesWithoutProvided(module: JpsModule, forTests: Boolean): JpsJavaDependenciesEnumerator {
+  val enumerator = JpsJavaExtensionService.dependencies(module).recursively().includedIn(JpsJavaClasspathKind.runtime(forTests))
+  if (!forTests) {
+    return enumerator
+  }
+  return enumerator
+    .withoutSdk()
+    .satisfying { JpsJavaExtensionService.getInstance().getDependencyExtension(it)?.scope != JpsJavaDependencyScope.PROVIDED }
 }
 
 private fun enableCoroutinesDump(span: Span) {

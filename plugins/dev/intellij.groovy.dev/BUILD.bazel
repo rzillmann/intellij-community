@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -34,37 +35,12 @@ jvm_library(
         "//libraries/fastutil",
     ],
 )
-
-jvm_library(
-    name = "groovy-dev_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.groovy.dev",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":groovy-dev",
-        "//plugins/dev/intellij.dev.codeInsight:codeInsight_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/analysis-impl:analysis-impl_test_lib",
-        "//plugins/groovy/groovy-psi:psi_test_lib",
-        "//plugins/groovy:groovy_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.groovy.dev` end
 
 ### auto-generated section `iml intellij.groovy.dev` start
-exports_files(
-    [
-        "intellij.groovy.dev.iml",
-        "resources/intellij.groovy.dev.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.groovy.dev",
+    descriptors = ["resources/intellij.groovy.dev.xml"],
+    target = "groovy-dev",
 )
 ### auto-generated section `iml intellij.groovy.dev` end

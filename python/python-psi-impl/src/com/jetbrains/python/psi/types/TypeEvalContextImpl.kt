@@ -4,15 +4,17 @@ package com.jetbrains.python.psi.types
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.module.Module
-import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.JdkOrderEntry
 import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.RecursionManager
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
+import com.intellij.psi.util.CachedValue
+import com.intellij.psi.util.CachedValueProvider
+import com.intellij.psi.util.CachedValuesManager
+import com.intellij.psi.util.PsiModificationTracker
 import com.intellij.util.ArrayUtil
 import com.intellij.util.ProcessingContext
 import com.intellij.util.containers.CollectionFactory
@@ -28,11 +30,9 @@ import com.jetbrains.python.psi.PyInstantTypeProvider
 import com.jetbrains.python.psi.PyTypedElement
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.resolve.RatedResolveResult
-import com.jetbrains.python.psi.types.engine.PyTypeEngine
-import com.jetbrains.python.psi.types.engine.PyTypeEngineProvider
 import com.jetbrains.python.pyi.PyiLanguageDialect
 import org.jetbrains.annotations.ApiStatus
-import java.util.Optional
+import org.jetbrains.annotations.TestOnly
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
 import kotlin.concurrent.Volatile
@@ -51,38 +51,9 @@ open class TypeEvalContextImpl internal constructor(
 
   private val myProcessingContext = ThreadLocal.withInitial { ProcessingContext() }
 
-  private val myModuleTypeEngines: MutableMap<Module, Optional<PyTypeEngine>> = ConcurrentHashMap()
-
-  @ApiStatus.Internal
-  val typeEngine: PyTypeEngine? = constraints.myOrigin?.let {
-    if (isNotebookExternalTypeEngineDisabled(it)) {
-      return@let null
-    }
-    getOrCreateTypeEngine(it.originalFile)
-  }
-
-  private fun getTypeEngine(element: PyTypedElement): PyTypeEngine? {
-    val containingFile = element.containingFile ?: return null
-    if (isNotebookExternalTypeEngineDisabled(containingFile)) {
-      return null
-    }
-    return getOrCreateTypeEngine(containingFile)
-  }
-
-  private fun getOrCreateTypeEngine(file: PsiFile): PyTypeEngine? {
-    val module = file.getUserData(ModuleUtilCore.KEY_MODULE) ?: ModuleUtilCore.findModuleForFile(file.originalFile)
-    if (module != null) {
-      return moduleTypeEngine(module)
-    }
-    return findTypeEngineWithoutModule(file.originalFile)
-  }
-
-  private fun moduleTypeEngine(module: Module): PyTypeEngine? =
-    myModuleTypeEngines.computeIfAbsent(module) { Optional.ofNullable(PyTypeEngineProvider.createTypeEngine(it)) }.orElse(null)
-
   protected val myEvaluated: MutableMap<PyTypedElement?, PyType?> = getConcurrentMapForCachingTypes()
   protected val myEvaluatedReturn: MutableMap<PyCallable?, PyType?> = getConcurrentMapForCachingTypes()
-  protected val contextTypeCache: ConcurrentMap<Pair<Any, Any>, PyType> = getConcurrentMapForCachingTypes()
+  protected val contextTypeCache: ConcurrentMap<Pair<PyExpression?, Any?>, PyType> = getConcurrentMapForCachingTypes()
   protected val myVarianceCache: MutableMap<PyTypeParameterType, PyVariance> = getConcurrentMapForCaching()
   protected val mySubstitutionsCache: MutableMap<SubstitutionsIdentifier, PyTypeChecker.GenericSubstitutions> = getConcurrentMapForCaching()
 
@@ -90,14 +61,32 @@ open class TypeEvalContextImpl internal constructor(
     PyCodeInsightCounters.inc(Counter.CONTEXTS_CONSTRUCTED)
   }
 
+  /** The number of entries in each cache of this context. */
+  @TestOnly
+  fun cacheSizes(): Map<String, Int> = mapOf(
+    "types" to myEvaluated.size,
+    "returnTypes" to myEvaluatedReturn.size,
+    "contextTypes" to contextTypeCache.size,
+    "substitutions" to mySubstitutionsCache.size,
+    "variances" to myVarianceCache.size,
+  )
+
+  @TestOnly
+  fun clearCaches() {
+    myEvaluated.clear()
+    myEvaluatedReturn.clear()
+    contextTypeCache.clear()
+    mySubstitutionsCache.clear()
+    myVarianceCache.clear()
+  }
+
   internal constructor(
     allowDataFlow: Boolean,
     allowStubToAST: Boolean,
     allowCallContext: Boolean,
-    isExternal: Boolean,
     origin: PsiFile?,
   ) : this(
-    TypeEvalConstraints(allowDataFlow, allowStubToAST, allowCallContext, isExternal, origin)
+    TypeEvalConstraints(allowDataFlow, allowStubToAST, allowCallContext, origin)
   )
 
 
@@ -120,25 +109,6 @@ open class TypeEvalContextImpl internal constructor(
   override fun maySwitchToAST(element: PsiElement): Boolean {
     return constraints.myAllowStubToAST && !element.inPyiFile() || inOrigin(element)
   }
-
-  private fun isNotebookExternalTypeEngineDisabled(origin: PsiFile): Boolean {
-    val realFile = origin.originalFile.virtualFile ?: return false
-    return realFile.extension.equals("ipynb", ignoreCase = true) &&
-           !Registry.`is`("python.lsp.type.engine.notebooks", false)
-  }
-
-  private fun findTypeEngineWithoutModule(origin: PsiFile): PyTypeEngine? {
-    val virtualFile = origin.virtualFile ?: return null
-    return ProjectFileIndex.getInstance(origin.project).getOrderEntriesForFile(virtualFile)
-      .asSequence()
-      .filterIsInstance<JdkOrderEntry>()
-      .map { it.ownerModule }
-      .distinct()
-      .firstNotNullOfOrNull(::moduleTypeEngine)
-  }
-
-  @ApiStatus.Internal
-  override fun isExternal(): Boolean = constraints.myIsExternal
 
   override fun withTracing(): TypeEvalContext {
     if (myTrace == null) {
@@ -241,17 +211,7 @@ open class TypeEvalContextImpl internal constructor(
   }
 
   private fun getLibraryContext(project: Project): TypeEvalContext {
-    // code completion will always have a new PsiFile, use the original file instead
-    val origin = constraints.myOrigin?.originalFile
-    val constraints = TypeEvalConstraints(
-      constraints.myAllowDataFlow,
-      constraints.myAllowStubToAST,
-      constraints.myAllowCallContext,
-      constraints.myIsExternal,
-      origin,
-    )
-    return project.service<TypeEvalContextCache>()
-      .getLibraryContext(LibraryTypeEvalContext(constraints))
+    return project.service<TypeEvalContextCache>().getLibraryContext(constraints)
   }
 
   /**
@@ -259,6 +219,18 @@ open class TypeEvalContextImpl internal constructor(
    */
   protected open fun canDelegateToLibraryContext(element: PyTypedElement): Boolean {
     return Registry.`is`("python.use.separated.libraries.type.cache") && element.isLibraryElement()
+  }
+
+  private fun PsiElement.isLibraryElement(): Boolean {
+    val file = containingFile?.originalFile ?: return false
+    val vFile = file.virtualFile ?: return false
+    return "pyi" == vFile.extension || CachedValuesManager.getCachedValue(file, IS_LIBRARY_ELEMENT_KEY) {
+      CachedValueProvider.Result.create(
+        ProjectFileIndex.getInstance(file.project).isInLibrary(vFile),
+        PsiModificationTracker.MODIFICATION_COUNT,
+        ProjectRootManager.getInstance(file.project),
+      )
+    }
   }
 
   override fun getType(element: PyTypedElement): PyType? {
@@ -276,36 +248,14 @@ open class TypeEvalContextImpl internal constructor(
 
     return RecursionManager.doPreventingRecursion(element to this, false) {
       PyCodeInsightCounters.inc(Counter.GET_TYPE_EVALUATIONS)
-      val engine = getTypeEngine(element)?.takeIf { it.isSupportedForResolve(element) }
-      val type = if (engine == null) {
-        evaluateWithBuiltInEngine(element)
+      val type = PyTypeEvaluationAggregatesCollector.recordPyCharmTypeEngineTime {
+        element.getType(this, KeyImpl)
       }
-      else if (engine.isReady) {
-        PyTypeEvaluationAggregatesCollector.recordHybridTypeEngineTime(engine) {
-          val isUserInitiated = constraints.myAllowStubToAST && constraints.myAllowDataFlow
-          val resolvedType = engine.resolveType(element, this is LibraryTypeEvalContext, isUserInitiated)
-          // resolvedType is null when the engine could not evaluate at all, in contrast to Ref(null) which means the type is legitimately null
-          if (resolvedType == null) evaluateWithBuiltInEngine(element) else resolvedType.get()
-        }
-      }
-      else if (engine.allowsBuiltInTypeEngineFallbackWhenUnavailable) {
-        evaluateWithBuiltInEngine(element)
-      }
-      else {
-        // The engine answers after its server starts, and the start drops this context. Do not cache the gap.
-        return@doPreventingRecursion PyAnyType.unknown
-      }
-
       assertValid(type, element)
       PyAnyType.validate(type, element)
-      publish(myEvaluated, element, type)
+      publish(myEvaluated, element, type ?: PyAnyType.unknown)
     } ?: PyAnyType.unknown
   }
-
-  private fun evaluateWithBuiltInEngine(element: PyTypedElement): PyType? =
-    PyTypeEvaluationAggregatesCollector.recordPyCharmTypeEngineTime {
-      element.getType(this, KeyImpl)
-    }
 
   override fun getReturnType(callable: PyCallable): PyType? {
     if (canDelegateToLibraryContext(callable)) {
@@ -349,11 +299,8 @@ open class TypeEvalContextImpl internal constructor(
 
   override val origin: PsiFile? = constraints.myOrigin
 
-  override val usesExternalTypeEngine: Boolean
-    get() = typeEngine != null
-
   @ApiStatus.Internal
-  override fun getContextTypeCache(): MutableMap<Pair<Any, Any>, PyType?> {
+  override fun getContextTypeCache(): MutableMap<Pair<PyExpression?, Any?>, PyType?> {
     return contextTypeCache
   }
 
@@ -518,12 +465,12 @@ open class TypeEvalContextImpl internal constructor(
     }
 
     @ApiStatus.Internal
-    override fun getContextTypeCache(): MutableMap<Pair<Any, Any>, PyType?> {
+    override fun getContextTypeCache(): MutableMap<Pair<PyExpression?, Any?>, PyType?> {
       return topAssumption.myParent.getContextTypeCache()
     }
   }
 
-  private class LibraryTypeEvalContext(constraints: TypeEvalConstraints) : TypeEvalContextImpl(constraints) {
+  internal class LibraryTypeEvalContext(constraints: TypeEvalConstraints) : TypeEvalContextImpl(constraints) {
     override fun canDelegateToLibraryContext(element: PyTypedElement): Boolean {
       // It's already the library-context.
       return false
@@ -531,7 +478,7 @@ open class TypeEvalContextImpl internal constructor(
   }
 
   class OptimizedTypeEvalContext(allowDataFlow: Boolean, allowStubToAST: Boolean, allowCallContext: Boolean, origin: PsiFile?) :
-    TypeEvalContextImpl(allowDataFlow, allowStubToAST, allowCallContext, false, origin) {
+    TypeEvalContextImpl(allowDataFlow, allowStubToAST, allowCallContext, origin) {
     @Volatile
     private var codeInsightFallback: TypeEvalContext? = null
 
@@ -615,11 +562,7 @@ open class TypeEvalContextImpl internal constructor(
 
     protected val logger: Logger = logger<TypeEvalContextImpl>()
 
-
-    private fun PsiElement.isLibraryElement(): Boolean {
-      val vFile = this.containingFile?.originalFile?.virtualFile
-      return vFile != null && ("pyi" == vFile.extension || ProjectFileIndex.getInstance(this.project).isInLibrary(vFile))
-    }
+    private val IS_LIBRARY_ELEMENT_KEY = com.intellij.openapi.util.Key.create<CachedValue<Boolean>>("Python.isLibraryElement")
 
     private fun assertValid(result: PyType?, element: PyTypedElement) {
       result?.assertValid(element.toString())

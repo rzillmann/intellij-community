@@ -7,7 +7,10 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiMethod
 import com.intellij.psi.util.PropertyUtil
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.resolveToSymbol
+import org.jetbrains.kotlin.analysis.api.resolution.simple
+import org.jetbrains.kotlin.analysis.api.resolution.single
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveCall
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.config.LanguageFeature
@@ -105,6 +108,31 @@ fun KtWhenCondition.generateNewConditionWithSubject(subject: KtExpression?, isNu
 
         else -> throw IllegalArgumentException("Unknown KtWhenCondition type: $this")
     }
+}
+
+fun KtWhenExpression.generateExpressionWithoutSubject(
+    generateCondition: (KtWhenCondition) -> KtExpression,
+): KtExpression = KtPsiFactory(project).buildExpression {
+    appendFixedText("when {\n")
+    for (entry in entries) {
+        val branchExpression = entry.expression
+        if (entry.isElse) {
+            appendFixedText("else")
+        } else {
+            appendExpressions(entry.conditions.map(generateCondition), separator = "||")
+            val guardExpression = entry.guard?.getExpression()
+            if (guardExpression != null) {
+                if (entry.elseKeyword == null) {
+                    appendFixedText("&&")
+                }
+                appendExpression(guardExpression)
+            }
+        }
+        appendFixedText("->")
+        appendExpression(branchExpression)
+        appendFixedText("\n")
+    }
+    appendFixedText("}")
 }
 
 /**
@@ -265,7 +293,8 @@ private fun KtExpression.mayInvokeGetterWithSideEffects(): Boolean =
                     (expr.selectorExpression?.mayInvokeGetterWithSideEffects() == true)
 
         is KtNameReferenceExpression ->
-            when (val symbol = expr.mainReference.resolveToSymbol()) {
+            // A candidate of red code counts too, so the check stays conservative.
+            when (val symbol = expr.tryResolveCall()?.single?.simple?.symbol) {
                 is KaSyntheticJavaPropertySymbol -> {
                     // A synthetic Java property is backed by a getter method that may have side effects.
                     // A trivial field accessor (`return field;`) has no observable side effects, so it is safe

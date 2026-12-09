@@ -35,12 +35,18 @@ import org.jetbrains.annotations.TestOnly;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx {
   private static final Logger LOG = Logger.getInstance(MarkupModelImpl.class);
+  static final byte CHANGED_MASK = 1 << 4;
+  static final byte RENDERERS_CHANGED_MASK = 1 << 5;
+  static final byte FONT_STYLE_CHANGED_MASK = 1 << 6;
+  static final byte FOREGROUND_COLOR_CHANGED_MASK = -128;
+
   private final DocumentEx myDocument;
 
-  private volatile RangeHighlighter[] myCachedHighlighters;
+  private final AtomicReference<CachedHighlighters> myCachedHighlighters = new AtomicReference<>(new CachedHighlighters(null));
   private final List<MarkupModelListener> myListeners = ContainerUtil.createLockFreeCopyOnWriteList();
   /// this tree holds line range highlighters with [RangeHighlighter#getTargetArea()] = [HighlighterTargetArea#EXACT_RANGE]
   private final @Nullable RangeHighlighterTree myHighlighterTree;
@@ -146,11 +152,16 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
   // NB: Can return invalid highlighters
   @Override
   public @NotNull RangeHighlighter @NotNull [] getAllHighlighters() {
-    RangeHighlighter[] cachedHighlighters = myCachedHighlighters;
-    if (cachedHighlighters == null) {
-      myCachedHighlighters = cachedHighlighters = computeAllHighlighters();
+    CachedHighlighters cached = myCachedHighlighters.get();
+    RangeHighlighter[] highlighters = cached.highlighters();
+    if (highlighters == null) {
+      highlighters = computeAllHighlighters();
+      myCachedHighlighters.compareAndSet(cached, new CachedHighlighters(highlighters));
     }
-    return cachedHighlighters;
+    return highlighters;
+  }
+
+  private record CachedHighlighters(@NotNull RangeHighlighter @Nullable [] highlighters) {
   }
 
   private @NotNull RangeHighlighter @NotNull [] computeAllHighlighters() {
@@ -178,9 +189,9 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
                                                                             @NotNull HighlighterTargetArea targetArea,
                                                                             boolean isPersistent,
                                                                             @Nullable Consumer<? super RangeHighlighterEx> changeAttributesAction) {
-    if (mySnapshotHighlighterStorage != null) mySnapshotHighlighterStorage.assertMayChange();
     RangeHighlighterEx highlighter;
     if (mySnapshotHighlighterStorage != null) {
+      mySnapshotHighlighterStorage.assertMayChange();
       highlighter = isPersistent ?
                     SnapshotRangeHighlighterImpl.createPersistent(
                       mySnapshotHighlighterStorage, startOffset, layer, targetArea, textAttributesKey, true
@@ -200,7 +211,7 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
 
   private void changeAttributes(@NotNull RangeHighlighterEx highlighter,
                                 @Nullable Consumer<? super RangeHighlighterEx> changeAttributesAction) {
-    myCachedHighlighters = null;
+    invalidateHighlighterCache();
     if (changeAttributesAction != null) {
       changeAttributesNoEvents(highlighter, changeAttributesAction);
     }
@@ -211,11 +222,11 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
   public void changeAttributesInBatch(@NotNull RangeHighlighterEx highlighter,
                                       @NotNull Consumer<? super RangeHighlighterEx> changeAttributesAction) {
     byte changeStatus = changeAttributesNoEvents(highlighter, changeAttributesAction);
-    if (BitUtil.isSet(changeStatus, RangeHighlighterImpl.CHANGED_MASK)) {
+    if (BitUtil.isSet(changeStatus, CHANGED_MASK)) {
       fireAttributesChanged(highlighter, 
-                            BitUtil.isSet(changeStatus, RangeHighlighterImpl.RENDERERS_CHANGED_MASK),
-                            BitUtil.isSet(changeStatus, RangeHighlighterImpl.FONT_STYLE_CHANGED_MASK),
-                            BitUtil.isSet(changeStatus, RangeHighlighterImpl.FOREGROUND_COLOR_CHANGED_MASK));
+                            BitUtil.isSet(changeStatus, RENDERERS_CHANGED_MASK),
+                            BitUtil.isSet(changeStatus, FONT_STYLE_CHANGED_MASK),
+                            BitUtil.isSet(changeStatus, FOREGROUND_COLOR_CHANGED_MASK));
     }
   }
 
@@ -228,7 +239,7 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
   }
 
   void invalidateHighlighterCache() {
-    myCachedHighlighters = null;
+    myCachedHighlighters.set(new CachedHighlighters(null));
   }
 
   @TestOnly
@@ -237,7 +248,7 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
   }
 
   @TestOnly
-  @NotNull SnapshotMarkerRootStore rootStore() {
+  @NotNull SnapshotMarkerRootStore<?> rootStore() {
     return Objects.requireNonNull(mySnapshotHighlighterStorage).getRootStore();
   }
 
@@ -283,12 +294,11 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
       snapshotHighlighter.dispose();
       return;
     }
-    myCachedHighlighters = null;
     boolean removed = treeFor(highlighter).removeInterval((RangeHighlighterEx)highlighter);
     if (!removed && LOG.isDebugEnabled()) {
       LOG.debug("MMI.removeInterval=false: "+highlighter);
     }
-    myCachedHighlighters = null;
+    invalidateHighlighterCache();
   }
 
   @Override
@@ -296,11 +306,11 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
     for (RangeHighlighter highlighter : getAllHighlighters()) {
       highlighter.dispose();
     }
-    myCachedHighlighters = null;
     if (mySnapshotHighlighterStorage == null) {
       Objects.requireNonNull(myHighlighterTree).clear();
       Objects.requireNonNull(myHighlighterTreeForLines).clear();
     }
+    invalidateHighlighterCache();
   }
 
   @Override
@@ -362,13 +372,14 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
   }
 
   void fireBeforeRemoved(@NotNull RangeHighlighterEx highlighter) {
-    myCachedHighlighters = null;
+    invalidateHighlighterCache();
     for (MarkupModelListener listener : myListeners) {
       listener.beforeRemoved(highlighter);
     }
   }
 
   void fireAfterRemoved(@NotNull RangeHighlighterEx highlighter) {
+    invalidateHighlighterCache();
     for (MarkupModelListener listener : myListeners) {
       listener.afterRemoved(highlighter);
     }
@@ -385,6 +396,10 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
 
   @Override
   public boolean processRangeHighlightersOverlappingWith(int start, int end, @NotNull Processor<? super RangeHighlighterEx> processor) {
+    SnapshotHighlighterStorage snapshotStorage = mySnapshotHighlighterStorage;
+    if (snapshotStorage != null) {
+      return snapshotStorage.processRangeHighlightersOverlappingWith(start, end, processor);
+    }
     try (MarkupIterator<RangeHighlighterEx> iterator = overlappingIterator(start, end)) {
       return ContainerUtil.process(iterator, processor);
     }
@@ -419,9 +434,14 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
     if (snapshotStorage != null) {
       return snapshotStorage.overlappingIterator(startOffset, endOffset, tastePreference);
     }
+    RangeHighlighterTree lineHighlighterTree = Objects.requireNonNull(myHighlighterTreeForLines);
+    ProperTextRange range = new ProperTextRange(startOffset, endOffset);
+    TextRange lineRange = lineHighlighterTree.size() == 0
+                          ? range
+                          : roundToLineBoundaries(getDocument(), startOffset, endOffset);
     return IntervalTreeImpl.mergingOverlappingIterator(
-      Objects.requireNonNull(myHighlighterTree), new ProperTextRange(startOffset, endOffset),
-      Objects.requireNonNull(myHighlighterTreeForLines), roundToLineBoundaries(getDocument(), startOffset, endOffset),
+      Objects.requireNonNull(myHighlighterTree), range,
+      lineHighlighterTree, lineRange,
       tastePreference, RangeHighlighterEx.BY_AFFECTED_START_OFFSET
     );
   }
@@ -434,6 +454,26 @@ public class MarkupModelImpl extends UserDataHolderBase implements MarkupModelEx
   @Override
   public @NotNull MarkupIterator<RangeHighlighterEx> overlappingGutterIterator(int startOffset, int endOffset) {
     return overlappingIterator(startOffset, endOffset, RangeHighlighterTree.RENDER_IN_GUTTER_FLAVOR_FLAG);
+  }
+
+  /**
+   * Visits only the tree nodes with {@link RangeHighlighterTree#FONT_FAMILIES_FLAVOR_FLAG}.
+   * So a markup model without such highlighters gives an empty iterator at once.
+   */
+  @Override
+  @ApiStatus.Internal
+  public MarkupIterator<RangeHighlighterEx> overlappingFontFamiliesIterator(int startOffset, int endOffset) {
+    return overlappingIterator(startOffset, endOffset, RangeHighlighterTree.FONT_FAMILIES_FLAVOR_FLAG);
+  }
+
+  /**
+   * Visits only the tree nodes with {@link RangeHighlighterTree#LINE_SEPARATOR_FLAVOR_FLAG}.
+   * So a markup model without such highlighters gives an empty iterator at once.
+   */
+  @Override
+  @ApiStatus.Internal
+  public @NotNull MarkupIterator<RangeHighlighterEx> overlappingLineSeparatorIterator(int startOffset, int endOffset) {
+    return overlappingIterator(startOffset, endOffset, RangeHighlighterTree.LINE_SEPARATOR_FLAVOR_FLAG);
   }
 
   public static @NotNull TextRange roundToLineBoundaries(@NotNull Document document, int startOffset, int endOffset) {

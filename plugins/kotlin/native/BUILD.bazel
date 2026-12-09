@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -43,77 +44,41 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/kotlin/jps/util/runtime",
+        "//plugins/kotlin/base/plugin",
+        "//plugins/kotlin/base/psi",
+        "//plugins/kotlin/base/indices",
+        "//plugins/kotlin/base/project-model",
+        "//plugins/kotlin/base/facet",
+        "//plugins/kotlin/base/project-structure",
+        "//plugins/kotlin/base/analysis",
+        "//plugins/kotlin/base/code-insight",
+        "//java/java-psi-api:psi",
+        "//java/idea-ui:ui",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common",
+        "//libraries/kotlinc/kotlin-analysis-api-surface:libraries-kotlinc-kotlin-analysis-api-surface",
         "//platform/analysis-api:analysis",
         "//platform/core-api:core",
         "//platform/editor-ui-api:editor-ui",
         "//platform/projectModel-api:projectModel",
         "//platform/core-impl",
         "//plugins/kotlin/base/util",
-        "//plugins/kotlin/base/plugin",
-        "//plugins/kotlin/base/psi",
-        "//plugins/kotlin/base/indices",
-        "//plugins/kotlin/base/project-model",
         "//plugins/kotlin/base/platforms",
-        "//plugins/kotlin/base/facet",
-        "//plugins/kotlin/base/project-structure",
-        "//plugins/kotlin/base/analysis",
-        "//plugins/kotlin/base/code-insight",
         "//plugins/kotlin/base/resources:kotlin-base-resources",
         "//platform/lang-impl",
-        "//java/java-psi-api:psi",
-        "//java/idea-ui:ui",
-    ],
-)
-
-jvm_library(
-    name = "native_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_native",
-    module_name = "intellij.kotlin.native",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":native",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-jps-common:libraries-kotlinc-kotlin-jps-common_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//plugins/kotlin/base/util:util_test_lib",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
-        "//plugins/kotlin/base/psi:psi_test_lib",
-        "//plugins/kotlin/base/indices:indices_test_lib",
-        "//plugins/kotlin/base/project-model:project-model_test_lib",
-        "//plugins/kotlin/base/platforms:platforms_test_lib",
-        "//plugins/kotlin/base/facet:facet_test_lib",
-        "//plugins/kotlin/base/project-structure:project-structure_test_lib",
-        "//plugins/kotlin/base/analysis:analysis_test_lib",
-        "//plugins/kotlin/base/code-insight:code-insight_test_lib",
-        "//plugins/kotlin/base/resources:kotlin-base-resources_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//java/idea-ui:ui_test_lib",
     ],
 )
 ### auto-generated section `build intellij.kotlin.native` end
 
 ### auto-generated section `iml intellij.kotlin.native` start
-exports_files(
-    [
-        "intellij.kotlin.native.iml",
-        "resources/intellij.kotlin.native.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.native",
+    descriptors = ["resources/intellij.kotlin.native.xml"],
+    target = "native",
 )
 ### auto-generated section `iml intellij.kotlin.native` end

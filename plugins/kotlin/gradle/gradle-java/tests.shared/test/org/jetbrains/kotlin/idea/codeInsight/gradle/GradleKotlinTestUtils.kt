@@ -1,6 +1,7 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.codeInsight.gradle
 
+import com.intellij.gradle.testFramework.util.VersionMatcher
 import com.intellij.jarRepository.RemoteRepositoriesConfiguration
 import com.intellij.jarRepository.RemoteRepositoryDescription
 import com.intellij.openapi.project.Project
@@ -10,7 +11,6 @@ import org.jetbrains.kotlin.tooling.core.KotlinToolingVersion
 import org.jetbrains.kotlin.tooling.core.isDev
 import org.jetbrains.kotlin.tooling.core.isSnapshot
 import org.jetbrains.kotlin.tooling.core.isStable
-import org.jetbrains.plugins.gradle.tooling.util.VersionMatcher
 import java.nio.file.Path
 import kotlin.io.path.Path
 import kotlin.io.path.div
@@ -37,7 +37,7 @@ object GradleKotlinTestUtils {
         repositories.add("mavenLocal()")
         repositories.addUrl("https://cache-redirector.jetbrains.com/repo.maven.apache.org/maven2/")
         repositories.addUrl("https://cache-redirector.jetbrains.com/maven.pkg.jetbrains.space/kotlin/p/kotlin/bootstrap")
-        repositories.addUrl("https://cache-redirector.jetbrains.com/intellij-dependencies")
+        repositories.addUrl("https://cache-redirector.jetbrains.com/maven/ultimate-public")
         repositories.addUrl("https://cache-redirector.jetbrains.com/dl.google.com.android.maven2/")
         repositories.addUrl("https://cache-redirector.jetbrains.com/plugins.gradle.org/m2/")
 
@@ -62,7 +62,7 @@ object GradleKotlinTestUtils {
             RemoteRepositoryDescription(
                 "experimental",
                 "experimental repository for dev versions",
-                "https://packages.jetbrains.team/maven/p/kt/experimental"
+                "https://cache-redirector.jetbrains.com/maven/ultimate-public"
             )
         )
     }
@@ -97,7 +97,7 @@ object GradleKotlinTestUtils {
                     }
 
                     kotlinVersion.isDev -> {
-                        addMavenRepository("https://packages.jetbrains.team/maven/p/kt/experimental", kotlinContentConstraint)
+                        addMavenRepository("https://cache-redirector.jetbrains.com/maven/ultimate-public", kotlinContentConstraint)
                     }
                 }
 
@@ -108,7 +108,7 @@ object GradleKotlinTestUtils {
                         "https://cache-redirector.jetbrains.com/maven.pkg.jetbrains.space/kotlin/p/kotlin/bootstrap",
                         kotlinContentConstraint
                     )
-                    addMavenRepository("https://cache-redirector.jetbrains.com/intellij-dependencies", kotlinContentConstraint)
+                    addMavenRepository("https://cache-redirector.jetbrains.com/maven/ultimate-public", kotlinContentConstraint)
                 }
             }
 

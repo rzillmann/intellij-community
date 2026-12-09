@@ -12,6 +12,8 @@ import com.intellij.openapi.editor.ex.DocumentEx;
 import com.intellij.openapi.editor.ex.RangeHighlighterEx;
 import com.intellij.openapi.editor.ex.RangeMarkerEx;
 import com.intellij.openapi.editor.markup.CustomHighlighterRenderer;
+import com.intellij.openapi.editor.markup.ErrorStripeTooltipObject;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.GutterIconRenderer;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.LineMarkerRenderer;
@@ -36,9 +38,15 @@ import java.awt.Color;
 import java.awt.Font;
 import java.util.Objects;
 
+import static com.intellij.openapi.editor.impl.MarkupModelImpl.CHANGED_MASK;
+import static com.intellij.openapi.editor.impl.MarkupModelImpl.FONT_STYLE_CHANGED_MASK;
+import static com.intellij.openapi.editor.impl.MarkupModelImpl.FOREGROUND_COLOR_CHANGED_MASK;
+import static com.intellij.openapi.editor.impl.MarkupModelImpl.RENDERERS_CHANGED_MASK;
+
 /**
  * Implementation of the markup element for the editor and document.
  */
+@SuppressWarnings("SuspiciousPackagePrivateAccess")
 @ApiStatus.Internal
 sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighlighterEx
   permits PersistentRangeHighlighterImpl {
@@ -67,10 +75,6 @@ sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighli
   private static final byte ERROR_STRIPE_IS_THIN_MASK = 1<<1;
   private static final byte TARGET_AREA_IS_EXACT_MASK = 1<<2;
   private static final byte IN_BATCH_CHANGE_MASK = 1<<3;
-  static final byte CHANGED_MASK = 1<<4;
-  static final byte RENDERERS_CHANGED_MASK = 1<<5;
-  static final byte FONT_STYLE_CHANGED_MASK = 1<<6;
-  static final byte FOREGROUND_COLOR_CHANGED_MASK = -128;
 
   @MagicConstant(intValues = {AFTER_END_OF_LINE_MASK, ERROR_STRIPE_IS_THIN_MASK, TARGET_AREA_IS_EXACT_MASK, IN_BATCH_CHANGE_MASK,
     CHANGED_MASK, RENDERERS_CHANGED_MASK, FONT_STYLE_CHANGED_MASK, FOREGROUND_COLOR_CHANGED_MASK})
@@ -120,7 +124,9 @@ sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighli
   @Override
   public byte getFlavorFlags() {
     return (byte)((getErrorStripeMarkColor(null) != null ? RangeHighlighterTree.ERROR_STRIPE_FLAVOR_FLAG : 0) |
-                  (isRenderedInGutter() ? RangeHighlighterTree.RENDER_IN_GUTTER_FLAVOR_FLAG : 0));
+                  (isRenderedInGutter() ? RangeHighlighterTree.RENDER_IN_GUTTER_FLAVOR_FLAG : 0) |
+                  (hasForcedFontFamilies() ? RangeHighlighterTree.FONT_FAMILIES_FLAVOR_FLAG : 0) |
+                  (hasLineSeparator() ? RangeHighlighterTree.LINE_SEPARATOR_FLAVOR_FLAG : 0));
   }
 
   @Override
@@ -169,7 +175,9 @@ sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighli
                 old == null && myTextAttributesKey != null;
     boolean attributesChanged = !Objects.equals(old, textAttributes);
     if (erasedChanged || attributesChanged) {
-      boolean fontStyleChanged = erasedChanged || getFontStyle(old) != getFontStyle(textAttributes);
+      boolean fontStyleChanged = erasedChanged ||
+                                 getFontStyle(old) != getFontStyle(textAttributes) ||
+                                 !Objects.equals(getFontFamilies(old), getFontFamilies(textAttributes));
       boolean foregroundColorChanged = erasedChanged || !Objects.equals(getForegroundColor(old), getForegroundColor(textAttributes));
       fireChanged(false, fontStyleChanged, foregroundColorChanged);
     }
@@ -198,6 +206,10 @@ sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighli
 
   private static int getFontStyle(@Nullable TextAttributes textAttributes) {
     return textAttributes == null ? Font.PLAIN : textAttributes.getFontType();
+  }
+
+  private static @Nullable FontFamilies getFontFamilies(@Nullable TextAttributes textAttributes) {
+    return textAttributes == null ? null : textAttributes.getFontFamilies();
   }
 
   private static Color getForegroundColor(TextAttributes textAttributes) {
@@ -282,7 +294,8 @@ sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighli
   public void setErrorStripeTooltip(Object tooltipObject) {
     Object old = myErrorStripeTooltip;
     myErrorStripeTooltip = tooltipObject;
-    if (!Objects.equals(old, tooltipObject)) {
+    if (!Objects.equals(old, tooltipObject) ||
+        tooltipObject instanceof ErrorStripeTooltipObject tooltip && !tooltip.hasSameDiagnosticMetadata(old)) {
       fireChanged(false, false, false);
     }
   }
@@ -332,7 +345,8 @@ sealed class RangeHighlighterImpl extends RangeMarkerImpl implements RangeHighli
   @Override
   public void setEditorFilter(@NotNull MarkupEditorFilter filter) {
     myFilter = filter;
-    fireChanged(false, false, false);
+    boolean hasTextAttributes = myForcedTextAttributes != null || myTextAttributesKey != null;
+    fireChanged(myGutterIconRenderer != null || myLineMarkerRenderer != null, hasTextAttributes, hasTextAttributes);
   }
 
   @Override

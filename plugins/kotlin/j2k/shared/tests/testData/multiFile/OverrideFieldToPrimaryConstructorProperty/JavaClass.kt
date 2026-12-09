@@ -1,4 +1,4 @@
-// IGNORE_K2
+// ERROR: VIRTUAL_MEMBER_HIDDEN
 package test
 
-class J(override val x: Int) : I
+class J(@JvmField val x: Int) : I

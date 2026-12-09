@@ -1,7 +1,9 @@
+<!-- BUILD_USING_BAZEL_MARKER: this plugin is also packaged by the `ij_plugin` Bazel rule, and IjPluginDistributionEquivalenceTest
+     checks that the result matches the distribution produced by the build scripts. See MRI-4743. -->
 <!--suppress SplitModeMixedDependencies -->
 <!--suppress SplitModeImplicitModuleKind, AllContentModulesOptionalLoadingRule -->
 <!--suppress PluginXmlPluginLogo, AllContentModulesOptionalLoadingRule -->
-<idea-plugin>
+<idea-plugin implementation-detail="true">
   <id>com.intellij.platform.vcs</id>
   <name>Version Control</name>
   <description><![CDATA[
@@ -11,6 +13,11 @@
     Individual integrations, such as Git, Subversion, and Mercurial, build on top of this plugin.
   ]]></description>
   <vendor>JetBrains</vendor>
+
+  <!--suppress PluginXmlValidity -->
+  <dependencies>
+    <!-- OS/ARCH-DEPENDENCY-PLACEHOLDER -->
+  </dependencies>
 
   <content namespace="jetbrains">
     <module name="intellij.platform.vcs"/>
@@ -28,6 +35,7 @@
     <module name="intellij.platform.vcs.log.graph.impl"/>
     <module name="intellij.platform.vcs.dvcs"/>
     <module name="intellij.platform.vcs.dvcs.impl"/>
+    <module name="intellij.platform.vcs.impl.backend" required-if-available="intellij.platform.backend"/>
 
     <!-- Ultimate-only modules, ignored on CE build -->
     <module name="intellij.platform.vcs.common.split"/>

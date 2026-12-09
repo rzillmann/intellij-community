@@ -440,8 +440,6 @@ a:com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor
 - p:<init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile,java.lang.String,java.lang.String,Z):V
 - p:<init>(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,Z):V
 - p:<init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.String,java.lang.String,java.lang.Runnable,Z):V
-- p:needsReadActionToPrepareTask():Z
-- pa:prepareTask(com.intellij.psi.PsiFile,Z):java.util.concurrent.FutureTask
 f:com.intellij.codeInsight.actions.CodeCleanupCodeProcessor
 - <init>(com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor,com.intellij.openapi.editor.SelectionModel):V
 - <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.Runnable,Z):V
@@ -495,7 +493,6 @@ c:com.intellij.codeInsight.actions.OptimizeImportsProcessor
 - <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile):V
 - <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.Runnable):V
 - <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.String,java.lang.Runnable):V
-- p:prepareTask(com.intellij.psi.PsiFile,Z):java.util.concurrent.FutureTask
 c:com.intellij.codeInsight.actions.RearrangeCodeProcessor
 - <init>(com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor,com.intellij.openapi.editor.SelectionModel):V
 - <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.String,java.lang.Runnable):V
@@ -505,7 +502,6 @@ c:com.intellij.codeInsight.actions.RearrangeCodeProcessor
 - <init>(com.intellij.psi.PsiFile,com.intellij.openapi.util.TextRange[]):V
 - s:getProgressText():java.lang.String
 - getRangesToFormat(com.intellij.psi.PsiFile,Z):java.util.Collection
-- p:prepareTask(com.intellij.psi.PsiFile,Z):java.util.concurrent.FutureTask
 c:com.intellij.codeInsight.actions.ReformatCodeAction
 - s:convertToPsiFiles(com.intellij.openapi.vfs.VirtualFile[],com.intellij.openapi.project.Project):com.intellij.psi.PsiFile[]
 - getActionUpdateThread():com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -513,20 +509,6 @@ c:com.intellij.codeInsight.actions.ReformatCodeAction
 - s:registerFileMaskFilter(com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor,java.lang.String):V
 - s:registerScopeFilter(com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor,com.intellij.psi.search.SearchScope):V
 - s:setTestOptions(com.intellij.codeInsight.actions.ReformatFilesOptions):V
-c:com.intellij.codeInsight.actions.ReformatCodeProcessor
-- <init>(com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor,com.intellij.openapi.editor.SelectionModel):V
-- <init>(com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor,Z):V
-- <init>(com.intellij.openapi.project.Project,com.intellij.openapi.module.Module,Z):V
-- <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiDirectory,Z,Z):V
-- <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile,com.intellij.openapi.util.TextRange,Z):V
-- <init>(com.intellij.openapi.project.Project,Z):V
-- <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.Runnable,Z):V
-- <init>(com.intellij.openapi.project.Project,com.intellij.psi.PsiFile[],java.lang.String,java.lang.Runnable,Z):V
-- <init>(com.intellij.psi.PsiFile,com.intellij.openapi.editor.SelectionModel):V
-- <init>(com.intellij.psi.PsiFile,Z):V
-- <init>(com.intellij.psi.PsiFile,com.intellij.openapi.util.TextRange[]):V
-- p:needsReadActionToPrepareTask():Z
-- p:prepareTask(com.intellij.psi.PsiFile,Z):java.util.concurrent.FutureTask
 f:com.intellij.codeInsight.actions.ReformatCodeRunOptions
 - isOptimizeImports():Z
 - isRearrangeCode():Z
@@ -1737,7 +1719,6 @@ f:com.intellij.codeInsight.hints.settings.InlaySettingsConfigurable
 - isModified():Z
 - isProjectLevel():Z
 - reset():V
-- f:selectModel(com.intellij.lang.Language,java.util.function.Predicate):V
 f:com.intellij.codeInsight.hints.settings.InlaySettingsConfigurableKt
 - sf:INLAY_ID:java.lang.String
 - sf:showInlaySettings(com.intellij.openapi.project.Project,com.intellij.lang.Language,java.util.function.Predicate):Z
@@ -2765,6 +2746,69 @@ f:com.intellij.conversion.impl.ConversionContextImpl
 - f:loadConversionResult():com.intellij.conversion.impl.CachedConversionResult
 - f:saveConversionResult(kotlin.coroutines.Continuation):java.lang.Object
 - f:saveFiles(java.util.Collection):V
+f:com.intellij.execution.TerminateRemoteProcessDialog
+- <init>():V
+f:com.intellij.execution.configuration.EnvFilesDialog
+- com.intellij.openapi.ui.DialogWrapper
+- f:getPaths():java.util.List
+- getPreferredFocusedComponent():com.intellij.ui.components.JBList
+f:com.intellij.execution.configuration.EnvFilesDialogKt
+- sf:addEnvFile(java.awt.Component,com.intellij.openapi.vfs.VirtualFile,kotlin.jvm.functions.Function1):V
+- bs:addEnvFile$default(java.awt.Component,com.intellij.openapi.vfs.VirtualFile,kotlin.jvm.functions.Function1,I,java.lang.Object):V
+c:com.intellij.execution.configuration.EnvironmentVariablesComponent
+- sf:ENV:java.lang.String
+- sf:NAME:java.lang.String
+- sf:VALUE:java.lang.String
+- f:myEnvVars:com.intellij.execution.configuration.EnvironmentVariablesTextFieldWithBrowseButton
+- p:createBrowseComponent():com.intellij.execution.configuration.EnvironmentVariablesTextFieldWithBrowseButton
+- s:readExternal(org.jdom.Element,java.util.Map):V
+- removeChangeListener(javax.swing.event.ChangeListener):V
+- s:writeExternal(org.jdom.Element,java.util.Map):V
+f:com.intellij.execution.configuration.EnvironmentVariablesData
+- sf:DEFAULT:com.intellij.execution.configuration.EnvironmentVariablesData
+- configureCommandLine(com.intellij.execution.configurations.GeneralCommandLine,Z):V
+- s:create(java.util.Map,Z):com.intellij.execution.configuration.EnvironmentVariablesData
+- s:create(java.util.Map,Z,java.lang.String):com.intellij.execution.configuration.EnvironmentVariablesData
+- writeExternalNoDefault(org.jdom.Element):V
+c:com.intellij.execution.configuration.EnvironmentVariablesDialog
+- p:<init>(com.intellij.execution.configuration.EnvironmentVariablesTextFieldWithBrowseButton):V
+- p:<init>(com.intellij.execution.configuration.EnvironmentVariablesTextFieldWithBrowseButton,Z):V
+- p:createCenterPanel():javax.swing.JComponent
+- p:createEnvVariablesTable(java.util.List,Z):com.intellij.execution.configuration.EnvironmentVariablesDialog$MyEnvVariablesTable
+- p:doOKAction():V
+- p:doValidate():com.intellij.openapi.ui.ValidationInfo
+- p:getDimensionServiceKey():java.lang.String
+- getInitialSize():java.awt.Dimension
+pc:com.intellij.execution.configuration.EnvironmentVariablesDialog$MyEnvVariablesTable
+- com.intellij.execution.util.EnvVariablesTable
+- pf:myUserList:Z
+- p:<init>(com.intellij.execution.configuration.EnvironmentVariablesDialog,java.util.List,Z):V
+- p:createAddAction():com.intellij.ui.AnActionButtonRunnable
+- p:createExtraToolbarActions():com.intellij.openapi.actionSystem.AnAction[]
+- p:createListModel():com.intellij.util.ui.ListTableModel
+- p:createRemoveAction():com.intellij.ui.AnActionButtonRunnable
+pc:com.intellij.execution.configuration.EnvironmentVariablesDialog$MyEnvVariablesTable$MyNameColumnInfo
+- com.intellij.execution.util.EnvVariablesTable$NameColumnInfo
+- p:<init>(com.intellij.execution.configuration.EnvironmentVariablesDialog$MyEnvVariablesTable):V
+- getCustomizedRenderer(com.intellij.execution.util.EnvironmentVariable,javax.swing.table.TableCellRenderer):javax.swing.table.TableCellRenderer
+pc:com.intellij.execution.configuration.EnvironmentVariablesDialog$MyEnvVariablesTable$MyValueColumnInfo
+- com.intellij.execution.util.EnvVariablesTable$ValueColumnInfo
+- p:<init>(com.intellij.execution.configuration.EnvironmentVariablesDialog$MyEnvVariablesTable):V
+- getCustomizedRenderer(com.intellij.execution.util.EnvironmentVariable,javax.swing.table.TableCellRenderer):javax.swing.table.TableCellRenderer
+- isCellEditable(com.intellij.execution.util.EnvironmentVariable):Z
+c:com.intellij.execution.configuration.EnvironmentVariablesTextFieldWithBrowseButton
+- p:myData:com.intellij.execution.configuration.EnvironmentVariablesData
+- pf:myParentDefaults:java.util.Map
+- addEnvFilePathsChangeListener(javax.swing.event.ChangeListener):V
+- ps:convertToVariables(java.util.Map,Z):java.util.List
+- p:createDialog():com.intellij.execution.configuration.EnvironmentVariablesDialog
+- p:getDefaultIcon():javax.swing.Icon
+- p:getHoveredIcon():javax.swing.Icon
+- p:getIconTooltip():java.lang.String
+- p:isModifiedSysEnv(com.intellij.execution.util.EnvironmentVariable):Z
+- removeChangeListener(javax.swing.event.ChangeListener):V
+- removeEnvFilePathsChangeListener(javax.swing.event.ChangeListener):V
+- p:stringifyEnvs(com.intellij.execution.configuration.EnvironmentVariablesData):java.lang.String
 a:com.intellij.execution.console.BaseConsoleExecuteActionHandler
 - p:execute(java.lang.String,com.intellij.execution.console.LanguageConsoleView):V
 - getEmptyExecuteAction():java.lang.String
@@ -2898,9 +2942,68 @@ f:com.intellij.execution.filters.impl.HyperlinkInfoFactoryImpl
 - createMultipleFilesHyperlinkInfo(java.util.List,I,com.intellij.openapi.project.Project):com.intellij.execution.filters.HyperlinkInfo
 - createMultipleFilesHyperlinkInfo(java.util.List,I,com.intellij.openapi.project.Project,com.intellij.execution.filters.HyperlinkInfoFactory$HyperlinkHandler):com.intellij.execution.filters.HyperlinkInfo
 - createMultiplePsiElementHyperlinkInfo(java.util.Collection):com.intellij.execution.filters.HyperlinkInfo
+c:com.intellij.execution.lineMarker.LineMarkerActionWrapper
+- sf:LOCATION_WRAPPER:com.intellij.openapi.util.Key
+- pf:myElement:com.intellij.psi.SmartPsiElementPointer
+- <init>(com.intellij.psi.PsiElement,com.intellij.openapi.actionSystem.AnAction):V
+- actionPerformed(com.intellij.openapi.actionSystem.AnActionEvent):V
+- dataSnapshot(com.intellij.openapi.actionSystem.DataSink):V
+- getActionUpdateThread():com.intellij.openapi.actionSystem.ActionUpdateThread
+- getChildren(com.intellij.openapi.actionSystem.AnActionEvent):com.intellij.openapi.actionSystem.AnAction[]
+- getDelegate():com.intellij.openapi.actionSystem.AnAction
+- getPriority():com.intellij.codeInsight.intention.PriorityAction$Priority
+- isDumbAware():Z
+- update(com.intellij.openapi.actionSystem.AnActionEvent):V
+c:com.intellij.execution.lineMarker.RunLineMarkerProvider
+- collectSlowLineMarkers(java.util.List,java.util.Collection):V
+- s:createLineMarker(com.intellij.psi.PsiElement,javax.swing.Icon,java.util.List):com.intellij.codeInsight.daemon.LineMarkerInfo
+- getIcon():javax.swing.Icon
+- getLineMarkerInfo(com.intellij.psi.PsiElement):com.intellij.codeInsight.daemon.LineMarkerInfo
+- getName():java.lang.String
+- s:hadAnythingRunnable(com.intellij.openapi.vfs.VirtualFile):com.intellij.util.ThreeState
+- s:markRunnable(com.intellij.openapi.vfs.VirtualFile,Z):V
 c:com.intellij.execution.services.ServiceViewToolWindowFactory
 - createToolWindowContent(com.intellij.openapi.project.Project,com.intellij.openapi.wm.ToolWindow):V
 - shouldBeAvailable(com.intellij.openapi.project.Project):Z
+a:com.intellij.execution.ui.BaseContentCloseListener
+- pf:myProject:com.intellij.openapi.project.Project
+- <init>(com.intellij.ui.content.Content,com.intellij.openapi.project.Project):V
+- <init>(com.intellij.ui.content.Content,com.intellij.openapi.project.Project,com.intellij.openapi.Disposable):V
+- p:askUserAndWait(com.intellij.execution.process.ProcessHandler,java.lang.String,com.intellij.execution.ui.BaseContentCloseListener$WaitForProcessTask):Z
+- canClose(com.intellij.openapi.project.Project):Z
+- pa:closeQuery(com.intellij.ui.content.Content,Z):Z
+- contentRemoveQuery(com.intellij.ui.content.ContentManagerEvent):V
+- contentRemoved(com.intellij.ui.content.ContentManagerEvent):V
+- dispose():V
+- pa:disposeContent(com.intellij.ui.content.Content):V
+- projectClosed(com.intellij.openapi.project.Project):V
+- projectClosing(com.intellij.openapi.project.Project):V
+pa:com.intellij.execution.ui.BaseContentCloseListener$WaitForProcessTask
+- com.intellij.openapi.progress.Task$Backgroundable
+- p:<init>(com.intellij.execution.process.ProcessHandler,java.lang.String,Z,com.intellij.openapi.project.Project):V
+- isConditionalModal():Z
+- a:onCancel():V
+- run(com.intellij.openapi.progress.ProgressIndicator):V
+- shouldStartInBackground():Z
+c:com.intellij.execution.ui.layout.impl.JBRunnerTabs
+- <init>(com.intellij.openapi.project.Project,com.intellij.openapi.Disposable):V
+- <init>(com.intellij.openapi.project.Project,com.intellij.openapi.actionSystem.ActionManager,com.intellij.openapi.wm.IdeFocusManager,com.intellij.openapi.Disposable):V
+- s:create(com.intellij.openapi.project.Project,com.intellij.openapi.Disposable):com.intellij.execution.ui.layout.impl.JBRunnerTabsBase
+- p:createTabLabel(com.intellij.ui.tabs.TabInfo):com.intellij.ui.tabs.impl.TabLabel
+- p:createTabPainterAdapter():com.intellij.ui.tabs.impl.TabPainterAdapter
+- s:getTabLabelPreferredHeight():I
+- getToolbarInset():I
+- processDropOver(com.intellij.ui.tabs.TabInfo,com.intellij.ui.awt.RelativePoint):V
+- shouldAddToGlobal(java.awt.Point):Z
+- useSmallLabels():Z
+f:com.intellij.execution.ui.layout.impl.JBRunnerTabs$JBRunnerTabsBorder
+- javax.swing.border.Border
+- getEffectiveBorder():java.awt.Insets
+- paintBorder(java.awt.Component,java.awt.Graphics,I,I,I,I):V
+- setSideMask(I):V
+com.intellij.execution.ui.layout.impl.JBRunnerTabsBase
+- com.intellij.ui.tabs.JBTabsEx
+- a:shouldAddToGlobal(java.awt.Point):Z
 f:com.intellij.facet.impl.DefaultFacetsProvider
 - sf:INSTANCE:com.intellij.openapi.roots.ui.configuration.FacetsProvider
 - <init>():V
@@ -3429,6 +3532,7 @@ a:com.intellij.ide.actions.CreateFileFromTemplateAction
 - s:createFileFromTemplate(java.lang.String,com.intellij.ide.fileTemplates.FileTemplate,com.intellij.psi.PsiDirectory,java.lang.String,Z):com.intellij.psi.PsiFile
 - s:createFileFromTemplate(java.lang.String,com.intellij.ide.fileTemplates.FileTemplate,com.intellij.psi.PsiDirectory,java.lang.String,Z,java.util.Map):com.intellij.psi.PsiFile
 - s:createFileFromTemplate(java.lang.String,com.intellij.ide.fileTemplates.FileTemplate,com.intellij.psi.PsiDirectory,java.lang.String,Z,java.util.Map,java.util.Map):com.intellij.psi.PsiFile
+- startInWriteAction():Z
 c:com.intellij.ide.actions.CreateFileFromTemplateDialog
 - $$$getRootComponent$$$():javax.swing.JComponent
 - p:createCenterPanel():javax.swing.JComponent
@@ -3827,10 +3931,6 @@ f:com.intellij.ide.fileTemplates.actions.CreateFromTemplateManager
 - <init>():V
 - s:startLiveTemplate(com.intellij.psi.PsiFile):V
 - s:startLiveTemplate(com.intellij.psi.PsiFile,java.util.Map):V
-f:com.intellij.ide.fileTemplates.actions.FileTemplateSeparator
-- <init>():V
-- getActionUpdateThread():com.intellij.openapi.actionSystem.ActionUpdateThread
-- getChildren(com.intellij.openapi.actionSystem.AnActionEvent):com.intellij.openapi.actionSystem.AnAction[]
 f:com.intellij.ide.fileTemplates.impl.AllFileTemplatesConfigurable
 - <init>(com.intellij.openapi.project.Project):V
 - apply():V
@@ -4382,7 +4482,6 @@ pc:com.intellij.ide.projectView.impl.ProjectViewPane$ProjectViewPaneTreeStructur
 - isUseFileNestingRules():Z
 a:com.intellij.ide.projectView.impl.ProjectViewPaneSelectionHelper
 - <init>():V
-- pa:computeAdjustedNodes(java.util.List):java.util.List
 c:com.intellij.ide.projectView.impl.ProjectViewRenderer
 - p:getPresentation(java.lang.Object):com.intellij.navigation.ItemPresentation
 f:com.intellij.ide.projectView.impl.ProjectViewSharedSettings
@@ -4693,17 +4792,6 @@ f:com.intellij.ide.scratch.ScratchFileServiceImpl
 - getScratchesMapping():com.intellij.lang.PerFileMappings
 - getState():org.jdom.Element
 - loadState(org.jdom.Element):V
-c:com.intellij.ide.scratch.ScratchFileType
-- getDefaultExtension():java.lang.String
-- getDescription():java.lang.String
-- getIcon():javax.swing.Icon
-- getName():java.lang.String
-- isReadOnly():Z
-f:com.intellij.ide.scratch.ScratchRootType
-- createScratchFile(com.intellij.openapi.project.Project,java.lang.String,com.intellij.lang.Language,java.lang.String):com.intellij.openapi.vfs.VirtualFile
-- createScratchFile(com.intellij.openapi.project.Project,java.lang.String,com.intellij.lang.Language,java.lang.String,com.intellij.ide.scratch.ScratchFileService$Option):com.intellij.openapi.vfs.VirtualFile
-- patchIcon(javax.swing.Icon,com.intellij.openapi.vfs.VirtualFile,I,com.intellij.openapi.project.Project):javax.swing.Icon
-- substituteLanguage(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.lang.Language
 f:com.intellij.ide.scratch.ScratchTreeStructureProvider
 - <init>(com.intellij.openapi.project.Project):V
 - s:createRootNode(com.intellij.openapi.project.Project,com.intellij.ide.projectView.ViewSettings):com.intellij.ide.util.treeView.AbstractTreeNode
@@ -5933,7 +6021,6 @@ c:com.intellij.openapi.roots.ui.configuration.projectRoot.ProjectSdksModel
 - p:forceAddActionToSelectFromDisk(com.intellij.openapi.projectRoots.SdkType):Z
 - getMulticaster():com.intellij.openapi.projectRoots.SdkModel$Listener
 - isInitialized():Z
-- setupInstallableSdk(com.intellij.openapi.projectRoots.SdkType,com.intellij.openapi.roots.ui.configuration.projectRoot.SdkDownloadTask,java.util.function.Consumer):V
 a:com.intellij.openapi.roots.ui.configuration.projectRoot.ProjectSdksModel$NewSdkAction
 - f:actionPerformed(com.intellij.openapi.actionSystem.AnActionEvent):V
 - a:actionPerformed(com.intellij.openapi.projectRoots.Sdk,javax.swing.JComponent,java.util.function.Consumer):V
@@ -6130,7 +6217,6 @@ f:com.intellij.patterns.compiler.PatternClassBean
 - getDescription():java.lang.String
 f:com.intellij.platform.ModuleAttachProcessor
 - <init>():V
-- beforeDetach(com.intellij.openapi.module.Module):V
 com.intellij.platform.backend.documentation.InlineDocumentationProvider
 - a:findInlineDocumentation(com.intellij.psi.PsiFile,com.intellij.openapi.util.TextRange):com.intellij.platform.backend.documentation.InlineDocumentation
 com.intellij.platform.backend.documentation.LinkResolveResult$Async
@@ -7523,10 +7609,11 @@ c:com.intellij.refactoring.ui.ComboBoxVisibilityPanel
 - setDisplayedMnemonicIndex(I):V
 c:com.intellij.refactoring.ui.ConflictsDialog
 - pf:myConflictDescriptions:java.lang.String[]
-- pf:myElementConflictDescription:com.intellij.util.containers.MultiMap
+- pf:myConflicts:java.util.Map
 - <init>(com.intellij.openapi.project.Project,com.intellij.util.containers.MultiMap):V
 - <init>(com.intellij.openapi.project.Project,com.intellij.util.containers.MultiMap,java.lang.Runnable):V
 - <init>(com.intellij.openapi.project.Project,com.intellij.util.containers.MultiMap,java.lang.Runnable,Z,Z):V
+- <init>(com.intellij.openapi.project.Project,java.util.Map,java.lang.Runnable):V
 - p:createActions():javax.swing.Action[]
 - p:createCenterPanel():javax.swing.JComponent
 - p:createLeftSideActions():javax.swing.Action[]
@@ -7650,6 +7737,7 @@ f:com.intellij.terminal.TerminalUtils
 - s:hasSelectionInTerminal(java.awt.Component):Z
 c:com.intellij.testIntegration.GotoTestOrCodeAction
 - p:getHandler():com.intellij.codeInsight.CodeInsightActionHandler
+- isDumbAware():Z
 - update(com.intellij.openapi.actionSystem.AnActionEvent):V
 c:com.intellij.testIntegration.GotoTestOrCodeHandler
 - p:getAdText(com.intellij.psi.PsiElement,I):java.lang.String
@@ -7761,12 +7849,6 @@ a:com.intellij.util.TextFieldCompletionProvider
 - p:getPrefix(java.lang.String):java.lang.String
 - getPrefix(java.lang.String,I):java.lang.String
 - isCaseInsensitivity():Z
-f:com.intellij.util.indexing.FileBasedIndexProjectHandler
-- <init>():V
-f:com.intellij.util.indexing.FileBasedIndexTumbler
-- f:turnOn():V
-- f:turnOn(java.lang.Runnable):V
-- bs:turnOn$default(com.intellij.util.indexing.FileBasedIndexTumbler,java.lang.Runnable,I,java.lang.Object):V
 f:com.intellij.util.indexing.FindSymbolParameters
 - sf:UNLIMITED:I
 - <init>(java.lang.String,java.lang.String,com.intellij.psi.search.GlobalSearchScope):V

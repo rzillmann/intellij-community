@@ -382,12 +382,37 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
 
   override fun getConfigurationSettingsList(type: ConfigurationType): List<RunnerAndConfigurationSettings> = allSettings.filter { it.type === type }
 
+  /**
+   * [isIncludeUnknown] adds the configurations of unknown types, except an unknown one with the name of a known one: a shared
+   * configuration of a type this IDE lacks must not show as a twin of the runnable configuration that stands for it.
+   */
   fun getConfigurationsGroupedByTypeAndFolder(isIncludeUnknown: Boolean): Map<ConfigurationType, Map<String?, List<RunnerAndConfigurationSettings>>> {
-    val result = LinkedHashMap<ConfigurationType, MutableMap<String?, MutableList<RunnerAndConfigurationSettings>>>()
+    return groupByTypeAndFolder(isIncludeUnknown = isIncludeUnknown, isIncludeUnknownTwins = false)
+  }
+
+  /** All configurations, the unknown twins of [getConfigurationsGroupedByTypeAndFolder] included: the Run Configurations dialog edits them. */
+  @ApiStatus.Internal
+  fun getAllConfigurationsGroupedByTypeAndFolder(): Map<ConfigurationType, Map<String?, List<RunnerAndConfigurationSettings>>> {
+    return groupByTypeAndFolder(isIncludeUnknown = true, isIncludeUnknownTwins = true)
+  }
+
+  private fun groupByTypeAndFolder(
+    isIncludeUnknown: Boolean,
+    isIncludeUnknownTwins: Boolean,
+  ): Map<ConfigurationType, Map<String?, List<RunnerAndConfigurationSettings>>> {
+    val unknownType = UnknownConfigurationType.getInstance()
     // use allSettings to return a sorted result
-    for (setting in allSettings) {
+    val settings = allSettings
+    val knownNames = if (isIncludeUnknown && !isIncludeUnknownTwins) {
+      settings.mapNotNullTo(HashSet()) { if (it.type === unknownType) null else it.name }
+    }
+    else {
+      emptySet()
+    }
+    val result = LinkedHashMap<ConfigurationType, MutableMap<String?, MutableList<RunnerAndConfigurationSettings>>>()
+    for (setting in settings) {
       val type = setting.type
-      if (!isIncludeUnknown && type === UnknownConfigurationType.getInstance()) {
+      if (type === unknownType && (!isIncludeUnknown || setting.name in knownNames)) {
         continue
       }
 
@@ -840,9 +865,15 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
       override fun extensionAdded(extension: ConfigurationType, pluginDescriptor: PluginDescriptor) {
         idToType.drop()
 
+        // Do not reload run configurations for JetBrains Client, they are loaded from the backend (see runConfigurationFirstLoaded)
+        if (PlatformUtils.isJetBrainsClient()) {
+          return
+        }
+
         val task = suspend {
           semaphore.withPermit {
             project.stateStore.reloadState(RunManagerImpl::class.java)
+            reloadSharedConfigurations(extension)
           }
         }
 
@@ -996,6 +1027,27 @@ open class RunManagerImpl @NonInjectable constructor(val project: Project, priva
     }
   }
 
+  /**
+   * Re-reads the shared configurations of [type] that were loaded while [type] was not registered.
+   * A state reload re-reads the workspace configurations only, see [loadState].
+   */
+  private fun reloadSharedConfigurations(type: ConfigurationType) {
+    val settingsToReload = lock.read {
+      idToSettings.values.filter { it.isShared && (it.configuration as? UnknownRunConfiguration)?.configurationTypeId == type.id }
+    }
+    for (settings in settingsToReload) {
+      settings as RunnerAndConfigurationSettingsImpl
+      val element = (settings.configuration as UnknownRunConfiguration).storedElement?.clone() ?: continue
+      val oldId = settings.uniqueID
+      val filePath = settings.pathIfStoredInArbitraryFileInProject
+      settings.readExternal(element, isStoredInDotIdeaFolder = true, configFilePath = filePath)
+      if (filePath != null) {
+        settings.storeInArbitraryFileInProject(filePath)
+      }
+      iconAndInvalidCache.remove(oldId)
+      addConfiguration(settings)
+    }
+  }
   private fun runConfigurationFirstLoaded() {
     // Do not load run configurations for JetBrains Client, they are loaded from the backend
     if (project.isDefault || PlatformUtils.isJetBrainsClient()) {

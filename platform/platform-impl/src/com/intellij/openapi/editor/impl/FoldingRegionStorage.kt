@@ -20,11 +20,14 @@ interface FoldRegionMarker : FoldRegion, RangeMarkerEx {
 
   fun markDocumentRegionChanged()
 
+  fun isDisposed(): Boolean
+
   fun resetDocumentRegionChanged()
 }
 
 internal interface CustomFoldRegionMarker : FoldRegionMarker, CustomFoldRegion
 
+/** Owns regular and custom fold regions and applies document changes to their markers. */
 internal interface FoldingRegionStorage {
   fun createFoldRegion(
     startOffset: Int,
@@ -48,6 +51,25 @@ internal interface FoldingRegionStorage {
 
   fun size(): Int
 
+  /** Buffers eligible new regions and keeps them visible to queries during [runnable]. */
+  fun runInFoldingBatch(runnable: Runnable) {
+    runnable.run()
+  }
+
+  /**
+   * Runs [runnable] with deferred marker updates when supported.
+   * Marker queries and document callbacks remain available during the action.
+   * Implementations complete pending updates when the action exits, including when it throws.
+   * The default implementation runs the action directly.
+   */
+  fun runInBatch(runnable: Runnable) {
+    runnable.run()
+  }
+
+  /**
+   * Processes all regions in unspecified order.
+   * Stops and returns `false` when [processor] returns `false`.
+   */
   fun processAllRegions(processor: Processor<in FoldRegionMarker>): Boolean
 
   fun processRegionsContaining(offset: Int, processor: Processor<in FoldRegionMarker>): Boolean

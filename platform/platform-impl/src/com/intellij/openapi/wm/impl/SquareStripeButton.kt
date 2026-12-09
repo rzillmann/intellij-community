@@ -7,6 +7,7 @@ import com.intellij.ide.HelpTooltip
 import com.intellij.ide.actions.ActivateToolWindowAction
 import com.intellij.ide.actions.ToolWindowMoveAction
 import com.intellij.ide.ui.UISettings
+import com.intellij.ide.ui.UISettingsListener
 import com.intellij.openapi.actionSystem.ActionButtonComponent
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
@@ -14,14 +15,22 @@ import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.DataSink
+import com.intellij.openapi.actionSystem.ExperimentalIconRendering
+import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.actionSystem.Toggleable
+import com.intellij.openapi.actionSystem.UiDataProvider
 import com.intellij.openapi.actionSystem.impl.ActionButton
-import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.util.ScalableIcon
 import com.intellij.openapi.wm.ToolWindowAnchor
-import com.intellij.openapi.wm.impl.SquareStripeButton.Companion.createMoveGroup
+import com.intellij.platform.icons.IconDescriptor
+import com.intellij.platform.icons.design.sRGB
+import com.intellij.platform.icons.iconDescriptor
+import com.intellij.platform.icons.modifiers.IconModifier
+import com.intellij.platform.icons.modifiers.stroke
+import com.intellij.platform.icons.swing.createSwingIcon
 import com.intellij.toolWindow.ResizeStripeManager
 import com.intellij.toolWindow.StripeButtonUi
 import com.intellij.toolWindow.ToolWindowEventSource
@@ -35,20 +44,19 @@ import com.intellij.ui.ComponentUtil
 import com.intellij.ui.MouseDragHelper
 import com.intellij.ui.PopupHandler
 import com.intellij.ui.RelativeFont
-import com.intellij.ui.UIBundle
 import com.intellij.ui.icons.HoledIcon
 import com.intellij.ui.icons.IconReplacer
 import com.intellij.ui.icons.loadIconCustomVersionOrScale
 import com.intellij.ui.icons.toStrokeIcon
 import com.intellij.ui.paint.use
 import com.intellij.ui.paint.useCopy
-import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.concurrency.SynchronizedClearableLazy
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
+import java.awt.FontMetrics
 import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Rectangle
@@ -57,6 +65,7 @@ import java.awt.image.BufferedImage
 import java.util.function.Supplier
 import javax.swing.Icon
 import javax.swing.UIManager
+import kotlin.math.abs
 
 internal abstract class AbstractSquareStripeButton(
   action: AnAction, presentation: Presentation,
@@ -78,19 +87,36 @@ internal abstract class AbstractSquareStripeButton(
   }
 }
 
-internal class SquareStripeButton(val toolWindow: ToolWindowImpl) :
-  AbstractSquareStripeButton(SquareAnActionButton(toolWindow), createPresentation(toolWindow), null) {
+/**
+ * With [syncsOnFirstUpdate], the first update, which [addNotify] runs, only applies the state of the tool window to the presentation.
+ * The registration batch of the button refreshes its tooltip and icon later, see `ToolWindowSetInitializer.postEntryProcessing`,
+ * and the look reads the state of the tool window when it paints, so the full update would only build a data context for nothing.
+ */
+internal class SquareStripeButton(val toolWindow: ToolWindowImpl, private var syncsOnFirstUpdate: Boolean = false) :
+  AbstractSquareStripeButton(SquareAnActionButton(toolWindow), createPresentation(toolWindow), null), UISettingsListener, UiDataProvider {
 
   companion object {
+    private const val POPUP_GROUP_ID = "ToolWindowStripeButtonPopup"
+
     fun createMoveGroup(): ToolWindowMoveAction.Group = ToolWindowMoveAction.Group()
   }
 
   private var myShowName = false
 
+  private val activeIconCache = ActiveIconCache()
+
   init {
-    doInit { createPopupGroup(toolWindow) }
+    doInit { ActionManager.getInstance().getAction(POPUP_GROUP_ID) as ActionGroup }
     MouseDragHelper.setComponentDraggable(this, true)
     setLook(createSquareStripeButtonLook())
+  }
+
+  override fun uiDataSnapshot(sink: DataSink) {
+    sink[PlatformDataKeys.TOOL_WINDOW] = toolWindow
+  }
+
+  override fun uiSettingsChanged(uiSettings: UISettings) {
+    (buttonLook as? UISettingsListener)?.uiSettingsChanged(uiSettings)
   }
 
   override fun paintButtonLook(g: Graphics) {
@@ -114,6 +140,39 @@ internal class SquareStripeButton(val toolWindow: ToolWindowImpl) :
     updateToolTipText()
 
     myPresentation.icon = scaleIcon((toolWindow.icon ?: AllIcons.Toolbar.Unknown) as ScalableIcon)
+  }
+
+  /**
+   * The icon of the button while its tool window is active: the base icon with the strokes in [color]. When the experimental icons
+   * rendering flag is off, or the button has no icon descriptor, this is the legacy stroke icon of [baseIcon].
+   */
+  fun computeActiveIcon(baseIcon: Icon, color: Color): Icon {
+    val base = myPresentation.iconDescriptor
+    if (!ExperimentalIconRendering.isEnabled || base == null) return toStrokeIcon(baseIcon, color)
+    return activeIconCache.get(base, color)
+  }
+
+  /**
+   * The legacy icon behind [icon], if it has a badge and [icon] is the bridged icon of this button or its active icon. The
+   * experimental rendering paints a bridged icon, which is no [HoledIcon]. So the look reads the badge from the legacy icon.
+   */
+  internal fun bridgedHoledIcon(icon: Icon): HoledIcon? {
+    if (!ExperimentalIconRendering.isEnabled) return null
+    if (icon !== this.icon && !activeIconCache.holds(icon)) return null
+    return myPresentation.icon as? HoledIcon
+  }
+
+  override fun update() {
+    if (!syncsOnFirstUpdate) {
+      super.update()
+      return
+    }
+
+    syncsOnFirstUpdate = false
+    // what `SquareAnActionButton.isSelected` sets; the icon is the scaled icon of the tool window that the presentation supplies
+    myPresentation.isVisible = toolWindow.isShowStripeButton && toolWindow.isAvailable
+    Toggleable.setSelected(myPresentation, toolWindow.isVisible)
+    updateIcon()
   }
 
   fun isHovered(): Boolean = myRollover
@@ -238,14 +297,14 @@ private class SquareStripeButtonLookHorizontalText(button: SquareStripeButton): 
       override fun getInsets() = actionButton!!.insets
     }
     val color = UIManager.getColor("ToolWindow.Button.selectedForeground")
-    val renderedIcon = if (!toolWindow.isActive || color == null) icon else toStrokeIcon(icon, color)
+    val renderedIcon = if (!toolWindow.isActive || color == null) icon else button.computeActiveIcon(icon, color)
     super.paintIcon(g, buttonWrapper, renderedIcon)
     val iconPosition = getIconPosition(buttonWrapper, renderedIcon)
     iconPosition.y += renderedIcon.iconHeight
 
     val f = getTextFont()
     val fm = button.getFontMetrics(f)
-    val texts = getStripeSplitText()
+    val texts = getStripeSplitText(fm)
     val insets = button.insets
     val textPadding = if (UISettings.getInstance().compactMode) 4 else 6
     val textOffset = getTextOffset(button)
@@ -253,7 +312,6 @@ private class SquareStripeButtonLookHorizontalText(button: SquareStripeButton): 
     var y = iconPosition.y + iconLabelGap
     val totalWidth = button.width - insets.left - insets.right - JBUI.scale(textPadding * 2)
     val textHeight = fm.height
-    var firstX: Int? = null
 
     for (text in texts) {
       val textWidth = UIUtil.computeStringWidth(button, fm, text)
@@ -262,13 +320,7 @@ private class SquareStripeButtonLookHorizontalText(button: SquareStripeButton): 
         g2d.color = getForegroundColor()
         g2d.font = f
         UISettings.setupAntialiasing(g2d)
-        if (firstX == null || texts[0].length != texts[1].length) {
-          UIUtil.drawCenteredString(g2d, Rectangle(x, y, totalWidth, textHeight), text)
-          firstX = x.coerceAtLeast(x + (totalWidth - fm.stringWidth(text) - 1) / 2)
-        }
-        else {
-          g2d.drawString(text, firstX, y.coerceAtLeast(y + textHeight / 2 + fm.ascent * 2 / 5))
-        }
+        UIUtil.drawCenteredString(g2d, Rectangle(x, y, totalWidth, textHeight), text)
 
         if (textWidth > totalWidth) {
           val gradientWidth = JBUI.scale(3)
@@ -310,14 +362,39 @@ private class SquareStripeButtonLookHorizontalText(button: SquareStripeButton): 
   }
 
   private fun getLabelHeightWithGap(): Int {
-    return iconLabelGap + button.getFontMetrics(getTextFont()).height * getStripeSplitText().size
+    val fontMetrics = button.getFontMetrics(getTextFont())
+    return iconLabelGap + fontMetrics.height * getStripeSplitTextLineCount()
   }
 
   private fun getTextFont() = RelativeFont.TINY.derive(button.font)
 
-  private fun getStripeSplitText(): List<String> {
-    val text = (toolWindow.stripeShortTitleProvider?.get() ?: toolWindow.stripeTitleProvider.get()).trim()
-    return text.split(" ", limit = 2)
+  private fun getStripeSplitTextLineCount(): Int {
+    return if (getStripeText().contains(' ')) 2 else 1
+  }
+
+  private fun getStripeSplitText(fontMetrics: FontMetrics): List<String> {
+    val text = getStripeText()
+    val words = text.split(" ")
+    if (words.size <= 2) {
+      return words
+    }
+    return (1 until words.size)
+      .map { split(words, it, fontMetrics) }
+      .minBy { it.disbalance }
+      .lines
+  }
+
+  private fun getStripeText(): String = (toolWindow.stripeShortTitleProvider?.get() ?: toolWindow.stripeTitleProvider.get()).trim()
+
+  private data class Split(val lines: List<String>, val disbalance: Int)
+
+  private fun split(words: List<String>, index: Int, fontMetrics: FontMetrics): Split {
+    val left = words.subList(0, index).joinToString(" ")
+    val right = words.subList(index, words.size).joinToString(" ")
+    return Split(
+      lines = listOf(left, right),
+      disbalance = abs(UIUtil.computeStringWidth(button, fontMetrics, left) - UIUtil.computeStringWidth(button, fontMetrics, right)),
+    )
   }
 }
 
@@ -332,7 +409,7 @@ private fun createPresentation(toolWindow: ToolWindowImpl): Presentation {
 
 internal fun getStripeToolbarButtonIconSize(): Int {
   val extension = ToolWindowStripeExtension.getInstance() ?: return JBUI.CurrentTheme.Toolbar.stripeToolbarButtonIconSize()
-  return JBUIScale.scale(extension.getStripeIconUnscaledSize())
+  return extension.getStripeIconUnscaledSize()
 }
 
 internal fun getStripeToolbarButtonSize(moreButton: Boolean): Dimension {
@@ -351,27 +428,6 @@ private fun scaleIcon(icon: ScalableIcon): Icon {
   }
   else {
     loadIconCustomVersionOrScale(icon = icon, size = iconSize)
-  }
-}
-
-private fun createPopupGroup(toolWindow: ToolWindowImpl): DefaultActionGroup {
-  val group = DefaultActionGroup()
-  group.add(HideAction(toolWindow))
-  group.addSeparator()
-  group.add(createMoveGroup())
-  group.addSeparator()
-  group.add(ActionManager.getInstance().getAction("ToolWindowShowNamesAction")!!)
-  return group
-}
-
-private class HideAction(private val toolWindow: ToolWindowImpl)
-  : AnAction(UIBundle.messagePointer("tool.window.new.stripe.hide.action.name")), DumbAware {
-  override fun actionPerformed(e: AnActionEvent) {
-    toolWindow.toolWindowManager.hideToolWindow(id = toolWindow.id,
-                                                hideSide = false,
-                                                moveFocus = true,
-                                                removeFromStripe = true,
-                                                source = ToolWindowEventSource.SquareStripeButton)
   }
 }
 
@@ -441,4 +497,30 @@ internal fun ToolWindowAnchorEnum.isHorizontal(): Boolean {
 internal fun ToolWindowAnchor.toEnum(): ToolWindowAnchorEnum {
   return ToolWindowAnchorEnum.entries.find { it.toolWindowAnchor === this }
          ?: throw IllegalStateException("Unknown anchor: $this")
+}
+
+/**
+ * Keeps the last active icon of a stripe button: the base descriptor with the strokes in one color.
+ * The key is the RGB value of the color, because a [com.intellij.ui.JBColor] keeps its identity across a theme change.
+ */
+private class ActiveIconCache {
+  private var base: IconDescriptor? = null
+  private var rgb = 0
+  private var icon: Icon? = null
+
+  fun holds(icon: Icon): Boolean = icon === this.icon
+
+  fun get(base: IconDescriptor, color: Color): Icon {
+    val rgb = color.rgb
+    icon?.let { cached ->
+      if (base === this.base && rgb == this.rgb) return cached
+    }
+    val active = iconDescriptor {
+      icon(base, IconModifier.stroke(sRGB(color.red / 255f, color.green / 255f, color.blue / 255f, color.alpha / 255f)))
+    }.createSwingIcon()
+    this.base = base
+    this.rgb = rgb
+    icon = active
+    return active
+  }
 }

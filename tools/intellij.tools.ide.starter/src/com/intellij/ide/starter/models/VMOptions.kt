@@ -15,6 +15,7 @@ import com.intellij.tools.ide.performanceTesting.commands.MarshallableCommand
 import com.intellij.tools.ide.performanceTesting.commands.SdkObject
 import com.intellij.tools.ide.util.common.logOutput
 import org.jetbrains.annotations.ApiStatus.Experimental
+import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -28,10 +29,19 @@ data class VMOptions(
   private val ide: InstalledIde,
   private var data: List<String>,
   private var env: Map<String, String>,
+  private var excludedEnv: Set<String> = emptySet(),
 ) {
   companion object {
     const val ALLOW_SKIPPING_FULL_SCANNING_ON_STARTUP_OPTION: String = "full.scanning.on.startup.can.be.skipped"
     const val TEST_SCRIPT_FILE_OPTION: String = "testscript.filename"
+    const val SETUP_SCRIPT_FILE_OPTION: String = "testscript.setup.filename"
+
+    /** The system property from which the platform loads additional plugins, see [addPluginPath]. */
+    private const val PLUGIN_PATH_PROPERTY: String = "plugin.path"
+
+    /** Whether the test JVM runs under a debugger. */
+    fun isTestJvmUnderDebug(): Boolean = ManagementFactory.getRuntimeMXBean().inputArguments.any { it.startsWith("-agentlib:jdwp") }
+
     fun readIdeVMOptions(ide: InstalledIde, file: Path): VMOptions {
       return VMOptions(
         ide = ide,
@@ -54,6 +64,14 @@ data class VMOptions(
 
   val environmentVariables: Map<String, String>
     get() = env
+
+  /** Excludes [key] from the IDE process environment, including inherited values. */
+  fun excludeEnv(key: String) {
+    excludedEnv += key
+  }
+
+  internal fun environmentForProcess(inheritedEnvironment: Map<String, String>): Map<String, String> =
+    (inheritedEnvironment + environmentVariables) - excludedEnv
 
   fun addSystemProperty(key: String, value: Boolean): Unit = addSystemProperty(key, value.toString())
 
@@ -86,6 +104,29 @@ data class VMOptions(
     else {
       addSystemProperty(key, value)
     }
+  }
+
+  /**
+   * Adds [path] to `-Dplugin.path`, after the paths it already has. The IDE loads each plugin of that property in place.
+   *
+   * The paths are separated by [File.pathSeparator]. A path that the property already has is not added again.
+   */
+  fun addPluginPath(path: Path) {
+    val value = path.toAbsolutePath().toString()
+    val paths = pluginPathValues()
+    if (value in paths) {
+      return
+    }
+    addSystemProperty(PLUGIN_PATH_PROPERTY, (paths + value).joinToString(File.pathSeparator))
+  }
+
+  /** The paths of `-Dplugin.path`, in their order. See [addPluginPath]. */
+  fun pluginPaths(): List<Path> = pluginPathValues().map { Path.of(it) }
+
+  private fun pluginPathValues(): List<String> {
+    val prefix = "-D$PLUGIN_PATH_PROPERTY="
+    val value = data.lastOrNull { it.trim().startsWith(prefix) }?.trim()?.removePrefix(prefix) ?: return emptyList()
+    return value.split(File.pathSeparatorChar).filter { it.isNotEmpty() }
   }
 
   fun removeSystemProperty(key: String, value: Boolean) {
@@ -256,6 +297,17 @@ data class VMOptions(
     addSystemProperty("performance.watcher.unresponsive.interval.ms", interval.inWholeMilliseconds)
   }
 
+  /**
+   * Makes the PerformanceWatcher treat an EDT event longer than [threshold] as a freeze and dump the threads,
+   * also below its usual 500 ms floor. The first dump is taken at the threshold and is kept even when the freeze
+   * ends before the dump completes. The dumps go to `threadDumps-freeze-*` in the IDE log directory.
+   */
+  fun setFreezeThreadDumpThreshold(threshold: Duration) {
+    addSystemProperty("performance.watcher.unresponsive.interval.force.value", true)
+    addSystemProperty("performance.watcher.unresponsive.interval.ms", threshold.inWholeMilliseconds)
+    addSystemProperty("performance.watcher.await.first.thread.dump", true)
+  }
+
   fun disableFreezeReportingProfiling() {
     addSystemProperty("freeze.reporter.profiling", false)
   }
@@ -303,11 +355,24 @@ data class VMOptions(
     addSystemProperty("testscript.must.exist.process.with.non.success.code.on.ide.error", "true")
   }
 
+  /** Writes [commands] to the setup script. The IDE runs it right after the project opens, before the test script. */
+  fun installSetupScript(testName: String, paths: IDEDataPaths, commands: Iterable<MarshallableCommand>) {
+    val scriptText = commands.joinToString(separator = System.lineSeparator()) { it.storeToString() }
+    val scriptFile = paths.systemDir.resolve(testName.cleanPathFromSlashes(replaceWith = "_") + ".setup.text").apply {
+      parent.createDirectories()
+    }
+    scriptFile.writeText(scriptText)
+
+    logOutput("Setup commands to be executed: ${System.lineSeparator()}$scriptText")
+
+    addSystemProperty(SETUP_SCRIPT_FILE_OPTION, scriptFile)
+  }
+
   fun setFlagIntegrationTests(): Unit = addSystemProperty("idea.is.integration.test", true)
 
   fun setIdeStartupDialogEnabled(value: Boolean = true): Unit = addSystemProperty("intellij.startup.wizard", value)
 
-  fun setFatalErrorNotificationEnabled(): Unit = addSystemProperty("idea.fatal.error.notification", true)
+  fun setFatalErrorNotificationEnabled(): Unit = addSystemProperty("idea.fatal.error.notification", "enabled")
 
   fun setSnapshotPath(snapshotsDir: Path) {
     addSystemProperty("snapshots.path", snapshotsDir)
@@ -436,7 +501,8 @@ data class VMOptions(
     error("There is no such option")
   }
 
-  fun isUnderDebug(): Boolean = ManagementFactory.getRuntimeMXBean().inputArguments.any { it.startsWith("-agentlib:jdwp") }
+  /** Whether the test JVM runs under a debugger. Then Starter starts the IDE processes with a debug port. */
+  fun isUnderDebug(): Boolean = isTestJvmUnderDebug()
 
   fun enforceSplash() {
     addLine("-Dsplash=true")

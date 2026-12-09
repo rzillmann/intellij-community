@@ -48,7 +48,7 @@ object CommunityModuleSets {
    * A lean product such as Draft takes coreLang and adds only the feature sets that it needs.
    *
    * The direct members are groups that only this set carries today.
-   * ADR 0010 (`build/decisions/0010-a-module-set-is-the-leaf-a-fragment-is-the-feature.md`) gives such a group no set.
+   * The decision `build/openspec/changes/archive/2026-09-14-a-module-set-is-the-leaf-a-fragment-is-the-feature/design.md` gives such a group no set.
    * The `completion.*` and `pluginManager.*` groups become sets when a second product takes `essential` without them.
    *
    * The debugger platform is not part of this set. [ideCommon] nests [debugger],
@@ -72,6 +72,10 @@ object CommunityModuleSets {
 
     module("intellij.platform.buildScripts.downloader")
     module("intellij.platform.indexing.impl.backend")
+    module("intellij.platform.settings.v2.shared.essential")
+    module("intellij.platform.settings.v2.backend.baseline")
+    module("intellij.platform.settings.v2.backend")
+    module("intellij.platform.settings.v2.vcs")
     module("intellij.platform.inline.completion")
     module("intellij.platform.ml")
     module("intellij.platform.managed.cache")
@@ -104,6 +108,7 @@ object CommunityModuleSets {
   fun debugger(): ModuleSet = moduleSet("debugger") {
     module("intellij.platform.debugger.impl.frontend")
     module("intellij.platform.debugger.impl.backend")
+    module("intellij.platform.debugger.impl.rpc.backend")
     module("intellij.platform.debugger.impl.shared")
     module("intellij.platform.debugger.impl.rpc")
     module("intellij.platform.debugger.impl.ui")
@@ -201,6 +206,7 @@ object CommunityModuleSets {
   fun executionSplit(): ModuleSet = moduleSet("execution.split") {
     module("intellij.platform.execution.impl.frontend")
     module("intellij.platform.execution.impl.backend")
+    module("intellij.platform.execution.impl.rpc.backend")
     module("intellij.platform.execution.rpc")
   }
 
@@ -250,10 +256,11 @@ object CommunityModuleSets {
     module("intellij.platform.vcs.shared")
     module("intellij.platform.vcs.impl.shared")
     module("intellij.platform.vcs.dvcs.impl.shared")
+    module("intellij.platform.vcs.log.impl.shared")
   }
 
   /**
-   * Language Server Protocol (LSP) support: the API, the implementation and the structure view.
+   * Language Server Protocol (LSP) support: the API, the implementation, the structure view and the Problems view adapter.
    * Each direct module of this set loads in its own class loader.
    * The lsp4j wrappers of [librariesLsp4j] stay embedded.
    * [ideCommon] nests this set, and the JetBrains Client adds it.
@@ -263,6 +270,7 @@ object CommunityModuleSets {
     module("intellij.platform.lsp")
     module("intellij.platform.lsp.impl")
     module("intellij.platform.lsp.impl.structureView")
+    module("intellij.platform.lsp.impl.problems")
   }
 
   /**
@@ -325,6 +333,9 @@ object CommunityModuleSets {
     module("intellij.platform.testFramework.core")
     module("intellij.platform.testFramework.impl")
     module("intellij.platform.testFramework.teamCity")
+    module("intellij.platform.testFramework.structureView")
+    module("intellij.platform.testFramework.buildView")
+    module("intellij.platform.testFramework.eelJava")
     module("intellij.codeowners")
     module("intellij.codeowners.monorepo.resolver")
     module("intellij.codeowners.runtime.resolver")
@@ -339,6 +350,7 @@ object CommunityModuleSets {
     module("intellij.platform.testFramework.junit5.projectStructure")
     module("intellij.platform.testFramework.junit5.codeInsight")
     module("intellij.platform.testFramework.junit5.tests")
+    module("intellij.platform.testFramework.junit5.eel")
     module("intellij.platform.testFramework.junit5.eel.tests")
     module("intellij.platform.testFramework.junit5.wsl")
   }
@@ -377,7 +389,8 @@ object CommunityModuleSets {
 
   /**
    * The spellchecker core module and its Lucene dictionary index.
-   * The VCS and XML spellchecker strategies stay in [ideCommon], because lean products bundle the core without them.
+   * The VCS spellchecker strategy stays in [ideCommon], because lean products bundle the core without it.
+   * The XML spellchecker strategies are content of the bundled plugin `intellij.xml.plugin`.
    */
   fun spellchecker(): ModuleSet = moduleSet("spellchecker") {
     module("intellij.spellchecker")
@@ -460,7 +473,6 @@ object CommunityModuleSets {
     module("intellij.platform.warmup")
     module("intellij.platform.inspect")
     module("intellij.spellchecker.vcs")
-    module("intellij.spellchecker.xml")
     module("intellij.platform.buildView")
     module("intellij.platform.buildView.backend")
     module("intellij.platform.buildView.frontend")

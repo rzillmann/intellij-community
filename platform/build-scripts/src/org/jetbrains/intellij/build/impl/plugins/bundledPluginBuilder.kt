@@ -27,13 +27,14 @@ import org.jetbrains.intellij.build.impl.PLUGIN_CLASSPATH
 import org.jetbrains.intellij.build.impl.PLUGIN_LAYOUT_COMPARATOR_BY_MAIN_MODULE
 import org.jetbrains.intellij.build.impl.PlatformLayout
 import org.jetbrains.intellij.build.impl.PluginLayout
-import org.jetbrains.intellij.build.impl.SUPPORTED_DISTRIBUTIONS
 import org.jetbrains.intellij.build.impl.SupportedDistribution
+import org.jetbrains.intellij.build.impl.buildBundledPlatformVariantResources
 import org.jetbrains.intellij.build.impl.buildPlatformSpecificPluginResources
 import org.jetbrains.intellij.build.impl.copyAdditionalPlugins
 import org.jetbrains.intellij.build.impl.getOsAndArchSpecificDistDirectory
 import org.jetbrains.intellij.build.impl.projectStructureMapping.DistributionFileEntry
 import org.jetbrains.intellij.build.impl.satisfiesBundlingRequirements
+import org.jetbrains.intellij.build.impl.supportedAndRequestedDistributions
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.block
 import org.jetbrains.intellij.build.telemetry.use
@@ -223,7 +224,13 @@ private fun buildOsSpecificBundledPlugins(
               context = context,
               additionalScrambleDescriptorsProvider = { commonPlugins },
               layoutOnly = layoutOnly,
-            )
+            ) { result, layout, _ ->
+              // a planned pack writes no generated resource
+              if (layout != null && !context.options.planOnlyPackaging) {
+                buildBundledPlatformVariantResources(plugin = layout, dist = task.dist, pluginDir = result.dir, context = context)
+              }
+              emptyList()
+            }
           }
       }
 
@@ -274,7 +281,13 @@ internal fun buildBundledPlugins(
           val pluginDirs = platformSpecificPluginDirs.map {
             it.first to it.second.resolve(layout.directoryName)
           }
-          buildPlatformSpecificPluginResources(plugin = layout, pluginDirs = pluginDirs, context = context, isDevMode = false)
+          buildPlatformSpecificPluginResources(
+            plugin = layout,
+            pluginDirs = pluginDirs,
+            context = context,
+            isDevMode = false,
+            write = !context.options.planOnlyPackaging,
+          )
         }
         else {
           emptyList()
@@ -293,7 +306,7 @@ private fun getPluginDirs(context: BuildContext, isUpdateFromSources: Boolean): 
     )
   }
   else {
-    return SUPPORTED_DISTRIBUTIONS.map {
+    return supportedAndRequestedDistributions(context).map {
       it to getOsAndArchSpecificDistDirectory(osFamily = it.os, arch = it.arch, libc = it.libcImpl, context = context).resolve(PLUGINS_DIRECTORY)
     }
   }

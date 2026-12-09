@@ -19,11 +19,18 @@ import com.jetbrains.python.psi.PyExpressionStatement
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyStringLiteralExpression
+import org.jetbrains.annotations.ApiStatus
 
 /**
  * Highlights doc strings in classes, functions, and files.
  */
+@ApiStatus.Internal
 class PyDocStringHighlightingAnnotator : PyAnnotatorBase() {
+
+  override fun runInBatchMode(): Boolean {
+    return false
+  }
+
   override fun annotate(element: PsiElement, holder: PyAnnotationHolder) {
     if (holder.isBatchMode) return
     if (element is PsiComment) {

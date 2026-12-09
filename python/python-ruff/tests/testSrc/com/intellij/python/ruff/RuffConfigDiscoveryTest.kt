@@ -4,12 +4,12 @@ package com.intellij.python.ruff
 import com.intellij.idea.TestFor
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.testFramework.junit5.TestApplication
-import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -39,10 +39,46 @@ internal class RuffConfigDiscoveryTest {
     write("plain/pyproject.toml", "[project]\nname = \"plain\"\n")
     write("dotted/pyproject.toml", "[tool.ruff.lint]\nselect = [\"E\"]\n")
     write("broken/pyproject.toml", "[tool.ruff\n")
+    write("array/pyproject.toml", "[[tool.ruff]]\nline-length = 1\n")
 
     assertNull(ruffConfigIn(dir("plain")))
     assertEquals("dotted/pyproject.toml", relative(ruffConfigIn(dir("dotted"))?.file))
     assertNull(ruffConfigIn(dir("broken")))
+    assertNull(ruffConfigIn(dir("array")))
+  }
+
+  @TestFor(issues = ["PY-93871"])
+  @Test
+  fun `a tool ruff table after its subtables keeps all settings`() {
+    write(
+      "dir/pyproject.toml",
+      """
+      [tool.ruff.lint.isort]
+      known-first-party = ["app"]
+
+      [tool.ruff.lint]
+      select = ["F401"]
+
+      [tool.ruff.ruff]
+      x = 1
+
+      [tool.ruff]
+      line-length = 120
+      """.trimIndent(),
+    )
+
+    assertEquals(
+      """{"lint":{"isort":{"known-first-party":["app"]},"select":["F401"]},"ruff":{"x":1},"line-length":120}""",
+      ruffConfigIn(dir("dir"))?.settings,
+    )
+  }
+
+  @TestFor(issues = ["PY-93871"])
+  @Test
+  fun `pyproject toml with a table defined twice does not count`() {
+    write("dir/pyproject.toml", "[tool.ruff]\nline-length = 1\n\n[tool.ruff]\nindent-width = 2\n")
+
+    assertNull(ruffConfigIn(dir("dir")))
   }
 
   @Test

@@ -9,6 +9,7 @@ import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.actions.RevealFileAction
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.application.AccessToken
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadWriteActionSupport
 import com.intellij.openapi.application.impl.InternalThreading
@@ -113,26 +114,18 @@ object SuvorovProgress {
    * some read actions can progress, including the one on EDT.
    *
    * See IJPL-211485
+   *
+   * The returned token enables the suspended EDT write actions back.
+   * It is empty when the [ReadWriteActionSupport] service is not created yet.
    */
-  fun tryProgressWithPendingBackgroundWriteAction() {
+  private fun tryProgressWithPendingBackgroundWriteAction(): AccessToken {
     val application = ApplicationManager.getApplication()
-    val rwService = application.serviceIfCreated<ReadWriteActionSupport>()
+    val rwService = application.serviceIfCreated<ReadWriteActionSupport>() as? PlatformReadWriteActionSupport
+                    ?: return AccessToken.EMPTY_ACCESS_TOKEN
     if (Thread.holdsLock(awtComponentLock)) {
-      if (rwService is PlatformReadWriteActionSupport) {
-        rwService.signalBackgroundWriteActionNeedsToBeRetried()
-      }
+      rwService.signalBackgroundWriteActionNeedsToBeRetried()
     }
-    if (rwService is PlatformReadWriteActionSupport) {
-      rwService.signalSuspendedEdtWriteActionNeedsToBeRetried()
-    }
-  }
-
-  fun enableSuspendedWriteActionsBack() {
-    val application = ApplicationManager.getApplication()
-    val rwService = application.serviceIfCreated<ReadWriteActionSupport>()
-    if (rwService is PlatformReadWriteActionSupport) {
-      rwService.signalSuspendedEdtWriteActionCanProceed()
-    }
+    return rwService.denySuspendedEdtWriteActions()
   }
 
   fun dispatchImportantEvents() {
@@ -146,10 +139,11 @@ object SuvorovProgress {
   fun dispatchEventsUntilComputationCompletes(awaitedValue: Deferred<*>) {
     counter.incrementAndGet()
     nestingDepth.incrementAndGet()
+    var suspendedWriteActions = AccessToken.EMPTY_ACCESS_TOKEN
     try {
       val showingDelay = Registry.get("ide.suvorov.progress.showing.delay.ms").asInteger()
 
-      tryProgressWithPendingBackgroundWriteAction()
+      suspendedWriteActions = tryProgressWithPendingBackgroundWriteAction()
 
       processInvocationEventsWithoutDialog(awaitedValue, showingDelay)
 
@@ -193,9 +187,15 @@ object SuvorovProgress {
         else -> throw IllegalArgumentException("Unknown value for registry key `ide.freeze.fake.progress.kind`: $value")
       }
     } finally {
-      nestingDepth.decrementAndGet()
-      enableSuspendedWriteActionsBack()
-      counter.incrementAndGet()
+      try {
+        // paranoia: let's dispatch all accumulated events right here
+        processAllExistingEventsInEternalStealer()
+      }
+      finally {
+        nestingDepth.decrementAndGet()
+        suspendedWriteActions.close()
+        counter.incrementAndGet()
+      }
     }
   }
 
@@ -240,6 +240,9 @@ object SuvorovProgress {
     repostAllEvents()
     var oldTimestamp = System.currentTimeMillis()
     try {
+      awaitedValue.invokeOnCompletion {
+        stealer.ping()
+      }
       while (!awaitedValue.isCompleted) {
         val newTimestamp = System.currentTimeMillis()
         if (newTimestamp - oldTimestamp >= 10) {
@@ -249,7 +252,7 @@ object SuvorovProgress {
         }
         stealer.dispatchEvents(0)
         processAllExistingEventsInEternalStealer()
-        stealer.waitForPing(10)
+        stealer.waitForPing(10_000)
       }
     }
     finally {
@@ -261,19 +264,27 @@ object SuvorovProgress {
   }
 
   private fun showPotemkinProgress(awaitedValue: Deferred<*>, isBar: Boolean) {
-    @Suppress("HardCodedStringLiteral") val title = this.title.get()
+    val title = this.title.get()
+    val stealer: EventStealer
     val progress = if (title != null || isBar) {
-      PotemkinProgress(title ?: CommonBundle.message("title.long.non.interactive.progress"), null, null, null)
+      val progress = PotemkinProgress(title ?: CommonBundle.message("title.long.non.interactive.progress"), null, null, null, true)
+      stealer = progress.eventStealer
+      progress
     }
     else {
       val window = SwingUtilities.getRootPane(KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner)
-      PotemkinOverlayProgress(window, false)
+      val progress = PotemkinOverlayProgress(window, false, true)
+      stealer = progress.eventStealer
+      progress
     }.apply {
       setDelayInMillis(0)
       repostAllEvents()
     }
     progress.start()
     try {
+      awaitedValue.invokeOnCompletion {
+        stealer.ping()
+      }
       do {
         if (progress is PotemkinProgress) {
           progress.dispatchAllInvocationEvents()
@@ -283,7 +294,7 @@ object SuvorovProgress {
         }
         progress.interact()
         processAllExistingEventsInEternalStealer()
-        sleep() // avoid touching the progress too much
+        stealer.waitForPing(100)
       }
       while (!awaitedValue.isCompleted)
     }
@@ -303,10 +314,6 @@ object SuvorovProgress {
 
   private fun processInvocationEventsWithoutDialog(awaitedValue: Deferred<*>, showingDelay: Int) {
     eternalStealer.dispatchAllEventsForTimeout(showingDelay.toLong(), awaitedValue)
-  }
-
-  private fun sleep() {
-    Thread.sleep(0, 100_000)
   }
 
   private fun processAllExistingEventsInEternalStealer() {

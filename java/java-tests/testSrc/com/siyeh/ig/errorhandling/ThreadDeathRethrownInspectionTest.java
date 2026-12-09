@@ -15,36 +15,42 @@
  */
 package com.siyeh.ig.errorhandling;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public class ThreadDeathRethrownInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
-  @Override
-  protected String[] getEnvironmentClasses() {
+@AnalysisHostTest
+public class ThreadDeathRethrownInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new ThreadDeathRethrownInspection(), getEnvironmentClasses());
+
+  private static String[] getEnvironmentClasses() {
     return new String[] {"package java.lang;" +
                          "public class ThreadDeath extends Error {}"};
   }
 
+  @Test
   public void testSimple() {
-    doStatementTest("try {" +
+    inspectionFixture.get().doStatementTest("try {" +
                     "  System.out.println(\"foo\");" +
                     "} catch (ThreadDeath /*ThreadDeath 'e' not rethrown*/e/**/) {" +
                     "  e.printStackTrace();" +
                     "}");
   }
 
+  @Test
   public void testNoWarn() {
-    doStatementTest("try {" +
+    inspectionFixture.get().doStatementTest("try {" +
                     "  System.out.println(\"foo\");" +
                     "} catch (ThreadDeath e) {" +
                     "  e.printStackTrace();" +
                     "  throw e;" +
                     "}");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new ThreadDeathRethrownInspection();
   }
 }

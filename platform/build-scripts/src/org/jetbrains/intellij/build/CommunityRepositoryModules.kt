@@ -5,13 +5,14 @@ package org.jetbrains.intellij.build
 
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toPersistentList
 import org.jetbrains.intellij.build.dependencies.BuildDependenciesDownloader
 import org.jetbrains.intellij.build.dependencies.BuildDependenciesExtractOptions
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAsset
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetMapping
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSource
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSpec
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetTransform
+import org.jetbrains.intellij.build.dev.LayoutAsset
+import org.jetbrains.intellij.build.dev.LayoutAssetMapping
+import org.jetbrains.intellij.build.dev.LayoutAssetSource
+import org.jetbrains.intellij.build.dev.LayoutAssetSpec
+import org.jetbrains.intellij.build.dev.LayoutAssetTransform
 import org.jetbrains.intellij.build.impl.BundledMavenDownloader
 import org.jetbrains.intellij.build.impl.LibraryPackMode
 import org.jetbrains.intellij.build.impl.ModuleItem
@@ -31,9 +32,12 @@ import org.jetbrains.intellij.build.impl.projectStructureMapping.ProjectLibraryE
 import org.jetbrains.intellij.build.io.copyDir
 import org.jetbrains.intellij.build.io.copyFile
 import org.jetbrains.intellij.build.io.copyFileToDir
-import org.jetbrains.intellij.build.io.defaultLibrarySourcesNamesFilter
 import org.jetbrains.intellij.build.kotlin.CommunityKotlinPluginBuilder
+import org.jetbrains.intellij.build.productLayout.COMPOSE_PLUGIN_MODULE
+import org.jetbrains.intellij.build.productLayout.JNA_PLUGIN_MODULE
+import org.jetbrains.intellij.build.productLayout.PTY4J_PLUGIN_MODULE
 import org.jetbrains.intellij.build.python.PythonCommunityPluginModules
+import org.jetbrains.intellij.build.python.withBundledPydevdNativeDeps
 import org.jetbrains.intellij.build.python.withBundledPyrefly
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
@@ -41,6 +45,7 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.invariantSeparatorsPathString
 
 /**
  * Specifies non-trivial layout for all plugins that sources are located in 'community' and 'contrib' repositories
@@ -48,9 +53,6 @@ import java.util.Locale
 fun getCommunityRepositoryPlugins(): PersistentList<PluginLayout> {
   return persistentListOf(
     plugin("intellij.ant") { spec ->
-      spec.mainJarName = "antIntegration.jar"
-      spec.withModule("intellij.ant.jps", "ant-jps.jar")
-
       spec.withGeneratedResources(ANT_DISTRIBUTION_DEV_SPEC) { dir, buildContext ->
         copyAnt(mainModule = spec.mainModule, pluginDir = dir, context = buildContext)
       }
@@ -58,43 +60,13 @@ fun getCommunityRepositoryPlugins(): PersistentList<PluginLayout> {
     plugin("intellij.laf.macos") { spec ->
       spec.bundlingRestrictions.supportedOs = persistentListOf(OsFamily.MACOS)
     },
-    plugin("intellij.webp") { spec ->
-      for (platform in SUPPORTED_DISTRIBUTIONS) {
-        val (os, arch) = platform
-        spec.withGeneratedPlatformResources(platform, webpLayoutAssetSpec(os, arch)) { targetDir, context ->
-          copyFileToDir(NativeBinaryDownloader.getLibWebp(context, os, arch), targetDir.resolve("lib/libwebp/${os.dirName}/${arch.dirName}"))
-        }
-      }
-    },
-    plugin("intellij.webp") { spec ->
-      spec.bundlingRestrictions.marketplace = true
-      spec.withGeneratedResources(allWebpLayoutAssetSpec()) { targetDir, context ->
-        for ((os, arch, _) in SUPPORTED_DISTRIBUTIONS) {
-          copyFileToDir(NativeBinaryDownloader.getLibWebp(context, os, arch), targetDir.resolve("lib/libwebp/${os.dirName}/${arch.dirName}"))
-        }
-      }
-    },
+    *allWebpPlugins().toList().toTypedArray(),
     plugin("intellij.laf.win10") { spec ->
       spec.bundlingRestrictions.supportedOs = persistentListOf(OsFamily.WINDOWS)
     },
-    plugin("intellij.java.guiForms.designer") { spec ->
-      spec.directoryName = "uiDesigner"
-      spec.mainJarName = "uiDesigner.jar"
-      spec.withModule("intellij.java.guiForms.jps", "jps/java-guiForms-jps.jar")
-    },
     CommunityKotlinPluginBuilder.kotlinPlugin(),
-    pluginAuto(listOf("intellij.vcs.git")) { spec ->
-      spec.withModule("intellij.vcs.git.rt", "git4idea-rt.jar")
-    },
-    pluginAuto(listOf("intellij.xpath")) { spec ->
-      spec.withModule("intellij.xpath.rt", "rt/xslt-rt.jar")
-    },
-    pluginAutoWithCustomDirName("intellij.tasks.core") { spec ->
-      spec.directoryName = "tasks"
-      spec.withModule("intellij.tasks")
-      spec.withModule("intellij.tasks.compatibility")
-      spec.withModule("intellij.tasks.java")
-    },
+    CommunityKotlinPluginBuilder.kotlinScriptingPlugin(),
+    CommunityKotlinPluginBuilder.kotlinBasicPlugin(),
     // The relative paths below (`lib/maven3`, `lib/intellij.maven.server3`, ...) are a runtime contract, not an
     // internal packaging detail: the Maven plugin reads them back at runtime through
     // `MavenClasspathBuilder.addMavenServerLibraries` and `MavenDistributionsCache.resolveEmbeddedMavenHome`.
@@ -184,55 +156,17 @@ fun getCommunityRepositoryPlugins(): PersistentList<PluginLayout> {
       spec.withModule("intellij.maven.artifactResolver.common", "artifact-resolver-m31.jar")
       spec.withModule("intellij.maven.server", relativeJarPath = "maven-server.jar")
     },
-    pluginAuto(
-      listOf(
-        "intellij.gradle.plugin",
-        "intellij.gradle",
-        "intellij.gradle.common",
-      )
-    ) { spec ->
-      spec.withModule("intellij.gradle.toolingProxy", "gradle-tooling-proxy.jar")
-      spec.withModule("intellij.gradle.toolingExtension", "gradle-tooling-extension-api.jar")
-      spec.withModule("intellij.gradle.toolingExtension.impl", "gradle-tooling-extension-impl.jar")
-      spec.withModule("intellij.libraries.groovy", "groovy.jar")
-      spec.withModule("intellij.libraries.groovy.ant", "groovy-ant.jar")
+    pluginAuto("intellij.gradle.plugin") { spec ->
       spec.withProjectLibrary("Ant", "ant", LibraryPackMode.STANDALONE_SEPARATE)
     },
-    pluginAuto(listOf("intellij.gradle.java.plugin", "intellij.gradle.java", "intellij.gradle.jps")),
-    pluginAuto("intellij.junit") { spec ->
-      spec.withModule("intellij.junit.rt", "junit-rt.jar")
-      spec.withModule("intellij.junit.v5.rt", "junit5-rt.jar")
-      spec.withModule("intellij.junit.v6.rt", "junit6-rt.jar")
-    },
-    plugin("intellij.testng") { spec ->
-      spec.mainJarName = "testng-plugin.jar"
-      spec.withModule("intellij.testng.rt", "testng-rt.jar")
-    },
     pluginAuto(listOf("intellij.devkit")) { spec ->
-      spec.withModule("intellij.devkit.jps")
-
       spec.bundlingRestrictions.includeInDistribution = PluginDistribution.NOT_FOR_PUBLIC_BUILDS
-    },
-    pluginAuto(listOf("intellij.eclipse")) { spec ->
-      spec.withModule("intellij.eclipse.jps", "eclipse-jps.jar")
-      spec.withModule("intellij.eclipse.common", "eclipse-common.jar")
     },
     plugin("intellij.java.coverage") { spec ->
       // explicitly pack JaCoCo as a separate JAR
       spec.withModuleLibrary(libraryName = "JaCoCo", moduleName = "intellij.java.coverage", relativeOutputPath = "jacoco.jar")
     },
-    plugin("intellij.java.decompiler") { spec ->
-      spec.directoryName = "java-decompiler"
-      spec.mainJarName = "java-decompiler.jar"
-      spec.withModule("intellij.java.decompiler.engine", spec.mainJarName)
-    },
-    pluginAutoWithCustomDirName("intellij.javaFX.community", "javaFX") { spec ->
-      spec.withModule("intellij.javaFX.jps")
-      spec.withModule("intellij.javaFX.common", "javaFX-common.jar")
-      spec.withModule("intellij.javaFX.sceneBuilder", "rt/sceneBuilderBridge.jar")
-    },
     pluginAuto("intellij.terminal") { spec ->
-      spec.withModule("intellij.terminal.completion")
       spec.withResource("resources/shell-integrations", "shell-integrations")
       // bundle the libghostty-vt native library
       for (platform in SUPPORTED_DISTRIBUTIONS) {
@@ -244,32 +178,30 @@ fun getCommunityRepositoryPlugins(): PersistentList<PluginLayout> {
         }
       }
     },
-    pluginAuto(listOf("intellij.textmate.plugin")) { spec ->
+    pluginAuto("intellij.textmate.plugin") { spec ->
       spec.withResourceFromModule("intellij.textmate", "lib/bundles", "lib/bundles")
     },
-    PythonCommunityPluginModules.pythonCommunityPluginLayout { spec ->
+    *PythonCommunityPluginModules.pythonCommunityPluginLayouts { spec ->
       spec.withBundledPyrefly()
-    },
+      spec.withBundledPydevdNativeDeps()
+    }.toTypedArray(),
+    TomlPluginLayout.tomlBasicPlugin(),
     androidDesignPlugin(),
-    pluginAuto(listOf("intellij.completionMlRankingModels")) { spec ->
+    pluginAuto("intellij.completionMlRankingModels") { spec ->
       spec.bundlingRestrictions.includeInDistribution = PluginDistribution.NOT_FOR_RELEASE
     },
-    pluginAuto(listOf("intellij.statsCollector")) { spec ->
+    pluginAuto("intellij.statsCollector") { spec ->
       spec.bundlingRestrictions.includeInDistribution = PluginDistribution.NOT_FOR_RELEASE
     },
-    pluginAuto(listOf("intellij.findUsagesMl")) { spec ->
+    pluginAuto("intellij.findUsagesMl") { spec ->
       spec.bundlingRestrictions.includeInDistribution = PluginDistribution.NOT_FOR_RELEASE
     },
-    pluginAutoWithCustomDirName("intellij.lombok.plugin") { spec ->
-      spec.directoryName = "lombok"
-    },
-    pluginAuto(listOf("intellij.compilation.charts")) { spec ->
-      spec.withModule("intellij.compilation.charts.jps")
-    },
-    pluginAuto("intellij.java.jshell") { spec ->
-      spec.withModule("intellij.java.jshell.protocol", "jshell-protocol.jar")
-    },
-  ).addingAll(allJcefPlugins().toList())
+  )
+    .addingAll(createJnaPluginLayouts())
+    .addingAll(createPty4jPluginLayouts())
+    .addingAll(createVcsPluginLayouts())
+    .addingAll(createComposePluginLayouts())
+    .addingAll(allJcefPlugins().toList())
 }
 
 private fun androidDesignPlugin(mainModuleName: String = "intellij.android.design-plugin.descriptor"): PluginLayout {
@@ -303,21 +235,11 @@ private fun androidDesignPlugin(mainModuleName: String = "intellij.android.desig
 }
 
 fun getContribRepositoryPlugins(): List<PluginLayout> = java.util.List.of(
-  pluginAuto("intellij.errorProne") { spec ->
-    spec.withModule("intellij.errorProne.jps", "jps/errorProne-jps.jar")
-  },
-  pluginAuto("intellij.cucumber.java") { spec ->
-    spec.withModule("intellij.cucumber.jvmFormatter", "cucumber-jvmFormatter.jar")
-    spec.withModule("intellij.cucumber.jvmFormatter3", "cucumber-jvmFormatter3.jar")
-    spec.withModule("intellij.cucumber.jvmFormatter4", "cucumber-jvmFormatter4.jar")
-    spec.withModule("intellij.cucumber.jvmFormatter5", "cucumber-jvmFormatter5.jar")
-  },
   pluginAuto("intellij.serial.monitor") { spec ->
     // jSerialComm java JAR - Remember to update the binary dependency when updating to a new version!
     spec.withProjectLibrary("jetbrains.intellij.deps.jSerialComm", LibraryPackMode.STANDALONE_SEPARATE)
 
-    // jSerialComm native library. Keep the content hash in lockstep with `jserialcomm_url` in
-    // `community/build/dev_launch_dependencies.bzl`.
+    // jSerialComm native library. `contrib/serial-monitor/downloads.bzl` reads `JSERIALCOMM_NATIVE_HASH`.
     spec.withGeneratedResources(jSerialCommLayoutAssetSpec()) { targetDir, context ->
       val uri = URI.create(jSerialCommDownloadUrl())
       val downloaded = BuildDependenciesDownloader.downloadFileToCacheLocation(context.paths.communityHomeDirRoot, uri, context.httpSession)
@@ -342,6 +264,91 @@ private fun jcefCrossPlatformEmpty(): PluginLayout {
   return plugin("intellij.jcef.plugin") { // cross-platform distribution comes without JCEF binaries
     it.bundlingRestrictions.includeInDistribution = PluginDistribution.CROSS_PLATFORM_DIST_ONLY
   }
+}
+
+private fun allWebpPlugins(): Sequence<PluginLayout> {
+  fun copyWebpNativeParts(context: BuildContext, os: OsFamily, arch: JvmArchitecture, targetDir: Path) {
+    copyFileToDir(NativeBinaryDownloader.getLibWebp(context, os, arch), targetDir.resolve("lib/libwebp/${os.dirName}/${arch.dirName}"))
+  }
+
+  return SUPPORTED_DISTRIBUTIONS.asSequence().map { platform ->
+    plugin("intellij.webp") { spec ->
+      val (os, arch) = platform
+      spec.withGeneratedPlatformResources(platform, webpLayoutAssetSpec(os, arch)) { targetDir, context ->
+        copyWebpNativeParts(context, os, arch, targetDir)
+      }
+      spec.bundlingRestrictions.supportedOs = persistentListOf(os)
+      spec.bundlingRestrictions.supportedArch = persistentListOf(arch)
+      patchOsSpecificPluginXml(spec, os, arch)
+      spec.withCustomVersion(osArchPluginVersion(os = os, arch = arch))
+    }
+  } + plugin("intellij.webp") { spec ->
+    spec.bundlingRestrictions.includeInDistribution = PluginDistribution.CROSS_PLATFORM_DIST_ONLY
+    spec.withGeneratedResources(allWebpLayoutAssetSpec()) { targetDir, context ->
+      for ((os, arch, _) in SUPPORTED_DISTRIBUTIONS) {
+        copyWebpNativeParts(context, os, arch, targetDir)
+      }
+    }
+  } + plugin("intellij.webp") { spec ->
+      spec.bundlingRestrictions.marketplace = true
+      spec.withGeneratedResources(allWebpLayoutAssetSpec()) { targetDir, context ->
+        for ((os, arch, _) in SUPPORTED_DISTRIBUTIONS) {
+          copyWebpNativeParts(context, os, arch, targetDir)
+        }
+      }
+    }
+}
+
+/**
+ * Returns layouts of the JNA plugin for different operating systems and architectures.
+ * JNA plugin has different distributions because it unpacks platform-dependent libraries from JNA library.
+ */
+fun createJnaPluginLayouts(): PersistentList<PluginLayout> {
+  return createPlatformSpecificLayouts(JNA_PLUGIN_MODULE)
+}
+
+/**
+ * Returns layouts of the PTY4J plugin for different operating systems and architectures.
+ * PTY4J plugin has different distributions because it unpacks platform-dependent libraries from pty4j library.
+ */
+fun createPty4jPluginLayouts(): PersistentList<PluginLayout> {
+  return createPlatformSpecificLayouts(PTY4J_PLUGIN_MODULE)
+}
+
+/**
+ * Returns layouts of the VCS plugin for different operating systems and architectures.
+ * VCS plugin has different distributions because it unpacks platform-dependent libraries from `intellij.libraries.sqlite.native` library.
+ */
+private fun createVcsPluginLayouts(): PersistentList<PluginLayout> {
+  return createPlatformSpecificLayouts("intellij.platform.vcs.plugin")
+}
+
+/**
+ * Returns layouts of the Compose plugin for different operating systems and architectures.
+ * Compose plugin has different distributions because it unpacks platform-dependent libraries from `intellij.libraries.skiko` library.
+ */
+private fun createComposePluginLayouts(): PersistentList<PluginLayout> {
+  return createPlatformSpecificLayouts(COMPOSE_PLUGIN_MODULE)
+}
+
+/**
+ * Create default per-platform layouts for a plugin which `plugin.xml` is located in `mainModule`.
+ * While the layouts themselves don't specify platform-specific customizations, this may be needed if platfrom-specific parts are extracted from libraries by the build scripts.
+ */
+private fun createPlatformSpecificLayouts(mainModule: String): PersistentList<PluginLayout> {
+  val crossPlatformPlugin = plugin(mainModule) {
+    it.bundlingRestrictions.includeInDistribution = PluginDistribution.CROSS_PLATFORM_DIST_ONLY
+  }
+
+  fun platformSpecificPlugin(os: OsFamily, arch: JvmArchitecture): PluginLayout {
+    return plugin(mainModule) { spec ->
+      spec.bundlingRestrictions.supportedOs = persistentListOf(os)
+      spec.bundlingRestrictions.supportedArch = persistentListOf(arch)
+      patchOsSpecificPluginXml(spec, os, arch)
+      spec.withCustomVersion(osArchPluginVersion(os = os, arch = arch))
+    }
+  }
+  return (SUPPORTED_DISTRIBUTIONS.map { (os, arch, _) -> platformSpecificPlugin(os, arch) } + crossPlatformPlugin).toPersistentList()
 }
 
 /**
@@ -480,7 +487,9 @@ private fun createAndroidPluginLayout(
 
     // android-common.jar
     spec.withModule("intellij.android.common", "android-common.jar")
+    spec.withModule("intellij.android.concurrency", "android-common.jar")
     spec.withModule("intellij.android.jps.model", "android-common.jar")
+    spec.withModule("intellij.android.studio-flags", "android-common.jar")
 
     //android-gradle-tooling.jar
     spec.withModule("intellij.android.gradle-tooling.api", "android-gradle.jar")
@@ -591,6 +600,7 @@ private fun createAndroidPluginLayout(
     spec.withModule("intellij.android.projectSystem", "android.jar")
     spec.withModule("intellij.android.render-resources", "android.jar")
     spec.withModule("intellij.android.rendering", "android.jar")
+    spec.withModule("intellij.android.layoutlib", "android.jar")
     spec.withModule("intellij.android.room", "android.jar")
     //spec.withModule("intellij.android.samples-browser", "android.jar") AS Koala Merge
     spec.withModule("intellij.android.screenshot-test", "android.jar")
@@ -755,51 +765,35 @@ private fun createAndroidPluginLayout(
   }
 }
 
-fun groovyPlugin(additionalModules: List<String> = emptyList(), addition: ((PluginLayout.PluginLayoutSpec) -> Unit)? = null): PluginLayout {
-  return pluginAutoWithCustomDirName("intellij.groovy") { spec ->
-    spec.directoryName = "Groovy"
-    spec.mainJarName = "Groovy.jar"
-    spec.withModules(
-      listOf(
-        "intellij.groovy.psi",
-        "intellij.groovy.structuralSearch",
-      )
-    )
-    spec.withModule("intellij.groovy.jps", "groovy-jps.jar")
-    spec.withModule("intellij.groovy.rt", "groovy-rt.jar")
-    spec.withModule("intellij.groovy.spock.rt", "groovy-spock-rt.jar")
-    spec.withModule("intellij.groovy.rt.classLoader", "groovy-rt-class-loader.jar")
-    spec.withModule("intellij.groovy.constants.rt", "groovy-constants-rt.jar")
-    spec.withModules(additionalModules)
-
+fun groovyPlugin(): PluginLayout {
+  return pluginAuto("intellij.groovy") { spec ->
     spec.withResourceFromModule("intellij.groovy.psi", "standardDsls", "lib/standardDsls")
     spec.withResource("hotswap/gragent.jar", "lib/agent")
     spec.withResourceFromModule("intellij.groovy.psi", "resources/conf/console.groovy", "lib")
-    addition?.invoke(spec)
   }
 }
 
 
-private fun webpLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_libwebp//:files", "libwebp.tar.gz")),
+private fun webpLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@libwebp_natives//:files", "libwebp.tar.gz")),
     assets = listOf(webpLayoutAsset(os, arch)),
   )
 }
 
-private fun allWebpLayoutAssetSpec(): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_libwebp//:files", "libwebp.tar.gz")),
+private fun allWebpLayoutAssetSpec(): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@libwebp_natives//:files", "libwebp.tar.gz")),
     assets = SUPPORTED_DISTRIBUTIONS.map { (os, arch, _) -> webpLayoutAsset(os, arch) },
   )
 }
 
-private fun webpLayoutAsset(os: OsFamily, arch: JvmArchitecture): DevPluginLayoutAsset {
-  return DevPluginLayoutAsset(
+private fun webpLayoutAsset(os: OsFamily, arch: JvmArchitecture): LayoutAsset {
+  return LayoutAsset(
     destination = "lib/libwebp/${os.dirName}/${arch.dirName}",
     sources = listOf(0),
-    transform = DevPluginLayoutAssetTransform.archiveTree(
-      mappings = listOf(DevPluginLayoutAssetMapping(
+    transform = LayoutAssetTransform.archiveTree(
+      mappings = listOf(LayoutAssetMapping(
         pattern = "${os.osName}-${arch.archName}/${os.libraryName("webp_jni")}",
         stripComponents = 1,
       )),
@@ -807,15 +801,15 @@ private fun webpLayoutAsset(os: OsFamily, arch: JvmArchitecture): DevPluginLayou
   )
 }
 
-private fun terminalLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): DevPluginLayoutAssetSpec {
+private fun terminalLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): LayoutAssetSpec {
   val platformDirectory = "${os.osName.lowercase()}-${arch.archName.lowercase()}"
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_libghostty//:files", "libghostty-vt.zip.zst")),
-    assets = listOf(DevPluginLayoutAsset(
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@libghostty_vt//:files", "libghostty-vt.zip.zst")),
+    assets = listOf(LayoutAsset(
       destination = "libghostty-vt/$platformDirectory",
       sources = listOf(0),
-      transform = DevPluginLayoutAssetTransform.archiveTree(
-        mappings = listOf(DevPluginLayoutAssetMapping(
+      transform = LayoutAssetTransform.archiveTree(
+        mappings = listOf(LayoutAssetMapping(
           pattern = "$platformDirectory/${os.libraryName("ghostty-vt")}",
           stripComponents = 1,
         )),
@@ -824,60 +818,60 @@ private fun terminalLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): DevPlu
   )
 }
 
-private fun jcefLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_${devLaunchPlatform(os, arch)}_jcef//:files", "jcef.tar.gz")),
-    assets = listOf(DevPluginLayoutAsset(
+private fun jcefLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@jcef_${devLaunchPlatform(os, arch)}//:files", "jcef.tar.gz")),
+    assets = listOf(LayoutAsset(
       destination = "jcef",
       sources = listOf(0),
-      transform = DevPluginLayoutAssetTransform.archiveTree(
+      transform = LayoutAssetTransform.archiveTree(
         stripComponents = 1,
         mappings = listOf(
-          DevPluginLayoutAssetMapping(pattern = "jcef/**", stripComponents = 1),
-          DevPluginLayoutAssetMapping(),
+          LayoutAssetMapping(pattern = "jcef/**", stripComponents = 1),
+          LayoutAssetMapping(),
         ),
       ),
     )),
   )
 }
 
-private fun mavenDistributionLayoutAssetSpec(): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_maven//:files", "apache-maven-bin.zip")),
-    assets = listOf(DevPluginLayoutAsset(
+private fun mavenDistributionLayoutAssetSpec(): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@bundled_maven//:files", "apache-maven-bin.zip")),
+    assets = listOf(LayoutAsset(
       destination = "lib/maven3",
       sources = listOf(0),
-      transform = DevPluginLayoutAssetTransform.archiveTree(stripComponents = 1),
+      transform = LayoutAssetTransform.archiveTree(stripComponents = 1),
     )),
   )
 }
 
-private fun maven3LibrariesLayoutAssetSpec(): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
+private fun maven3LibrariesLayoutAssetSpec(): LayoutAssetSpec {
+  return LayoutAssetSpec(
     sources = listOf(
-      mavenLibrariesDirectory("@dev_launch_maven3_libraries//:files", "maven3-libraries"),
-      mavenLibrariesDirectory("@dev_launch_maven_telemetry_libraries//:files", "maven-telemetry-libraries"),
+      mavenLibrariesDirectory("@bundled_maven3_libraries//:files", "maven3-libraries"),
+      mavenLibrariesDirectory("@bundled_maven_telemetry_libraries//:files", "maven-telemetry-libraries"),
     ),
     assets = listOf(0, 1).map { source ->
-      DevPluginLayoutAsset(destination = "lib/intellij.maven.server3", sources = listOf(source), mode = 420)
+      LayoutAsset(destination = "lib/intellij.maven.server3", sources = listOf(source), mode = 420)
     },
   )
 }
 
-private fun maven4LibrariesLayoutAssetSpec(): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(mavenLibrariesDirectory("@dev_launch_maven_telemetry_libraries//:files", "maven-telemetry-libraries")),
-    assets = listOf(DevPluginLayoutAsset(destination = "lib/intellij.maven.server4", sources = listOf(0), mode = 420)),
+private fun maven4LibrariesLayoutAssetSpec(): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(mavenLibrariesDirectory("@bundled_maven_telemetry_libraries//:files", "maven-telemetry-libraries")),
+    assets = listOf(LayoutAsset(destination = "lib/intellij.maven.server4", sources = listOf(0), mode = 420)),
   )
 }
 
 /** The jars of one `dev_launch_*` Maven repository, as a tree. The repository holds nothing else, so a layout names no versioned jar. */
-private fun mavenLibrariesDirectory(label: String, fileName: String): DevPluginLayoutAssetSource.BazelTarget {
-  return DevPluginLayoutAssetSource.BazelTarget(label = label, kind = "directory", fileName = fileName, prefix = "")
+private fun mavenLibrariesDirectory(label: String, fileName: String): LayoutAssetSource.BazelTarget {
+  return LayoutAssetSource.BazelTarget(label = label, kind = "directory", fileName = fileName, prefix = "")
 }
 
-private fun downloadArchive(label: String, fileName: String): DevPluginLayoutAssetSource.BazelTarget {
-  return DevPluginLayoutAssetSource.BazelTarget(label = label, kind = "archive", fileName = fileName)
+private fun downloadArchive(label: String, fileName: String): LayoutAssetSource.BazelTarget {
+  return LayoutAssetSource.BazelTarget(label = label, kind = "archive", fileName = fileName)
 }
 
 /** The content hash of the jSerialComm native zip. Keep in lockstep with `jserialcomm_url` in the launch deps. */
@@ -885,27 +879,27 @@ private const val JSERIALCOMM_NATIVE_HASH: String = "9a7813435b79aa2e23c7f2a78f1
 
 /** The URL of the jSerialComm native zip the serial-monitor plugin unpacks into `bin/`. */
 private fun jSerialCommDownloadUrl(): String =
-  "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/jSerialComm/$JSERIALCOMM_NATIVE_HASH/jSerialComm.zip"
+  "https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies/jSerialComm/$JSERIALCOMM_NATIVE_HASH/jSerialComm.zip"
 
 /** The native jSerialComm archive unpacked into the serial-monitor plugin's `bin/`. */
-private fun jSerialCommLayoutAssetSpec(): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_jserialcomm//:files", "jSerialComm.zip")),
-    assets = listOf(DevPluginLayoutAsset(
+private fun jSerialCommLayoutAssetSpec(): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@jserialcomm_natives//:files", "jSerialComm.zip")),
+    assets = listOf(LayoutAsset(
       destination = "bin",
       sources = listOf(0),
-      transform = DevPluginLayoutAssetTransform.archiveTree(),
+      transform = LayoutAssetTransform.archiveTree(),
     )),
   )
 }
 
 /**
- * Declares the restart helper at `bin/restarter` for every target platform. The dev distribution packs it out of
+ * Declares the restart helper at `bin/restarter` for every target platform. The Bazel engine packs it out of
  * the `restarter` archive; production and a complete dev build copy it beside the other `bin` files, where the
  * cross-platform zip leaves it out and the mac signing pass covers it.
  */
 fun PlatformLayout.withRestarter() {
-  for (os in OsFamily.entries) {
+  for (os in OsFamily.ALL) {
     for (arch in JvmArchitecture.entries) {
       withOsSpecificFiles(os, arch, restarterLayoutAssetSpec(os, arch)) { distributionDir, context ->
         listOf(copyNativeBinFileToDir(NativeBinaryDownloader.getRestarter(context, os, arch), distributionDir.resolve("bin")))
@@ -914,14 +908,14 @@ fun PlatformLayout.withRestarter() {
   }
 }
 
-private fun restarterLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): DevPluginLayoutAssetSpec {
-  return DevPluginLayoutAssetSpec(
-    sources = listOf(downloadArchive("@dev_launch_restarter//:files", "restarter.tar.gz")),
-    assets = listOf(DevPluginLayoutAsset(
+private fun restarterLayoutAssetSpec(os: OsFamily, arch: JvmArchitecture): LayoutAssetSpec {
+  return LayoutAssetSpec(
+    sources = listOf(downloadArchive("@restarter//:files", "restarter.tar.gz")),
+    assets = listOf(LayoutAsset(
       destination = "bin",
       sources = listOf(0),
-      transform = DevPluginLayoutAssetTransform.archiveTree(
-        mappings = listOf(DevPluginLayoutAssetMapping(pattern = NativeBinaryDownloader.restarterArchivePath(os, arch), stripComponents = 1)),
+      transform = LayoutAssetTransform.archiveTree(
+        mappings = listOf(LayoutAssetMapping(pattern = NativeBinaryDownloader.restarterArchivePath(os, arch), stripComponents = 1)),
       ),
       mode = 493, // 0755: an executable
     )),
@@ -940,47 +934,45 @@ private fun copyMavenLibraries(libraries: List<BundledMavenDownloader.MavenLibra
 }
 
 /**
- * The dev distribution omits the Ant distribution of the Ant plugin. The plugin is a marketplace plugin that no
- * dev-distribution product includes, and it finds `community/lib/ant` itself when it runs from sources.
+ * The distribution omits the Ant distribution of the Ant plugin. The plugin is a marketplace plugin that no
+ * distribution product includes, and it finds `community/lib/ant` itself when it runs from sources.
  */
-private val ANT_DISTRIBUTION_DEV_SPEC: DevPluginLayoutAssetSpec = DevPluginLayoutAssetSpec.OMITTED
+private val ANT_DISTRIBUTION_DEV_SPEC: LayoutAssetSpec = LayoutAssetSpec.OMITTED
 
+/**
+ * Copies the Ant distribution to the `dist` directory of the Ant plugin. The jars keep their names, and the `BUILD.bazel` file is
+ * left out. The `ant_distribution` target in `community/plugins/ant/BUILD.bazel` defines the same layout for the `ij_plugin` rule.
+ */
 private fun copyAnt(mainModule: String, pluginDir: Path, context: BuildContext): List<DistributionFileEntry> {
   val antDir = pluginDir.resolve("dist")
   return spanBuilder("copy Ant lib").setAttribute("antDir", antDir.toString()).use {
-    val sources = ArrayList<ZipSource>()
-    val antTargetFile = antDir.resolve("ant.jar")
-    val antModuleItem = ModuleItem(mainModule, relativeOutputFile = antTargetFile.fileName.toString(), reason = "ant")
-    val libraryData = ProjectLibraryData(libraryName = "Ant", packMode = LibraryPackMode.STANDALONE_MERGED, reason = "ant", owner = antModuleItem)
+    val antHome = context.paths.communityHomeDir.resolve("lib/ant")
+    val jars = ArrayList<Path>()
     copyDir(
-      sourceDir = context.paths.communityHomeDir.resolve("lib/ant"),
+      sourceDir = antHome,
       targetDir = antDir,
-      dirFilter = { !it.endsWith("src") },
       fileFilter = { file ->
-        if (file.toString().endsWith(".jar")) {
-          sources.add(ZipSource(file = file, distributionFileEntryProducer = null, filter = ::defaultLibrarySourcesNamesFilter, moduleName = null))
-          false
+        val fileName = file.fileName.toString()
+        if (fileName.endsWith(".jar")) {
+          jars.add(file)
         }
-        else {
-          true
-        }
+        fileName != "BUILD.bazel"
       },
     )
-    sources.sort()
+    jars.sort()
 
-    checkForNoDiskSpace(context) {
-      buildJar(targetFile = antTargetFile, sources = sources)
-    }
-
-    sources.map { source ->
+    val antModuleItem = ModuleItem(mainModule, relativeOutputFile = "ant.jar", reason = "ant")
+    val libraryData = ProjectLibraryData(libraryName = "Ant", packMode = LibraryPackMode.STANDALONE_SEPARATE, reason = "ant", owner = antModuleItem)
+    jars.map { jar ->
+      val relativePath = antHome.relativize(jar).invariantSeparatorsPathString
       ProjectLibraryEntry(
-        path = antTargetFile,
+        path = antDir.resolve(relativePath),
         data = libraryData,
-        libraryFile = source.file,
-        canonicalLibraryPath = context.paths.communityHomeDir.relativize(source.file).toString(),
+        libraryFile = jar,
+        canonicalLibraryPath = context.paths.communityHomeDir.relativize(jar).invariantSeparatorsPathString,
         hash = 0,
         size = 0,
-        relativeOutputFile = "dist/ant.jar",
+        relativeOutputFile = "dist/$relativePath",
       )
     }
   }

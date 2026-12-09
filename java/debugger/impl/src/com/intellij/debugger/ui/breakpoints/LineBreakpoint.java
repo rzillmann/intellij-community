@@ -6,6 +6,7 @@
  */
 package com.intellij.debugger.ui.breakpoints;
 
+import com.intellij.debugger.BytecodeInspector;
 import com.intellij.debugger.DebuggerManagerEx;
 import com.intellij.debugger.JavaDebuggerBundle;
 import com.intellij.debugger.JvmDebuggerUtils;
@@ -13,12 +14,12 @@ import com.intellij.debugger.SourcePosition;
 import com.intellij.debugger.engine.ContextUtil;
 import com.intellij.debugger.engine.DebugProcessImpl;
 import com.intellij.debugger.engine.DebuggerManagerThreadImpl;
-import com.intellij.debugger.engine.DebuggerUtils;
 import com.intellij.debugger.engine.InstrumentationBreakpointState;
+import com.intellij.debugger.engine.JVMNameUtil;
 import com.intellij.debugger.impl.DebuggerUtilsEx;
 import com.intellij.debugger.jdi.MethodBytecodeUtil;
-import com.intellij.icons.AllIcons;
 import com.intellij.debugger.source.DebuggerSourceFileResolver;
+import com.intellij.icons.AllIcons;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
@@ -60,6 +61,7 @@ import com.sun.jdi.Location;
 import com.sun.jdi.Method;
 import com.sun.jdi.ObjectCollectedException;
 import com.sun.jdi.ReferenceType;
+import com.sun.jdi.VirtualMachine;
 import com.sun.jdi.event.LocatableEvent;
 import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.NonNls;
@@ -154,16 +156,18 @@ public class LineBreakpoint<P extends JavaBreakpointProperties> extends Breakpoi
         }).filter(l -> acceptLocation(debugProcess, classType, l)).toList();
 
         if (getProperties() instanceof JavaLineBreakpointProperties props && props.isConditionalReturn()) {
-          if (DebuggerUtils.isAndroidVM(classType.virtualMachine())) {
+          VirtualMachine vm = classType.virtualMachine();
+          BytecodeInspector bytecodeInspector = BytecodeInspector.getInstance(vm);
+          if (bytecodeInspector == null) {
             XDebuggerManagerImpl.getNotificationGroup()
-              .createNotification(JavaDebuggerBundle.message("message.conditional.return.breakpoint.on.android"), MessageType.INFO)
+              .createNotification(JavaDebuggerBundle.message("message.conditional.return.breakpoint.not.supported", vm.name()), MessageType.INFO)
               .notify(debugProcess.getProject());
           }
-          else if (classType.virtualMachine().canGetBytecodes() && classType.virtualMachine().canGetConstantPool()) {
+          else {
             locations = locations.stream()
               .map(l -> l.method())
               .distinct()
-              .flatMap(m -> JavaLineBreakpointType.collectInlineConditionalReturnLocations(m, position.getLine() + 1))
+              .flatMap(m -> bytecodeInspector.findInlineConditionalReturnLocations(m, position.getLine() + 1).stream())
               .toList();
           }
         }
@@ -435,7 +439,10 @@ public class LineBreakpoint<P extends JavaBreakpointProperties> extends Breakpoi
     if (file instanceof PsiClassOwner) {
       return ReadAction.compute(() -> {
         PsiMethod method = DebuggerUtilsEx.findPsiMethod(file, offset);
-        return method != null ? method.getName() : null;
+        if (method == null) {
+          return null;
+        }
+        return method.isConstructor() ? method.getName() : JVMNameUtil.getJVMMethodName(method);
       });
     }
     return null;

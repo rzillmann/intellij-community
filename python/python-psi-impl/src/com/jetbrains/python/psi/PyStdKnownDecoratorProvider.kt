@@ -1,6 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.psi
 
+import org.jetbrains.annotations.ApiStatus
+
+@ApiStatus.Internal
 class PyStdKnownDecoratorProvider : PyKnownDecoratorProvider {
   override fun getKnownDecorators(): Collection<PyKnownDecorator> {
     return listOf(
@@ -16,7 +19,6 @@ class PyStdKnownDecoratorProvider : PyKnownDecoratorProvider {
       PyKnownDecorator.ABC_ABSTRACTCLASSMETHOD,
       PyKnownDecorator.ABC_ABSTRACTSTATICMETHOD,
       PyKnownDecorator.ABC_ABSTRACTPROPERTY,
-      PyKnownDecorator.ASYNCIO_TASKS_COROUTINE,
       PyKnownDecorator.ASYNCIO_COROUTINES_COROUTINE,
       PyKnownDecorator.TYPES_COROUTINE,
       PyKnownDecorator.UNITTEST_SKIP,
@@ -27,7 +29,6 @@ class PyStdKnownDecoratorProvider : PyKnownDecoratorProvider {
       PyKnownDecorator.TYPING_OVERLOAD,
       PyKnownDecorator.TYPING_OVERRIDE,
       PyKnownDecorator.TYPING_EXTENSIONS_OVERRIDE,
-      PyKnownDecorator.TYPING_RUNTIME,
       PyKnownDecorator.TYPING_RUNTIME_EXT,
       PyKnownDecorator.TYPING_RUNTIME_CHECKABLE,
       PyKnownDecorator.TYPING_RUNTIME_CHECKABLE_EXT,
@@ -56,6 +57,8 @@ class PyStdKnownDecoratorProvider : PyKnownDecoratorProvider {
       PyKnownDecorator.PYTEST_FIXTURES_FIXTURE,
       PyKnownDecorator.ENUM_MEMBER,
       PyKnownDecorator.ENUM_NONMEMBER,
+      PyKnownDecorator.ENUM_UNIQUE,
+      PyKnownDecorator.ENUM_PROPERTY,
       PyKnownDecorator.DISJOINT_BASE,
       PyKnownDecorator.DISJOINT_BASE_EXT,
     )

@@ -1,18 +1,30 @@
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-load("@rules_pkg//pkg:mappings.bzl", "pkg_filegroup", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_filegroup", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
+load("//platform/build-scripts/bazel-rules:ij_plugin_non_classpath_data.bzl", "ij_plugin_archive_data", "ij_plugin_library_entries")
+load("//platform/build-scripts/bazel-rules:unpack_archive.bzl", "unpack_zip_archive")
 load(":build_settings_test.bzl", "ij_plugin_settings_test_target")
+load(":directory_name_test.bzl", "directory_name_tests")
 load(":non_classpath_data_test.bzl", "non_classpath_data_attribute_tests")
+load(":packed_deps_entry_renaming_test.bzl", "packed_deps_entry_renaming_tests")
+load(":platform_specific_data_test.bzl", "platform_specific_data_tests")
+load(":plugin_output_file.bzl", "plugin_output_file")
 
 # A minimal plugin used to check that `ij_plugin` rule and the packager worker actually work.
 ij_plugin_module(
     name = "descriptor-module",
     module_name = "intellij.ijPluginPackagerSmoke",
     non_classpath_data = [
+        ":descriptor-archive-data",
         ":descriptor-data-dir",
         ":descriptor-data-root",
         ":descriptor-data",
+        ":descriptor-data-tree-files",
+        ":descriptor-executable-data",
+        ":descriptor-executable-tree",
     ],
     resource_strip_prefix = "descriptor/resources",
     resources = glob(["descriptor/resources/**/*"]),
@@ -47,6 +59,75 @@ pkg_files(
     name = "descriptor-data-root",
     srcs = ["descriptor/data"],
     renames = {"descriptor/data": ""},
+)
+
+pkg_files(
+    name = "descriptor-data-archive-files",
+    srcs = glob(["descriptor/data/**"]),
+    strip_prefix = strip_prefix.from_pkg("descriptor/data"),
+)
+
+pkg_zip(
+    name = "descriptor-data-archive",
+    srcs = [":descriptor-data-archive-files"],
+)
+
+# a directory that an action writes, not a source directory
+unpack_zip_archive(
+    name = "descriptor-data-tree",
+    archive = ":descriptor-data-archive",
+)
+
+pkg_files(
+    name = "descriptor-data-tree-files",
+    srcs = [":descriptor-data-tree"],
+)
+
+pkg_files(
+    name = "descriptor-executable-data",
+    srcs = ["descriptor/data/third.bin"],
+    attributes = pkg_attributes(mode = "0755"),
+    renames = {"descriptor/data/third.bin": "bin/tool"},
+)
+
+# the mode applies to each regular file of a directory that an action writes
+pkg_files(
+    name = "descriptor-executable-tree",
+    srcs = [":descriptor-data-tree"],
+    attributes = pkg_attributes(mode = "755"),
+    prefix = "bin",
+)
+
+pkg_files(
+    name = "descriptor-archive-executable-file",
+    srcs = ["descriptor/data/third.bin"],
+    attributes = pkg_attributes(mode = "0755"),
+    renames = {"descriptor/data/third.bin": "root/archive/tool"},
+)
+
+# `pkg_tar` gives the mode `0555` to a file without a mode
+pkg_files(
+    name = "descriptor-archive-plain-file",
+    srcs = ["descriptor/data/first.txt"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "root/archive",
+)
+
+pkg_tar(
+    name = "descriptor-data-tar",
+    srcs = [
+        ":descriptor-archive-executable-file",
+        ":descriptor-archive-plain-file",
+    ],
+    extension = "tar.gz",
+)
+
+# the packager extracts the archive and takes the executable bit of each file from it
+ij_plugin_archive_data(
+    name = "descriptor-archive-data",
+    archive = ":descriptor-data-tar",
+    destination = "archive-data",
+    strip_components = 1,
 )
 
 pkg_filegroup(
@@ -84,11 +165,20 @@ jvm_library(
 ij_plugin_module(
     name = "library-content-module",
     module_name = "intellij.ijPluginPackagerSmoke.library",
-    non_classpath_data = [":library-data"],
+    non_classpath_data = [
+        ":library-data",
+        ":library-entries",
+    ],
     packed_deps = [
         "@lib//:libraries-asm-tools-asm-tools",  # java_library
         "@lib//:libraries-assertj-core-assert_j",  # jvm_import
     ],
+    packed_deps_entry_renaming = {
+        "@lib//:libraries-assertj-core-assert_j": {
+            "META-INF/maven/org.assertj/assertj-core/pom.properties": "$skip",
+            "META-INF/maven/org.assertj/assertj-core/pom.xml": "META-INF/maven/org.assertj/assertj-core/renamed-pom.xml",
+        },
+    },
     resource_strip_prefix = "library/resources",
     resources = glob(["library/resources/**/*"]),
 )
@@ -96,6 +186,18 @@ ij_plugin_module(
 pkg_files(
     name = "library-data",
     srcs = ["library/data/library-data.txt"],
+)
+
+# the entry that `packed_deps_entry_renaming` of `library-content-module` skips, moved from the JAR to the module directory,
+# and a directory of the JAR with all its entries
+ij_plugin_library_entries(
+    name = "library-entries",
+    entries = {
+        "META-INF/maven/org.assertj/assertj-core/pom.properties": "maven/pom.properties",
+        "META-INF/maven/org.assertj/assertj-core/": "maven-tree/assertj-core",
+    },
+    jar_name = "assertj-core-4.0.0-M1.jar",
+    library = "@lib//:libraries-assertj-core-assert_j",
 )
 
 ij_plugin(
@@ -122,6 +224,14 @@ ij_plugin(
 ij_plugin_settings_test_target(
     name = "smoke-plugin-default-settings",
     plugin = ":smoke-plugin",
+)
+
+plugin_output_file(
+    name = "smoke-plugin-file-attributes",
+    testonly = True,
+    basename = "file-attributes.txt",
+    plugin = ":smoke-plugin",
+    visibility = ["//platform/build-scripts/bazel-rules/ij-plugin-packager/tests:__pkg__"],
 )
 
 ij_plugin_settings_test_target(
@@ -162,3 +272,15 @@ ij_plugin_settings_test_target(
 )
 
 non_classpath_data_attribute_tests(name = "non-classpath-data-attributes-tests")
+
+packed_deps_entry_renaming_tests(name = "packed-deps-entry-renaming-tests")
+
+directory_name_tests(
+    name = "directory-name-tests",
+    descriptor_module = ":descriptor-module_plugin_module",
+)
+
+platform_specific_data_tests(
+    name = "platform-specific-data-tests",
+    plain_descriptor_module = ":descriptor-module_plugin_module",
+)

@@ -1,0 +1,26 @@
+<idea-plugin visibility="internal">
+  <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
+  <dependencies>
+    <module name="intellij.platform.backend"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.progress"/>
+    <module name="intellij.platform.ide.rpc"/>
+    <module name="intellij.platform.indexing"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.rpc.backend"/>
+    <module name="intellij.platform.settings.v2"/>
+    <module name="intellij.platform.settings.v2.backend.baseline"/>
+    <module name="intellij.platform.settings.v2.shared"/>
+  </dependencies>
+  <!-- endregion -->
+
+  <extensions defaultExtensionNs="com.intellij">
+    <settings.v2.layerProvider id="settings.v2.fileProvider" order="after settings.v2.projectProvider"
+                               implementation="com.intellij.platform.settings.v2.impl.providers.JsonFileLayerProvider"/>
+    <settings.v2.contentRootsProvider implementation="com.intellij.platform.settings.v2.impl.ProjectModelContentRootsProvider"/>
+  </extensions>
+
+</idea-plugin>

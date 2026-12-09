@@ -21,6 +21,7 @@ import com.intellij.platform.eel.fs.EelWindowsFileInfo
 import com.intellij.platform.eel.fs.StreamingReadResult
 import com.intellij.platform.eel.fs.StreamingWriteResult
 import com.intellij.platform.eel.fs.WalkDirectoryEntryResult
+import com.intellij.platform.eel.impl.unwrapFromCancellationExceptions
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.ijent.IjentApi
@@ -131,7 +132,7 @@ private class DelegateHolder<I : IjentApi, F : IjentFileSystemApi>(
       withDelegateFirstAttempt(callerContext, block)
     }
     catch (err: Throwable) {
-      when (val unwrapped = EelUnavailableException.unwrapFromCancellationExceptions(err)) {
+      when (val unwrapped = unwrapFromCancellationExceptions(err)) {
         // TODO There must be a request ID, in order to ensure in idempotency of mutating calls.
         is EelUnavailableException.CommunicationFailure -> withDelegateSecondAttempt(callerContext, block)
         // A new IJent can recover from a known cause, for example a killed container. Only an intended exit is final.
@@ -160,7 +161,7 @@ private class DelegateHolder<I : IjentApi, F : IjentFileSystemApi>(
 
   /** The function exists just to have a special marker in stacktraces. */
   private suspend fun <R> withDelegateSecondAttempt(callerContext: IjentCallerContextElement?, block: suspend F.() -> R): R =
-    EelUnavailableException.unwrapFromCancellationExceptions {
+    unwrapFromCancellationExceptions {
       @Suppress("UNCHECKED_CAST") (awaitDelegate(callerContext).fs as F).block()
     }
 }
@@ -245,6 +246,9 @@ private class IjentFailSafeFileSystemPosixApiImpl(
 
   override suspend fun prefetchDirectories(roots: Collection<EelPath>): Flow<Pair<EelPath, EelFileInfo>> =
     holder.withDelegateRetrying { prefetchDirectories(roots) }
+
+  override suspend fun statMany(paths: Collection<EelPath>): Map<EelPath, com.intellij.platform.eel.fs.PrefetchedStat> =
+    holder.withDelegateRetrying { statMany(paths) }
 
   // Obtain-only retry, deliberately without the mid-collect replay walkDirectory gets: a search
   // that dies mid-stream cannot be replayed without re-emitting the events already delivered,
@@ -436,6 +440,9 @@ private class IjentFailSafeFileSystemWindowsApiImpl(
 
   override suspend fun prefetchDirectories(roots: Collection<EelPath>): Flow<Pair<EelPath, EelFileInfo>> =
     holder.withDelegateRetrying { prefetchDirectories(roots) }
+
+  override suspend fun statMany(paths: Collection<EelPath>): Map<EelPath, com.intellij.platform.eel.fs.PrefetchedStat> =
+    holder.withDelegateRetrying { statMany(paths) }
 
   // Obtain-only retry, deliberately without the mid-collect replay walkDirectory gets: a search
   // that dies mid-stream cannot be replayed without re-emitting the events already delivered,

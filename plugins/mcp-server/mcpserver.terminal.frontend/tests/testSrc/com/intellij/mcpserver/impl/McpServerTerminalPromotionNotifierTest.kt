@@ -162,12 +162,31 @@ internal class McpServerTerminalPromotionNotifierTest {
                  linkedMapOf("idea" to ExistingConfig(url = "http://localhost:63000/stream", type = "http")))
     val globalClient =
       FakeClient(McpClientInfo.McpClientScope.McpClientGlobalScope,
-                 linkedMapOf("idea" to ExistingConfig(url = "http://127.0.0.1:64000/stream", type = "http")))
+                 linkedMapOf("idea" to ExistingConfig(url = "http://127.0.0.1:64000/stream",
+                                                      type = "http",
+                                                      headers = mapOf(McpServerService.getInstance().getGlobalAuthToken()))
+                 ))
 
     val reconfigureClients =
       McpServerTerminalPromotionCandidates(projectClient, globalClient).reconfigureClients(expectedPort = 64000)
 
     assertThat(reconfigureClients).containsExactly(projectClient)
+  }
+
+  @Test
+  fun `reconfigure clients include a scope on the current port that misses a scope header`() {
+    McpClient.overrideProductSpecificServerKeyForTests("idea")
+    val token = McpServerService.getInstance().getGlobalAuthToken()
+    val oldEntry = ExistingConfig(url = "http://127.0.0.1:64000/stream", type = "http", headers = mapOf(token))
+    val globalClient = FakeClient(McpClientInfo.McpClientScope.McpClientGlobalScope,
+                                  linkedMapOf("idea" to oldEntry),
+                                  scopeHeaders = mapOf(token, "X-Test-Header" to "value"))
+
+    val reconfigureClients =
+      McpServerTerminalPromotionCandidates(null, globalClient).reconfigureClients(expectedPort = 64000)
+
+    assertThat(globalClient.isConfigUpToDate(expectedPort = 64000)).isTrue()
+    assertThat(reconfigureClients).containsExactly(globalClient)
   }
 
   @Test
@@ -219,7 +238,7 @@ internal class McpServerTerminalPromotionNotifierTest {
     assertThat(determineMcpServerTerminalPromotionIssue(isServerRunning = false,
                                                         isClientConfigured = false,
                                                         hasPromotionCandidateConfig = false,
-                                                        isPortCorrect = true))
+                                                        isConfigUpToDate = true))
       .isEqualTo(McpServerTerminalPromotionIssue.ENABLE_SERVER)
   }
 
@@ -228,7 +247,7 @@ internal class McpServerTerminalPromotionNotifierTest {
     assertThat(determineMcpServerTerminalPromotionIssue(isServerRunning = true,
                                                         isClientConfigured = false,
                                                         hasPromotionCandidateConfig = false,
-                                                        isPortCorrect = true))
+                                                        isConfigUpToDate = true))
       .isEqualTo(McpServerTerminalPromotionIssue.CONFIGURE_CLIENT)
   }
 
@@ -237,7 +256,7 @@ internal class McpServerTerminalPromotionNotifierTest {
     assertThat(determineMcpServerTerminalPromotionIssue(isServerRunning = true,
                                                         isClientConfigured = true,
                                                         hasPromotionCandidateConfig = true,
-                                                        isPortCorrect = false))
+                                                        isConfigUpToDate = false))
       .isEqualTo(McpServerTerminalPromotionIssue.RECONFIGURE_CLIENT)
   }
 
@@ -246,7 +265,7 @@ internal class McpServerTerminalPromotionNotifierTest {
     assertThat(determineMcpServerTerminalPromotionIssue(isServerRunning = true,
                                                         isClientConfigured = true,
                                                         hasPromotionCandidateConfig = true,
-                                                        isPortCorrect = true)).isNull()
+                                                        isConfigUpToDate = true)).isNull()
   }
 
   @Test
@@ -314,8 +333,11 @@ internal class McpServerTerminalPromotionNotifierTest {
     scope: McpClientInfo.McpClientScope,
     private val servers: Map<String, ExistingConfig>?,
     private val hasConfigArtifacts: Boolean = true,
+    private val scopeHeaders: Map<String, String>? = null,
   ) : McpClient(McpClientInfo(McpClientInfo.Name.CODEX, scope), Path.of("fake")) {
     override fun hasConfigArtifacts(): Boolean = hasConfigArtifacts
+
+    override fun buildScopeHeaders(): Map<String, String>? = scopeHeaders ?: super.buildScopeHeaders()
 
     override fun readMcpServers(): Map<String, ExistingConfig>? = servers
   }

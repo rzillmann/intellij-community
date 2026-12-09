@@ -3,6 +3,7 @@ package com.intellij.openapi.editor
 
 import com.intellij.openapi.editor.ex.DocumentOp
 import com.intellij.openapi.editor.ex.DocumentSnapshot
+import com.intellij.openapi.editor.ex.experimental.DocumentBranch
 import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.testFramework.junit5.TestApplication
 import org.junit.jupiter.api.Test
@@ -36,7 +37,7 @@ internal class DocumentSnapshotTest {
   @Test
   fun `withClearedLineFlags of an untouched text returns the same snapshot`() {
     val snapshot = snapshot("a\nb\nc")
-    val op = DocumentOp.unmodifiedLinesOp(0, Int.MAX_VALUE, IntArray(0))
+    val op = DocumentOp.cleanLinesOp(0, Int.MAX_VALUE, IntArray(0))
     assertSame(snapshot, snapshot.applyOp(op))
   }
 
@@ -46,20 +47,6 @@ internal class DocumentSnapshotTest {
     val before = document.core.snapshot()
     document.modificationStamp = before.modState().stamp()
     assertSame(before, document.core.snapshot()) // relies on withText returning `this` for an unchanged text
-  }
-
-  @Test
-  fun `frozen document is cached while the snapshot is unchanged`() {
-    val document = DocumentImpl("abc")
-    assertSame(document.core.frozen(), document.core.frozen())
-  }
-
-  @Test
-  fun `frozen document is rebuilt once the snapshot changes`() {
-    val document = DocumentImpl("abc")
-    val before = document.core.frozen()
-    document.modificationStamp += 1
-    assertNotSame(before, document.core.frozen())
   }
 
   @Test
@@ -87,15 +74,6 @@ internal class DocumentSnapshotTest {
   }
 
   @Test
-  fun `withMetadata with a different, longer text keeps line-modification tracking consistent`() {
-    val patched = insertString(snapshot("a"), fragment = "z") // builds modState().lineSet for a 1-line text
-    val longText = snapshot("a\nb\nc\nd\ne") // unrelated, never patched, 5 real lines
-    val merged = longText.withMetadata(patched)
-    assertEquals(5, merged.text().lineCount()) // the kept text is unaffected by the metadata merge
-    assertFalse(merged.modState().isLineModified(3)) // must not throw for a line valid in the kept (longer) text
-  }
-
-  @Test
   fun `fresh unrelated documents do not share line-modification state`() {
     insertString(snapshot("z"), fragment = "y") // builds a fresh DocumentModStateImpl's lineSet
     val unrelated = snapshot("a\nb\nc\nd\ne") // a different, never-edited document, 5 real lines
@@ -108,7 +86,7 @@ internal class DocumentSnapshotTest {
       .applyOp(DocumentOp.modStampOp(snapshot.modState().stamp() + 1, false))
   }
 
-  private fun snapshot(text: String): DocumentSnapshot {
+  private fun snapshot(text: String): DocumentBranch {
     return DocumentImpl(text).core.snapshot()
   }
 }

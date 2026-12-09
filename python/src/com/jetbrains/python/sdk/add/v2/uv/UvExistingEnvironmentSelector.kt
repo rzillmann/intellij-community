@@ -23,7 +23,7 @@ import com.jetbrains.python.sdk.add.v2.pathHolder
 import com.jetbrains.python.sdk.uv.initUvProjectIfNeeded
 import com.jetbrains.python.sdk.uv.setupExistingEnvAndSdk
 import com.jetbrains.python.statistics.InterpreterType
-import com.jetbrains.python.uv.sdk.configuration.isUvEnv
+import com.intellij.python.venv.environment.isUvEnv
 import java.nio.file.Path
 
 
@@ -57,7 +57,6 @@ internal class UvExistingEnvironmentSelector<P : PathHolder>(model: PythonMutabl
     return setupExistingEnvAndSdk(
       moduleOrProject = moduleOrProject,
       pythonBinary = selectedInterpreterPath,
-      uvPath = uvPath,
       workingDir = workingDir,
       fileSystem = model.fileSystem,
       mode = mode,

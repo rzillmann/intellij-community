@@ -15,20 +15,26 @@
  */
 package com.siyeh.ig.controlflow;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class ConstantConditionalExpressionInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class ConstantConditionalExpressionInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new ConstantConditionalExpressionInspection());
 
+  @Test
   public void testParentheses() {
-    doStatementTest("int i = /*'((true)) ? 1 : 2' can be simplified to '1'*/((true)) ? 1 : 2/**/;");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new ConstantConditionalExpressionInspection();
+    inspectionFixture.get().doStatementTest("int i = /*'((true)) ? 1 : 2' can be simplified to '1'*/((true)) ? 1 : 2/**/;");
   }
 }

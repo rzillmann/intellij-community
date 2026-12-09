@@ -20,7 +20,7 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.fileEditor.impl.EditorOpenTracker
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.FileEditorOpenOptions
@@ -34,6 +34,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.awaitPendingEditorOpen
+import com.intellij.testFramework.collectBlockingEditorOpenWarnings
 import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.TestDisposable
@@ -169,11 +170,16 @@ class EditorOpenBarrierTest {
       val future = requestOpen(file, api)
       creationStarted.await()
       assertThat(future.isDone).isFalse()
+      val tracker = EditorOpenTracker.getInstance(project)
+      val cancellationCallback = future.handle { _, _ ->
+        assertThat(tracker.pendingEditorOpen().isCompleted).isFalse()
+      }
 
       manager.closeFile(file)
       project.awaitPendingEditorOpen()
 
       assertThat(future.isCancelled).isTrue()
+      cancellationCallback.await()
       assertThat(manager.isFileOpen(file)).isFalse()
     }
 
@@ -335,6 +341,32 @@ class EditorOpenBarrierTest {
     }
     project.awaitPendingEditorOpen()
 
+    assertThat(manager.isFileOpen(file)).isTrue()
+  }
+
+  @Test
+  fun `blocking open in a write action is collected as a warning`(): Unit = timeoutRunBlocking(context = Dispatchers.UiWithModelAccess) {
+    val file = createFile("blocking-in-write-action.txt")
+
+    val warnings = collectBlockingEditorOpenWarnings {
+      WriteCommandAction.runWriteCommandAction(project) {
+        manager.openFile(file, false)
+      }
+    }
+
+    assertThat(warnings).hasSize(1)
+    assertThat(manager.isFileOpen(file)).isTrue()
+  }
+
+  @Test
+  fun `blocking open outside a write action is not collected`(): Unit = timeoutRunBlocking(context = Dispatchers.UiWithModelAccess) {
+    val file = createFile("blocking-outside-write-action.txt")
+
+    val warnings = collectBlockingEditorOpenWarnings {
+      manager.openFile(file, false)
+    }
+
+    assertThat(warnings).isEmpty()
     assertThat(manager.isFileOpen(file)).isTrue()
   }
 
@@ -551,7 +583,7 @@ class EditorOpenBarrierTest {
   }
 
   private fun registerProvider(provider: FileEditorProvider) {
-    FileEditorProvider.EP_FILE_EDITOR_PROVIDER.point.registerExtension(provider, disposable)
+    FileEditorProviderBean.EP_NAME.point.registerExtension(FileEditorProviderBean(provider), disposable)
   }
 
   @Test

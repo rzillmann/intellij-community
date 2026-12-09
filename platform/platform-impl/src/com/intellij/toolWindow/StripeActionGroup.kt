@@ -6,7 +6,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.ide.HelpTooltip
 import com.intellij.ide.actions.ActivateToolWindowAction
 import com.intellij.ide.actions.ToolWindowsGroup
-import com.intellij.ide.ui.NotRoamableUiSettings
+import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.customization.CustomActionsSchema
 import com.intellij.idea.ActionsBundle
 import com.intellij.openapi.Disposable
@@ -48,6 +48,7 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.openapi.wm.impl.AbstractSquareStripeButton
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.openapi.wm.impl.SquareStripeButton
 import com.intellij.openapi.wm.impl.SquareStripeButtonLook
 import com.intellij.openapi.wm.impl.ToolWindowImpl
@@ -81,7 +82,7 @@ class StripeActionGroup: ActionGroup(), DumbAware {
 
   override fun update(e: AnActionEvent) {
     super.update(e)
-    val hide = ActionPlaces.isMainMenuOrActionSearch(e.place) || !NotRoamableUiSettings.getInstance().experimentalSingleStripe
+    val hide = ActionPlaces.isMainMenuOrActionSearch(e.place) || !SingleStripeHelper.isSingleStripeEnabled()
     e.presentation.apply {
       isEnabled = isEnabled && !hide
       isVisible = isVisible && !hide
@@ -89,7 +90,7 @@ class StripeActionGroup: ActionGroup(), DumbAware {
   }
 
   override fun getChildren(e: AnActionEvent?): Array<AnAction> {
-    val project = e?.project ?: return emptyArray()
+    val project = e?.let(IdeFrameGuests::frameOwnerOf) ?: return emptyArray()
     val twm = ToolWindowManagerEx.getInstanceEx(project)
     val toolWindows = ToolWindowsGroup.getToolWindowActions(project, false)
     val actions = toolWindows.sortedBy { getOrder(twm, it.toolWindowId) }.mapNotNullTo(ArrayList(), myFactory::get)
@@ -131,11 +132,11 @@ class StripeActionGroup: ActionGroup(), DumbAware {
     }
 
     private fun isSelected(e: AnActionEvent): Boolean {
-      return e.project?.let { ToolWindowManagerEx.getInstanceEx(it) }?.getToolWindow(toolWindowId)?.isVisible == true
+      return IdeFrameGuests.frameOwnerOf(e)?.let { ToolWindowManagerEx.getInstanceEx(it) }?.getToolWindow(toolWindowId)?.isVisible == true
     }
 
     private fun setSelected(e: AnActionEvent, state: Boolean) {
-      val project = e.project ?: return
+      val project = IdeFrameGuests.frameOwnerOf(e) ?: return
       val twm = ToolWindowManager.getInstance(project)
       val toolWindowId = toolWindowId
       val toolWindow = twm.getToolWindow(toolWindowId)
@@ -176,7 +177,7 @@ class StripeActionGroup: ActionGroup(), DumbAware {
 
         override fun addNotify() {
           super.addNotify()
-          project = PlatformDataKeys.PROJECT.getData(dataContext)
+          project = PlatformDataKeys.PROJECT.getData(dataContext)?.let(IdeFrameGuests::frameOwnerOf)
           project?.service<ButtonsRepaintService>()?.trackButton(this)
         }
 
@@ -194,7 +195,7 @@ class StripeActionGroup: ActionGroup(), DumbAware {
     }
 
     private fun getChildren(e: AnActionEvent?): List<AnAction> {
-      val project = e?.project ?: return emptyList()
+      val project = e?.let(IdeFrameGuests::frameOwnerOf) ?: return emptyList()
       val children = ToolWindowsGroup.getToolWindowActions(project, false).map { ac ->
         object : AnActionWrapper(ac) {
           override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
@@ -256,12 +257,12 @@ private class ButtonsRepaintService(project: Project, coroutineScope: CoroutineS
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun trackButton(btn: ActionButton) {
     buttons.add(btn)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun unTrackButton(btn: ActionButton) {
     buttons.remove(btn)
   }
@@ -363,11 +364,12 @@ object SingleStripeHelper {
 
   const val STRIPE_ACTION_GROUP_ID: String = "TopStripeActionGroup"
 
+  /** Launches a write of [enabled] to [UISettings.experimentalSingleStripe] and returns. The write notifies the consumers. */
   fun setSingleStripeEnabled(enabled: Boolean) {
-    NotRoamableUiSettings.getInstance().experimentalSingleStripe = enabled
+    UISettings.getInstance().experimentalSingleStripe = enabled
   }
 
-  fun isSingleStripeEnabled(): Boolean = NotRoamableUiSettings.getInstance().experimentalSingleStripe
+  fun isSingleStripeEnabled(): Boolean = UISettings.getInstance().experimentalSingleStripe
 
   @ApiStatus.Internal
   fun pinButton(toolWindowId: String, pinned: Boolean) {

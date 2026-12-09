@@ -20,8 +20,10 @@ import com.intellij.openapi.util.ScalableIcon
 import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.ex.ToolWindowManagerEx
 import com.intellij.openapi.wm.impl.AbstractSquareStripeButton
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.openapi.wm.impl.getStripeToolbarButtonIconSize
 import com.intellij.openapi.wm.impl.getStripeToolbarButtonSize
+import com.intellij.openapi.wm.impl.getToolWindowManagerForEvent
 import com.intellij.ui.UIBundle
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.icons.loadIconCustomVersionOrScale
@@ -52,7 +54,7 @@ internal class MoreSquareStripeButton(toolWindowToolbar: ToolWindowToolbar,
     for (anchor in moveTo) {
       group.add(object : DumbAwareAction(UIBundle.message("tool.window.more.button.move", anchor.capitalizedDisplayName)) {
         override fun actionPerformed(e: AnActionEvent) {
-          ToolWindowManagerEx.getInstanceEx(e.project ?: return).setMoreButtonSide(anchor)
+          getToolWindowManagerForEvent(e)?.setMoreButtonSide(anchor)
         }
       })
     }
@@ -84,6 +86,7 @@ internal class MoreSquareStripeButton(toolWindowToolbar: ToolWindowToolbar,
 
 private fun createPresentation(): Presentation {
   val presentation = Presentation()
+  // TODO(JEWEL-1490): use a scaled `AllIconDescriptors.Actions.MoreHorizontal` when `@WxH` size variants land (#3783)
   presentation.setIconSupplier(SynchronizedClearableLazy(::scaleIcon))
   presentation.isEnabledAndVisible = true
   return presentation
@@ -109,7 +112,8 @@ class ShowMoreToolWindowsAction(private val toolWindowToolbar: ToolWindowToolbar
   }
 
   fun createPopup(e: AnActionEvent): JBPopup? {
-    val actions = ToolWindowsGroup.getToolWindowActions(e.project ?: return null, true)
+    val project = IdeFrameGuests.frameOwnerOf(e) ?: return null
+    val actions = ToolWindowsGroup.getToolWindowActions(project, true)
     val popup = JBPopupFactory.getInstance().createActionGroupPopup(null, DefaultActionGroup(actions), e.dataContext, null, true)
     popup.setMinimumSize(Dimension(minPopupWidth, -1))
     PopupUtil.addToggledStateListener(popup, e.presentation)
@@ -131,8 +135,13 @@ internal abstract class AbstractMoreSquareStripeButton(action: AnAction, minimum
     updateState(dataContext.getData(CommonDataKeys.PROJECT))
   }
 
+  /**
+   * Shows the button when the More menu has a tool window. [project] is any project of the frame.
+   * The button reads the tool windows of its frame owner.
+   */
   fun updateState(project: Project?) {
-    val available = project != null && isAvailable(project)
+    val frameOwner = project?.let(IdeFrameGuests::frameOwnerOf)
+    val available = frameOwner != null && isAvailable(frameOwner)
 
     myPresentation.isEnabledAndVisible = available
     isEnabled = available

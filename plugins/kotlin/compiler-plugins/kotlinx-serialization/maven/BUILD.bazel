@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -41,6 +42,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//plugins/kotlin/base/jps"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -49,41 +51,15 @@ jvm_library(
         "//plugins/kotlin/compiler-plugins/compiler-plugin-support/maven",
         "//plugins/maven",
         "//plugins/kotlin/base/plugin",
-        "//plugins/kotlin/base/jps",
         "//platform/core-api:core",
-    ],
-)
-
-jvm_library(
-    name = "maven_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_maven",
-    module_name = "intellij.kotlin.compilerPlugins.serialization.maven",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":maven",
-        "//plugins/kotlin/maven:maven_test_lib",
-        "//plugins/kotlin/compiler-plugins/compiler-plugin-support/common:kotlin-compilerPlugins-support_test_lib",
-        "//plugins/kotlin/compiler-plugins/compiler-plugin-support/maven:maven_test_lib",
-        "//plugins/maven:maven_test_lib",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
-        "//plugins/kotlin/base/jps:jps_test_lib",
-        "//platform/core-api:core_test_lib",
     ],
 )
 ### auto-generated section `build intellij.kotlin.compilerPlugins.serialization.maven` end
 
 ### auto-generated section `iml intellij.kotlin.compilerPlugins.serialization.maven` start
-exports_files(
-    [
-        "intellij.kotlin.compilerPlugins.serialization.maven.iml",
-        "resources/intellij.kotlin.compilerPlugins.serialization.maven.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.compilerPlugins.serialization.maven",
+    descriptors = ["resources/intellij.kotlin.compilerPlugins.serialization.maven.xml"],
+    target = "maven",
 )
 ### auto-generated section `iml intellij.kotlin.compilerPlugins.serialization.maven` end

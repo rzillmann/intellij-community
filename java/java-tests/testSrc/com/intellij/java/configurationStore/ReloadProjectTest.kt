@@ -1,17 +1,20 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.configurationStore
 
+import com.intellij.JavaTestUtil
 import com.intellij.facet.FacetManager
 import com.intellij.facet.mock.MockFacetType
 import com.intellij.facet.mock.registerFacetType
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ex.PathManagerEx
+import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.module.ConfigurationErrorDescription
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.module.impl.ProjectLoadingErrorsHeadlessNotifier
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootManager
+import com.intellij.openapi.roots.ModuleRootModificationUtil
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -23,47 +26,32 @@ import com.intellij.platform.workspace.jps.entities.ExternalSystemModuleOptionsE
 import com.intellij.platform.workspace.jps.entities.ModuleCustomImlDataEntity
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.storage.DummyParentEntitySource
-import com.intellij.testFramework.ApplicationRule
-import com.intellij.testFramework.DisposableRule
 import com.intellij.testFramework.PlatformTestUtil
-import com.intellij.testFramework.TemporaryDirectory
-import com.intellij.testFramework.TestLoggerFactory
 import com.intellij.testFramework.configurationStore.copyFilesAndReloadProject
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.loadProjectAndCheckResults
 import com.intellij.workspaceModel.ide.impl.jps.serialization.BaseIdeSerializationContext
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
-import org.junit.Assume.assumeTrue
-import org.junit.ClassRule
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
 import java.nio.file.Paths
 import kotlin.io.path.invariantSeparatorsPathString
 
+@TestApplication
 class ReloadProjectTest {
-  companion object {
-    @JvmField
-    @ClassRule
-    val appRule = ApplicationRule()
-  }
+  private val tempDirectory = tempPathFixture()
 
-  @JvmField
-  @Rule
-  val tempDirectory = TemporaryDirectory()
-
-  @JvmField
-  @Rule
-  val disposable = DisposableRule()
-
-  @JvmField
-  @Rule
-  val logging = TestLoggerFactory.createTestWatcher()
+  @TestDisposable
+  lateinit var disposable: Disposable
 
   private val testDataRoot
-    get() = Paths.get(PathManagerEx.getCommunityHomePath()).resolve("java/java-tests/testData/reloading")
+    get() = Paths.get(JavaTestUtil.getJavaTestDataPath()).resolve("reloading")
 
   @Test
-  fun `reload module with module library`() = runBlocking {
+  fun `reload module with module library`(): Unit = runBlocking {
     loadProjectAndCheckResults("removeModuleWithModuleLibrary/before") { project ->
       val base = Paths.get(project.basePath!!)
       FileUtil.copyDir(testDataRoot.resolve("removeModuleWithModuleLibrary/after").toFile(), base.toFile())
@@ -75,7 +63,7 @@ class ReloadProjectTest {
   }
 
   @Test
-  fun `change iml`() = runBlocking {
+  fun `change iml`(): Unit = runBlocking {
     loadProjectAndCheckResults("changeIml/initial") { project ->
       copyFilesAndReload(project, "changeIml/update")
       val module = ModuleManager.getInstance(project).modules.single()
@@ -89,7 +77,7 @@ class ReloadProjectTest {
   }
 
   @Test
-  fun `add module from subdirectory`() = runBlocking {
+  fun `add module from subdirectory`(): Unit = runBlocking {
     loadProjectAndCheckResults("addModuleFromSubDir/initial") { project ->
       val module = ModuleManager.getInstance(project).modules.single()
       assertThat(module.name).isEqualTo("foo")
@@ -99,7 +87,7 @@ class ReloadProjectTest {
   }
 
   @Test
-  fun `change artifact`() = runBlocking {
+  fun `change artifact`(): Unit = runBlocking {
     loadProjectAndCheckResults("changeArtifact/initial") { project ->
       val artifact = runReadAction {
         ArtifactManager.getInstance(project).artifacts.single()
@@ -116,9 +104,9 @@ class ReloadProjectTest {
   }
 
   @Test
-  fun `change iml file content to invalid xml`() = runBlocking {
+  fun `change iml file content to invalid xml`(): Unit = runBlocking {
     val errors = ArrayList<ConfigurationErrorDescription>()
-    ProjectLoadingErrorsHeadlessNotifier.setErrorHandler(disposable.disposable, errors::add)
+    ProjectLoadingErrorsHeadlessNotifier.setErrorHandler(disposable, errors::add)
     loadProjectAndCheckResults("changeImlContentToInvalidXml/initial") { project ->
       copyFilesAndReload(project, "changeImlContentToInvalidXml/update")
       assertThat(ModuleManager.getInstance(project).modules.single().name).isEqualTo("foo")
@@ -128,9 +116,9 @@ class ReloadProjectTest {
   }
 
   @Test
-  fun `reload facet in module with custom storage`() = runBlocking {
-    BaseIdeSerializationContext.CUSTOM_MODULE_ROOTS_SERIALIZER_EP.point.registerExtension(SampleCustomModuleRootsSerializer(), disposable.disposable)
-    registerFacetType(MockFacetType(), disposable.disposable)
+  fun `reload facet in module with custom storage`(): Unit = runBlocking {
+    BaseIdeSerializationContext.CUSTOM_MODULE_ROOTS_SERIALIZER_EP.point.registerExtension(SampleCustomModuleRootsSerializer(), disposable)
+    registerFacetType(MockFacetType(), disposable)
     loadProjectAndCheckResults("facet-in-module-with-custom-storage/initial") { project ->
       val module = ModuleManager.getInstance(project).modules.single()
       assertThat(module.name).isEqualTo("foo")
@@ -150,7 +138,7 @@ class ReloadProjectTest {
   }
 
   @Test
-  fun `chained module rename`() = runBlocking {
+  fun `chained module rename`(): Unit = runBlocking {
     loadProjectAndCheckResults("chained-module-rename/initial") { project ->
       assertThat(ModuleManager.getInstance(project).modules).hasSize(2)
       copyFilesAndReload(project, "chained-module-rename/update")
@@ -169,8 +157,17 @@ class ReloadProjectTest {
   }
 
   private suspend fun loadProjectAndCheckResults(testDataDirName: String, checkProject: suspend (Project) -> Unit) {
-    return loadProjectAndCheckResults(listOf(element = testDataRoot.resolve(testDataDirName)),
-                                      tempDirectory = tempDirectory,
-                                      checkProject = checkProject)
+    return loadProjectAndCheckResults(
+      listOf(element = testDataRoot.resolve(testDataDirName)),
+      tempDir = tempDirectory.get(),
+      checkProject = { project ->
+        edtWriteAction {
+          val moduleManager = ModuleManager.getInstance(project)
+          val module = moduleManager.modules.firstOrNull()
+                       ?: moduleManager.newModule(Paths.get(project.basePath!!, "main.iml"), "EMPTY_MODULE")
+          ModuleRootModificationUtil.addContentRoot(module, project.basePath!!)
+        }
+        checkProject(project)
+      })
   }
 }

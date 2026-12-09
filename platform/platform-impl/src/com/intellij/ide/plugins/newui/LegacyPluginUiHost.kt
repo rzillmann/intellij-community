@@ -1,14 +1,19 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins.newui
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.ide.plugins.ListPluginModel
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.ide.plugins.InstallFromDiskAction
+import com.intellij.ide.plugins.InstalledPluginsState
 import com.intellij.ide.plugins.PluginInstallCallbackData
 import com.intellij.ide.plugins.PluginManagerCoroutineScopeHolder
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.ide.plugins.marketplace.ApplyPluginsStateResult
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.application.ex.ApplicationInfoEx
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.extensions.PluginId
@@ -30,9 +35,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import java.awt.Component
@@ -45,13 +53,14 @@ import javax.swing.JComponent
 import kotlin.coroutines.CoroutineContext
 
 @ApiStatus.Internal
-class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 */) constructor(
+class LegacyPluginUiHost @RequiresEdt constructor(
   project: Project? = null,
   parentScope: CoroutineScope = service<PluginManagerCoroutineScopeHolder>().coroutineScope,
   operationScope: CoroutineScope = service<PluginManagerCoroutineScopeHolder>().coroutineScope,
   unifiedDetailsPageLayout: Boolean = false,
   private val pluginIconScale: Float = 1.0f,
   private val compactRows: Boolean = false,
+  private val pluginsAutoUpdateEnabledProvider: (() -> Boolean)? = null,
 ) {
   private val detailsPageLayout = if (unifiedDetailsPageLayout) {
     PluginDetailsPageLayout.Unified
@@ -109,6 +118,10 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
   val sessionId: String
     get() = model.sessionId
 
+  internal fun filterPluginUpdates(updates: Flow<PluginUpdatesEvent>): Flow<PluginUpdatesEvent> {
+    return model.updateSourceFilter.filter(updates)
+  }
+
   val createShutdownCallback: Boolean
     get() = model.createShutdownCallback
 
@@ -122,7 +135,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     return facade.getEnabledStatesSnapshot(plugins)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun setTopController(controller: Configurable.TopComponentController) {
     lifecycle.checkActive()
     topController.attach(controller)
@@ -139,7 +152,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     repositoryPlugins.set(plugins)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createInstallFromDiskAction(
     parentComponent: JComponent,
     beforeAction: () -> Unit,
@@ -162,7 +175,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun completeInstallFromDisk(
     callbackData: PluginInstallCallbackData,
     errors: List<HtmlChunk>,
@@ -172,7 +185,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     model.pluginInstalledFromDisk(callbackData, errors, source)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun enable(descriptors: Set<IdeaPluginDescriptor>) {
     lifecycle.checkActive()
     model.enable(descriptors)
@@ -192,7 +205,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createPluginUpdateOperationContext(update: PluginUiModel): PluginOperationContext {
     lifecycle.checkActive()
     return PluginOperationContext.create(
@@ -202,7 +215,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     )
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun startPluginUpdate(
     installedPlugin: PluginUiModel,
     update: PluginUiModel,
@@ -228,16 +241,82 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
+  internal fun startBundlePluginInstalls(
+    plugins: List<PluginUiModel>,
+    parentComponent: JComponent,
+    restartStaging: MutableSet<PluginId>,
+    finished: suspend (PluginManagerSession?) -> Unit,
+  ) {
+    lifecycle.checkActive()
+    val uiHandle = operationUiBridge.createHandle(parentComponent)
+    val operationUi = uiHandle.captureContext(parentComponent)
+    val customizer = PluginManagerCustomizer.getInstance()
+    val job = operationLauncher.launch(Dispatchers.IO) {
+      var session: PluginManagerSession? = null
+      try {
+        model.waitForSessionInitialization()
+        session = PluginManagerSessionService.getInstance().getSession(sessionId) ?: return@launch
+        session.bundleRestartStaging = restartStaging
+        val state = InstalledPluginsState.getInstance()
+        for (plugin in plugins) {
+          val id = plugin.pluginId
+          if (PluginManagerCore.isPluginInstalled(id) || state.wasInstalled(id) || id in session.dynamicPluginsToInstall) continue
+          PluginModelAsyncOperationsExecutor.installPlugin(facade, plugin, customizer, operationUi)
+        }
+      }
+      finally {
+        finished(session)
+      }
+    }
+    job.invokeOnCompletion {
+      uiScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) { uiHandle.detach() }
+    }
+  }
+
+  @RequiresEdt
+  internal fun startBundlePluginUninstalls(
+    pluginIds: Set<PluginId>,
+    parentComponent: JComponent,
+    failed: (Exception) -> Unit,
+  ): Job? {
+    if (pluginIds.isEmpty()) return null
+    lifecycle.checkActive()
+    val modality = ModalityState.stateForComponent(parentComponent)
+    return operationLauncher.launch(Dispatchers.EDT + modality.asContextElement()) {
+      try {
+        model.waitForSessionInitialization()
+        val controller = UiPluginManager.getInstance().getController()
+        for (plugin in controller.findInstalledPlugins(pluginIds).values) {
+          ensureActive()
+          if (plugin.canUninstallAsBundleMember() && !facade.isUninstalled(plugin.pluginId)) {
+            facade.uninstallAndUpdateUi(plugin, controller)
+          }
+        }
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        failed(e)
+      }
+    }
+  }
+
+  @RequiresEdt
   fun requestRestart(customizer: PluginManagerCustomizer, parentComponent: JComponent) {
     customizer.requestRestart(facade, parentComponent)
+  }
+
+  @RequiresEdt
+  fun runRestartButton(parentComponent: JComponent) {
+    lifecycle.checkActive()
+    model.runRestartButton(parentComponent)
   }
 
   fun closeSession() {
     eventSink.requestSessionClose(installationMovedToBackground = false)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createRowRenderKey(
     plugin: PluginUiModel,
     group: PluginsGroup,
@@ -248,7 +327,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     return ListPluginComponent.createRenderKey(facade, plugin, group, listModel, marketplace)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createRowRenderKey(
     plugin: PluginUiModel,
     group: PluginsGroup,
@@ -270,7 +349,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     )
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createRow(
     plugin: PluginUiModel,
     group: PluginsGroup,
@@ -299,7 +378,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     ).also(rows::add)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createRow(
     plugin: PluginUiModel,
     group: PluginsGroup,
@@ -332,14 +411,14 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     ).also(rows::add)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun releaseRow(row: ListPluginComponent) {
     if (rows.remove(row)) {
       row.close()
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createDetails(
     searchListener: LinkListener<Any>,
     marketplace: Boolean,
@@ -356,13 +435,14 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
       secondaryButtons = true,
       badgeTags = true,
       layout = detailsPageLayout,
+      pluginsAutoUpdateEnabledProvider = pluginsAutoUpdateEnabledProvider,
     )
     model.addDetailPanel(component)
     details.add(component)
     return component
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun releaseDetails(component: PluginDetailsPageComponent) {
     if (details.remove(component)) {
       component.detach()
@@ -379,6 +459,21 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     lifecycle.apply(parentComponent, successCallback, failureCallback)
   }
 
+  internal fun applyWithChanges(
+    parentComponent: JComponent?,
+    successCallback: Consumer<Boolean>,
+    failureCallback: Consumer<Throwable>,
+    waitForBundleUninstalls: suspend () -> Unit,
+    afterApply: suspend (ApplyPluginsStateResult) -> Unit,
+  ) {
+    lifecycle.checkActive()
+    applyBridge.submit(parentComponent, successCallback, failureCallback) {
+      model.waitForSessionInitialization()
+      waitForBundleUninstalls()
+      model.applyAsync(it, afterApply)
+    }
+  }
+
   fun reset(parentComponent: JComponent?) {
     lifecycle.reset(parentComponent)
   }
@@ -388,7 +483,7 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
   /**
    * Detaches all page UI. [closeSession] must be false when reset with session removal or restart handling owns the backend session.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun dispose(closeSession: Boolean): Boolean {
     val installationMovedToBackground = lifecycle.disposeUi()
     if (closeSession) {
@@ -407,6 +502,9 @@ class LegacyPluginUiHost @RequiresEdt(generateAssertion = false /* IJPL-115548 *
     rows.clear()
   }
 }
+
+internal fun PluginUiModel.canUninstallAsBundleMember(): Boolean =
+  !isBundled && !isBundledUpdate && !isDeleted && !ApplicationInfoEx.getInstanceEx().isEssentialPlugin(pluginId)
 
 private class LegacyPluginUiModel(
   project: Project?,
@@ -548,15 +646,18 @@ internal class PluginApplyCallbackBridge(
     Dispatchers.EDT + modality.asContextElement()
   },
 ) {
+  private val applyLock = Mutex()
+
   fun submit(
     parentComponent: JComponent?,
     successCallback: Consumer<Boolean>,
     failureCallback: Consumer<Throwable>,
+    applyChanges: suspend (JComponent?) -> Boolean = apply,
   ): Job {
     val completionContext = callbackContext(parentComponent)
     return operationScope.launch(CoroutineName("Plugins application")) {
       val installedWithoutRestart = try {
-        apply(parentComponent)
+        applyLock.withLock { applyChanges(parentComponent) }
       }
       catch (c: CancellationException) {
         withContext(completionContext + NonCancellable) {

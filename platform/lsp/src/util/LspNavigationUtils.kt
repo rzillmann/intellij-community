@@ -4,6 +4,7 @@ package com.intellij.platform.lsp.util
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.TextRange
@@ -11,6 +12,7 @@ import com.intellij.platform.lsp.api.LspClient
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.awt.RelativePoint
+import com.intellij.util.IconUtil
 import org.eclipse.lsp4j.Location
 import org.jetbrains.annotations.Nls
 import java.awt.event.MouseEvent
@@ -35,7 +37,9 @@ fun navigateOrShowPopup(client: LspClient, locations: List<Location>, @Nls title
 fun navigateToLocation(client: LspClient, location: Location) {
   val file = client.descriptor.findFileByUri(location.uri) ?: return
   val descriptor = OpenFileDescriptor(client.project, file, location.range.start.line, location.range.start.character)
-  FileEditorManager.getInstance(client.project).openTextEditor(descriptor, true)
+  val fileEditorManager = FileEditorManager.getInstance(client.project)
+  fileEditorManager.requestOpenTextEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor)
+    .withRequestFocus(true))
 }
 
 /**
@@ -66,7 +70,7 @@ fun showLspNavigationPopup(client: LspClient, locations: List<Location>, @Nls ti
           append(value.uri, SimpleTextAttributes.GRAYED_ATTRIBUTES)
           return
         }
-        icon = file.fileType.icon
+        icon = IconUtil.getIcon(file, 0, client.project)
 
         val document = runReadActionBlocking {
           FileDocumentManager.getInstance().getDocument(file)

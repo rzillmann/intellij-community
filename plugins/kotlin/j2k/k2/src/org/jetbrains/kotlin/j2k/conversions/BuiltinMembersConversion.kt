@@ -74,8 +74,6 @@ import org.jetbrains.kotlin.j2k.types.isLong
 import org.jetbrains.kotlin.j2k.types.isNull
 import org.jetbrains.kotlin.j2k.types.isShort
 import org.jetbrains.kotlin.j2k.types.isStringType
-import org.jetbrains.kotlin.utils.addToStdlib.cast
-import org.jetbrains.kotlin.utils.addToStdlib.safeAs
 
 /**
  * Converts some JDK method calls to Kotlin stdlib equivalents.
@@ -473,7 +471,7 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
         Method("java.util.Map.replaceAll") convertTo Method("java.util.Map.replaceAll", canMoveLambdaOutsideParentheses = true),
         Method("java.util.Map.forEach") convertTo CustomExpression { expression ->
             val forEachExpression = expression as JKCallExpression
-            val lambdaArgument = forEachExpression.arguments.arguments.singleOrNull()?.value?.safeAs<JKLambdaExpression>()
+            val lambdaArgument = forEachExpression.arguments.arguments.singleOrNull()?.value as? JKLambdaExpression
                 ?: return@CustomExpression expression
             if (lambdaArgument.parameters.size != 2) return@CustomExpression expression
 
@@ -505,7 +503,7 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
         Method("java.util.Collection.toArray") convertTo Method("kotlin.collections.toTypedArray") withByArgumentsFilter { it.isEmpty() },
         Method("java.util.Collection.toArray") convertTo Method("kotlin.collections.toTypedArray") withByArgumentsFilter {
             it.singleOrNull()?.let { parameter ->
-                parameter.safeAs<JKCallExpression>()?.identifier?.fqName == "kotlin.arrayOfNulls"
+                (parameter as? JKCallExpression)?.identifier?.fqName == "kotlin.arrayOfNulls"
             } == true
         } withArgumentsProvider { JKArgumentList() },
 
@@ -517,13 +515,20 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
         Method("java.util.Map.Entry.getKey") convertTo Field("kotlin.collections.Map.Entry.key"),
         Method("java.util.Map.Entry.getValue") convertTo Field("kotlin.collections.Map.Entry.value"),
 
-        Method("java.util.Set.of") convertTo Method(setOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER withByArgumentsFilter ::setOfFilter,
-        Method("java.util.List.of") convertTo Method(listOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER withByArgumentsFilter ::listOfFilter,
-        Method("java.util.Collections.singletonList") convertTo Method(listOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER,
-        Method("java.util.Collections.singleton") convertTo Method(setOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER,
-        Method("java.util.Collections.emptyList") convertTo Method(emptyListFqName()) withReplaceType REPLACE_WITH_QUALIFIER,
-        Method("java.util.Collections.emptySet") convertTo Method(emptySetFqName()) withReplaceType REPLACE_WITH_QUALIFIER,
-        Method("java.util.Collections.emptyMap") convertTo Method(emptyMapFqName()) withReplaceType REPLACE_WITH_QUALIFIER,
+        *(Method("java.util.Set.of") convertTo Method(setOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER withByArgumentsFilter ::setOfFilter)
+            .orReadOnly("kotlin.collections.setOf"),
+        *(Method("java.util.List.of") convertTo Method(listOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER withByArgumentsFilter ::listOfFilter)
+            .orReadOnly("kotlin.collections.listOf"),
+        *(Method("java.util.Collections.singletonList") convertTo Method(listOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER)
+            .orReadOnly("kotlin.collections.listOf"),
+        *(Method("java.util.Collections.singleton") convertTo Method(setOfFqName()) withReplaceType REPLACE_WITH_QUALIFIER)
+            .orReadOnly("kotlin.collections.setOf"),
+        *(Method("java.util.Collections.emptyList") convertTo Method(emptyListFqName()) withReplaceType REPLACE_WITH_QUALIFIER)
+            .orReadOnly("kotlin.collections.emptyList"),
+        *(Method("java.util.Collections.emptySet") convertTo Method(emptySetFqName()) withReplaceType REPLACE_WITH_QUALIFIER)
+            .orReadOnly("kotlin.collections.emptySet"),
+        *(Method("java.util.Collections.emptyMap") convertTo Method(emptyMapFqName()) withReplaceType REPLACE_WITH_QUALIFIER)
+            .orReadOnly("kotlin.collections.emptyMap"),
     )
 
     // For now, these conversions only mark that the last lambda can be moved outside parentheses
@@ -747,7 +752,7 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
 
         Method("java.lang.String.concat") convertTo CustomExpression { expression ->
             if (expression !is JKCallExpression) error("Expression should be JKCallExpression")
-            val parent = expression.parent.cast<JKQualifiedExpression>()
+            val parent = expression.parent as JKQualifiedExpression
             val firstArgument = parent::receiver.detached()
             val secondArgument = expression.arguments.arguments.first()::value.detached()
 
@@ -770,7 +775,7 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
             "kotlin.text.split",
             listOf("kotlin.text.Regex", "kotlin.Int")
         ) andAfter { expression ->
-            val arguments = expression.cast<JKQualifiedExpression>().selector.cast<JKCallExpression>().arguments
+            val arguments = ((expression as JKQualifiedExpression).selector as JKCallExpression).arguments
             val patternArgument = arguments.arguments.first()::value.detached().callOn(
                 symbolProvider.provideMethodSymbol("kotlin.text.toRegex")
             )
@@ -855,7 +860,7 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
 
         Method("java.lang.String.lines") convertTo CustomExpression { expression ->
             if (expression !is JKCallExpression) error("Expression should be JKCallExpression")
-            val parent = expression.parent.cast<JKQualifiedExpression>()
+            val parent = expression.parent as JKQualifiedExpression
 
             parent::receiver.detached()
                 .callOn(symbolProvider.provideMethodSymbol("kotlin.text.lineSequence"))
@@ -931,8 +936,8 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
                 withByArgumentsFilter { it.size == 1 },
         Method("java.util.Arrays.deepToString") convertTo ExtensionMethod("kotlin.collections.contentDeepToString") withReplaceType REPLACE_WITH_QUALIFIER
                 withByArgumentsFilter { it.size == 1 },
-        Method("java.util.Arrays.asList") convertTo Method("kotlin.collections.mutableListOf") withReplaceType REPLACE_WITH_QUALIFIER
-                withByArgumentsFilter ::asListFilter,
+        *(Method("java.util.Arrays.asList") convertTo Method("kotlin.collections.mutableListOf") withReplaceType REPLACE_WITH_QUALIFIER
+                withByArgumentsFilter ::asListFilter).orReadOnly("kotlin.collections.listOf"),
     )
 
     private val printlnConversions: List<Conversion> = listOf(
@@ -1180,8 +1185,7 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
     )
 
     private fun isSystemOutCall(expression: JKExpression): Boolean =
-        expression.parent
-            ?.safeAs<JKQualifiedExpression>()
+        (expression.parent as? JKQualifiedExpression)
             ?.receiver
             ?.let { receiver ->
                 when (receiver) {
@@ -1237,8 +1241,13 @@ private class ConversionsHolder(private val symbolProvider: JKSymbolProvider, pr
     private fun List<JKLiteralExpression>.containsNull(): Boolean =
         any { it.isNull() }
 
-    // TODO: before mutability inference is implemented in K2 (KTIJ-29148),
-    //   use mutable versions of collection creation functions
+    private fun Conversion.orReadOnly(readOnlyFqName: String): Array<Conversion> =
+        arrayOf(copy(to = Method(readOnlyFqName), filter = ::isReadOnlyResult), this)
+
+    private fun isReadOnlyResult(expression: JKExpression): Boolean {
+        val call = (expression.parent as? JKQualifiedExpression)?.psi ?: expression.psi ?: return false
+        return call in typeFactory.typeInferenceInfo?.readOnlyCalls.orEmpty()
+    }
 
     private fun setOfFqName(): String =
         "kotlin.collections.mutableSetOf"

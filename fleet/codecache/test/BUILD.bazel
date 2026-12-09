@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -13,16 +14,6 @@ create_kotlinc_options(
     x_context_parameters = True,
     x_jvm_default = "all-compatibility",
     x_lambdas = "class",
-)
-
-jvm_library(
-    name = "test",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "fleet.codecache.test",
-    visibility = ["//visibility:public"],
 )
 
 jvm_library(
@@ -43,32 +34,23 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":test"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//fleet/test-runtime",
-        "//fleet/test-runtime:test-runtime_test_lib",
         "//fleet/codecache",
-        "//fleet/codecache:codecache_test_lib",
         "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
         "//fleet/bundles",
-        "//fleet/bundles:bundles_test_lib",
         "//fleet/ktor/client/core",
-        "//fleet/ktor/client/core:core_test_lib",
         "//libraries/kotlinx/serialization/core",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
     ],
 )
 ### auto-generated section `build fleet.codecache.test` end
 
 ### auto-generated section `iml fleet.codecache.test` start
-exports_files(
-    [
-        "fleet.codecache.test.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.codecache.test",
+    target = "test_test_lib",
 )
 ### auto-generated section `iml fleet.codecache.test` end
 

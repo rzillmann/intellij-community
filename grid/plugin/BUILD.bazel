@@ -1,21 +1,23 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.grid.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.grid",
-        "intellij.grid.core.impl",
-        "intellij.grid.csv.core.impl",
-        "intellij.grid.impl",
-        "intellij.grid.impl.ide",
-        "intellij.grid.types",
-        "intellij.grid.json.impl",
-        "intellij.grid.images.impl",
-        "intellij.grid.structureview",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.grid": "//grid/api:grid",
+        "intellij.grid.core.impl": "//grid/core-impl",
+        "intellij.grid.csv.core.impl": "//grid/csv:csv-core-impl",
+        "intellij.grid.impl": "//grid/impl",
+        "intellij.grid.impl.ide": "//grid/impl-ide",
+        "intellij.grid.types": "//grid/types",
+        "intellij.grid.json.impl": "//grid/json:json-impl",
+        "intellij.grid.images.impl": "//grid/images:images-impl",
+        "intellij.grid.structureview": "//grid/structureview",
+    },
     main_module = "intellij.grid.plugin",
+    module_labels = {"intellij.grid.plugin": "//grid/plugin"},
 )
 ### auto-generated section `dev intellij.grid.plugin` end
 
@@ -33,26 +35,41 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.grid.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.grid.plugin` end
 
-### auto-generated section `iml intellij.grid.plugin` start
-exports_files(
-    [
-        "intellij.grid.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.grid.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//grid/api:grid",
+        "//grid/core-impl",
+        "//grid/csv:csv-core-impl",
+        "//grid/impl",
+        "//grid/impl-ide",
+        "//grid/types",
+        "//grid/json:json-impl",
+        "//grid/images:images-impl",
+        "//grid/structureview",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            # do not sort,
+            "@@//dbe/grid/scripting-impl/rt",
+            "@@//dbe/grid/scripting-impl",
+            "@@//dbe/grid/charts:charts-impl",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.grid.plugin` end
+
+### auto-generated section `iml intellij.grid.plugin` start
+jps_module(
+    name = "intellij.grid.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.grid.plugin` end

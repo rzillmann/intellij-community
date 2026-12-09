@@ -174,12 +174,15 @@ internal fun scrambleAlreadyLaidOutPluginsForDevMode(
 }
 
 internal fun devModePluginCandidates(request: BuildRequest, context: BuildContext): List<PluginLayout> {
-  check(request.fragment.ownsPlugins || request.fragment.ownsRuntimeModuleRepository) {
+  check(request.fragment.isComplete) {
     "The '${request.fragment}' fragment owns no plugin"
   }
   val bundledMainModuleNames = getBundledMainModuleNames(context, request.additionalModules)
   // The candidate set is the product's whole bundled set: the one assembly that owns plugins owns every one of them.
-  val owned = getPluginLayoutsByJpsModuleNames(bundledMainModuleNames, context.productProperties.productLayout)
+  val syntheticTestPluginModuleName = syntheticTestPluginModuleName()?.takeIf { it in request.additionalModules }
+  val owned = getPluginLayoutsByJpsModuleNames(bundledMainModuleNames - setOfNotNull(syntheticTestPluginModuleName), context.productProperties.productLayout)
+  // the synthetic test plugin has no layout in the product
+  syntheticTestPluginModuleName?.let { owned.add(PluginLayout.plugin(it)) }
 
   // One plugin reaches this point as one variant for each supported (os, arch): see `NATIVE_DEBUG_ALL_LAYOUTS` and
   // `rustPluginOsSpecificLayouts`. A distribution holds one of them, so the target platform selects a variant rather
@@ -197,7 +200,12 @@ internal fun devModePluginCandidates(request: BuildRequest, context: BuildContex
   )
 }
 
-/** Selects original layouts from source/model facts. Dev builds do not apply release-cycle restrictions. */
+/**
+ * Selects original layouts from source/model facts. Dev builds do not apply release-cycle restrictions.
+ *
+ * A layout of a module of [updateModules] is the layout that the product publishes, as the old update path builds it. So
+ * its marketplace layout is selectable, see [satisfiesDevBundlingRequirements]. Every other module keeps the bundled rule.
+ */
 @ApiStatus.Internal
 fun devModePluginCandidates(
   owned: List<PluginLayout>,
@@ -208,6 +216,7 @@ fun devModePluginCandidates(
   os: OsFamily,
   arch: JvmArchitecture,
   bundledPluginDirectoriesToSkip: Collection<String>,
+  updateModules: Set<String> = emptySet(),
 ): List<PluginLayout> {
   return selectDevModePluginVariants(
     owned = owned,
@@ -215,14 +224,16 @@ fun devModePluginCandidates(
     arch = arch,
     isApplicable = { plugin ->
       isPluginApplicable(bundledMainModuleNames, plugin, os) { targetOs ->
-        satisfiesDevBundlingRequirements(plugin, targetOs, arch, bundledPluginDirectoriesToSkip)
+        satisfiesDevBundlingRequirements(plugin, targetOs, arch, bundledPluginDirectoriesToSkip, plugin.mainModule in updateModules)
       }
     },
     checkAbsence = { mainModule, variants ->
       checkTheAbsenceIsIntended(
         mainModule, variants, demanded, fragmentName, platformPrefix, os, arch,
         isAbsentBecauseOfTargetPlatform = { plugin ->
-          isAbsentBecauseOfTheTargetPlatform(plugin) { targetOs, targetArch ->
+          // A selectable marketplace layout is absent only because of a skipped directory, which is no platform reason.
+          val selectableMarketplace = plugin.mainModule in updateModules && plugin.bundlingRestrictions == PluginBundlingRestrictions.MARKETPLACE
+          !selectableMarketplace && isAbsentBecauseOfTheTargetPlatform(plugin) { targetOs, targetArch ->
             satisfiesDevBundlingRequirements(plugin, targetOs, targetArch, bundledPluginDirectoriesToSkip)
           }
         },

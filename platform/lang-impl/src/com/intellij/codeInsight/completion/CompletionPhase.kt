@@ -131,7 +131,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
      * Several typedHandlers can request auto-popup completion during processing of a single event.
      * We need to trigger read-action for them independently because they can have different conditions for starting completion.
      */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun addRequest() {
       when (val cur = myState) {
         Cancelled, Disposed, Success -> {
@@ -148,7 +148,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
     /**
      * the current request was not successful (most likely because of the failed condition), but other requests still have a chance to succeed.
      */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun cancelThisRequest() {
       when (val cur = myState) {
         Disposed, Cancelled, Success -> {
@@ -175,7 +175,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
     /**
      * At least one of the requests succeeded, the completion process has been started, no more requests are necessary.
      */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun requestCompleted() {
       LOG.trace { "Request completed" }
       LOG.assertTrue(myState is InProgress, "myState=$myState")
@@ -231,7 +231,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
        * @param prevIndicator   the completion indicator, if any. The indicator exists if completion was already started and we restart it with new parameters.
        */
       @ApiStatus.Internal
-      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+      @RequiresEdt
       @JvmStatic
       fun scheduleAsyncCompletion(
         editor: Editor,
@@ -293,7 +293,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         return completionEditor
       }
 
-      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+      @RequiresEdt
       private fun startAsyncCompletionIfNotExpired(
         phase: CommittingDocuments,
         completionEditor: Editor?,
@@ -341,7 +341,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         doInvokeCompletionOnCommittedDocument(completionType, autopopup, project, completionEditor, phase.indicator?.invocationCount ?: 0)
       }
 
-      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+      @RequiresEdt
       private fun doInvokeCompletionOnCommittedDocument(
         completionType: CompletionType,
         isAutopopup: Boolean,
@@ -360,7 +360,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
         handler.invokeCompletion(project, editor, invocationCount, false)
       }
 
-      @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+      @RequiresEdt
       private fun getCompletionPhase(
         prevIndicator: CompletionProgressIndicator?,
         topLevelEditor: Editor,
@@ -399,7 +399,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
 
         val language = PsiUtilCore.findLanguageFromElement(elementAt)
 
-        for (confidence in CompletionConfidenceEP.forLanguage(language)) {
+        for (confidence in CompletionConfidenceEP.forLanguage(language, psiFile.project)) {
           try {
             val result = confidence.shouldSkipAutopopup(editor, elementAt, psiFile, offset)
             if (result != ThreeState.UNSURE) {
@@ -416,7 +416,7 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
       }
     }
 
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun cancelPhase() {
       when (myState) {
         Cancelled, Disposed, Success -> {}
@@ -447,10 +447,12 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
       cancelOnEditorLoseFocus(indicator)
     }
 
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun restartOnWriteAction() {
       if (ApplicationManagerEx.getApplicationEx().isWriteActionPending) {
-        doRestartBecauseOfWriteAction()
+        // This phase is not installed yet. A restart now installs its CommittingDocuments phase,
+        // and the caller then replaces it with this phase, which disposes the lookup of the restart.
+        doRestartBecauseOfWriteAction(deferRestart = true)
         return
       }
       ApplicationManager.getApplication().addApplicationListener(object : ApplicationListener {
@@ -460,23 +462,30 @@ sealed class CompletionPhase @ApiStatus.Internal constructor(
       }, this)
     }
 
-    private fun doRestartBecauseOfWriteAction() {
+    private fun doRestartBecauseOfWriteAction(deferRestart: Boolean = false) {
       if (!indicator!!.lookup.isLookupDisposed && !indicator.isCanceled) {
         withExplicitClientId(ownerId) {
-          indicator.cancel()
-          if (EDT.isCurrentThreadEdt()) {
+          if (EDT.isCurrentThreadEdt() && !deferRestart) {
+            indicator.cancel()
             indicator.scheduleRestart()
           }
           else {
-            // this branch is possible because completion can be canceled on background write action
+            // this branch is possible because completion can be canceled on background write action,
+            // and the constructor of this phase defers the restart until the phase is installed
             ApplicationManager.getApplication().invokeLater(
               /* runnable = */ { indicator.scheduleRestart() },
+
+              // The restart must run in the modality of the stop event. With a weaker modality,
+              // a modal context holds the restart back, and the stop event expires it.
+              /* state = */ indicator.stopEventModalityState,
 
               // since we break the synchronous execution here, it is possible that some other EDT event finishes completion before us
               // in this case, the current indicator becomes obsolete, and we don't need to reschedule the session anymore
 
               /* expired = */ { CompletionServiceImpl.currentCompletionProgressIndicator != indicator }
             )
+            // Cancel after the restart is in the queue. The cancellation stops the indicator, and the stop event must not come before the restart.
+            indicator.cancel()
           }
         }
       }

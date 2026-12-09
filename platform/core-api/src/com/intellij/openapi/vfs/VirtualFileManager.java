@@ -9,7 +9,9 @@ import com.intellij.openapi.vfs.newvfs.BulkFileListener;
 import com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable;
 import com.intellij.openapi.vfs.newvfs.CacheAvoidingVirtualFile;
 import com.intellij.openapi.vfs.newvfs.FileSystemInterface;
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
 import com.intellij.util.ArrayUtil;
+import com.intellij.util.concurrency.annotations.RequiresWriteLock;
 import com.intellij.util.io.URLUtil;
 import com.intellij.util.messages.Topic;
 import kotlinx.coroutines.CoroutineScope;
@@ -20,6 +22,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -31,10 +34,15 @@ public abstract class VirtualFileManager implements ModificationTracker {
 
   /**
    * Consider using {@link VirtualFileManager#VFS_CHANGES_BG} to run your listener on background.
+   * <p>
+   * Publish events through {@code RefreshQueue} or {@link #fireEvents}, not directly to this topic.
    */
   @Topic.AppLevel
   public static final Topic<BulkFileListener> VFS_CHANGES = new Topic<>(BulkFileListener.class, Topic.BroadcastDirection.TO_DIRECT_CHILDREN, true);
 
+  /**
+   * Publish events through {@code RefreshQueue} or {@link #fireEvents}, not directly to this topic.
+   */
   @Topic.AppLevel
   public static final Topic<BulkFileListenerBackgroundable> VFS_CHANGES_BG =
     new Topic<>(BulkFileListenerBackgroundable.class, Topic.BroadcastDirection.TO_DIRECT_CHILDREN, true);
@@ -189,8 +197,8 @@ public abstract class VirtualFileManager implements ModificationTracker {
   public abstract void addVirtualFileListener(@NotNull VirtualFileListener listener);
 
   /**
-   * @deprecated When possible, migrate to {@link AsyncFileListener} to process events on a pooled thread.
-   * Otherwise, consider using {@link #VFS_CHANGES} message bus topic to avoid early initialization of {@link VirtualFileManager}.
+   * @deprecated When possible, migrate to {@link #addAsyncFileListenerBackgroundable(AsyncFileListener, Disposable)} to process events on a pooled thread.
+   * Otherwise, consider using {@link #VFS_CHANGES_BG} message bus topic to avoid early initialization of {@link VirtualFileManager}.
    */
   @Deprecated
   public abstract void addVirtualFileListener(@NotNull VirtualFileListener listener, @NotNull Disposable parentDisposable);
@@ -202,10 +210,12 @@ public abstract class VirtualFileManager implements ModificationTracker {
   public abstract void removeVirtualFileListener(@NotNull VirtualFileListener listener);
 
   /**
-   * The listeners registered this way will run on EDT. Consider using {@link VirtualFileManager#addAsyncFileListenerBackgroundable}
+   * The listeners registered this way will run on EDT.
    *
-   * Consider using extension point {@code vfs.asyncListener}.
+   * @deprecated When possible, migrate to {@link #addAsyncFileListenerBackgroundable(AsyncFileListener, Disposable)} to process events on a pooled thread.
+   * Otherwise, consider using {@link #VFS_CHANGES_BG} message bus topic to avoid early initialization of {@link VirtualFileManager}.
    */
+  @Deprecated
   public abstract void addAsyncFileListener(@NotNull AsyncFileListener listener, @NotNull Disposable parentDisposable);
 
   /**
@@ -214,6 +224,13 @@ public abstract class VirtualFileManager implements ModificationTracker {
    */
   public abstract void addAsyncFileListenerBackgroundable(@NotNull AsyncFileListener listener, @NotNull Disposable parentDisposable);
 
+  /**
+   * The listeners registered this way will run on EDT.
+   *
+   * @deprecated When possible, migrate to {@link #addAsyncFileListenerBackgroundable(CoroutineScope, AsyncFileListener)} to process events on a pooled thread.
+   * Otherwise, consider using {@link #VFS_CHANGES_BG} message bus topic to avoid early initialization of {@link VirtualFileManager}.
+   */
+  @Deprecated
   public abstract void addAsyncFileListener(@NotNull CoroutineScope coroutineScope, @NotNull AsyncFileListener listener);
 
   public abstract void addAsyncFileListenerBackgroundable(@NotNull CoroutineScope coroutineScope, @NotNull AsyncFileListener listener);
@@ -256,12 +273,27 @@ public abstract class VirtualFileManager implements ModificationTracker {
   @Deprecated
   public abstract void removeVirtualFileManagerListener(@NotNull VirtualFileManagerListener listener);
 
+  /**
+   * Sends an asynchronous {@link com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent}
+   * for a property that the caller already changed.
+   * The listeners get the event after the change. See {@link VirtualFile#PROP_ENCODING}.
+   */
   public abstract void notifyPropertyChanged(
     @NotNull VirtualFile virtualFile,
     @VirtualFile.PropName @NotNull String property,
     Object oldValue,
     Object newValue
   );
+
+  /**
+   * Publishes {@code events} to {@link #VFS_CHANGES} and {@link #VFS_CHANGES_BG} listeners
+   * and runs {@code applyAction} between {@link BulkFileListener#before(List)} and {@link BulkFileListener#after(List)}.
+   * <p>
+   * This method does not mutate the persistent VFS cache. To validate and apply events to {@code ManagingFS},
+   * use {@code RefreshQueue.getInstance().processEvents(false, events)}.
+   */
+  @RequiresWriteLock
+  public abstract void fireEvents(@NotNull List<? extends @NotNull VFileEvent> events, @NotNull Runnable applyAction);
 
   /**
    * @return a number that's incremented every time something changes in the VFS, i.e., file hierarchy, names, flags, attributes, contents.

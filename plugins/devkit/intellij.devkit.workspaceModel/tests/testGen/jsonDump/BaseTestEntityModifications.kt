@@ -15,13 +15,14 @@ import com.intellij.platform.workspace.storage.impl.containers.toMutableWorkspac
 
 @GeneratedCodeApiVersion(3)
 interface BaseTestEntityBuilder : WorkspaceEntityBuilder<BaseTestEntity> {
-  override var entitySource: EntitySource
   var name: String
   var children: List<ChildEntityBuilder>
   var singleChild: SingleChildBuilder?
   var listOfAbstract: MutableList<AbstractClass>
   var stringList: MutableList<String>
   var stringSet: MutableSet<String>
+  val symbolicId: TestSymbolicId
+    get() = TestSymbolicId(name)
 }
 
 internal object BaseTestEntityType : EntityType<BaseTestEntity, BaseTestEntityBuilder>() {

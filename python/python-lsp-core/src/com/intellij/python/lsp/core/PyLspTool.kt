@@ -3,12 +3,12 @@ package com.intellij.python.lsp.core
 
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsSafe
+import com.intellij.python.lsp.core.common.PyLspToolConfigurationDto
 import com.intellij.python.pytools.backend.ProjectLevelPyTool
 import com.intellij.python.pytools.backend.PyTool
-import com.intellij.python.pytools.backend.isEnabledOn
 import com.intellij.python.pytools.backend.PyToolsState
+import com.intellij.python.pytools.backend.isEnabledOn
 import com.intellij.python.pytools.backend.statistics.PyToolFusSnapshot
-import com.intellij.python.lsp.core.common.PyLspToolConfigurationDto
 import javax.swing.Icon
 
 /**
@@ -74,11 +74,5 @@ abstract class PyLspTool<C : PyLspToolConfiguration<*>> : ProjectLevelPyTool<PyL
   }
 }
 
-/**
- * Returns true when the tool is enabled or selected as the project type engine.
- *
- * A type engine stays active while its separate enabled flag is false, so an LSP tool asks this rather than
- * [isEnabledOn] wherever it decides whether to serve.
- */
-fun PyLspTool<*>.isActiveOn(project: Project): Boolean =
-  isEnabledOn(project) || isSelectedAsTypeEngine(project)
+/** Returns true when the tool is enabled */
+fun PyLspTool<*>.isActiveOn(project: Project): Boolean = isEnabledOn(project)

@@ -2,17 +2,17 @@
 package com.intellij.execution.wsl.ui
 
 import com.intellij.execution.wsl.WSLDistribution
-import com.intellij.execution.wsl.listWindowsLocalDriveRoots
 import com.intellij.ide.IdeBundle
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
-import com.intellij.openapi.fileChooser.FileChooserFactory
-import com.intellij.openapi.fileChooser.impl.UniversalFileChooserFactory
-import com.intellij.openapi.fileChooser.universal.UniversalFileChooserContributor
+import com.intellij.openapi.fileChooser.NioFileChooserBuilder
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.platform.eel.impl.local.listWindowsLocalDriveRoots
 import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.asEelPath
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.ui.TextAccessor
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import java.awt.Component
@@ -26,7 +26,7 @@ import java.nio.file.Path
  * User can choose either ``\\wsl$`` path for [distro] or Windows path (only if [accessWindowsFs] set).
  * [customFileDescriptor] adds additional filters, and accomplished with roots (according to [accessWindowsFs])
  */
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 fun browseWslPath(
   linuxPathField: TextAccessor,
   distro: WSLDistribution,
@@ -34,51 +34,29 @@ fun browseWslPath(
   accessWindowsFs: Boolean = true,
   customFileDescriptor: FileChooserDescriptor? = null,
 ) {
-  val windowsPath = getBestWindowsPathFromLinuxPath(distro, linuxPathField.text)
-  if (windowsPath == null) {
+  val descriptor = customFileDescriptor ?: FileChooserDescriptorFactory.multiFilesOrDirs()
+  val roots = createWslRoots(distro, accessWindowsFs)
+  if (roots.isEmpty()) {
     JBPopupFactory.getInstance().createMessage(IdeBundle.message("wsl.no_path")).show(parent)
+    return
   }
-
-  val descriptor = customFileDescriptor ?: FileChooserDescriptorFactory.createAllButJarContentsDescriptor()
-  val project = ProjectManager.getInstance().defaultProject
-  val contributors = createWslContributors(distro, accessWindowsFs)
-  val factory = UniversalFileChooserFactory.getInstanceOrNull()
-  val dialog = if (factory == null || contributors.isEmpty()) {
-    // Fall back to default file chooser
-    FileChooserFactory.getInstance().createFileChooser(descriptor, project, parent)
+  val linuxPathText = linuxPathField.text
+  val toSelect = runWithModalProgressBlocking(ModalTaskOwner.component(parent), IdeBundle.message("wsl.path.browser.progress")) {
+    findNearestExistingWindowsPath(distro, linuxPathText) ?: distro.getUNCRootPath()
   }
-  else {
-    factory.createFileChooser(project = project, parent = parent, descriptor = descriptor, contributors = contributors)
-  }
-  val files = if (windowsPath != null) dialog.choose(null, windowsPath) else dialog.choose(null)
-  val linuxPath = files.firstOrNull()?.toNioPath()?.let { distro.getWslPath(it) } ?: return
+  val chosen = NioFileChooserBuilder(descriptor)
+    .withPathRoots(roots)
+    .chooseFiles(ProjectManager.getInstance().defaultProject, toSelect, parent)
+  val linuxPath = chosen.firstOrNull()?.let { distro.getWslPath(it) } ?: return
   linuxPathField.text = linuxPath
 }
 
-private fun createWslContributors(distro: WSLDistribution, accessWindowsFs: Boolean): List<UniversalFileChooserContributor> {
-  val allContributors = UniversalFileChooserContributor.EP_NAME.extensionList
-  val result = mutableListOf<UniversalFileChooserContributor>()
-
+/**
+ * Returns the roots to show: the root of [distro], and the local drives when [accessWindowsFs] is `true`.
+ * Returns an empty list when the WSL environment of [distro] is not available.
+ */
+private fun createWslRoots(distro: WSLDistribution, accessWindowsFs: Boolean): List<Path> {
   val distroRoot = distro.getUNCRootPath()
-  if (distroRoot.asEelPath().descriptor is LocalEelDescriptor) return emptyList() // Fall back to empty list if WslEelDescriptor is not available
-  val wslContributor = allContributors.firstOrNull { it.ownsPath(distroRoot) }
-  if (wslContributor != null) {
-    result.add(SingleWslDistroContributor(wslContributor, distroRoot))
-  }
-
-  if (accessWindowsFs) {
-    val localDriveRoot = listWindowsLocalDriveRoots().firstOrNull()
-    val localContributor = localDriveRoot?.let { drive -> allContributors.firstOrNull { it.ownsPath(drive) } }
-    if (localContributor != null) {
-      result.add(localContributor)
-    }
-  }
-  return result
-}
-
-private class SingleWslDistroContributor(
-  private val delegate: UniversalFileChooserContributor,
-  private val distroRootPath: Path,
-) : UniversalFileChooserContributor by delegate {
-  override suspend fun getRoots(): List<UniversalFileChooserContributor.Root> = delegate.getFilteredRoots(distroRootPath)
+  if (distroRoot.asEelPath().descriptor is LocalEelDescriptor) return emptyList()
+  return if (accessWindowsFs) listOf(distroRoot) + listWindowsLocalDriveRoots() else listOf(distroRoot)
 }

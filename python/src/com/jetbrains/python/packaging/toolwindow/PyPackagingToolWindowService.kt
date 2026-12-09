@@ -1,62 +1,47 @@
 // Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.jetbrains.python.packaging.toolwindow
 
-import com.intellij.python.pyproject.model.evolution.currentPythonInterpreter
 import com.intellij.notification.NotificationGroupManager
-import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.roots.ModuleRootEvent
-import com.intellij.openapi.roots.ModuleRootListener
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
-import com.intellij.openapi.options.ex.SingleConfigurableEditor
+import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
-import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.python.pyproject.PyDependencyGroup
+import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
+import com.intellij.python.pyproject.model.evolution.currentPythonInterpreter
+import com.intellij.python.pyproject.model.evolution.evoPyProjects
+import com.intellij.python.requirements.pyRequirement
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterDetails
+import com.intellij.python.sdk.backend.asItem
+import com.intellij.python.sdk.backend.key
 import com.jetbrains.python.NON_INTERACTIVE_ROOT_TRACE_CONTEXT
 import com.jetbrains.python.PyBundle.message
-import com.jetbrains.python.Result
 import com.jetbrains.python.TraceContext
 import com.jetbrains.python.getOrNull
 import com.jetbrains.python.onFailure
 import com.jetbrains.python.packaging.PyPackageName
-import com.jetbrains.python.packaging.PyPackageService
-import com.jetbrains.python.packaging.cache.PythonPackageSearchPage
-import com.jetbrains.python.packaging.cache.PythonPackageSearchResult
 import com.jetbrains.python.packaging.common.PythonPackage
 import com.jetbrains.python.packaging.common.PythonPackageDetails
 import com.jetbrains.python.packaging.common.PythonPackageManagementListener
-import com.intellij.python.sdk.backend.asItem
-import com.intellij.openapi.module.Module
-import com.intellij.python.pyproject.model.evolution.evoPyProjects
-import com.intellij.python.sdk.backend.PythonInterpreter
 import com.jetbrains.python.packaging.common.PythonRepositoryPackageSpecification
 import com.jetbrains.python.packaging.conda.CondaPackage
-import com.intellij.python.pyproject.PyDependencyGroup
 import com.jetbrains.python.packaging.management.PyWorkspaceMember
 import com.jetbrains.python.packaging.management.PythonPackageInstallRequest
 import com.jetbrains.python.packaging.management.PythonPackageManager
 import com.jetbrains.python.packaging.management.findPackageSpecification
 import com.jetbrains.python.packaging.management.toInstallRequest
 import com.jetbrains.python.packaging.management.ui.PythonPackageManagerUI
-import com.jetbrains.python.packaging.management.ui.notify
 import com.jetbrains.python.packaging.packageRequirements.PackagesUnavailableNode
-import com.jetbrains.python.packaging.pip.PipRepositoryManager
-import com.jetbrains.python.packaging.toolwindow.packages.PackagesUnavailableAction
-import com.jetbrains.python.packaging.utils.PyPIPackageRanking
-import com.jetbrains.python.showProcessExecutionErrorDialog
-import com.intellij.python.requirements.pyRequirement
 import com.jetbrains.python.packaging.repository.PyPackageRepositories
-import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
 import com.jetbrains.python.packaging.repository.PyPackageRepository
-import com.jetbrains.python.packaging.repository.PyRepositoriesList
-import com.jetbrains.python.packaging.repository.checkValid
 import com.jetbrains.python.packaging.statistics.PythonPackagesToolwindowStatisticsCollector
 import com.jetbrains.python.packaging.toolwindow.model.DependencyGroupNode
 import com.jetbrains.python.packaging.toolwindow.model.DisplayablePackage
@@ -69,7 +54,11 @@ import com.jetbrains.python.packaging.toolwindow.model.PyPackagesViewData
 import com.jetbrains.python.packaging.toolwindow.model.RequirementPackage
 import com.jetbrains.python.packaging.toolwindow.model.UndeclaredPackagesGroup
 import com.jetbrains.python.packaging.toolwindow.model.WorkspaceMember
-import com.jetbrains.python.sdk.pySdkAdditionalData
+import com.jetbrains.python.packaging.toolwindow.packages.PackagesUnavailableAction
+import com.jetbrains.python.packaging.utils.PyPIPackageRanking
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.sdk.ModuleOrProject
+import com.jetbrains.python.showProcessExecutionErrorDialog
 import com.jetbrains.python.statistics.PythonPackagesIdsHolder.Companion.PYTHON_PACKAGE_DELETED
 import com.jetbrains.python.statistics.PythonPackagesIdsHolder.Companion.PYTHON_PACKAGE_INSTALLED
 import kotlinx.coroutines.CoroutineScope
@@ -174,14 +163,14 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
     get() = interpreterContext?.manager
 
   /**
-   * The module of the first Python project that uses [currentInterpreter], or `null` when none does.
+   * The first Python project that uses [currentInterpreter], or `null` when none does.
    *
    * An interpreter can serve several projects. The install dialog then targets the first one, unless the user picks
    * a module.
    */
-  internal suspend fun findCurrentInterpreterModule(): Module? {
+  internal suspend fun findCurrentInterpreterPyProject(): PyProject? {
     val interpreter = currentInterpreter ?: return null
-    return project.evoPyProjects().firstOrNull { it.interpreter == interpreter }?.pyProject?.residesOnModule
+    return project.evoPyProjects().firstOrNull { it.interpreter == interpreter }?.pyProject
   }
 
 
@@ -278,7 +267,9 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
       val keep: DisplayablePackage? = when (pkg) {
         is WorkspaceMember -> if (prunedChildren.isNotEmpty()) WorkspaceMember(pkg.name, prunedChildren, pkg.instance) else null
         is DependencyGroupNode -> if (prunedChildren.isNotEmpty()) DependencyGroupNode(pkg.name, prunedChildren) else null
-        is UndeclaredPackagesGroup -> if (prunedChildren.isNotEmpty()) UndeclaredPackagesGroup(prunedChildren.filterIsInstance<InstalledPackage>()) else null
+        is UndeclaredPackagesGroup -> if (prunedChildren.isNotEmpty()) UndeclaredPackagesGroup(
+          pkg.name, prunedChildren.filterIsInstance<InstalledPackage>()
+        ) else null
         is InstalledPackage -> if (selfMatches || prunedChildren.isNotEmpty()) InstalledPackage(
           pkg.instance, pkg.repository, pkg.nextVersion, prunedChildren.filterIsInstance<RequirementPackage>(), pkg.isDeclared,
           pkg.workspaceMember, pkg.dependencyGroup, pkg.isProjectPackage, pkg.extras
@@ -343,7 +334,7 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
                 .toList()
               val displayable = sortedAll.take(PACKAGES_LIMIT)
               val exactMatch = displayable.indexOfFirst { StringUtil.equalsIgnoreCase(it.name, query) }
-              PyPackagesViewData(repository, result, 0, displayable, exactMatch, sortedAll)
+              PyPackagesViewData(repository, result, displayable, exactMatch, sortedAll)
             }
             .toList()
 
@@ -360,33 +351,6 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
         }
       }
       else {
-        var shouldRerun = false
-        val packagesByRepository =
-          packageManager
-            .repositoryManager
-            .searchPackages("", PACKAGES_LIMIT)
-            .mapNotNull { (repository, result) ->
-              val displayable =
-                if (result.pages.size == 1) {
-                  result.pages[0].contents().successOrNull?.asSequence()?.filterOutInstalled(repository)
-                }
-                else {
-                  emptyList()
-                }
-
-              if (displayable == null) {
-                shouldRerun = true
-                return@mapNotNull null
-              }
-
-              PyPackagesViewData(repository, result, 0, displayable)
-            }
-            .toList()
-
-        if (shouldRerun) {
-          rerunSearch()
-          return@launch
-        }
 
         if (isActive) {
           withContext(Dispatchers.EDT) {
@@ -413,11 +377,11 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
   ) {
     val context = interpreterContext ?: return
     val managerUI = context.managerUI
-    val module = workspaceMember?.let { context.manager.workspaceSupport?.resolveModule(it) }
+    val pyProject = workspaceMember?.let { context.manager.workspaceSupport?.resolvePyProject(it) }
 
     withContext(trace ?: TraceContext(message("trace.context.packaging.tool.window.install"))) {
       PythonPackagesToolwindowStatisticsCollector.installPackageEvent.log(project)
-      managerUI.installPackagesRequestBackground(installRequest, options, module, dependencyGroup)?.let {
+      managerUI.installPackagesRequestBackground(installRequest, options, pyProject, dependencyGroup)?.let {
         handleActionCompleted(
           text = message("python.packaging.notification.installed", installRequest.title),
           displayId = PYTHON_PACKAGE_INSTALLED
@@ -522,7 +486,7 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
 
     interpreterContext = InterpreterContext(
       interpreter = interpreter,
-      managerUI = PythonPackageManagerUI.forPythonInterpreter(project, interpreter)
+      managerUI = PythonPackageManagerUI.forPythonInterpreter(interpreter)
     )
 
     withContext(Dispatchers.EDT) {
@@ -555,8 +519,9 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
           showProcessExecutionErrorDialog(failed)
         })
       }
-      if (state.fixCommand != null && updateLocked != null) {
-        add(PackagesUnavailableAction(state.fixCommand) {
+      val fixCommand = state.fixCommand
+      if (fixCommand != null && updateLocked != null) {
+        add(PackagesUnavailableAction(fixCommand) {
           serviceScope.launch {
             updateLocked().onFailure { thisLogger().warn("Failed to update the lock file: $it") }
             refreshInstalledPackages()
@@ -584,24 +549,24 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
   }
 
   /**
-   * Rebinds this view when the bound manager no longer [PythonPackageManager.matchesSdk] its interpreter.
-   * The commit that changes the root dependency file of the interpreter fires [ModuleRootListener.rootsChanged].
-   * The rebind runs off the event thread.
+   * Rebinds this view when the bound manager no longer [PythonPackageManager.matchesInterpreter] its interpreter.
+   * A manager answers from the stored dependency file of the interpreter, and [PythonInterpreterDetails.changes] reports
+   * each write of that file. The rebind runs off the event thread.
    */
   private fun followPackageManager() {
-    project.messageBus.connect(serviceScope).subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
-      override fun rootsChanged(event: ModuleRootEvent) {
-        val context = interpreterContext ?: return
-        if (context.manager.matchesSdk()) return
-        serviceScope.launch(Dispatchers.IO + NON_INTERACTIVE_ROOT_TRACE_CONTEXT) { rebind(context) }
+    serviceScope.launch(Dispatchers.IO + NON_INTERACTIVE_ROOT_TRACE_CONTEXT) {
+      PythonInterpreterDetails.getInstance(project).changes.collect { key ->
+        val context = interpreterContext ?: return@collect
+        if (key != null && key != context.interpreter.key) return@collect
+        if (!context.manager.matchesInterpreter()) rebind(context)
       }
-    })
+    }
   }
 
   /** Binds this view to the current manager of the interpreter of [context], while [context] is still the bound one. */
   private suspend fun rebind(context: InterpreterContext) {
     if (project.isDisposed || interpreterContext !== context) return
-    interpreterContext = InterpreterContext(context.interpreter, PythonPackageManagerUI.forPythonInterpreter(project, context.interpreter))
+    interpreterContext = InterpreterContext(context.interpreter, PythonPackageManagerUI.forPythonInterpreter(context.interpreter))
     refreshInstalledPackages()
   }
 
@@ -623,7 +588,7 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
 
 
   private fun subscribeToPackageManagementChanges() {
-    ApplicationManager.getApplication().messageBus.connect(serviceScope)
+    project.messageBus.connect(serviceScope)
       .subscribe(PythonPackageManager.PACKAGE_MANAGEMENT_TOPIC, object : PythonPackageManagementListener {
         override fun packagesChanged(interpreter: PythonInterpreter) {
           val context = interpreterContext ?: return
@@ -714,18 +679,6 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
     }
   }
 
-  private fun processPackagesForRepo(
-    result: PythonPackageSearchResult,
-    pageIndex: Int,
-    query: String,
-    repository: PyPackageRepository,
-  ): Result<PyPackagesViewData, PythonPackageSearchPage.DataInvalidatedError> {
-    val contents = result.pages[pageIndex].contents().getOr { return it }
-    val shownPackages = contents.asSequence().filterOutInstalled(repository)
-    val exactMatch = shownPackages.indexOfFirst { StringUtil.equalsIgnoreCase(it.name, query) }
-    return Result.Success(PyPackagesViewData(repository, result, pageIndex, shownPackages, exactMatch))
-  }
-
   override fun dispose() {
     searchJob?.cancel()
     serviceScope.cancel()
@@ -746,55 +699,6 @@ internal class PyPackagingToolWindowService(val project: Project, val serviceSco
         refreshInstalledPackages()
       }
     }
-  }
-
-  fun manageRepositories() {
-    val updated = SingleConfigurableEditor(project, PyRepositoriesList(project)).showAndGet()
-    if (updated) {
-      PythonPackagesToolwindowStatisticsCollector.repositoriesChangedEvent.log(project)
-      serviceScope.launch(Dispatchers.IO + TraceContext(message("trace.context.packaging.tool.window"), serviceScope)) {
-        val packageService = PyPackageService.getInstance()
-        val repositoryService = service<PyPackageRepositories>()
-        val allRepos = repositoryService.repositories.map { it.repositoryUrl }
-        packageService.additionalRepositories.asSequence()
-          .filter { it !in allRepos }
-          .forEach { packageService.removeRepository(it) }
-
-        val (valid, invalid) = repositoryService.repositories.partition { it.checkValid() }
-        repositoryService.invalidRepositories.clear()
-        repositoryService.invalidRepositories.addAll(invalid)
-        invalid.forEach { repo ->
-          if (repo.repositoryUrl.isNotEmpty()) packageService.removeRepository(repo.repositoryUrl)
-          repo.enabled = false
-        }
-
-        valid.asSequence()
-          .map { it.repositoryUrl }
-          .filter { it !in packageService.additionalRepositories }
-          .forEach { packageService.addRepository(it) }
-
-        project.service<PipRepositoryManager>()
-          .refreshAddedCaches()
-          .onFailure {
-            it.notify(project)
-          }
-        
-        refreshInstalledPackages()
-      }
-    }
-  }
-
-  fun getMoreResultsForPage(
-    repository: PyPackageRepository,
-    result: PythonPackageSearchResult,
-    pageIndex: Int,
-  ): Result<PyPackagesViewData, PythonPackageSearchPage.DataInvalidatedError> {
-    return processPackagesForRepo(
-      result,
-      pageIndex + 1,
-      currentQuery,
-      repository
-    )
   }
 
   /**

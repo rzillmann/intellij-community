@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,12 +23,12 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-frontend:frontend"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/ide-core",
         "//platform/core-impl",
-        "//platform/platform-frontend:frontend",
         "//platform/lang-impl",
         "//platform/editor-ui-api:editor-ui",
         "//platform/core-api:core",
@@ -35,37 +36,12 @@ jvm_library(
         "//platform/util:util-ui",
     ],
 )
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.peek.definition.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.peek.definition.frontend` end
 
 ### auto-generated section `iml intellij.peek.definition.frontend` start
-exports_files(
-    [
-        "intellij.peek.definition.frontend.iml",
-        "resources/intellij.peek.definition.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.peek.definition.frontend",
+    descriptors = ["resources/intellij.peek.definition.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.peek.definition.frontend` end

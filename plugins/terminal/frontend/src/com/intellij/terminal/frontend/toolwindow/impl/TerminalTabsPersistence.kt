@@ -28,6 +28,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
 import org.jetbrains.plugins.terminal.fus.TerminalTabOpeningWay
+import org.jetbrains.plugins.terminal.persistentSessions.TerminalPersistentSessionId
 import org.jetbrains.plugins.terminal.settings.impl.TerminalSessionPersistedTab
 import org.jetbrains.plugins.terminal.settings.impl.TerminalTabsStorage
 import org.jetbrains.plugins.terminal.startup.TerminalProcessType
@@ -40,7 +41,7 @@ private val LOG = fileLogger()
  * Watches the terminal tab changes in the [contentManager] and updates persisted tabs in [TerminalTabsStorage].
  */
 @OptIn(FlowPreview::class)
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 internal fun installTerminalTabsPersistence(
   project: Project,
   contentManager: ContentManager,
@@ -63,7 +64,7 @@ internal fun installTerminalTabsPersistence(
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun persistTerminalTabs(project: Project, contentManager: ContentManager) {
   try {
     val tabs = contentManager.contentsRecursively.mapNotNull { it.computePersistedTabOrNull() }
@@ -79,7 +80,7 @@ private fun persistTerminalTabs(project: Project, contentManager: ContentManager
  * Returns the state to store for the terminal tab or the pending tab (see [getPendingTerminalTab]) in this content.
  * Returns `null` if the content is not a terminal tab, or if the tab opted out of restoring.
  */
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun Content.computePersistedTabOrNull(): TerminalSessionPersistedTab? {
   val tab = getTerminalTab() ?: return getPendingTerminalTab()
   // A tab that opted out of restoring is left out of the stored state entirely: restoring one means
@@ -88,7 +89,7 @@ private fun Content.computePersistedTabOrNull(): TerminalSessionPersistedTab? {
   return if (tab.restoreOnProjectReopen) computePersistedTab(tab) else null
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 internal fun computePersistedTab(tab: TerminalToolWindowTab): TerminalSessionPersistedTab {
   val title = tab.view.title
   val requestedProcessOptions = tab.processOptions
@@ -103,6 +104,7 @@ internal fun computePersistedTab(tab: TerminalToolWindowTab): TerminalSessionPer
     workingDirectory = workingDirectory,
     envVariables = requestedProcessOptions.envVariables,
     processType = requestedProcessOptions.processType,
+    persistentSessionId = requestedProcessOptions.persistentSessionId?.uid,
   )
 }
 
@@ -110,6 +112,7 @@ internal fun computePersistedTab(tab: TerminalToolWindowTab): TerminalSessionPer
  * Applies the options of a tab restored from [TerminalTabsStorage]. It is the reverse of [computePersistedTab].
  */
 internal fun TerminalToolWindowTabBuilder.applyPersistedTab(tab: TerminalSessionPersistedTab): TerminalToolWindowTabBuilder {
+  tab.persistentSessionId?.let { persistentSessionId(TerminalPersistentSessionId(it)) }
   return shellCommand(tab.shellCommand)
     .workingDirectory(tab.workingDirectory)
     .envVariables(tab.envVariables ?: emptyMap())
@@ -117,8 +120,7 @@ internal fun TerminalToolWindowTabBuilder.applyPersistedTab(tab: TerminalSession
     .tabName(tab.name)
     .userDefinedName(tab.isUserDefinedName)
     .requestFocus(false)  // Otherwise it may trigger the tool window showing
-    // Pass null as a trigger time because we don't need to track latency in this case.
-    .startupFusInfo(TerminalStartupFusInfo(TerminalTabOpeningWay.TABS_RESTORE, triggerTime = null))
+    .startupFusInfo(TerminalStartupFusInfo(TerminalTabOpeningWay.TABS_RESTORE))
 }
 
 /**
@@ -127,7 +129,7 @@ internal fun TerminalToolWindowTabBuilder.applyPersistedTab(tab: TerminalSession
  * 2. TerminalView title changes
  * 3. TerminalView working directory changes
  */
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun listenTerminalTabChangeEvents(
   project: Project,
   contentManager: ContentManager,

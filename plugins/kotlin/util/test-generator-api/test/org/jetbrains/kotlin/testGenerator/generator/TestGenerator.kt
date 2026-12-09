@@ -80,9 +80,6 @@ object TestGenerator {
         val packageName = suite.generatedClassPackage
         val className = suite.generatedClassShortName(platform)
 
-        val model = suite.models.singleOrNull()
-            ?: error("JUnit 5 test generation supports a single model per suite, but ${suite.defaultGeneratedClassFqName} has ${suite.models.size}")
-
         val content = buildCode {
             appendCopyrightComment()
             newLine()
@@ -90,11 +87,22 @@ object TestGenerator {
             appendLine("package $packageName")
             newLine()
 
-            appendImportsKotlin(getKotlinImports(suite))
+            appendImportsKotlin(getKotlinImports(suite, platform))
             appendGeneratedComment()
 
-            val element = SuiteElement.create(group, suite, model, className, platform, isNested = false)
-            with(element) { renderKotlin() }
+            val singleModel = suite.models.singleOrNull()
+            if (singleModel != null) {
+                val element = SuiteElement.create(group, suite, singleModel, className, platform, isNested = false)
+                with(element) { renderKotlin() }
+            } else {
+                // As in the Java output, each model becomes a static nested class of an abstract class without tests.
+                appendTestRootKotlin(group)
+                appendTestDataPathKotlin(group)
+                appendBlock("abstract class $className") {
+                    val children = suite.models.map { SuiteElement.create(group, suite, it, it.testClassName, platform, isNested = true) }
+                    appendList(children, separator = "\n\n") { with(it) { renderKotlin() } }
+                }
+            }
             newLine()
         }
 
@@ -146,7 +154,7 @@ internal fun getImports(suite: TSuite, platform: KMPTestPlatform): Collection<St
     return imports
 }
 
-internal fun getKotlinImports(suite: TSuite): Collection<String> {
+internal fun getKotlinImports(suite: TSuite, platform: KMPTestPlatform): Collection<String> {
     val junit5 = suite.junit5 ?: return emptyList()
 
     val imports = sortedSetOf(
@@ -156,6 +164,9 @@ internal fun getKotlinImports(suite: TSuite): Collection<String> {
         "org.jetbrains.kotlin.test.TestMetadata",
         "org.junit.jupiter.api.Test",
     )
+    if (platform.isSpecified) {
+        imports += KMPTestPlatform::class.java.canonicalName
+    }
     imports += junit5.imports
     imports += suite.imports
 

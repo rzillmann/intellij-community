@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-jspecify-jspecify"],
     runtime_deps = ["@lib//:libraries-jspecify-jspecify"],
 )
-
-jvm_library(
-    name = "jspecify_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.jspecify",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-jspecify-jspecify"],
-    runtime_deps = [":jspecify"],
-)
 ### auto-generated section `build intellij.libraries.jspecify` end
 
 ### auto-generated section `iml intellij.libraries.jspecify` start
-exports_files(
-    [
-        "intellij.libraries.jspecify.iml",
-        "resources/intellij.libraries.jspecify.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.jspecify",
+    descriptors = ["resources/intellij.libraries.jspecify.xml"],
+    target = "jspecify",
 )
 ### auto-generated section `iml intellij.libraries.jspecify` end

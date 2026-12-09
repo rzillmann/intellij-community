@@ -13,7 +13,6 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 
 @GeneratedCodeApiVersion(3)
 interface ArtifactEntityBuilder : WorkspaceEntityBuilder<ArtifactEntity> {
-  override var entitySource: EntitySource
   var name: String
   var artifactType: String
   var includeInProjectBuild: Boolean
@@ -21,6 +20,8 @@ interface ArtifactEntityBuilder : WorkspaceEntityBuilder<ArtifactEntity> {
   var rootElement: CompositePackagingElementEntityBuilder<out CompositePackagingElementEntity>?
   var customProperties: List<ArtifactPropertiesEntityBuilder>
   var artifactOutputPackagingElement: ArtifactOutputPackagingElementEntityBuilder?
+  val symbolicId: ArtifactId
+    get() = ArtifactId(name)
 }
 
 internal object ArtifactEntityType : EntityType<ArtifactEntity, ArtifactEntityBuilder>() {

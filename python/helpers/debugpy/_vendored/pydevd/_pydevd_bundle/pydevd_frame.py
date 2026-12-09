@@ -776,6 +776,10 @@ class PyDBFrame:
 
                 # if thread has a suspend flag, we suspend with a busy wait
                 if info.pydev_state == STATE_SUSPEND:
+                    # This may also be reached by an unrelated pause, hence the inner check.
+                    # Scoped to this suspension only: cleared in PyDB._do_wait_suspend.
+                    if stop or stop_on_plugin_breakpoint:
+                        info.hit_breakpoint_ids = [breakpoint.breakpoint_id]
                     self.do_wait_suspend(thread, frame, event, arg)
                     return self.trace_dispatch
                 else:
@@ -1101,7 +1105,14 @@ def should_stop_on_exception(py_db, info, frame, thread, arg, prev_user_uncaught
 
             if not should_stop:
                 # Apply checks that don't need the exception breakpoint (where we shouldn't ever stop).
-                if exception == SystemExit and py_db.ignore_system_exit_code(value):
+                # JetBrains extension (PY-89654): the ignored SystemExit codes only apply to the uncaught breakpoints
+                # ("On termination"). A "raised" breakpoint ("On raise") stops on SystemExit like any exception, as in
+                # pydevd.
+                if (
+                    exception == SystemExit
+                    and py_db.ignore_system_exit_code(value)
+                    and py_db.get_exception_breakpoint(exception, py_db.break_on_caught_exceptions) is None
+                ):
                     pass
 
                 elif exception in (GeneratorExit, StopIteration, StopAsyncIteration):

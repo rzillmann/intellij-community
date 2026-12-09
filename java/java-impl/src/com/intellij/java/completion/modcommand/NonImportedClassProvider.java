@@ -9,9 +9,9 @@ import com.intellij.codeInsight.completion.JavaClassReferenceCompletionContribut
 import com.intellij.codeInsight.completion.JavaCompletionContributor;
 import com.intellij.codeInsight.completion.JavaCompletionUtil;
 import com.intellij.codeInsight.completion.JavaMemberNameCompletionContributor;
-import com.intellij.codeInsight.completion.JavaPatternCompletionUtil;
 import com.intellij.codeInsight.completion.LimitedAccessibleClassPreprocessor;
 import com.intellij.codeInsight.completion.PrefixMatcher;
+import com.intellij.codeInsight.completion.impl.BetterPrefixMatcher;
 import com.intellij.java.syntax.parser.JavaKeywords;
 import com.intellij.modcompletion.ModCompletionResult;
 import com.intellij.openapi.project.Project;
@@ -120,8 +120,25 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
 
   private static void suggestNonImportedClasses(CompletionContext parameters,
                                                 ModCompletionResult sink) {
-    if (UNEXPECTED_REFERENCE_AFTER_DOT.accepts(parameters.getPosition())) return;
-    addAllClasses(parameters, parameters.invocationCount() <= 2, parameters.matcher(), sink);
+    PsiElement position = parameters.getPosition();
+    if (UNEXPECTED_REFERENCE_AFTER_DOT.accepts(position)) return;
+    addAllClasses(parameters, parameters.invocationCount() <= 2, getClassMatcher(parameters), sink);
+  }
+
+  /**
+   * In the basic completion of the first invocation, accept only the class names that start with the prefix.
+   * The camel hump matcher also accepts a name with the prefix in a middle hump, which is much more names to process.
+   */
+  private static PrefixMatcher getClassMatcher(CompletionContext parameters) {
+    PrefixMatcher matcher = parameters.matcher();
+    PsiElement position = parameters.getPosition();
+    if (!parameters.isBasic() ||
+        parameters.invocationCount() > 1 ||
+        IN_PERMITS_LIST.accepts(position) ||
+        JavaCompletionContributor.getAnnotationNameIfInside(position) != null) {
+      return matcher;
+    }
+    return new BetterPrefixMatcher.AutoRestarting(matcher);
   }
 
   public static void addAllClasses(CompletionContext parameters,
@@ -139,7 +156,7 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
     if (JavaCompletionContributor.getAnnotationNameIfInside(insertedElement) != null) {
       MultiMap<String, PsiClass> annoMap = getAllAnnotationClasses(insertedElement, matcher);
       Processor<PsiClass> processor = new LimitedAccessibleClassPreprocessor(parameters, filterByScope, anno -> {
-        sink.accept(new ClassReferenceCompletionItem(anno));
+        sink.accept(JavaTypeCompletionItem.create(anno));
         return true;
       });
       for (String name : matcher.sortMatching(annoMap.keySet())) {
@@ -160,13 +177,13 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
         final PsiType type = info.getType();
         final PsiClass psiClass = PsiUtil.resolveClassInType(type);
         if (psiClass != null && psiClass.getName() != null && !(psiClass.hasModifierProperty(PsiModifier.SEALED) && psiClass.hasModifierProperty(PsiModifier.ABSTRACT))) {
-          sink.accept(new ClassReferenceCompletionItem(psiClass));
+          sink.accept(JavaTypeCompletionItem.create(psiClass));
         }
         final PsiType defaultType = info.getDefaultType();
         if (!defaultType.equals(type)) {
           final PsiClass defClass = PsiUtil.resolveClassInType(defaultType);
           if (defClass != null && defClass.getName() != null) {
-            sink.accept(new ClassReferenceCompletionItem(defClass));
+            sink.accept(JavaTypeCompletionItem.create(defClass));
           }
         }
       }
@@ -174,8 +191,6 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
 
     boolean pkgContext = JavaCompletionUtil.inSomePackage(insertedElement);
     GlobalSearchScope scope = JavaClassNameCompletionContributor.getReferenceScope(parameters, filterByScope, inPermitsList);
-
-    boolean patternContext = JavaPatternCompletionUtil.isPatternContext(psiFile, insertedElement);
 
     Processor<PsiClass> classProcessor = new Processor<>() {
       @Override
@@ -192,7 +207,7 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
 
         if (filter.isAcceptable(psiClass, insertedElement)) {
           if (!inJavaContext) {
-            sink.accept(new ClassReferenceCompletionItem(psiClass));
+            sink.accept(JavaTypeCompletionItem.create(psiClass));
           }
           else {
             Predicate<PsiClass> condition = eachClass ->
@@ -201,9 +216,6 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
               (!afterNew || !(eachClass.hasModifierProperty(PsiModifier.ABSTRACT) && eachClass.hasModifierProperty(PsiModifier.SEALED)));
             for (ClassReferenceCompletionItem element : createClassLookupItems(psiClass, afterNew, condition)) {
               ConstructorCallCompletionItem.tryWrap(element, parameters.getPosition()).forEach(sink);
-              //if (patternContext) {
-              //  JavaPatternCompletionUtil.addPatterns(sink::accept, insertedElement, element.getObject(), false);
-              //}
             }
           }
         }
@@ -279,7 +291,7 @@ public final class NonImportedClassProvider extends JavaModCompletionItemProvide
     if (name == null) return Collections.emptyList();
     List<ClassReferenceCompletionItem> result = new ArrayList<>();
     if (condition.test(psiClass)) {
-      result.add(new ClassReferenceCompletionItem(psiClass));
+      result.add(JavaTypeCompletionItem.create(psiClass));
     }
     if (withInners) {
       for (PsiClass inner : psiClass.getInnerClasses()) {

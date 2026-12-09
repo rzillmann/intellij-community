@@ -1,36 +1,23 @@
 package com.intellij.yaml.syntax.lexer
 
+import com.intellij.platform.syntax.lexer.RestartableLexer
+import com.intellij.platform.syntax.lexer.TokenIterator
 import com.intellij.platform.syntax.syntaxElementTypeSetOf
-import com.intellij.platform.syntax.util.lexer.FlexAdapter
 import com.intellij.platform.syntax.util.lexer.MergingLexerAdapter
 import com.intellij.yaml.syntax.YamlSyntaxTokenTypes
 
-class YamlLexer : MergingLexerAdapter(MyFlexAdapter(_YamlLexer()), TOKENS_TO_MERGE)
+/**
+ * The YAML lexer.
+ * It can restart at each line start, see [YamlLexerStates].
+ */
+class YamlLexer : MergingLexerAdapter(YamlFlexAdapter(YamlFlexLexer(_YamlLexer())), TOKENS_TO_MERGE), RestartableLexer {
+  override fun getStartState(): Int = 0
 
-private val TOKENS_TO_MERGE = syntaxElementTypeSetOf(YamlSyntaxTokenTypes.TEXT)
+  override fun isRestartableState(state: Int): Boolean = YamlLexerStates.isRestartable(state)
 
-private class MyFlexAdapter(flex: _YamlLexer) : FlexAdapter(flex) {
-  private val yamlFlex get() = super.flex as _YamlLexer
-
-  override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int) {
-    val newInitialState = if (initialState != DIRTY_STATE) {
-      yamlFlex.cleanMyState()
-      initialState
-    }
-    else {
-      // That should not occur normally, but some complex lexers (e.g. black and white lexer)
-      // require "suspending" of the lexer to pass some template language. In these cases we
-      // believe that the same instance of the lexer would be restored (with its internal state)
-      0
-    }
-    super.start(buffer, startOffset, endOffset, newInitialState)
-  }
-
-  override fun getState(): Int {
-    val state = super.getState()
-    return if (state != 0 || yamlFlex.isCleanState()) state
-    else DIRTY_STATE
+  override fun start(buffer: CharSequence, startOffset: Int, endOffset: Int, initialState: Int, tokenIterator: TokenIterator) {
+    start(buffer, startOffset, endOffset, initialState)
   }
 }
 
-private const val DIRTY_STATE = 239
+private val TOKENS_TO_MERGE = syntaxElementTypeSetOf(YamlSyntaxTokenTypes.TEXT)

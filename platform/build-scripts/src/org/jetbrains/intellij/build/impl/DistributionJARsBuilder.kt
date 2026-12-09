@@ -7,8 +7,9 @@ import com.intellij.platform.buildScripts.concurrency.Subtask
 import com.intellij.platform.buildScripts.concurrency.TaskScope
 import com.intellij.platform.buildScripts.concurrency.taskScope
 import com.intellij.platform.ijent.community.buildConstants.isMultiRoutingFileSystemEnabledForProduct
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
-import kotlinx.collections.immutable.persistentListOf
 import org.jetbrains.annotations.VisibleForTesting
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
@@ -48,7 +49,11 @@ import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
 import org.jetbrains.jps.util.JpsPathUtil
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
+import java.util.EnumSet
+import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.listDirectoryEntries
 
 /**
@@ -491,8 +496,14 @@ fun copyAdditionalPlugins(pluginDir: Path, context: BuildContext): List<Pair<Pat
   return spanBuilder("copy additional plugins").use {
     val allEntries = mutableListOf<Pair<Path, List<Path>>>()
     for (sourceDir in additionalPluginPaths) {
-      val targetDir = pluginDir.resolve(sourceDir.fileName)
-      copyDir(sourceDir, targetDir)
+      // A planned pack copies no plugin, so it gives the source directory and its jars. The plugin class path reads the
+      // descriptor from a jar and states each jar relative to the plugin directory, whose name is the same.
+      val targetDir = if (context.options.planOnlyPackaging) {
+        sourceDir
+      }
+      else {
+        pluginDir.resolve(sourceDir.fileName).also { copyDir(sourceDir, it) }
+      }
       val entries = targetDir.resolve(LIB_DIRECTORY).listDirectoryEntries("*.jar")
       check(entries.isNotEmpty()) {
         "Suspicious additional plugin (no 'lib/*.jar' files): $sourceDir"
@@ -565,10 +576,7 @@ internal fun collectPluginExecutablePatterns(
   val platformDistribution = SupportedDistribution(os, arch, libc)
   return bundledPluginLayouts.asSequence()
     .flatMap { plugin ->
-      val patterns = plugin.executablePatterns[platformDistribution] ?: persistentListOf()
-      patterns.asSequence().map { pattern ->
-        "plugins/${plugin.directoryName}/$pattern"
-      }
+      plugin.executableFiles(platformDistribution).asSequence().map { path -> "plugins/${plugin.directoryName}/$path" }
     }
 }
 
@@ -601,18 +609,9 @@ internal fun layoutPlatformDistribution(
   platform: PlatformLayout,
   searchableOptionSet: SearchableOptionSetDescriptor?,
   copyFiles: Boolean,
-  /**
-   * The modules to pack, `null` for all of [PlatformLayout.includedModules].
-   *
-   * A split dev-distribution fragment passes its share, so that the modules it does not pack are never resolved to
-   * their outputs and cannot invalidate it.
-   */
-  includedModules: Collection<ModuleItem>? = null,
-  /** Packs only the `lib/` jars this accepts; `null` packs all of them. Set by a split dev-distribution fragment. */
-  assetFilter: DistributionAssetFilter? = null,
   context: BuildContext,
 ): List<DistributionFileEntry> {
-  val selectedModules = includedModules ?: platform.includedModules
+  val selectedModules = platform.includedModules
   val selectedModuleNames = selectedModules.mapTo(HashSet(), ModuleItem::moduleName)
   if (copyFiles) {
     taskScope {
@@ -660,7 +659,6 @@ internal fun layoutPlatformDistribution(
         includedModules = selectedModules,
         searchableOptionSet = searchableOptionSet,
         cachedDescriptorWriterProvider = null,
-        assetFilter = assetFilter,
         context = context,
       ).first
     }
@@ -769,13 +767,22 @@ internal fun satisfiesBundlingRequirements(plugin: PluginLayout, osFamily: OsFam
   }
 }
 
-/** Applies the dev path's bundling rules without release-cycle restrictions or build context access. */
+/**
+ * Applies the dev path's bundling rules without release-cycle restrictions or build context access.
+ *
+ * With [acceptsMarketplace], a marketplace layout serves every platform. The distribution gives such a layout to a
+ * plugin that the product publishes, as the old update path builds it.
+ */
 internal fun satisfiesDevBundlingRequirements(
   plugin: PluginLayout,
   osFamily: OsFamily?,
   arch: JvmArchitecture?,
   bundledPluginDirectoriesToSkip: Collection<String>,
+  acceptsMarketplace: Boolean = false,
 ): Boolean {
+  if (acceptsMarketplace && plugin.bundlingRestrictions == PluginBundlingRestrictions.MARKETPLACE) {
+    return !bundledPluginDirectoriesToSkip.contains(plugin.directoryName)
+  }
   return satisfiesBundlingRequirements(plugin, osFamily, arch, bundledPluginDirectoriesToSkip) { true }
 }
 
@@ -820,7 +827,8 @@ internal fun layoutDistribution(
   includedModules: Collection<ModuleItem>,
   searchableOptionSet: SearchableOptionSetDescriptor?,
   cachedDescriptorWriterProvider: ScopedCachedDescriptorContainer?,
-  assetFilter: DistributionAssetFilter? = null,
+  nativeFilesInPluginDir: Boolean = false,
+  pluginNativeFilesTarget: PluginNativeFilesTarget? = null,
   context: BuildContext,
 ): Pair<List<DistributionFileEntry>, Path> {
   if (copyFiles) {
@@ -847,6 +855,11 @@ internal fun layoutDistribution(
     }
   }
 
+  val packMode = when {
+    !copyFiles -> JarPackMode.LAYOUT_ONLY
+    context.options.planOnlyPackaging -> JarPackMode.PLAN
+    else -> JarPackMode.WRITE
+  }
   val entries = taskScope {
     val tasks = ArrayList<Subtask<Collection<DistributionFileEntry>>>(2)
     val outputDir = targetDir.resolve(LIB_DIRECTORY)
@@ -854,22 +867,24 @@ internal fun layoutDistribution(
     // output, a library root and a file attribute.
     tasks.add(fork("pack $outputDir") {
       spanBuilder("pack").setAttribute("outputDir", outputDir.toString()).use {
-        JarPackager.pack(
+        JarPackager.packWithMode(
           includedModules = includedModules,
           outputDir = outputDir,
           layout = layout,
           platformLayout = platformLayout,
           moduleOutputPatcher = moduleOutputPatcher,
           searchableOptionSet = searchableOptionSet,
-          dryRun = !copyFiles,
+          mode = packMode,
           descriptorCache = cachedDescriptorWriterProvider,
-          assetFilter = assetFilter,
+          nativeFilesInPluginDir = nativeFilesInPluginDir,
+          pluginNativeFilesTarget = pluginNativeFilesTarget,
           context = context,
         )
       }
     })
 
-    if (copyFiles &&
+    // the resources are copies and generated files, which a planned pack does not write
+    if (packMode == JarPackMode.WRITE &&
         !context.options.skipCustomResourceGenerators &&
         (layout.resourcePaths.isNotEmpty() || layout is PluginLayout && !layout.resourceGenerators.isEmpty())) {
       tasks.add(fork("pack additional resources") {
@@ -888,6 +903,7 @@ internal fun layoutDistribution(
 
 private fun layoutResourcePaths(layout: BaseLayout, targetDirectory: Path, outputProvider: ModuleOutputProvider) {
   val missing = ArrayList<String>()
+  val dropped = ArrayList<String>()
   for (resourceData in layout.resourcePaths) {
     val source = basePath(resourceData.moduleName, outputProvider).resolve(resourceData.resourcePath).normalize()
     if (!Files.exists(source)) {
@@ -897,18 +913,51 @@ private fun layoutResourcePaths(layout: BaseLayout, targetDirectory: Path, outpu
       continue
     }
     val target = targetDirectory.resolve(resourceData.relativeOutputPath).normalize()
-    if (Files.isRegularFile(source)) {
+    val copied = if (Files.isRegularFile(source)) {
       copyFileToDir(source, target)
+      listOf(target.resolve(source.fileName))
     }
     else {
       copyDir(source, target)
     }
+    dropped.addAll(dropCheckoutExecutableBits(copied).map { targetDirectory.relativize(it).invariantSeparatorsPathString })
   }
 
   check(missing.isEmpty()) {
     "Resource paths of layout '$layout' do not exist:\n  " + missing.joinToString(separator = "\n  ")
   }
+  if (dropped.isNotEmpty()) {
+    Span.current().addEvent("checkout executable bits dropped", Attributes.of(
+      AttributeKey.stringKey("layout"), layout.toString(),
+      AttributeKey.stringArrayKey("files"), dropped.sorted(),
+    ))
+  }
 }
+
+/**
+ * Removes the executable bits of the regular files in [files], which a copy from the checkout wrote, and returns the files
+ * that had one.
+ *
+ * The mode of a checkout file depends on the host: a Windows checkout has none. So a file of the checkout is executable
+ * in a distribution only when its layout declares it, see [PluginLayout.PluginLayoutBuilder.withExecutable].
+ */
+internal fun dropCheckoutExecutableBits(files: List<Path>): List<Path> {
+  val dropped = ArrayList<Path>()
+  for (file in files) {
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !Files.getFileStore(file).supportsFileAttributeView("posix")) {
+      continue
+    }
+    val permissions = Files.getPosixFilePermissions(file)
+    if (permissions.removeAll(EXECUTE_PERMISSIONS)) {
+      Files.setPosixFilePermissions(file, permissions)
+      dropped.add(file)
+    }
+  }
+  return dropped
+}
+
+private val EXECUTE_PERMISSIONS: Set<PosixFilePermission> =
+  EnumSet.of(PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_EXECUTE)
 
 private fun layoutAdditionalResources(layout: BaseLayout, targetDirectory: Path, context: BuildContext) {
   layoutResourcePaths(layout = layout, targetDirectory = targetDirectory, outputProvider = context.outputProvider)

@@ -11,6 +11,10 @@ f:com.intellij.diagnostic.ThreadDump
 f:com.intellij.diagnostic.ThreadDumper
 - s:dumpEdtToString():java.lang.String
 - s:dumpThreadsToString():java.lang.String
+com.intellij.execution.process.ProcessTreeKiller
+- com.intellij.execution.process.SelfKiller
+- a:killProcessTree():Z
+com.intellij.execution.process.SelfKiller
 f:com.intellij.filename.UniqueNameBuilder
 - <init>(java.lang.String,java.lang.String):V
 - addPath(java.lang.Object,java.lang.String):V
@@ -69,6 +73,9 @@ c:com.intellij.openapi.util.TextRange
 - subSequence(java.lang.CharSequence):java.lang.CharSequence
 - substring(java.lang.String):java.lang.String
 - union(com.intellij.openapi.util.TextRange):com.intellij.openapi.util.TextRange
+f:com.intellij.openapi.util.TextRangesKt
+- sf:toIntRange(com.intellij.openapi.util.TextRange):kotlin.ranges.IntRange
+- sf:toTextRange(kotlin.ranges.IntRange):com.intellij.openapi.util.TextRange
 f:com.intellij.openapi.util.text.Formats
 - <init>():V
 - s:formatDuration(J):java.lang.String
@@ -318,6 +325,7 @@ com.intellij.util.DataUrl
 f:com.intellij.util.DataUrl$Companion
 - f:isDataUrl(java.lang.String):Z
 - f:parse(java.lang.String):com.intellij.util.DataUrl
+f:com.intellij.util.ExceptionUtilsKt
 com.intellij.util.Function
 - java.util.function.Function
 - apply(java.lang.Object):java.lang.Object

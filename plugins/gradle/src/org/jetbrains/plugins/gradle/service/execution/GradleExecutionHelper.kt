@@ -9,6 +9,7 @@ import com.intellij.execution.process.ProcessOutputType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.impl.ApplicationInfoImpl
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.externalSystem.issue.BuildIssueException
 import com.intellij.openapi.externalSystem.model.ExternalSystemException
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskId
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskNotificationListener
@@ -141,6 +142,7 @@ object GradleExecutionHelper {
       }
     }
     catch (e: ExternalSystemException) {
+      removeReportedIssues(e, context.reporter)
       throw e
     }
     catch (e: BuildCancelledException) {
@@ -150,6 +152,7 @@ object GradleExecutionHelper {
       rethrowControlFlowException(ex)
       throw GradleProjectResolver.createProjectResolverChain()
         .getUserFriendlyError(buildEnvironment, ex, context.projectPath, null)
+        .also { removeReportedIssues(it, context.reporter) }
     }
     catch (e: Throwable) {
       rethrowControlFlowException(e)
@@ -158,6 +161,9 @@ object GradleExecutionHelper {
       val externalSystemException = ExternalSystemException(ExceptionUtil.getMessage(rootCause), e)
       externalSystemException.initCause(e)
       throw externalSystemException
+    }
+    finally {
+      context.reporter.close()
     }
   }
 
@@ -172,6 +178,12 @@ object GradleExecutionHelper {
       rethrowControlFlowException(e)
       LOG.warn("Cannot guess the Gradle version of ${context.projectPath}", e)
       return null
+    }
+  }
+
+  private fun removeReportedIssues(exception: ExternalSystemException, reporter: GradleExecutionReporterImpl) {
+    if (exception is BuildIssueException) {
+      reporter.removePendingIssues(exception.buildIssues)
     }
   }
 

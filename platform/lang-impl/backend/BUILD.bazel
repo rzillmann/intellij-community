@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,54 +23,28 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/lang-core",
+        "//platform/core-api:core",
+        "//jps/model-api:model",
+        "//platform/backend",
+        "//platform/ide-core",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//platform/lang-core",
         "//platform/lang-impl",
-        "//platform/core-api:core",
         "//platform/util",
-        "//platform/kernel/backend",
         "//platform/kernel/rpc.backend",
-        "//jps/model-api:model",
-        "//platform/ide-core",
-        "//fleet/rhizomedb",
-    ],
-)
-
-jvm_library(
-    name = "backend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.lang.impl.backend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":backend",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/kernel/backend:backend_test_lib",
-        "//platform/kernel/rpc.backend:rpc.backend_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.lang.impl.backend` end
 
 ### auto-generated section `iml intellij.platform.lang.impl.backend` start
-exports_files(
-    [
-        "intellij.platform.lang.impl.backend.iml",
-        "resources/intellij.platform.lang.impl.backend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.lang.impl.backend",
+    descriptors = ["resources/intellij.platform.lang.impl.backend.xml"],
+    target = "backend",
 )
 ### auto-generated section `iml intellij.platform.lang.impl.backend` end

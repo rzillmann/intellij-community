@@ -173,15 +173,6 @@ a:com.intellij.openapi.externalSystem.service.execution.AbstractExternalSystemTa
 - getIcon():javax.swing.Icon
 - getId():java.lang.String
 - p:isEditableInDumbMode():Z
-c:com.intellij.openapi.externalSystem.service.execution.DefaultExternalSystemExecutionConsoleManager
-- com.intellij.openapi.externalSystem.execution.ExternalSystemExecutionConsoleManager
-- <init>():V
-- attachExecutionConsole(com.intellij.openapi.project.Project,com.intellij.openapi.externalSystem.model.task.ExternalSystemTask,com.intellij.execution.runners.ExecutionEnvironment,com.intellij.execution.process.ProcessHandler):com.intellij.execution.ui.ExecutionConsole
-- p:createConsoleView(com.intellij.openapi.project.Project,com.intellij.openapi.externalSystem.model.task.ExternalSystemTask,com.intellij.execution.runners.ExecutionEnvironment):com.intellij.execution.ui.ConsoleView
-- getExternalSystemId():com.intellij.openapi.externalSystem.model.ProjectSystemId
-- getRestartActions(com.intellij.execution.ui.ExecutionConsole):com.intellij.openapi.actionSystem.AnAction[]
-- isApplicableFor(com.intellij.openapi.externalSystem.model.task.ExternalSystemTask):Z
-- onOutput(com.intellij.execution.ui.ExecutionConsole,com.intellij.execution.process.ProcessHandler,java.lang.String,com.intellij.openapi.util.Key):V
 c:com.intellij.openapi.externalSystem.service.execution.ExternalSystemBeforeRunTask
 - com.intellij.execution.BeforeRunTask
 - <init>(com.intellij.openapi.util.Key,com.intellij.openapi.externalSystem.model.ProjectSystemId):V
@@ -222,7 +213,6 @@ f:com.intellij.openapi.externalSystem.service.execution.ExternalSystemJdkUtil
 - s:resolveDependentJdk(com.intellij.openapi.projectRoots.Sdk):com.intellij.openapi.projectRoots.Sdk
 - s:resolveJdkName(com.intellij.openapi.project.Project,java.lang.String):com.intellij.openapi.projectRoots.Sdk
 - s:resolveJdkName(com.intellij.openapi.projectRoots.Sdk,java.lang.String):com.intellij.openapi.projectRoots.Sdk
-- s:suggestJdkHomePaths():java.util.Collection
 - s:suggestJdkHomePaths(com.intellij.openapi.project.Project):java.util.Collection
 c:com.intellij.openapi.externalSystem.service.execution.ExternalSystemProcessHandler
 - com.intellij.build.process.BuildProcessHandler
@@ -267,18 +257,15 @@ f:com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfigu
 - com.intellij.build.BuildProgressListener
 - com.intellij.build.BuildProgressObservable
 - com.intellij.build.ViewManager
-- sf:Companion:com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfigurationViewManager$Companion
 - <init>(com.intellij.openapi.project.Project):V
 - addListener(com.intellij.build.BuildProgressListener,com.intellij.openapi.Disposable):V
 - isBuildContentView():Z
 - isConsoleEnabledByDefault():Z
 - onEvent(java.lang.Object,com.intellij.build.events.BuildEvent):V
-f:com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfigurationViewManager$Companion
 c:com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunnableState
 - com.intellij.openapi.util.UserDataHolderBase
 - com.intellij.execution.configurations.RunProfileState
 - <init>(com.intellij.openapi.externalSystem.model.execution.ExternalSystemTaskExecutionSettings,com.intellij.openapi.project.Project,Z,com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfiguration,com.intellij.execution.runners.ExecutionEnvironment):V
-- p:createBuildView(com.intellij.build.DefaultBuildDescriptor,com.intellij.execution.ui.ExecutionConsole):com.intellij.build.BuildView
 - execute(com.intellij.execution.Executor,com.intellij.execution.runners.ProgramRunner):com.intellij.execution.ExecutionResult
 - getDebugPort():I
 - getForkSocket():java.net.ServerSocket
@@ -350,18 +337,6 @@ f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.
 - sf:addSettingsEditorFragment(com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer,com.intellij.openapi.externalSystem.service.ui.util.SettingsFragmentInfo,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function2):com.intellij.execution.ui.SettingsEditorFragment
 - sf:addSettingsEditorFragment(com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer,com.intellij.openapi.externalSystem.service.ui.util.SettingsFragmentInfo,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function2,kotlin.jvm.functions.Function1):com.intellij.execution.ui.SettingsEditorFragment
 - sf:addTag(com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer,java.lang.String,java.lang.String,java.lang.String,java.lang.String,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function2):com.intellij.execution.ui.SettingsEditorFragment
-f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentBuildersKt$sam$i$java_util_function_BiConsumer$0
-- java.util.function.BiConsumer
-- <init>(kotlin.jvm.functions.Function2):V
-- bf:accept(java.lang.Object,java.lang.Object):V
-f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentBuildersKt$sam$i$java_util_function_Function$0
-- java.util.function.Function
-- <init>(kotlin.jvm.functions.Function1):V
-- bf:apply(java.lang.Object):java.lang.Object
-f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentBuildersKt$sam$i$java_util_function_Predicate$0
-- java.util.function.Predicate
-- <init>(kotlin.jvm.functions.Function1):V
-- bf:test(java.lang.Object):Z
 f:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer
 - sf:Companion:com.intellij.openapi.externalSystem.service.execution.configuration.fragments.SettingsEditorFragmentContainer$Companion
 - <init>():V
@@ -602,7 +577,7 @@ c:com.intellij.openapi.externalSystem.service.project.autoimport.CachingExternal
 - getAffectedExternalProjectPath(java.lang.String,com.intellij.openapi.project.Project):java.lang.String
 - isApplicable(com.intellij.openapi.externalSystem.importing.ProjectResolverPolicy):Z
 a:com.intellij.openapi.externalSystem.service.project.autoimport.FileChangeListenerBase
-- com.intellij.openapi.vfs.newvfs.BulkFileListener
+- com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable
 - <init>():V
 - after(java.util.List):V
 - pa:apply():V
@@ -1131,6 +1106,7 @@ f:com.intellij.openapi.externalSystem.util.CrcUtils
 - sf:calculateCrc(com.intellij.openapi.vfs.VirtualFile):J
 - sf:calculateCrc(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project):J
 - sf:calculateCrc(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project,com.intellij.openapi.externalSystem.model.ProjectSystemId):J
+- sf:getOrCalculateCrc(com.intellij.openapi.project.Project,com.intellij.openapi.externalSystem.model.ProjectSystemId,com.intellij.openapi.vfs.VirtualFile):java.lang.Long
 com.intellij.openapi.externalSystem.util.ExternalSystemSettingsControl
 - a:apply(java.lang.Object):V
 - a:disposeUIResources():V

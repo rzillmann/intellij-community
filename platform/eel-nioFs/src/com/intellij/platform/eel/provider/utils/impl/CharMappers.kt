@@ -1,11 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:EelInternalApi
 package com.intellij.platform.eel.provider.utils.impl
 
-import com.intellij.platform.eel.EelInternalApi
-import com.intellij.platform.eel.channels.EelDelicateApi
 import com.intellij.platform.eel.isWindows
 import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.util.annotations.VisibleToClasses
 import it.unimi.dsi.fastutil.ints.Int2IntArrayMap
 
 // Converts special chars from ijent@unix to local Windows and vice versa, see IJPL-213371
@@ -15,7 +13,13 @@ import it.unimi.dsi.fastutil.ints.Int2IntArrayMap
 private val enabled by lazy {
   LocalEelDescriptor.osFamily.isWindows
 }
-private val mappings = arrayOf(':' to 0xF03A.toChar(), '|' to 0xF07C.toChar())
+private val mappings = arrayOf(
+  ':' to 0xF03A.toChar(),
+  '|' to 0xF07C.toChar(),
+  '?' to 0xF03F.toChar(),
+  '<' to 0xF03C.toChar(),
+  '>' to 0xF03E.toChar()
+)
 private val unixToWinMap =
   Int2IntArrayMap(mappings.map { it.first.code }.toIntArray(), mappings.map { it.second.code }.toIntArray(), mappings.size)
 private val winToUnixMap = Int2IntArrayMap(unixToWinMap.values.toIntArray(), unixToWinMap.keys.toIntArray(), unixToWinMap.size)
@@ -25,7 +29,7 @@ private fun convert(fileName: String, mapping: Int2IntArrayMap): String {
     return fileName
   }
   var result: StringBuilder? = null
-  for ((i, char) in fileName.withIndex()) {
+  for ([i, char] in fileName.withIndex()) {
     val codeToReplace = mapping[char.code]
     if (codeToReplace != 0) {
       val builder = result ?: StringBuilder(fileName).also { result = it }
@@ -39,12 +43,18 @@ private fun convert(fileName: String, mapping: Int2IntArrayMap): String {
  * When [fileName] came from ijent/gprc, convert it to local (nio-compatible) name
  */
 
-@EelDelicateApi
+@VisibleToClasses(
+  "com.intellij.platform.eel.CharMappingTest",
+  "com.intellij.platform.ijent.community.impl.nio.fs.IjentEphemeralRootAwarePath",
+)
 fun ijentToLocal(fileName: String): String = convert(fileName, unixToWinMap)
 
 /**
  * When [fileName] came from local (i.e. nio) convert it to ijent/gprc compatible name
  */
 
-@EelDelicateApi
+@VisibleToClasses(
+  "com.intellij.platform.eel.CharMappingTest",
+  "com.intellij.platform.ijent.community.impl.nio.fs.IjentEphemeralRootAwareFileSystem",
+)
 fun localToIjent(fileName: String): String = convert(fileName, winToUnixMap)

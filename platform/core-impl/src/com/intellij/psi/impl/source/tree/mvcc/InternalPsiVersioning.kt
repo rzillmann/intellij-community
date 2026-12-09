@@ -14,6 +14,7 @@ import com.intellij.openapi.application.WriteLockReacquisitionListener
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.progress.Cancellation
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.util.registry.Registry
@@ -32,6 +33,12 @@ import java.util.function.Supplier
 import kotlin.coroutines.CoroutineContext
 
 // object is used for namespace qualification
+/**
+ * Low-level access to the PSI versions and the forked PSI timelines.
+ *
+ * To keep a separate value for each PSI version or timeline, use [VersionedPsiReference].
+ * Do not use [getCurrentPsiVersion] or [isInForkedTimeline] as a key to separate the timelines.
+ */
 @Internal
 object InternalPsiVersioning {
 
@@ -39,8 +46,8 @@ object InternalPsiVersioning {
   private const val NESTED_LOCKS_THREADING_SUPPORT_CLASS_NAME = "com.intellij.platform.locking.impl.NestedLocksThreadingSupport"
   private const val SUSPENDING_WRITE_ACTION_METHOD_NAME = "executeSuspendingWriteAction"
 
-  private const val LOCK_PROHIBITION_FREEZE_PSI_VERSION_ADVICE = "Lock usage is forbidden by `PsiVersioningService#freezePsiVersion`. It is not allowed to use locks while PSI snapshot is frozen"
-  private const val LOCK_PROHIBITION_FORKED_TIMELINE_ADVICE = "Lock usage is forbidden by `PsiVersioningService#executeWithTimeline`. It is not allowed to use locks while computation in a forked timeline is running"
+  private const val LOCK_PROHIBITION_FREEZE_PSI_VERSION_ADVICE = "Lock usage is forbidden by `PsiVersioningService#freezePsiVersion`. It is not allowed to use locks while PSI snapshot is frozen."
+  private const val LOCK_PROHIBITION_FORKED_TIMELINE_ADVICE = "Lock usage is forbidden by `PsiVersioningService#executeWithTimeline`. It is not allowed to use locks while computation in a forked timeline is running."
 
   /**
    * PSI Versions are represented as a [Long].
@@ -119,13 +126,15 @@ object InternalPsiVersioning {
 
 
   fun <T> exclusivePsiModificationScopeWithExplicitVersion(version: Long, action: () -> T): T {
-    if (ApplicationManager.getApplication().isWriteAccessAllowed || ApplicationManager.getApplication().isWriteIntentLockAcquired) {
+    val applicationEx = ApplicationManagerEx.getApplicationEx()
+    if (applicationEx.isWriteAccessAllowed || applicationEx.isWriteIntentLockAcquired) {
       return action()
     }
     require(version % MAIN_TIMELINE_DELTA != 0L) {
       "Cannot execute exclusive modification scope with version $version. The scope must be forked with `forkTimeline`"
     }
-    return ApplicationManagerEx.getApplicationEx().withLocksProhibited(LOCK_PROHIBITION_FORKED_TIMELINE_ADVICE) {
+    val existingAdvice = applicationEx.lockProhibitedAdvice
+    return applicationEx.withLocksProhibited(LOCK_PROHIBITION_FORKED_TIMELINE_ADVICE + if (existingAdvice == null) "" else "\nPrevious reason: $existingAdvice") {
       initFreezePsiVersionSection(true, version).use {
         action()
       }
@@ -137,12 +146,18 @@ object InternalPsiVersioning {
     if (ApplicationManager.getApplication().isReadAccessAllowed) {
       return null
     }
-    val writeVersion = currentThreadContext()[PsiVersionWriteContextElement.Key]
+    return getVersionFromThreadContext()
+  }
+
+  private fun getVersionFromThreadContext(): Long? {
+    // the retrieval of the thread context is expensive, so we do it only once
+    val context = currentThreadContext()
+    val writeVersion = context[PsiVersionWriteContextElement.Key]
     if (writeVersion != null) {
       // the case where we are in currently running write action
       return writeVersion.version
     }
-    return currentThreadContext()[PsiVersionFreezeMarker.Key]?.version
+    return context[PsiVersionFreezeMarker.Key]?.version
   }
 
   /**
@@ -167,22 +182,51 @@ object InternalPsiVersioning {
    */
   @JvmStatic
   fun assertReadAccessOrVersionedEnvironment() {
-    if (isInsideVersioningButNotLocks()) {
-      return
+    isInsideVersioningElseSoftAssertReadAccess()
+  }
+
+  /**
+   * Low-level function that allows to bypass a number of calls to `assertReadAccess`.
+   *
+   * @return `true` if the current computation runs in a versioned environment without locks.
+   * Otherwise, it reports a missing read access as [ThreadingAssertions.softAssertReadAccess] does, and returns `false`.
+   */
+  @JvmStatic
+  fun isInsideVersioningElseSoftAssertReadAccess(): Boolean {
+    val application = ApplicationManager.getApplication()
+    if (application.isReadAccessAllowed) {
+      if (application.lockProhibitedAdvice != null) {
+        // the read access is a violation when locks are forbidden; let the assertion report it
+        ThreadingAssertions.softAssertReadAccess()
+      }
+      return false
+    }
+    if (getVersionFromThreadContext() != null) {
+      return true
     }
     ThreadingAssertions.softAssertReadAccess()
+    return false
   }
 
   /**
    * Checks whether the current computation runs in [com.intellij.psi.util.PsiVersioningService.doExecuteWithTimeline]
    *
    * It is better to avoid branching on this condition. It is intended to be used only in low-level Platform code that needs to react to isolated execution.
+   *
+   * To keep a separate value for each PSI version or timeline, use [VersionedPsiReference].
+   * Do not use this method or [getCurrentPsiVersion] as a key to separate the timelines.
    */
   @JvmStatic
   fun isInForkedTimeline(): Boolean {
     return getCurrentPsiVersion() % MAIN_TIMELINE_DELTA != 0L
   }
 
+  /**
+   * Returns the PSI version of the current computation.
+   *
+   * To keep a separate value for each PSI version or timeline, use [VersionedPsiReference].
+   * Do not use this version as a key to separate the timelines.
+   */
   @JvmStatic
   fun getCurrentPsiVersion(): Long {
     val tlValue = threadLocalVersioningTracker.get()
@@ -327,7 +371,11 @@ object InternalPsiVersioning {
   class PsiVersionRegistry {
     companion object {
       @JvmStatic
-      val instance: PsiVersionRegistry by lazy { PsiVersionRegistry() }
+      val instance: PsiVersionRegistry by lazy {
+        Cancellation.computeInNonCancelableSection<PsiVersionRegistry, Exception> {
+          PsiVersionRegistry()
+        }
+      }
     }
 
     private val garbageCollector = ApplicationManager.getApplication().serviceOrNull<PsiVersioningGarbageCollector>()

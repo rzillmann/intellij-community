@@ -18,21 +18,28 @@ import org.intellij.plugins.markdown.lang.psi.impl.MarkdownListItem
  * This handler increases nesting of the current/selected list item(s) by a single level.
  * When the caret is inside the indent before the item marker (and there is no selection),
  * only the item's own line is indented; otherwise the children (paragraphs and lists) are indented as well.
+ * With a selection, only the selected lines are indented.
+ * The indentation width follows the fixed sublist indent setting, but is never smaller than the item's marker width.
+ * Selected lines below a list item move to the next content column of that item or of its parent items.
  */
 internal class MarkdownListItemTabHandler(baseHandler: EditorActionHandler?) : ListItemIndentUnindentHandlerBase(baseHandler) {
 
   override fun doIndentUnindent(item: MarkdownListItem, file: PsiFile, document: Document, caret: Caret): Boolean {
     val itemInfo = ListItemInfo(item, document)
-    val newIndent = itemInfo.indentInfo.subItemIndent()
+    val newIndent = itemInfo.indentInfo.subItemIndent(file)
 
     if (!caret.hasSelection() && caret.offset <= item.startOffset) {
       itemInfo.indentInfo.changeLineIndent(itemInfo.lines.first, newIndent, document, file)?.apply(document)
     }
     else {
-      itemInfo.changeIndent(newIndent).replaceSafelyIn(document)
+      val lastLine = if (caret.hasSelection()) document.getLineNumber(caret.selectionEnd - 1) else itemInfo.lines.last
+      itemInfo.changeIndent(newIndent).filter { document.getLineNumber(it.range.startOffset) <= lastLine }.replaceSafelyIn(document)
     }
     return true
   }
+
+  override fun getIndentBelowListItem(indent: Int, contentColumns: Sequence<Int>): Int? =
+    contentColumns.filter { it > indent }.minOrNull()
 
   override fun updateNumbering(item: MarkdownListItem, file: PsiFile, document: Document) {
     val list = item.parent as MarkdownList

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.pycharm.community.ide.implTraining` start
@@ -15,6 +16,7 @@ jvm_library(
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
+        allow_empty = True,
         exclude = ["resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
@@ -29,35 +31,12 @@ jvm_library(
         "//platform/platform-impl:ide-impl",
     ],
 )
-
-jvm_library(
-    name = "pycharm-community-ide-implTraining_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.pycharm.community.ide.implTraining",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":pycharm-community-ide-implTraining",
-        "//platform/util:util-ui_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//python/python-features-trainer:featuresTrainer_test_lib",
-        "//plugins/ide-features-trainer:featuresTrainer_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.pycharm.community.ide.implTraining` end
 
 ### auto-generated section `iml intellij.pycharm.community.ide.implTraining` start
-exports_files(
-    [
-        "intellij.pycharm.community.ide.implTraining.iml",
-        "resources/intellij.pycharm.community.ide.implTraining.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.pycharm.community.ide.implTraining",
+    descriptors = ["resources/intellij.pycharm.community.ide.implTraining.xml"],
+    target = "pycharm-community-ide-implTraining",
 )
 ### auto-generated section `iml intellij.pycharm.community.ide.implTraining` end

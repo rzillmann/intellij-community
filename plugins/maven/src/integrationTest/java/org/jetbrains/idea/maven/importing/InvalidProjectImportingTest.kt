@@ -284,10 +284,19 @@ class InvalidProjectImportingTest(mavenVersion: String, modelVersion: String) {
       )
     else if (maven.isMaven4)
       arrayOf(
-        "Invalid Collect Request: null -> [] < [central-mirror (https://cache-redirector.jetbrains.com/repo1.maven.org/maven2, default, releases)]",
+        "Invalid Collect Request: null -> [] < [central-mirror (https://cache-redirector.jetbrains.com/maven-central, default, releases)]",
       )
-    else
-      arrayOf("'artifactId' with value '\${undefined}' does not match a valid id pattern.")
+    else {
+      val optionalProblem = "'artifactId' contains an expression but should be a constant."
+      val requiredProblem = $$"'artifactId' with value '${undefined}' does not match a valid id pattern."
+
+      val actualProblems = root.problems.map { it.description?.trim() }
+
+      if (optionalProblem in actualProblems)
+        arrayOf(optionalProblem, requiredProblem)
+      else
+        arrayOf(requiredProblem)
+    }
 
     assertProblems(root, *expectedProblems)
   }

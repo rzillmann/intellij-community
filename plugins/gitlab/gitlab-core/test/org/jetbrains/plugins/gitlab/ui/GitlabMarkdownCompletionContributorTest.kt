@@ -5,7 +5,14 @@ import com.intellij.collaboration.ui.icon.IconsProvider
 import com.intellij.collaboration.util.ComputedResult
 import com.intellij.collaboration.util.IncrementallyComputedValue
 import com.intellij.icons.AllIcons
+import com.intellij.notification.Notification
+import com.intellij.notification.Notifications
+import com.intellij.openapi.components.service
+import com.intellij.openapi.fileTypes.FileTypeRegistry
+import com.intellij.openapi.fileTypes.PlainTextFileType
+import com.intellij.openapi.fileTypes.UnknownFileType
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
+import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.UsefulTestCase.assertEmpty
 import com.intellij.testFramework.UsefulTestCase.assertSameElements
@@ -15,12 +22,17 @@ import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.jetbrains.plugins.gitlab.api.GitLabRateLimitExceededException
+import org.jetbrains.plugins.gitlab.api.GitLabServerPath
 import org.jetbrains.plugins.gitlab.api.dto.GitLabGroupRestDTO
 import org.jetbrains.plugins.gitlab.api.dto.GitLabUserDTO
+import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccount
+import org.jetbrains.plugins.gitlab.notification.GitLabNotificationIds
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 @TestApplication
 class GitlabMarkdownCompletionContributorTest {
@@ -360,8 +372,40 @@ class GitlabMarkdownCompletionContributorTest {
                        listOf("@author", "@participant1", "@group1", "@group2", "@group3"))
   }
 
+  @Test
+  fun `test rate limit errors of the searches show one notification and no error`() {
+    val rateLimitError = GitLabRateLimitExceededException("rate limit exceeded", null)
+    val vm = createMockViewModel(
+      author = createUser("author", "Author User"),
+      participantsResult = IncrementallyComputedValue.success(listOf(createUser("participant1", "Participant One"),
+                                                                     createUser("participant2", "Participant Two"))),
+      projectUsersResult = ComputedResult.failure(rateLimitError),
+      groupsResult = ComputedResult.failure(rateLimitError),
+    )
+    val notifications = CopyOnWriteArrayList<Notification>()
+    val connection = project.get().messageBus.connect()
+    connection.subscribe(Notifications.TOPIC, object : Notifications {
+      override fun notify(notification: Notification) {
+        if (notification.displayId == GitLabNotificationIds.GL_NOTIFICATION_COMPLETION_RATE_LIMIT) notifications.add(notification)
+      }
+    })
+    try {
+      configure("@par<caret>", vm)
+      val lookupElements = codeInsightFixture.completeBasic()
+
+      assertNotNull(lookupElements)
+      assertSameElements(lookupElements.map { it.lookupString }, listOf("@participant1", "@participant2"))
+      assertEquals(1, notifications.size)
+    }
+    finally {
+      connection.disconnect()
+    }
+  }
+
   private fun configure(text: String, vm: GitLabViewModelWithTextCompletion) {
-    codeInsightFixture.configureByText("test.md", text)
+    val fileType = FileTypeRegistry.getInstance().getFileTypeByExtension("md").takeIf { it != UnknownFileType.INSTANCE } ?: PlainTextFileType.INSTANCE
+    // The comment editor uses a non-physical file, see CodeReviewMarkdownEditor
+    codeInsightFixture.configureFromExistingVirtualFile(LightVirtualFile("Dummy.md", fileType, text))
     codeInsightFixture.editor.putUserData(GitLabViewModelWithTextCompletion.MENTIONS_COMPLETION_KEY, vm)
   }
 
@@ -384,6 +428,7 @@ class GitlabMarkdownCompletionContributorTest {
     projectUsersResult: ComputedResult<List<GitLabUserDTO>>,
     groupsResult: ComputedResult<List<GitLabGroupRestDTO>>,
   ): GitLabViewModelWithTextCompletion {
+    val account = GitLabAccount(server = GitLabServerPath.DEFAULT_SERVER)
     val mentionCompletion = object : GitLabTextCompletionViewModel {
       override val avatarIconsProvider = IconsProvider<GitLabUserDTO> { _, _ -> AllIcons.Stub }
       override val author: GitLabUserDTO = author
@@ -398,6 +443,9 @@ class GitlabMarkdownCompletionContributorTest {
     }
 
     return object : GitLabViewModelWithTextCompletion {
+      override fun shouldWarnAboutRateLimit(error: GitLabRateLimitExceededException): Boolean =
+        project.get().service<GitLabCompletionRateLimitWarnings>().shouldWarn(account, error)
+
       override fun withMentionCompletionModel(consumer: (GitLabTextCompletionViewModel) -> Unit) {
         consumer(mentionCompletion)
       }

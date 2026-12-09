@@ -15,11 +15,12 @@ import org.jetbrains.kotlin.idea.core.script.modules.ScriptingHostConfigurationE
 
 @GeneratedCodeApiVersion(3)
 interface GradleScriptDefinitionEntityBuilder : WorkspaceEntityBuilder<GradleScriptDefinitionEntity> {
-    override var entitySource: EntitySource
     var definitionId: String
     var compilationConfigurationData: ScriptCompilationConfigurationData
     var hostConfiguration: ScriptingHostConfigurationEntity
     var evaluationConfiguration: ScriptEvaluationConfigurationEntity?
+    val symbolicId: GradleScriptDefinitionEntityId
+        get() = GradleScriptDefinitionEntityId(definitionId)
 }
 
 internal object GradleScriptDefinitionEntityType : EntityType<GradleScriptDefinitionEntity, GradleScriptDefinitionEntityBuilder>() {

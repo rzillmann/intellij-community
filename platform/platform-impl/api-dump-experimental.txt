@@ -15,8 +15,8 @@
 - *bs:buildHyperlink$default(com.intellij.execution.impl.EditorTextDecorationId,I,I,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.execution.impl.HyperlinkDecoration
 - *sf:buildInlay(com.intellij.execution.impl.EditorTextDecorationId,I,com.intellij.execution.impl.InlayProvider,kotlin.jvm.functions.Function1):com.intellij.execution.impl.InlayDecoration
 - *bs:buildInlay$default(com.intellij.execution.impl.EditorTextDecorationId,I,com.intellij.execution.impl.InlayProvider,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.execution.impl.InlayDecoration
-- *sf:createEditorTextDecorationApplier(com.intellij.openapi.editor.ex.EditorEx,com.intellij.openapi.Disposable,kotlin.jvm.functions.Function1):com.intellij.execution.impl.EditorTextDecorationApplier
-- *bs:createEditorTextDecorationApplier$default(com.intellij.openapi.editor.ex.EditorEx,com.intellij.openapi.Disposable,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.execution.impl.EditorTextDecorationApplier
+- *sf:createEditorTextDecorationApplier(com.intellij.openapi.editor.ex.EditorEx,kotlinx.coroutines.CoroutineScope,kotlin.jvm.functions.Function1):com.intellij.execution.impl.EditorTextDecorationApplier
+- *bs:createEditorTextDecorationApplier$default(com.intellij.openapi.editor.ex.EditorEx,kotlinx.coroutines.CoroutineScope,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.execution.impl.EditorTextDecorationApplier
 - *sf:createTextDecorationId(J):com.intellij.execution.impl.EditorTextDecorationId
 *:com.intellij.execution.impl.EditorTextDecorationId
 - java.lang.Comparable
@@ -93,11 +93,6 @@ f:com.intellij.ide.plugins.PluginNode
 - com.intellij.ide.plugins.IdeaPluginDescriptor
 - *:getChannel():java.lang.String
 - *:setChannel(java.lang.String):V
-*:com.intellij.ide.plugins.PluginNonLoadReason
-- a:getDetailedMessage():java.lang.String
-- a:getPlugin():com.intellij.ide.plugins.IdeaPluginDescriptor
-- a:getShortMessage():java.lang.String
-- a:getShouldNotifyUser():Z
 f:com.intellij.ide.startup.StartupActionScriptManager
 - *s:addActionCommandsToBeginning(java.util.List):V
 *f:com.intellij.ide.ui.PopupLocationTracker
@@ -151,6 +146,9 @@ f:com.intellij.ide.startup.StartupActionScriptManager
 - propertyChange(java.beans.PropertyChangeEvent):V
 - show():V
 - uninstallingUI():V
+f:com.intellij.ide.ui.search.SearchUtilKt
+- *sf:nonSearchableGroupTitle(java.lang.String):com.intellij.ui.components.JBLabel
+- *sf:nonSearchableRowTitle(java.lang.String):javax.swing.JLabel
 f:com.intellij.ide.wizard.UIWizardUtil
 - *sf:runAfterOpened(com.intellij.ide.wizard.NewProjectWizardStep,com.intellij.openapi.project.Project,kotlin.jvm.functions.Function1):V
 - *sf:setupProjectSafe(com.intellij.ide.wizard.NewProjectWizardStep,com.intellij.openapi.project.Project,java.lang.String,kotlin.jvm.functions.Function0):V
@@ -183,6 +181,8 @@ f:com.intellij.openapi.editor.ComponentInlayKt
 - f:getAlignment():com.intellij.openapi.editor.ComponentInlayAlignment
 - f:getComponent():java.awt.Component
 - f:paint(com.intellij.openapi.editor.Inlay,java.awt.Graphics,java.awt.Rectangle,com.intellij.openapi.editor.markup.TextAttributes):V
+*:com.intellij.openapi.editor.EditorHostedComponent
+- a:isInputFocusOwner():Z
 f:com.intellij.openapi.editor.FileDropManagerKt
 - *sf:containsFileDropTargets(java.awt.datatransfer.DataFlavor[]):Z
 a:com.intellij.openapi.editor.ex.EditorGutterComponentEx
@@ -330,6 +330,10 @@ f:com.intellij.openapi.editor.toolbar.floating.FloatingToolbarProvider$DefaultIm
 - setCaretPosition(I):V
 - setText(java.lang.String):V
 - setTextToFile(com.intellij.openapi.fileChooser.ex.FileLookup$LookupFile):V
+com.intellij.openapi.fileChooser.impl.UniversalFileChooserFactory
+- *a:createNioFileChooser(com.intellij.openapi.project.Project,java.awt.Component,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.openapi.fileChooser.NioFileChooserDialog
+- *a:createNioFileChooser(com.intellij.openapi.project.Project,java.awt.Component,com.intellij.openapi.fileChooser.FileChooserDescriptor,java.util.Collection,kotlin.jvm.functions.Function1):com.intellij.openapi.fileChooser.NioFileChooserDialog
+- *bs:createNioFileChooser$default(com.intellij.openapi.fileChooser.impl.UniversalFileChooserFactory,com.intellij.openapi.project.Project,java.awt.Component,com.intellij.openapi.fileChooser.FileChooserDescriptor,java.util.Collection,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.openapi.fileChooser.NioFileChooserDialog
 a:com.intellij.openapi.fileEditor.TextEditorWithPreviewProvider
 - com.intellij.openapi.fileEditor.AsyncFileEditorProvider
 - *p:createSplitEditorAsync(com.intellij.openapi.project.Project,com.intellij.openapi.fileEditor.TextEditor,com.intellij.openapi.fileEditor.FileEditor,kotlin.coroutines.Continuation):java.lang.Object
@@ -344,8 +348,23 @@ a:com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
 - *:requestOpenFile(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.FileEditorOpenRequest):java.util.concurrent.CompletableFuture
 - *f:requestOpenFileInWindow(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.impl.EditorWindow,com.intellij.openapi.fileEditor.FileEditorOpenRequest):java.util.concurrent.CompletableFuture
 - *:requestOpenTextEditor(com.intellij.openapi.fileEditor.OpenFileDescriptor,com.intellij.openapi.fileEditor.FileEditorOpenRequest):java.util.concurrent.CompletableFuture
-a:com.intellij.openapi.fileEditor.ex.IdeDocumentHistory
+a:com.intellij.openapi.fileEditor.history.IdeDocumentHistory
 - *a:reallyExcludeCurrentCommandAsNavigation():V
+*f:com.intellij.openapi.fileEditor.history.PlaceInfo
+- f:getCaretPosition():com.intellij.openapi.editor.RangeMarker
+- f:getEditorTypeId():java.lang.String
+- f:getFile():com.intellij.openapi.vfs.VirtualFile
+- f:getNavigationState():com.intellij.openapi.fileEditor.FileEditorState
+- f:getProject():com.intellij.openapi.project.Project
+- f:getTimeStamp():J
+- f:getWindow():com.intellij.openapi.fileEditor.impl.EditorWindow
+- f:isPreviewTab():Z
+*:com.intellij.openapi.fileEditor.history.RecentPlacesListener
+- *sf:Companion:com.intellij.openapi.fileEditor.history.RecentPlacesListener$Companion
+- sf:TOPIC:com.intellij.util.messages.Topic
+- recentPlaceAdded(com.intellij.openapi.fileEditor.history.PlaceInfo,Z,java.lang.Object):V
+- recentPlaceRemoved(com.intellij.openapi.fileEditor.history.PlaceInfo,Z):V
+*f:com.intellij.openapi.fileEditor.history.RecentPlacesListener$Companion
 f:com.intellij.openapi.fileEditor.impl.HTMLEditorProvider
 - com.intellij.openapi.fileEditor.FileEditorProvider
 - com.intellij.openapi.project.DumbAware
@@ -431,6 +450,8 @@ c:com.intellij.openapi.wm.impl.welcomeScreen.TabbedWelcomeScreen
 - a:getIconPadding(com.intellij.openapi.wm.ToolWindowAnchor):com.intellij.util.ui.JBInsets
 - *s:getInstance():com.intellij.toolWindow.extendedToolWindowsUi.ToolWindowStripeExtension
 - a:getStripeIconUnscaledSize():I
+- a:isIconRotatedWithName():Z
+- a:isShowToolWindowsNumbersSupported():Z
 - a:isStripeResizable():Z
 - a:isToolWindowNameVisible():Z
 *f:com.intellij.toolWindow.extendedToolWindowsUi.ToolWindowStripeExtension$Companion
@@ -438,6 +459,8 @@ c:com.intellij.openapi.wm.impl.welcomeScreen.TabbedWelcomeScreen
 - f:exists():Z
 - f:getEP_NAME():com.intellij.openapi.extensions.ExtensionPointName
 - f:getInstance():com.intellij.toolWindow.extendedToolWindowsUi.ToolWindowStripeExtension
+*f:com.intellij.ui.SoundPreviewButtonKt
+- sf:soundPreviewButton(com.intellij.ui.dsl.builder.Row,kotlin.jvm.functions.Function0):com.intellij.ui.dsl.builder.Cell
 *a:com.intellij.ui.ToolbarActionTracker
 - com.intellij.openapi.Disposable
 - sf:ARROW_SHIFT:I

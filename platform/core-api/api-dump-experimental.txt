@@ -2,6 +2,7 @@
 *:com.intellij.codeInsight.multiverse.CodeInsightContextChangeListener
 - java.util.EventListener
 - a:contextsChanged():V
+- contextsChanged(java.util.Set):V
 *:com.intellij.codeInsight.multiverse.CodeInsightContextManager
 - *sf:Companion:com.intellij.codeInsight.multiverse.CodeInsightContextManager$Companion
 - a:getChangeFlow():kotlinx.coroutines.flow.Flow
@@ -21,13 +22,28 @@
 - a:isApplicable(com.intellij.codeInsight.multiverse.CodeInsightContext):Z
 *:com.intellij.codeInsight.multiverse.CodeInsightContextProvider
 - getContextResetAction(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project):kotlin.jvm.functions.Function1
-- a:getContexts(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project):java.util.List
+- a:getContexts(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project):com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer
 - getPreferredContext(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project,java.util.List):com.intellij.codeInsight.multiverse.CodeInsightContext
 - a:isOwnerOf(com.intellij.codeInsight.multiverse.CodeInsightContext):Z
 - onContextPicked(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project,com.intellij.codeInsight.multiverse.CodeInsightContext):V
 - a:subscribeToChanges(com.intellij.openapi.project.Project,com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Invalidator):V
+- supportsSimultaneousRendering():Z
+*:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer
+- *sf:Companion:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer$Companion
+*f:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer$Companion
+- f:getDefaultContext():com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer$Contexts
+*f:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer$Contexts
+- com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer
+- <init>(java.util.List):V
+- f:getContexts():java.util.List
+*f:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer$NotOwned
+- com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer
+- sf:INSTANCE:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Answer$NotOwned
+- equals(java.lang.Object):Z
+- hashCode():I
 *:com.intellij.codeInsight.multiverse.CodeInsightContextProvider$Invalidator
 - a:requestInvalidation():V
+- a:requestInvalidation(java.util.Collection):V
 *f:com.intellij.codeInsight.multiverse.CodeInsightContexts
 - sf:anyContext():com.intellij.codeInsight.multiverse.CodeInsightContext
 - sf:defaultContext():com.intellij.codeInsight.multiverse.CodeInsightContext
@@ -65,6 +81,10 @@ com.intellij.ide.plugins.DynamicPluginListener
 - f:fromModuleId(com.intellij.openapi.extensions.PluginId):com.intellij.ide.plugins.IdeaPluginOsRequirement
 - f:fromOs(com.intellij.util.system.OS):com.intellij.ide.plugins.IdeaPluginOsRequirement
 - f:getHostOsModuleIds():java.util.List
+c:com.intellij.lang.LanguageExtension
+- com.intellij.openapi.util.KeyedExtensionCollector
+- *:allForLanguage(com.intellij.lang.Language,com.intellij.openapi.project.Project):java.util.List
+- *:allForLanguageOrAny(com.intellij.lang.Language,com.intellij.openapi.project.Project):java.util.List
 *a:com.intellij.lang.LanguageMatcher
 - s:match(com.intellij.lang.Language):com.intellij.lang.LanguageMatcher
 - s:matchWithDialects(com.intellij.lang.Language):com.intellij.lang.LanguageMatcher
@@ -115,66 +135,17 @@ com.intellij.lexer.RestartableLexer
 - java.lang.IllegalStateException
 - com.intellij.openapi.diagnostic.ControlFlowException
 - <init>(com.intellij.model.SideEffectGuard$EffectType):V
-*:com.intellij.model.Symbol
-- a:createPointer():com.intellij.model.Pointer
-- a:equals(java.lang.Object):Z
-- a:hashCode():I
+*f:com.intellij.model.SymbolPointer
+- element():com.intellij.psi.PsiElement
+- isSameSymbol(com.intellij.model.SymbolPointer):Z
+- isValid():Z
+- s:of(com.intellij.psi.PsiElement):com.intellij.model.SymbolPointer
 *:com.intellij.model.presentation.SymbolDeclarationPresentation
 - com.intellij.navigation.ItemPresentation
 - s:getFor(com.intellij.model.psi.PsiSymbolDeclaration):com.intellij.model.presentation.SymbolDeclarationPresentation
 *:com.intellij.model.presentation.SymbolDeclarationPresentationProvider
 - sf:EP:com.intellij.openapi.util.ClassExtension
 - a:getPresentation(com.intellij.model.psi.PsiSymbolDeclaration):com.intellij.model.presentation.SymbolDeclarationPresentation
-*:com.intellij.model.psi.ImplicitReferenceProvider
-- getImplicitReference(com.intellij.psi.PsiElement,I):com.intellij.model.psi.PsiSymbolReference
-- resolveAsReference(com.intellij.psi.PsiElement):java.util.Collection
-*:com.intellij.model.psi.PsiExternalReferenceHost
-- com.intellij.psi.PsiElement
-*:com.intellij.model.psi.PsiSymbolDeclaration
-- getAbsoluteRange():com.intellij.openapi.util.TextRange
-- a:getDeclaringElement():com.intellij.psi.PsiElement
-- a:getRangeInDeclaringElement():com.intellij.openapi.util.TextRange
-- a:getSymbol():com.intellij.model.Symbol
-*:com.intellij.model.psi.PsiSymbolDeclarationProvider
-- a:getDeclarations(com.intellij.psi.PsiElement,I):java.util.Collection
-*:com.intellij.model.psi.PsiSymbolReference
-- getAbsoluteRange():com.intellij.openapi.util.TextRange
-- a:getElement():com.intellij.psi.PsiElement
-- a:getRangeInElement():com.intellij.openapi.util.TextRange
-- s:getReferenceText(com.intellij.model.psi.PsiSymbolReference):java.lang.String
-- a:resolveReference():java.util.Collection
-- resolvesTo(com.intellij.model.Symbol):Z
-*:com.intellij.model.psi.PsiSymbolReferenceHints
-- getOffsetInElement():I
-- getReferenceClass():java.lang.Class
-- getTarget():com.intellij.model.Symbol
-- getTargetClass():java.lang.Class
-- s:offsetHint(I):com.intellij.model.psi.PsiSymbolReferenceHints
-- s:referenceClassHint(java.lang.Class):com.intellij.model.psi.PsiSymbolReferenceHints
-*:com.intellij.model.psi.PsiSymbolReferenceProvider
-- a:getReferences(com.intellij.model.psi.PsiExternalReferenceHost,com.intellij.model.psi.PsiSymbolReferenceHints):java.util.Collection
-- a:getSearchRequests(com.intellij.openapi.project.Project,com.intellij.model.Symbol):java.util.Collection
-*f:com.intellij.model.psi.PsiSymbolReferenceProviderBean
-- com.intellij.openapi.extensions.CustomLoadingExtensionPointBean
-- anyReferenceClass:Z
-- hostElementClass:java.lang.String
-- hostLanguage:java.lang.String
-- implementationClass:java.lang.String
-- referenceClass:java.lang.String
-- targetClass:java.lang.String
-- <init>():V
-- getHostElementClass():java.lang.Class
-- getHostLanguage():com.intellij.lang.Language
-- getReferenceClass():java.lang.Class
-- getResolveTargetClass():java.lang.Class
-*:com.intellij.model.psi.PsiSymbolReferenceService
-- a:getExternalReferences(com.intellij.model.psi.PsiExternalReferenceHost,com.intellij.model.psi.PsiSymbolReferenceHints):java.util.Collection
-- a:getReferences(com.intellij.psi.PsiElement):java.util.Collection
-- a:getReferences(com.intellij.psi.PsiElement,com.intellij.model.psi.PsiSymbolReferenceHints):java.util.Collection
-- a:getReferences(com.intellij.psi.PsiElement,java.lang.Class):java.util.Collection
-- s:getService():com.intellij.model.psi.PsiSymbolReferenceService
-*:com.intellij.model.psi.UrlReferenceHost
-- com.intellij.model.psi.PsiExternalReferenceHost
 *:com.intellij.navigation.DirectNavigationProvider
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - a:getNavigationElement(com.intellij.psi.PsiElement):com.intellij.psi.PsiElement
@@ -222,9 +193,13 @@ f:com.intellij.openapi.command.CoroutinesKt
 - *sf:execute(com.intellij.openapi.command.WriteCommandAction$Builder,kotlin.jvm.functions.Function0,kotlin.coroutines.Continuation):java.lang.Object
 - *sf:writeCommandAction(com.intellij.openapi.application.ReadAndWriteScope,com.intellij.openapi.project.Project,java.lang.String,kotlin.jvm.functions.Function0):com.intellij.openapi.application.ReadResult
 - *sf:writeCommandAction(com.intellij.openapi.project.Project,java.lang.String,kotlin.jvm.functions.Function0,kotlin.coroutines.Continuation):java.lang.Object
+e:com.intellij.openapi.components.Service$Level
+- java.lang.Enum
+- *sf:WORKSPACE:com.intellij.openapi.components.Service$Level
 f:com.intellij.openapi.components.ServicesKt
 - *sf:serviceAsync(com.intellij.openapi.components.ComponentManager,java.lang.Class,kotlin.coroutines.Continuation):java.lang.Object
 *:com.intellij.openapi.editor.ModNavigator
+- commitDocument():V
 - a:getCaretOffset():I
 - a:getDocument():com.intellij.openapi.editor.Document
 - a:getProject():com.intellij.openapi.project.Project
@@ -232,21 +207,75 @@ f:com.intellij.openapi.components.ServicesKt
 - a:moveCaretTo(I):V
 - registerTabOut(com.intellij.openapi.util.TextRange,I):V
 - a:select(com.intellij.openapi.util.TextRange):V
+com.intellij.openapi.editor.RangeMarker
+- com.intellij.openapi.util.Segment
+- com.intellij.openapi.util.UserDataHolder
+- *:setStickingToRight(Z):V
 f:com.intellij.openapi.editor.markup.AttributesFlyweight
+- *s:create(java.awt.Color,java.awt.Color,I,java.awt.Color,com.intellij.openapi.editor.markup.EffectType,java.util.Map,com.intellij.openapi.editor.markup.FontFamilies,java.awt.Color):com.intellij.openapi.editor.markup.AttributesFlyweight
 - *s:create(java.awt.Color,java.awt.Color,I,java.awt.Color,com.intellij.openapi.editor.markup.EffectType,java.util.Map,java.awt.Color):com.intellij.openapi.editor.markup.AttributesFlyweight
+- *:getFontFamilies():com.intellij.openapi.editor.markup.FontFamilies
 - *:hasEffects():Z
 - *:withAdditionalEffects(java.util.Map):com.intellij.openapi.editor.markup.AttributesFlyweight
+- *:withFontFamilies(com.intellij.openapi.editor.markup.FontFamilies):com.intellij.openapi.editor.markup.AttributesFlyweight
 e:com.intellij.openapi.editor.markup.EffectType
 - java.lang.Enum
 - *sf:FADED:com.intellij.openapi.editor.markup.EffectType
 - *sf:SLIGHTLY_WIDER_BOX:com.intellij.openapi.editor.markup.EffectType
+*:com.intellij.openapi.editor.markup.FontFamilies
+- *sf:Companion:com.intellij.openapi.editor.markup.FontFamilies$Companion
+- a:names():java.util.List
+- *s:of(java.util.List):com.intellij.openapi.editor.markup.FontFamilies
+- *s:of(java.lang.String[]):com.intellij.openapi.editor.markup.FontFamilies
+*f:com.intellij.openapi.editor.markup.FontFamilies$Companion
+- f:of(java.util.List):com.intellij.openapi.editor.markup.FontFamilies
+- f:of(java.lang.String[]):com.intellij.openapi.editor.markup.FontFamilies
 c:com.intellij.openapi.editor.markup.TextAttributes
 - java.lang.Cloneable
 - *:forEachAdditionalEffect(java.util.function.BiConsumer):V
 - *:forEachEffect(java.util.function.BiConsumer):V
+- *:getFontFamilies():com.intellij.openapi.editor.markup.FontFamilies
 - *:hasEffects():Z
 - *:setAdditionalEffects(java.util.Map):V
+- *:setFontFamilies(com.intellij.openapi.editor.markup.FontFamilies):V
 - *:withAdditionalEffect(com.intellij.openapi.editor.markup.EffectType,java.awt.Color):V
+c:com.intellij.openapi.editor.markup.UnmodifiableTextAttributes
+- com.intellij.openapi.editor.markup.TextAttributes
+- *:setFontFamilies(com.intellij.openapi.editor.markup.FontFamilies):V
+*@:com.intellij.openapi.extensions.TechnologyAware
+- java.lang.annotation.Annotation
+*f:com.intellij.openapi.extensions.TechnologyAwareExtensionPointName
+- com.intellij.openapi.extensions.TechnologyAwareExtensions
+- <init>(com.intellij.openapi.extensions.ExtensionPointName):V
+- <init>(java.lang.String):V
+- f:addChangeListener(com.intellij.openapi.Disposable,com.intellij.openapi.extensions.TechnologyAwareExtensions$ApplicableExtensionsListener):V
+- f:addChangeListener(kotlinx.coroutines.CoroutineScope,com.intellij.openapi.extensions.TechnologyAwareExtensions$ApplicableExtensionsListener):V
+*a:com.intellij.openapi.extensions.TechnologyAwareExtensions
+- f:pointName:com.intellij.openapi.extensions.BaseExtensionPointName
+- f:computeSafeIfAny(com.intellij.openapi.project.Project,java.util.function.Function):java.lang.Object
+- f:extensionList(com.intellij.openapi.project.Project):java.util.List
+- f:findFirstSafe(com.intellij.openapi.project.Project,java.util.function.Predicate):java.lang.Object
+- f:forEachExtensionSafe(com.intellij.openapi.project.Project,java.util.function.Consumer):V
+- f:getName():java.lang.String
+- f:lazySequence(com.intellij.openapi.project.Project):kotlin.sequences.Sequence
+*:com.intellij.openapi.extensions.TechnologyAwareExtensions$ApplicableExtensionsListener
+- a:applicableExtensionsChanged(com.intellij.openapi.project.Project):V
+*f:com.intellij.openapi.extensions.TechnologyAwareProjectExtensionPointName
+- com.intellij.openapi.extensions.TechnologyAwareExtensions
+- <init>(com.intellij.openapi.extensions.ProjectExtensionPointName):V
+- <init>(java.lang.String):V
+- f:addChangeListener(com.intellij.openapi.project.Project,com.intellij.openapi.Disposable,com.intellij.openapi.extensions.TechnologyAwareExtensions$ApplicableExtensionsListener):V
+- f:addChangeListener(com.intellij.openapi.project.Project,kotlinx.coroutines.CoroutineScope,com.intellij.openapi.extensions.TechnologyAwareExtensions$ApplicableExtensionsListener):V
+*:com.intellij.openapi.extensions.TechnologyFilter
+- *sf:Companion:com.intellij.openapi.extensions.TechnologyFilter$Companion
+- sf:TOPIC:com.intellij.util.messages.Topic
+- *s:getInstance():com.intellij.openapi.extensions.TechnologyFilter
+- a:getModificationCount(com.intellij.openapi.project.Project):J
+- hasTechnologies():Z
+- a:isApplicable(com.intellij.openapi.extensions.PluginDescriptor,com.intellij.openapi.project.Project):Z
+- a:isRestricted(com.intellij.openapi.project.Project):Z
+*f:com.intellij.openapi.extensions.TechnologyFilter$Companion
+- f:getInstance():com.intellij.openapi.extensions.TechnologyFilter
 a:com.intellij.openapi.fileEditor.FileDocumentManager
 - com.intellij.openapi.vfs.SavingRequestor
 - *:overrideConflictResolution(com.intellij.openapi.fileEditor.FileDocumentManager$ConflictResolution,com.intellij.openapi.Disposable):V
@@ -337,15 +366,31 @@ a:com.intellij.openapi.project.DumbService
 - a:processFileEx(com.intellij.openapi.vfs.VirtualFile):com.intellij.util.containers.TreeNodeProcessingResult
 a:com.intellij.openapi.roots.FileIndexFacade
 - *a:isIndexable(com.intellij.openapi.vfs.VirtualFile):Z
+c:com.intellij.openapi.util.KeyedExtensionCollector
+- com.intellij.openapi.util.ModificationTracker
+- *f:forKey(java.lang.Object,com.intellij.openapi.project.Project):java.util.List
 com.intellij.openapi.util.registry.RegistryManager
 - *a:is(java.lang.String,Z):Z
 - *a:stringValue(java.lang.String,java.lang.String):java.lang.String
+*:com.intellij.openapi.vfs.CheckedDiskQueryRelay
+- a:accessDiskWithCheckCanceled(java.lang.Object):java.lang.Object
+- s:compute(com.intellij.openapi.util.ThrowableComputable):java.lang.Object
+- s:compute(com.intellij.openapi.util.ThrowableComputable,java.util.concurrent.ExecutorService):java.lang.Object
+- s:create(com.intellij.util.ThrowableConvertor):com.intellij.openapi.vfs.CheckedDiskQueryRelay
 *:com.intellij.openapi.vfs.FileVisibilityProvider
 - *sf:Companion:com.intellij.openapi.vfs.FileVisibilityProvider$Companion
 - sf:EP_NAME:com.intellij.openapi.extensions.ProjectExtensionPointName
 - a:isVisible(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):java.lang.Boolean
 *f:com.intellij.openapi.vfs.FileVisibilityProvider$Companion
 - f:isVisible(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile,Z):Z
+*:com.intellij.openapi.vfs.ProjectBulkFileListener
+- afterVfsChange(java.util.List,com.intellij.openapi.project.Project):V
+*:com.intellij.openapi.vfs.ProjectBulkFileListenerRegistry
+- *sf:Companion:com.intellij.openapi.vfs.ProjectBulkFileListenerRegistry$Companion
+- a:addListener(com.intellij.openapi.vfs.ProjectBulkFileListener,com.intellij.openapi.Disposable):V
+- a:addListener(kotlinx.coroutines.CoroutineScope,com.intellij.openapi.vfs.ProjectBulkFileListener):V
+*f:com.intellij.openapi.vfs.ProjectBulkFileListenerRegistry$Companion
+- f:getInstance(com.intellij.openapi.project.Project):com.intellij.openapi.vfs.ProjectBulkFileListenerRegistry
 a:com.intellij.openapi.vfs.VirtualFile
 - com.intellij.openapi.util.UserDataHolderBase
 - com.intellij.openapi.util.ModificationTracker
@@ -381,6 +426,19 @@ f:com.intellij.openapi.vfs.VirtualFileUtil
 - com.intellij.openapi.vfs.impl.BulkVirtualFileListenerAdapter
 - com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable
 - <init>(com.intellij.openapi.vfs.VirtualFileListener):V
+- <init>(com.intellij.openapi.vfs.VirtualFileListener,com.intellij.openapi.vfs.VirtualFileSystem):V
+*f:com.intellij.openapi.workspace.ProjectWorkspacesKt
+- sf:getWorkspace(com.intellij.openapi.project.Project):com.intellij.openapi.workspace.Workspace
+*:com.intellij.openapi.workspace.Workspace
+- com.intellij.openapi.components.ComponentManager
+- a:getProjects():java.util.List
+*:com.intellij.openapi.workspace.WorkspaceMembersListener
+- java.util.EventListener
+- *sf:Companion:com.intellij.openapi.workspace.WorkspaceMembersListener$Companion
+- sf:TOPIC:com.intellij.util.messages.Topic
+- memberAdded(com.intellij.openapi.project.Project):V
+- memberRemoved(com.intellij.openapi.project.Project):V
+*f:com.intellij.openapi.workspace.WorkspaceMembersListener$Companion
 com.intellij.pom.Navigatable
 - *:navigationRequest():com.intellij.platform.backend.navigation.NavigationRequest
 *f:com.intellij.psi.BasicInspectionVisitorBean
@@ -415,6 +473,11 @@ a:com.intellij.psi.PsiManager
 - getPresentationName():java.lang.String
 *:com.intellij.psi.PsiReferencesWrapper
 - a:getReferences():java.util.List
+f:com.intellij.psi.SmartPointersKt
+- *sf:createSmartFileRange(com.intellij.psi.PsiElement):com.intellij.psi.SmartPsiFileRange
+- *sf:createSmartFileRange(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange):com.intellij.psi.SmartPsiFileRange
+- *bs:createSmartFileRange$default(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange,I,java.lang.Object):com.intellij.psi.SmartPsiFileRange
+- *sf:findElement(com.intellij.psi.SmartPsiFileRange):com.intellij.psi.PsiElement
 com.intellij.psi.SyntheticElement
 - *:findSameElementInCopy(com.intellij.psi.PsiFile):com.intellij.psi.PsiElement
 *:com.intellij.psi.search.ActualCodeInsightContextInfo
@@ -466,9 +529,13 @@ f:com.intellij.psi.search.PsiSearchScopeUtil
 - hashCode():I
 com.intellij.psi.stubs.BinaryFileStubBuilder
 - *:getFileFilter():com.intellij.openapi.vfs.VirtualFileFilter
+f:com.intellij.psi.stubs.StubBuildCachedValuesManager
+- *sf:getCachedValueStubBuildOptimizedMaybeCompute(com.intellij.psi.PsiElement,com.intellij.psi.stubs.StubBuildCachedValuesManager$StubBuildCachedValueProvider):com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
 com.intellij.psi.templateLanguages.TemplateLanguageFileViewProvider
 - com.intellij.psi.FileViewProvider
 - *:getContentElementType(com.intellij.lang.Language):com.intellij.psi.tree.IElementType
+a:com.intellij.psi.util.CachedValuesManager
+- *s:getGlobalKeyForClass(java.lang.Class):com.intellij.openapi.util.Key
 f:com.intellij.psi.util.PsiTreeUtilKt
 - *sf:elementsAroundOffsetUp(com.intellij.psi.PsiFile,I):java.util.Iterator
 - *sf:elementsAtOffsetUp(com.intellij.psi.PsiFile,I):java.util.Iterator
@@ -485,6 +552,20 @@ f:com.intellij.psi.util.PsiTreeUtilKt
 - *s:forgetForkedTimeline(com.intellij.psi.util.PsiVersioningService$OpaquePsiVersion):V
 - *s:forkTimeline():com.intellij.psi.util.PsiVersioningService$OpaquePsiVersion
 - *s:freezePsiVersion(kotlin.jvm.functions.Function0):java.lang.Object
+*f:com.intellij.psi.util.PsiVersioningService$Caches
+- sf:INSTANCE:com.intellij.psi.util.PsiVersioningService$Caches
+- sf:getCachedValueMaybeCompute(com.intellij.openapi.project.Project,com.intellij.openapi.util.UserDataHolder,com.intellij.openapi.util.Key,com.intellij.psi.util.CachedValueProvider,Z):com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
+- sf:getCachedValueMaybeCompute(com.intellij.psi.PsiElement,com.intellij.psi.util.CachedValueProvider):com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
+- sf:getParameterizedCachedValueMaybeCompute(com.intellij.openapi.project.Project,com.intellij.openapi.util.UserDataHolder,com.intellij.openapi.util.Key,com.intellij.psi.util.ParameterizedCachedValueProvider,Z,java.lang.Object):com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
+- sf:orElse(com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult,kotlin.jvm.functions.Function0):java.lang.Object
+*:com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
+*f:com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult$Available
+- com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
+- <init>(java.lang.Object):V
+- f:getValue():java.lang.Object
+*f:com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult$Refused
+- com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult
+- sf:INSTANCE:com.intellij.psi.util.PsiVersioningService$Caches$CachedValueResult$Refused
 *f:com.intellij.psi.util.PsiVersioningService$Companion
 - f:createVersionedPsiElements(com.intellij.lang.ASTNode,kotlin.jvm.functions.Function0):java.lang.Object
 - f:createVersionedPsiElements(com.intellij.psi.PsiElement,kotlin.jvm.functions.Function0):java.lang.Object
@@ -494,6 +575,8 @@ f:com.intellij.psi.util.PsiTreeUtilKt
 - f:forkTimeline():com.intellij.psi.util.PsiVersioningService$OpaquePsiVersion
 - f:freezePsiVersion(kotlin.jvm.functions.Function0):java.lang.Object
 *:com.intellij.psi.util.PsiVersioningService$OpaquePsiVersion
+f:com.intellij.testFramework.LightVirtualFile$Builder
+- *:skipEventSystem(Z):com.intellij.testFramework.LightVirtualFile$Builder
 f:com.intellij.util.CoroutinesKt
 - *sf:awaitCancellationAndInvoke(kotlinx.coroutines.CoroutineScope,kotlin.coroutines.CoroutineContext,kotlin.jvm.functions.Function2):V
 - *bs:awaitCancellationAndInvoke$default(kotlinx.coroutines.CoroutineScope,kotlin.coroutines.CoroutineContext,kotlin.jvm.functions.Function2,I,java.lang.Object):V

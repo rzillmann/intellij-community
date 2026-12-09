@@ -6,8 +6,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
-import java.time.LocalDate
-import java.time.format.DateTimeParseException
 import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.name
 import kotlin.io.path.readText
@@ -15,18 +13,22 @@ import kotlin.io.path.readText
 /**
  * Verifies plugin manager specification files and their links to source files and tests.
  *
- * [repositoryRoot] defines the base for code backlinks. [scanRoots] limit target matching and backlink checks.
+ * [repositoryRoot] bounds specification references and provides the default base for backlinks.
+ * [scanRoots] limit target matching and backlink checks.
  * [sectionRequirements] defines the required sections for each specification path relative to [specRoot].
+ * [backlinkRoots] resolve backlinks when scanned sources use different repository roots.
  */
 class PluginManagerSpecVerifier(
   repositoryRoot: Path,
   specRoot: Path,
   scanRoots: List<Path>,
   sectionRequirements: Map<String, Set<String>>,
+  backlinkRoots: List<Path> = listOf(repositoryRoot),
 ) {
   private val repositoryRoot = repositoryRoot.toAbsolutePath().normalize()
   private val specRoot = specRoot.toAbsolutePath().normalize()
   private val scanRoots = scanRoots.map { it.toAbsolutePath().normalize() }
+  private val backlinkRoots = backlinkRoots.map { it.toAbsolutePath().normalize() }
   private val sectionRequirements = sectionRequirements.mapKeys { (path, _) ->
     Path.of(path).normalize().invariantSeparatorsPathString
   }
@@ -98,10 +100,6 @@ class PluginManagerSpecVerifier(
     if (status == null || status.groupValues[1].isBlank()) {
       violations += "${display(spec.path)}: a nonempty 'Status:' value is required"
     }
-    val dateText = DATE.matchEntire(spec.text.lineSequence().firstOrNull { it.startsWith("Date:") }.orEmpty())?.groupValues?.get(1)
-    if (dateText == null || !isIsoDate(dateText)) {
-      violations += "${display(spec.path)}: 'Date:' must contain a valid ISO-8601 date"
-    }
 
     val sections = spec.text.lineSequence()
       .filter { it.startsWith("## ") }
@@ -160,18 +158,18 @@ class PluginManagerSpecVerifier(
   ) {
     val specsByPath = specs.associateBy { it.path }
     val backlinkCounts = specs.associate { it.path to 0 }.toMutableMap()
-    val specPrefix = repositoryRoot.relativize(specRoot).invariantSeparatorsPathString.trimEnd('/') + "/"
     for (source in scannedFiles.filter { it.name.endsWith(".kt") || it.name.endsWith(".java") }) {
       val sourceText = source.readText()
       for (match in BACKLINK.findAll(sourceText)) {
         val link = match.groupValues[1]
-        val target = repositoryRoot.resolve(link).normalize()
-        if (Path.of(link).isAbsolute || !target.startsWith(repositoryRoot) ||
-            !Files.isRegularFile(target) || !target.name.endsWith(".spec.md")) {
+        val target = backlinkRoots.firstNotNullOfOrNull { root ->
+          root.resolve(link).normalize().takeIf { it.startsWith(root) && Files.isRegularFile(it) && it.name.endsWith(".spec.md") }
+        }
+        if (Path.of(link).isAbsolute || target == null) {
           violations += "${display(source)}:${lineOf(sourceText, match.range.first)}: backlink '$link' does not resolve"
           continue
         }
-        if (!link.startsWith(specPrefix)) continue
+        if (!target.startsWith(specRoot)) continue
         val spec = specsByPath[target]
         if (spec == null) {
           violations += "${display(source)}:${lineOf(sourceText, match.range.first)}: backlink '$link' does not resolve"
@@ -333,16 +331,6 @@ private fun declaresFunction(source: String, name: String): Boolean =
 
 private fun lineOf(text: String, offset: Int): Int = text.take(offset).count { it == '\n' } + 1
 
-private fun isIsoDate(value: String): Boolean {
-  return try {
-    LocalDate.parse(value)
-    true
-  }
-  catch (_: DateTimeParseException) {
-    false
-  }
-}
-
 private fun String.toPathSafeGlob(): String = replace("*", STAR_PLACEHOLDER).replace("?", QUESTION_PLACEHOLDER)
 
 private fun String.restorePathSafeGlob(): String = replace(STAR_PLACEHOLDER, "*").replace(QUESTION_PLACEHOLDER, "?")
@@ -351,7 +339,6 @@ private const val STAR_PLACEHOLDER = "__SPEC_STAR__"
 private const val QUESTION_PLACEHOLDER = "__SPEC_QUESTION__"
 private val REQUIRED_FIELDS = setOf("name", "description")
 private val STATUS = Regex("""Status:\s*(.*)""")
-private val DATE = Regex("""Date:\s*(\d{4}-\d{2}-\d{2})""")
 private val TEST_LINK = Regex("""\[@test]\s*\(?([^\s)]+)\)?""")
 private val MARKDOWN_LINK = Regex("""]\(([^)#\s]+\.md)(?:#[^)]*)?\)""")
 private val BACKLINK = Regex("""(?m)^\s*//\s*@spec\s+(\S+)""")

@@ -3,6 +3,7 @@ package git4idea.remote.hosting
 
 import com.intellij.collaboration.messages.CollaborationToolsBundle
 import com.intellij.collaboration.ui.notification.CollaborationToolsNotificationIdsHolder
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.progress.coroutineToIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.VcsNotifier
@@ -38,21 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
-import java.net.URI
 import java.nio.file.Path
-
-data class HostedGitRepositoryRemote(
-  val name: String,
-  val serverUri: URI,
-  val path: String,
-  val httpUrl: String?,
-  val sshUrl: String?,
-)
-
-data class HostedGitRepositoryRemoteBranch(
-  val remote: HostedGitRepositoryRemote,
-  val branchName: String,
-)
 
 object GitRemoteBranchesUtil {
 
@@ -127,7 +114,7 @@ object GitRemoteBranchesUtil {
       val fetchOk = fetchBranch(repository, branch)
       if (!fetchOk) return@withBackgroundProgress
 
-      withContext(Dispatchers.Main) {
+      withContext(Dispatchers.EDT) {
         checkoutRemoteBranch(repository, branch, newLocalBranchPrefix)
       }
     }
@@ -139,7 +126,7 @@ object GitRemoteBranchesUtil {
       val fetchOk = fetchBranch(repository, branch)
       if (!fetchOk) return@withBackgroundProgress
 
-      withContext(Dispatchers.Main) {
+      withContext(Dispatchers.EDT) {
         checkoutRemoteBranch(repository, branch, newLocalBranchPrefix)
       }
     }
@@ -268,7 +255,7 @@ object GitRemoteBranchesUtil {
         }
       }
     }
-    return withContext(Dispatchers.Main) {
+    return withContext(Dispatchers.EDT) {
       fetchResult.showNotificationIfFailed(GitBundle.message("notification.title.fetch.failure"))
     }
   }
@@ -294,7 +281,7 @@ object GitRemoteBranchesUtil {
     return GitStandardRemoteBranch(headRemote, remoteBranch)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun checkoutRemoteBranch(
     repository: GitRepository,
     branch: GitRemoteBranch,
@@ -319,7 +306,7 @@ object GitRemoteBranchesUtil {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @JvmStatic
   fun checkoutRemoteBranch(project: Project, repositories: List<GitRepository>, remoteBranchName: String) {
     GitRemoteBranchCheckoutUtil.checkoutRemoteBranch(project, repositories, remoteBranchName)
@@ -330,7 +317,7 @@ object GitRemoteBranchesUtil {
     branch: GitRemoteBranch,
     targetBranch: GitRemoteBranch?,
   ) {
-    withContext(Dispatchers.Main) {
+    withContext(Dispatchers.EDT) {
       val branchFilter = if (targetBranch != null) {
         VcsLogFilterObject.fromRange(targetBranch.nameForLocalOperations, branch.nameForLocalOperations)
       }
@@ -344,7 +331,7 @@ object GitRemoteBranchesUtil {
   }
 
   private suspend fun notifyRemoteError(project: Project, remote: HostedGitRepositoryRemote) {
-    withContext(Dispatchers.Main) {
+    withContext(Dispatchers.EDT) {
       var failedMessage = CollaborationToolsBundle.message("review.details.action.branch.checkout.failed.remote")
       val httpUrl = remote.httpUrl //NON-NLS
       val sshUrl = remote.sshUrl //NON-NLS

@@ -214,6 +214,35 @@ See [`ReadToolset.kt:56`](src/com/intellij/mcpserver/toolsets/general/ReadToolse
 `AnalysisToolset.kt:59`](src/com/intellij/mcpserver/toolsets/general/AnalysisToolset.kt). `UNSPECIFIED` values are omitted on the wire — the
 default is "we don't claim anything about this dimension." See [§11](#11-tool-hints) for guidance per tool kind.
 
+### 3.4 `@McpToolApi` — the `execute_tool` command contract
+
+A client that works through the router sends one command line, for example `execute_tool(command="search_text Foo src/**")`.
+The router serves each tool with the contract that the tool declares. The default is `V1`.
+
+| | V1 (default) | V2 |
+|---|---|---|
+| Arguments | `--name value` pairs only | also positional values, `-x` aliases and repeated flags, all declared with `@McpCliArg` |
+| Unknown flag | refused, with the accepted flags | refused, with the synopsis |
+| `--describe` | not answered | prints the live contract |
+| Result | JSON | the text of a `McpRouterResultRenderer` when the toolset has one; `--format json` opts out |
+| `--end_line` as a `limit` | converted | not converted |
+
+```kotlin
+@McpToolApi(McpToolApiVersion.V2)             // on the toolset class, or on one tool function
+class MySearchToolset : McpToolset {
+  @McpTool
+  suspend fun find_things(
+    @McpCliArg(positional = 0, repeatsInto = "queries") q: String? = null,
+    queries: List<String>? = null,
+  ): SearchResult = …
+}
+```
+
+A V2 toolset class that implements `McpRouterResultRenderer` returns its own text form of a result. Without it the result stays JSON.
+
+A direct tool call ignores the contract. Only a tool that comes from a toolset function can be V2. No platform tool declares V2. An IDE that wants a V2 variant of a platform tool
+registers its own toolset and disables the platform tool of the same name with a `McpToolFilterProvider`.
+
 ---
 
 ## 4. Input parameters
@@ -793,7 +822,7 @@ There are **two audiences** for a tool's text, and they use **two different chan
 | Channel                                            | Audience             | Nullability | i18n                    | Where it shows                                                        |
 |----------------------------------------------------|----------------------|-------------|-------------------------|-----------------------------------------------------------------------|
 | `@McpDescription` / `@McpTool(title=…)`            | the **LLM / agent**  | `@NlsSafe`  | **not** localized       | sent on the wire to MCP clients                                       |
-| `McpToolset.displayName()` / `displayDescription()`| a **human**          | `@Nls`      | localized (bundle)      | Settings \| AI \| MCP Server \| Exposed Tools, and other UI surfaces    |
+| `McpToolset.displayName()` / `displayDescription()`| a **human**          | `@Nls`      | localized (bundle)      | Settings \| AI \| IDE as MCP Server \| Exposed Tools, and other UI surfaces    |
 
 `@McpDescription` is prose engineered for a model and must stay stable English; localizing it
 would change what the LLM sees. The UI, on the other hand, wants a short, human-friendly,
@@ -817,7 +846,7 @@ extension properties — never sent to the LLM:
 - [`McpToolDescriptor.presentableDescription`](src/com/intellij/mcpserver/McpToolDescriptor.kt) = `displayDescription(toolName)` or the agent-facing `description`.
 
 These are what [`ShowMcpToolsAction`](src/com/intellij/mcpserver/actions/ShowMcpToolsAction.kt)
-and [`McpToolFilterConfigurable`](mcpserver.frontend/src/settings/McpToolFilterConfigurable.kt)
+and [`McpToolFilterConfigurable`](mcpserver.configurables/src/McpToolFilterConfigurable.kt)
 render (tree labels, the per-tool description pane, the search index, group headers), and what
 [`McpToolsMarkdownExporter`](src/com/intellij/mcpserver/McpToolsMarkdownExporter.kt) exports.
 
@@ -1096,7 +1125,7 @@ Visible tools are resolved by composing every `McpToolFilterProvider` extension.
 `plugin.xml`](resources/META-INF/plugin.xml):
 
 - `DisallowListBasedMcpToolFilterProvider` — hardcoded deny list for tools known to misbehave.
-- `SettingsBasedMcpToolFilterProvider` — reflects the AI → MCP Server settings UI.
+- `SettingsBasedMcpToolFilterProvider` — reflects the AI → IDE as MCP Server settings UI.
 - `RegistryKeyMcpToolFilterProvider` — reads the `mcp.server.tools.filter` mask (see [§12.2](#122-registry-based-mask-filter)).
 - `IndividualRegistryKeyMcpToolFilterProvider` — per-tool registry overrides.
 
@@ -1182,7 +1211,11 @@ server, the same per-request hook that carries the token check, so it covers `/s
 it for a flow the user already began.
 
 The dialog itself lives on the frontend, so the frontend registers `McpServerConsentUi` as an application service. A host with no frontend
-has no service, and the gate then refuses the call without recording a decision.
+has no service, and the gate then refuses the call without recording a decision. The same happens when `askConsent` returns `null`,
+because nobody answered.
+
+The gate skips the consent of a headless host, unless its `McpServerConsentUi` sets `asksOnHeadlessHost`.
+The gate saves the answer through `McpServerConsentUi.saveDecision()`: the frontend saves the application settings.
 
 `enabledByFreshInstallPolicy` records that a policy started the server, rather than the user. `BaseState` writes only a value that differs from
 its declared default, and `NOT_ASKED` is the default of `consent`, so `consent` never reaches `mcpServer.xml` while the answer is missing.

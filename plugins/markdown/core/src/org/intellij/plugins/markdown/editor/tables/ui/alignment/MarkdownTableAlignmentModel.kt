@@ -16,21 +16,13 @@ import com.intellij.openapi.util.text.StringUtil
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.SyntaxTraverser
-import com.intellij.psi.util.siblings
-import com.intellij.psi.util.startOffset
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import it.unimi.dsi.fastutil.ints.IntArrayList
 import org.intellij.plugins.markdown.editor.tables.TableModificationUtils.hasCorrectBorders
 import org.intellij.plugins.markdown.editor.tables.TableProps
 import org.intellij.plugins.markdown.editor.tables.TableUtils
-import org.intellij.plugins.markdown.editor.tables.TableUtils.calculateActualTextRange
 import org.intellij.plugins.markdown.editor.tables.TableUtils.separatorRow
-import org.intellij.plugins.markdown.lang.MarkdownTokenTypes
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTable
-import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableRow
-import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableSeparatorRow
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableSeparatorRow.CellAlignment
-import org.intellij.plugins.markdown.lang.psi.util.hasType
 import org.intellij.plugins.markdown.lang.supportsMarkdown
 import org.jetbrains.annotations.ApiStatus
 import java.awt.Graphics
@@ -47,11 +39,11 @@ class TablePadRenderer(var padWidth: Int) : EditorCustomElementRenderer {
 
 /** Owns the visual table-alignment padding in one editor. */
 @ApiStatus.Internal
-class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
+class MarkdownTableAlignmentModel(private val editor: Editor, private val rowsCanWrap: Boolean = false) : Disposable {
   // Ordered by marker offset for updateEditedCell's binary search.
   private val entries = ArrayList<TableEntry>()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun refreshVisible() {
     val visible = editor.calculateVisibleRange()
     val margin = visible.length
@@ -63,7 +55,7 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
   }
 
   /** Refreshes tables intersecting [range] after the document is committed. */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun refresh(range: TextRange) {
     if (!isMarkdownTableVisualAlignmentEnabled(editor)) {
       disposeAllPads()
@@ -95,7 +87,7 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
   }
 
   /** Re-pads the edited cell synchronously without shrinking its column. */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun updateEditedCell(event: DocumentEvent): Boolean {
     if (!isMarkdownTableVisualAlignmentEnabled(editor)) {
       return false
@@ -139,7 +131,7 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
     return true
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun disposeAllPads() {
     for (entry in entries) {
       entry.dispose()
@@ -153,6 +145,8 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
 
   private fun layoutTable(table: MarkdownTable): TableEntry {
     val entry = entryFor(table)
+    // A collapsed region shows none of the rows, so the table keeps its pads until it shows again.
+    if (isHiddenByCollapsedRegion(table.textRange.startOffset, table.textRange.endOffset)) return entry
     if (!table.hasCorrectBorders()) {
       entry.disposePads()
       return entry
@@ -164,23 +158,37 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
       return entry
     }
     val borderOffsetsByRow = ArrayList<IntArray>(rowElements.size)
-    val measured = ArrayList<RowSegments>(rowElements.size)
     for (rowElement in rowElements) {
-      val borders = borderOffsetsOf(rowElement)
-      val segments = borders?.let { measureRow(editor, it) }
-      if (segments == null) {
+      val borders = TableUtils.findBorderOffsets(rowElement, editor.document.immutableCharSequence)
+      if (borders == null) {
         entry.disposePads()
         return entry
       }
       borderOffsetsByRow.add(borders)
-      measured.add(segments)
     }
-    if (measured.isEmpty()) {
+    var measured = measureRows(borderOffsetsByRow)
+    if (rowsCanWrap && measured == null && entry.pads.isNotEmpty()) {
+      entry.disposePads()
+      measured = measureRows(borderOffsetsByRow)
+    }
+    if (measured.isNullOrEmpty()) {
       entry.disposePads()
       return entry
     }
     val alignments = alignmentsOf(table)
     val layout = TableAlignmentLayout.compute(measured, alignments)
+    val fit = TableFit(measured.maxOf { it.originX } + layout.columnWidths.sum(), editor.scrollingModel.visibleArea.width)
+    if (entry.wrappedAt?.covers(fit) == true) {
+      entry.disposePads()
+      return entry
+    }
+    applyPads(entry, borderOffsetsByRow, layout)
+    if (rowsCanWrap && borderOffsetsByRow.any(::wraps)) {
+      entry.disposePads()
+      entry.wrappedAt = fit
+      return entry
+    }
+    entry.wrappedAt = null
     val firstLine = editor.document.getLineNumber(table.textRange.startOffset)
     val relativeLines = IntArray(borderOffsetsByRow.size)
     var lastRelativeLine = -1
@@ -195,9 +203,16 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
       borderCounts[line] = borderOffsetsByRow[index].size
       rowIndices[line] = index
     }
-    applyPads(entry, borderOffsetsByRow, layout)
     entry.fastPath = FastPathState(borderCounts, rowIndices, alignments, layout.columnWidths)
     return entry
+  }
+
+  private fun measureRows(borderOffsetsByRow: List<IntArray>): List<RowSegments>? {
+    return borderOffsetsByRow.map { measureRow(editor, it) ?: return null }
+  }
+
+  private fun wraps(borders: IntArray): Boolean {
+    return editor.offsetToXY(borders.first(), false, false).y != editor.offsetToXY(borders.last(), false, false).y
   }
 
   private fun isHiddenByCollapsedRegion(startOffset: Int, endOffset: Int): Boolean {
@@ -225,22 +240,25 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
       setPad(entry, key, offset, width, relatesToPrecedingText)
     }
 
-    for ((rowIndex, rowPads) in layout.rows.withIndex()) {
-      val borders = borderOffsetsByRow[rowIndex]
-      if (rowPads.originPad > 0) {
-        apply(PadKey(rowIndex, ORIGIN_COLUMN, PadSlot.ORIGIN), borders.first(), rowPads.originPad, relatesToPrecedingText = false)
-      }
-      for ((column, pad) in rowPads.cells.withIndex()) {
-        if (pad.lead > 0) {
-          apply(PadKey(rowIndex, column, PadSlot.LEAD), borders[column] + 1, pad.lead, relatesToPrecedingText = false)
+    // Each pad change outside a batch lays out the editor again. A batch end lays out the whole editor, so a small table needs no batch.
+    editor.inlayModel.execute(layout.rows.sumOf { it.cells.size } > PAD_BATCH_THRESHOLD) {
+      for ((rowIndex, rowPads) in layout.rows.withIndex()) {
+        val borders = borderOffsetsByRow[rowIndex]
+        if (rowPads.originPad > 0) {
+          apply(PadKey(rowIndex, ORIGIN_COLUMN, PadSlot.ORIGIN), borders.first(), rowPads.originPad, relatesToPrecedingText = false)
         }
-        if (pad.tail > 0) {
-          apply(PadKey(rowIndex, column, PadSlot.TAIL), borders[column + 1], pad.tail, relatesToPrecedingText = true)
+        for ((column, pad) in rowPads.cells.withIndex()) {
+          if (pad.lead > 0) {
+            apply(PadKey(rowIndex, column, PadSlot.LEAD), borders[column] + 1, pad.lead, relatesToPrecedingText = false)
+          }
+          if (pad.tail > 0) {
+            apply(PadKey(rowIndex, column, PadSlot.TAIL), borders[column + 1], pad.tail, relatesToPrecedingText = true)
+          }
         }
       }
-    }
-    for (key in obsolete) {
-      entry.pads.remove(key)?.let(Disposer::dispose)
+      for (key in obsolete) {
+        entry.pads.remove(key)?.let(Disposer::dispose)
+      }
     }
   }
 
@@ -320,25 +338,6 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
     return table.getRows(true) + separator
   }
 
-  private fun borderOffsetsOf(rowElement: PsiElement): IntArray? {
-    val offsets = IntArrayList()
-    when (rowElement) {
-      is MarkdownTableRow -> rowElement.firstChild
-        ?.siblings(forward = true, withSelf = true)
-        ?.filter { it.hasType(MarkdownTokenTypes.TABLE_SEPARATOR) && it !is MarkdownTableSeparatorRow }
-        ?.forEach { offsets.add(it.startOffset) }
-      is MarkdownTableSeparatorRow -> {
-        val range = rowElement.calculateActualTextRange()
-        val text = editor.document.immutableCharSequence
-        for (offset in range.startOffset until range.endOffset) {
-          if (text[offset] == TableProps.SEPARATOR_CHAR) offsets.add(offset)
-        }
-      }
-      else -> return null
-    }
-    return offsets.takeIf { it.size >= 2 }?.toIntArray()
-  }
-
   private fun alignmentsOf(table: MarkdownTable): List<CellAlignment> {
     val separator = table.separatorRow ?: return emptyList()
     return separator.cellsRanges.indices.map { separator.getCellAlignment(it) }
@@ -348,6 +347,8 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
     val pads: MutableMap<PadKey, Inlay<TablePadRenderer>> = HashMap()
 
     var fastPath: FastPathState? = null
+
+    var wrappedAt: TableFit? = null
 
     fun disposePads() {
       pads.values.forEach(Disposer::dispose)
@@ -369,12 +370,19 @@ class MarkdownTableAlignmentModel(private val editor: Editor) : Disposable {
     val columnWidths: List<Int>,
   )
 
+  private class TableFit(val alignedWidth: Int, val viewWidth: Int) {
+    fun covers(other: TableFit): Boolean = other.alignedWidth >= alignedWidth && other.viewWidth <= viewWidth
+  }
+
   private enum class PadSlot { ORIGIN, LEAD, TAIL }
 
   private data class PadKey(val row: Int, val column: Int, val slot: PadSlot)
 
   companion object {
     const val MAX_ALIGNED_ROWS: Int = 500
+
+    /** The number of table cells above which the pad changes of the table run in one inlay batch. */
+    private const val PAD_BATCH_THRESHOLD = 100
 
     private const val ORIGIN_COLUMN = -1
 

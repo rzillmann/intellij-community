@@ -15,7 +15,6 @@ import com.intellij.execution.ExecutionTarget
 import com.intellij.execution.ExecutionTargetManager
 import com.intellij.execution.Executor
 import com.intellij.execution.ExecutorRegistry
-import com.intellij.execution.KillableProcess
 import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
 import com.intellij.execution.RunProfileStarter
@@ -51,9 +50,13 @@ import com.intellij.execution.ui.ConsoleView
 import com.intellij.execution.ui.RunContentDescriptor
 import com.intellij.execution.ui.RunContentManager
 import com.intellij.execution.ui.RunContentManagerExtension
+import com.intellij.execution.ui.layout.impl.RunnerLayoutSettings
 import com.intellij.ide.SaveAndSyncHandler
+import com.intellij.ide.TrustedFiles
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.internal.statistic.StructuredIdeActivity
+import com.intellij.lang.LangBundle
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
@@ -79,7 +82,6 @@ import com.intellij.openapi.util.UserDataHolder
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.ToolWindow
-import com.intellij.platform.util.coroutines.childScope
 import com.intellij.ui.AppUIUtil
 import com.intellij.ui.UIBundle
 import com.intellij.ui.content.ContentManager
@@ -92,17 +94,12 @@ import com.intellij.util.containers.ContainerUtil
 import com.intellij.util.messages.Topic
 import com.intellij.util.ui.EDT
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.NotNull
@@ -121,9 +118,10 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 
-open class ExecutionManagerImpl(private val project: Project, private val coroutineScope: CoroutineScope) : ExecutionManager(), Disposable {
+private val LOG = logger<ExecutionManagerImpl>()
+
+open class ExecutionManagerImpl(private val project: Project, coroutineScope: CoroutineScope) : ExecutionManager(), Disposable {
   companion object {
-    val LOG = logger<ExecutionManagerImpl>()
     private val EMPTY_PROCESS_HANDLERS = emptyArray<ProcessHandler>()
 
     internal val DELEGATED_RUN_PROFILE_KEY = Key.create<RunProfile>("DELEGATED_RUN_PROFILE_KEY")
@@ -158,15 +156,15 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
     }
 
     @JvmField
-    val EXECUTION_SESSION_ID_KEY = ExecutionManager.EXECUTION_SESSION_ID_KEY
+    val EXECUTION_SESSION_ID_KEY: Key<Any> = ExecutionManager.EXECUTION_SESSION_ID_KEY
 
     @JvmField
-    val EXECUTION_SKIP_RUN = ExecutionManager.EXECUTION_SKIP_RUN
+    val EXECUTION_SKIP_RUN: Key<Boolean> = ExecutionManager.EXECUTION_SKIP_RUN
 
     internal val TERMINATING_FOR_RERUN = Key.create<Boolean>("TERMINATING_FOR_RERUN")
     internal val REPORT_NEXT_START_AS_RERUN = Key.create<Boolean>("REPORT_NEXT_START_AS_RERUN")
 
-    @ApiStatus.Internal
+    @Internal
     @JvmField
     val PARENT_PROFILE_IDE_ACTIVITY: Key<StructuredIdeActivity> = Key.create("PARENT_PROFILE_IDE_ACTIVITY")
 
@@ -205,7 +203,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
       return project.serviceIfCreated<RunContentManager>()?.allDescriptors ?: emptyList()
     }
 
-    @ApiStatus.Internal
+    @Internal
     @JvmStatic
     fun setDelegatedRunProfile(runProfile: RunProfile, runProfileToDelegate: RunProfile) {
       if (runProfile !== runProfileToDelegate && runProfile is UserDataHolder) {
@@ -213,7 +211,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
       }
     }
 
-    @ApiStatus.Internal
+    @Internal
     @JvmStatic
     fun getDelegatedRunProfile(runProfile: RunProfile): RunProfile? {
       return if (runProfile is UserDataHolder) runProfile.getUserData(DELEGATED_RUN_PROFILE_KEY) else null
@@ -233,7 +231,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
 
   @set:TestOnly
   @Volatile
-  var forceCompilationInTests = false
+  var forceCompilationInTests: Boolean = false
 
   private val awaitingTerminationAlarm = Alarm(coroutineScope, Alarm.ThreadToUse.SWING_THREAD)
   private val awaitingRunProfiles = HashMap<RunProfile, ExecutionEnvironment>()
@@ -255,7 +253,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
   /**
    * Internal usage only. Maybe removed or changed in any moment. No backward compatibility.
    */
-  @ApiStatus.Internal
+  @Internal
   override fun startRunProfile(environment: ExecutionEnvironment, starter: () -> Promise<RunContentDescriptor?>) {
     doStartRunProfile(environment) {
       // errors are handled by startRunProfile
@@ -426,8 +424,8 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
     runningConfigurations.clear()
   }
 
-  @Suppress("OverridingDeprecatedMember")
-  override fun getContentManager() = RunContentManager.getInstance(project)
+  @Suppress("OverridingDeprecatedMember", "OVERRIDE_DEPRECATION")
+  override fun getContentManager(): RunContentManager = RunContentManager.getInstance(project)
 
   override fun getRunningProcesses(): Array<ProcessHandler> {
     var handlers: MutableList<ProcessHandler>? = null
@@ -525,12 +523,12 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
             return@executeOnPooledThread
           }
         }
-        catch (e: ProcessCanceledException) {
-          LOG.debug("Before launch task '$task' cancelled, cancelling execution", e)
+        catch (pce: ProcessCanceledException) {
+          LOG.debug("Before launch task '$task' cancelled, cancelling execution")
           if (onCancelRunnable != null) {
             SwingUtilities.invokeLater(onCancelRunnable)
           }
-          return@executeOnPooledThread
+          throw pce
         }
       }
 
@@ -558,7 +556,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
         try {
           startRunnable.run()
         }
-        catch (ignored: IndexNotReadyException) {
+        catch (_: IndexNotReadyException) {
           handleExecutionError(environment, ExecutionException(
             ExecutionBundle.message("dialog.message.cannot.start.while.indexing.in.progress")))
         }
@@ -696,7 +694,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
   }
 
   override fun executePreparationTasks(environment: ExecutionEnvironment, currentState: RunProfileState): Promise<Any?> {
-    if (!(environment.runProfile is TargetEnvironmentAwareRunProfile)) {
+    if (environment.runProfile !is TargetEnvironmentAwareRunProfile) {
       return resolvedPromise()
     }
 
@@ -718,6 +716,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
     val toolWindow = buildContentManager.orCreateToolWindow
     val contentManager: ContentManager = toolWindow.contentManager
     val contentImpl = ContentImpl(component, contentName, true)
+    @Suppress("SSBasedInspection")
     contentImpl.putUserData(ToolWindow.SHOW_CONTENT_ICON, java.lang.Boolean.TRUE)
     contentImpl.icon = environment.runProfile.icon
 
@@ -765,7 +764,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
       catch (t: Throwable) {
         LOG.warn(t)
         promise.setError(ExecutionBundle.message("message.error.happened.0", t.localizedMessage))
-        processHandler.notifyTextAvailable(StringUtil.notNullize(t.localizedMessage), ProcessOutputType.STDERR)
+        processHandler.notifyTextAvailable(t.localizedMessage ?: "", ProcessOutputType.STDERR)
         processHandler.notifyTextAvailable("\n", ProcessOutputType.STDERR)
       }
       finally {
@@ -777,7 +776,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
     return promise
   }
 
-  @ApiStatus.Internal
+  @Internal
   fun executeConfiguration(environment: ExecutionEnvironment, showSettings: Boolean, assignNewId: Boolean = true) {
     withEnvironmentDataContext(environment.dataContext) {
       environment.project.messageBus.syncPublisher(ExecutionEnvironmentListener.TOPIC).executionRequested(environment)
@@ -785,12 +784,10 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
       val project = environment.project
       val runner = environment.runner
 
-      val untrustedFile = ExecutionSafeMode.findUntrustedTargetFile(project, environment.runProfile)
-      if (untrustedFile != null) {
-        handleProgramRunnerExecutionError(
-          project, environment,
-          ExecutionException(ExecutionBundle.message("run.configuration.untrusted.target.file", untrustedFile.name)),
-          runnerAndConfigurationSettings?.configuration)
+      val safeModeMessage = findSafeModeMessage(project, environment.runProfile)
+      if (safeModeMessage != null) {
+        handleProgramRunnerExecutionError(project, environment, ExecutionException(safeModeMessage),
+                                          runnerAndConfigurationSettings?.configuration)
         processNotStarted(environment, null)
         return@withEnvironmentDataContext
       }
@@ -817,25 +814,28 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
               environment.runnerAndConfigurationSettings?.uniqueID  ?: "",
               environment.executor.id, environment.runner.runnerId)
             inProgress.update { it + inProgressEntry }
-            ReadAction.nonBlocking(Callable { RunManagerImpl.canRunConfiguration(environment) })
-              .finishOnUiThread(ModalityState.nonModal()) { canRun ->
-                inProgress.update { it - inProgressEntry }
-                if (canRun) {
-                  SlowOperations.knownIssue("IJPL-162789").use {
-                    executeConfiguration(environment, environment.runner, assignNewId, this.project,
-                                         environment.runnerAndConfigurationSettings)
+            AppExecutorUtil.getAppExecutorService().execute {
+              createServicesOfRunStart(environment)
+              ReadAction.nonBlocking(Callable { RunManagerImpl.canRunConfiguration(environment) })
+                .finishOnUiThread(ModalityState.nonModal()) { canRun ->
+                  inProgress.update { it - inProgressEntry }
+                  if (canRun) {
+                    SlowOperations.knownIssue("IJPL-162789").use {
+                      executeConfiguration(environment, environment.runner, assignNewId, this.project,
+                                           environment.runnerAndConfigurationSettings)
+                    }
+                    return@finishOnUiThread
                   }
-                  return@finishOnUiThread
-                }
 
-                if (!RunDialog.editConfiguration(environment, ExecutionBundle.message("dialog.title.edit.configuration", 0))) {
-                  processNotStarted(environment, null)
-                  return@finishOnUiThread
+                  if (!RunDialog.editConfiguration(environment, ExecutionBundle.message("dialog.title.edit.configuration", 0))) {
+                    processNotStarted(environment, null)
+                    return@finishOnUiThread
+                  }
+                  editConfigurationUntilSuccess(environment, assignNewId)
                 }
-                editConfigurationUntilSuccess(environment, assignNewId)
-              }
-              .expireWith(this)
-              .submit(AppExecutorUtil.getAppExecutorService())
+                .expireWith(this)
+                .submit(AppExecutorUtil.getAppExecutorService())
+            }
           }
           return@withEnvironmentDataContext
         }
@@ -843,6 +843,20 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
 
       executeConfiguration(environment, runner, assignNewId, project, runnerAndConfigurationSettings)
     }
+  }
+
+  /**
+   * Returns the reason why [profile] must not run in [project] in safe mode, or `null` if execution may proceed.
+   *
+   * In a project that is not trusted, no run configuration runs.
+   * In a trusted project, a configuration with an untrusted target file does not run.
+   */
+  private fun findSafeModeMessage(project: Project, profile: RunProfile?): @Nls String? {
+    if (Registry.`is`(TrustedFiles.SAFE_MODE_REGISTRY_KEY, false) && !project.isDefault && !TrustedProjects.isProjectTrusted(project)) {
+      return ExecutionBundle.message("run.configuration.untrusted.project")
+    }
+    val untrustedFile = ExecutionSafeMode.findUntrustedTargetFile(project, profile) ?: return null
+    return ExecutionBundle.message("run.configuration.untrusted.target.file", untrustedFile.name)
   }
 
   private fun editConfigurationUntilSuccess(environment: ExecutionEnvironment, assignNewId: Boolean) {
@@ -896,12 +910,12 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
     }
   }
 
-  @ApiStatus.Internal
+  @Internal
   protected open fun handleProgramRunnerExecutionError(project: Project, environment: ExecutionEnvironment, e: Throwable, profile: RunProfile?) {
     ProgramRunnerUtil.handleExecutionError(project, environment, e, profile)
   }
 
-  @ApiStatus.Internal
+  @Internal
   protected open fun handleExecutionError(environment: ExecutionEnvironment, e: ExecutionException) {
     ExecutionUtil.handleExecutionError(environment, e)
   }
@@ -922,7 +936,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
     }
   }
 
-  @ApiStatus.Internal
+  @Internal
   override fun isStartingFlow(configurationId: String, executorId: String, runnerId: String): Flow<Boolean> {
     return channelFlow {
       inProgress.collectLatest {
@@ -1024,7 +1038,7 @@ open class ExecutionManagerImpl(private val project: Project, private val corout
   }
 }
 
-@ApiStatus.Internal
+@Internal
 fun RunnerAndConfigurationSettings.isOfSameType(runnerAndConfigurationSettings: RunnerAndConfigurationSettings): Boolean {
   if (this === runnerAndConfigurationSettings) return true
   val thisConfiguration = configuration
@@ -1049,6 +1063,16 @@ fun RunnerAndConfigurationSettings.isOfSameType(runnerAndConfigurationSettings: 
     return true
   }
   return false
+}
+
+/**
+ * Creates the state services that the run start reads on the EDT, outside a read action.
+ * The services are [RunnerLayoutSettings] for the run tab, and the run dashboard manager for [triggerUsage].
+ */
+private fun createServicesOfRunStart(environment: ExecutionEnvironment) {
+  RunnerLayoutSettings.getInstance()
+  val runConfiguration = environment.runnerAndConfigurationSettings?.configuration ?: return
+  RunContentManagerExtension.isShownInServicesIfAvailable(environment.project, runConfiguration)
 }
 
 private fun triggerUsage(environment: ExecutionEnvironment): StructuredIdeActivity? {
@@ -1081,7 +1105,7 @@ private fun createEnvironmentBuilder(project: Project,
 
   val runner = configuration?.let { ProgramRunner.getRunner(executor.id, it.configuration) }
   if (runner == null && configuration != null) {
-    ExecutionManagerImpl.LOG.error("Cannot find runner for ${configuration.name}")
+    LOG.error("Cannot find runner for ${configuration.name}")
   }
   else if (runner != null) {
     builder.runnerAndSettings(runner, configuration)
@@ -1116,7 +1140,7 @@ private fun userApprovesStopForSameTypeConfigurations(project: Project, configNa
   return Messages.showOkCancelDialog(
     project,
     ExecutionBundle.message("rerun.singleton.confirmation.message", escapedConfigName, instancesCount),
-    ExecutionBundle.message("process.is.running.dialog.title", escapedConfigName),
+    LangBundle.message("process.is.running.dialog.title", escapedConfigName),
     ExecutionBundle.message("rerun.confirmation.button.text"),
     CommonBundle.getCancelButtonText(),
     Messages.getQuestionIcon(), option) == Messages.OK

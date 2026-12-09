@@ -4,6 +4,7 @@ package com.intellij.mcpserver
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.mcpserver.impl.IJ_MCP_AUTH_TOKEN
 import com.intellij.mcpserver.impl.McpServerService
 import com.intellij.mcpserver.settings.McpServerSettings
 import com.intellij.mcpserver.settings.McpToolFilterSettings
@@ -43,6 +44,7 @@ import kotlin.time.Duration.Companion.seconds
  *                                 tool itself is always exposed; the whitelist constrains tools it can invoke).
  *                                 If omitted, a built-in [DEFAULT_ALLOWED_TOOLS] whitelist is applied.
  *                                 Pass `--allowed-tools=*` to disable whitelist and expose all tools.
+ *   --search-format=<format>      `json` (default) or `compact`, one text line per `search_*` hit.
  */
 private sealed interface AllowedToolsSpec
 private data object WildcardAllowedTools : AllowedToolsSpec
@@ -84,7 +86,7 @@ internal class McpServerHeadlessStarter : ModernApplicationStarter() {
     )
 
     val invocationMode = parseInvocationMode(actualArgs) ?: McpSessionInvocationMode.VIA_ROUTER
-    McpToolFilterSettings.getInstance().invocationMode = invocationMode
+    McpToolFilterSettings.getInstance().overrideInvocationModeForProcess(invocationMode)
     System.err.println("MCP session invocation mode: $invocationMode")
 
     val allowedTools = parseAllowedTools(actualArgs)
@@ -104,6 +106,8 @@ internal class McpServerHeadlessStarter : ModernApplicationStarter() {
         System.err.println("MCP tools whitelist (default): ${DEFAULT_ALLOWED_TOOLS.joinToString(", ")} (mask: $mask)")
       }
     }
+
+    applySearchFormat(actualArgs)
 
     val projectPaths = parseProjectPaths(actualArgs)
 
@@ -128,6 +132,7 @@ internal class McpServerHeadlessStarter : ModernApplicationStarter() {
       System.err.println("*".repeat(30))
       System.err.println("* MCP Server started on port $actualPort")
       System.err.println("* SSE URL: $sseUrl")
+      System.err.println("* Send the header $IJ_MCP_AUTH_TOKEN with the token in ${McpServerService.getInstance().globalAuthTokenFile}")
       projects.forEach { project ->
         System.err.println("* Project: ${project.name} (${project.basePath})")
       }
@@ -224,6 +229,22 @@ internal class McpServerHeadlessStarter : ModernApplicationStarter() {
         System.err.println("Invalid --invocation-mode value: '$raw'. Expected 'direct' or 'via-router'.")
         null
       }
+    }
+  }
+
+  private fun applySearchFormat(args: List<String>) {
+    val raw = args.firstOrNull { it.startsWith("--search-format=") }
+                ?.removePrefix("--search-format=")
+                ?.trim()
+                ?.lowercase()
+              ?: "json"
+    when (raw) {
+      "compact" -> {
+        System.setProperty(SEARCH_COMPACT_OUTPUT_PROPERTY, "true")
+        System.err.println("MCP search format: compact (one line per hit, text hits carry the matched line)")
+      }
+      "json" -> System.err.println("MCP search format: json")
+      else -> System.err.println("Invalid --search-format value: '$raw'. Expected 'json' or 'compact'. Using json.")
     }
   }
 

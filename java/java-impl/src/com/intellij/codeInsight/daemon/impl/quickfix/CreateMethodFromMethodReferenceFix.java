@@ -3,7 +3,7 @@ package com.intellij.codeInsight.daemon.impl.quickfix;
 
 import com.intellij.codeInsight.ExpectedTypeInfo;
 import com.intellij.codeInsight.ExpectedTypeInfoImpl;
-import com.intellij.codeInsight.TailTypes;
+import com.intellij.codeInsight.ModNavigatorTailType;
 import com.intellij.codeInsight.daemon.QuickFixBundle;
 import com.intellij.codeInsight.intention.impl.BaseIntentionAction;
 import com.intellij.java.syntax.parser.JavaKeywords;
@@ -89,8 +89,8 @@ public final class CreateMethodFromMethodReferenceFix extends PsiBasedModCommand
 
   private static @NotNull List<PsiClass> getTargetClasses(@NotNull PsiMethodReferenceExpression ref, @NotNull Project project) {
     boolean constructor = ref.isConstructor();
-    return CreateFromUsageBaseFix.filterTargetClasses(
-      CreateFromUsageBaseFix.getTargetClasses(ref, true, psiClass -> !constructor && BaseIntentionAction.canModify(psiClass)),
+    return CreateFromUsageUtils.filterTargetClasses(
+      CreateFromUsageUtils.getTargetClasses(ref, true, psiClass -> !constructor && BaseIntentionAction.canModify(psiClass)),
       project);
   }
 
@@ -179,11 +179,11 @@ public final class CreateMethodFromMethodReferenceFix extends PsiBasedModCommand
             }
           }
         }
-        CreateFromUsageBaseFix.setupVisibility(parentClass, targetClass, method.getModifierList());
+        CreateFromUsageUtils.setupVisibility(parentClass, targetClass, method.getModifierList());
         for (PsiTypeParameter parameter : method.getTypeParameters()) {
           parameter.delete();
         }
-        if (!secondSearchPossible && CreateFromUsageBaseFix.shouldCreateStaticMember(expression, targetClass)) {
+        if (!secondSearchPossible && CreateFromUsageUtils.shouldCreateStaticMember(expression, targetClass)) {
           PsiUtil.setModifierProperty(method, PsiModifier.STATIC, true);
         }
         else if (targetClass.isInterface()) {
@@ -225,7 +225,7 @@ public final class CreateMethodFromMethodReferenceFix extends PsiBasedModCommand
     updater.moveCaretTo(method);
     ModTemplateBuilder builder = updater.templateBuilder();
     fields.flushTo(builder);
-    PsiDocumentManager.getInstance(project).commitDocument(updater.getDocument());
+    updater.commitDocument();
     PsiMethod liveMethod = methodPointer.getElement();
     if (liveMethod == null) return;
 
@@ -279,7 +279,7 @@ public final class CreateMethodFromMethodReferenceFix extends PsiBasedModCommand
 
       PsiSubstitutor substitutor = LambdaUtil.getSubstitutor(interfaceMethod, classResolveResult);
       ExpectedTypeInfo[] expectedTypes =
-        {new ExpectedTypeInfoImpl(interfaceReturnType, ExpectedTypeInfo.TYPE_OR_SUBTYPE, interfaceReturnType, TailTypes.noneType(), null,
+        {new ExpectedTypeInfoImpl(interfaceReturnType, ExpectedTypeInfo.TYPE_OR_SUBTYPE, interfaceReturnType, ModNavigatorTailType.noneType(), null,
                                   ExpectedTypeInfoImpl.NULL)};
       PsiParameter[] parameters = interfaceMethod.getParameterList().getParameters();
       List<Pair<PsiExpression, PsiType>> origArgs =

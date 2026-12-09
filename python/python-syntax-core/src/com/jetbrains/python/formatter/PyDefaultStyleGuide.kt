@@ -6,6 +6,7 @@ import com.intellij.psi.codeStyle.CodeStyleSettings
 import com.intellij.psi.codeStyle.CommonCodeStyleSettings
 import com.jetbrains.python.PySyntaxCoreBundle
 import com.jetbrains.python.PythonLanguage
+import org.jetbrains.annotations.ApiStatus
 
 /**
  * Industry-standard (PEP 8 / Black / Ruff aligned) Python code style defaults.
@@ -18,6 +19,7 @@ import com.jetbrains.python.PythonLanguage
  *
  * @see PyClassicStyleGuide for the legacy behavior.
  */
+@ApiStatus.Internal
 object PyDefaultStyleGuide {
   const val CODE_STYLE_ID: String = "PY_DEFAULT"
 
@@ -59,6 +61,8 @@ object PyDefaultStyleGuide {
 
       // Force a new line after the colon of single-clause compound statements.
       NEW_LINE_AFTER_COLON = true
+      // Except a class or function body that is only `...` (a dummy implementation).
+      ELLIPSIS_BODY_ON_SAME_LINE = true
 
       // Magic trailing comma.
       USE_TRAILING_COMMA_IN_COLLECTIONS = true
@@ -76,8 +80,15 @@ object PyDefaultStyleGuide {
       USE_CONTINUATION_INDENT_FOR_ARGUMENTS = false
       USE_CONTINUATION_INDENT_FOR_COLLECTION_AND_COMPREHENSIONS = false
 
+      // `print([` ... `])`, as Black --unstable and Ruff --preview write it.
+      HUG_SOLE_COLLECTION_ARGUMENT = true
+
       HANG_CLOSING_BRACKETS = false
       DICT_ALIGNMENT = PyCodeStyleSettings.DICT_ALIGNMENT_NONE
+
+      // A long subscription splits like a collection, and a long assigned value goes in parentheses.
+      CHOP_DOWN_LONG_SUBSCRIPTIONS = true
+      WRAP_LONG_ASSIGNED_VALUE_IN_PARENTHESES = true
     }
   }
 

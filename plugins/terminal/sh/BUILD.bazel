@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//libraries/kotlinx/serialization/core",
+        "//libraries/kotlinx/serialization/json",
+    ],
     deps = [
         # do not sort,
         "//platform/core-api:core",
@@ -30,40 +36,14 @@ jvm_library(
         "//platform/platform-impl:ide-impl",
         "//plugins/terminal",
         "//plugins/sh/core",
-        "//libraries/kotlinx/serialization/core",
-        "//libraries/kotlinx/serialization/json",
-    ],
-)
-
-jvm_library(
-    name = "sh_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.terminal.sh",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":sh",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//plugins/terminal:terminal_test_lib",
-        "//plugins/sh/core:core_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
     ],
 )
 ### auto-generated section `build intellij.terminal.sh` end
 
 ### auto-generated section `iml intellij.terminal.sh` start
-exports_files(
-    [
-        "intellij.terminal.sh.iml",
-        "resources/intellij.terminal.sh.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.terminal.sh",
+    descriptors = ["resources/intellij.terminal.sh.xml"],
+    target = "sh",
 )
 ### auto-generated section `iml intellij.terminal.sh` end

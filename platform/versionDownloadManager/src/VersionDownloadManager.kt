@@ -12,6 +12,7 @@ import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.util.text.SemVer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,7 +36,7 @@ private const val EXTERNAL_DOWNLOADS_DIR_NAME: String = "external-downloads"
  *
  * External resources can be CLIs, runtimes or language services.
  *
- * All resources are saved to `external-downloads` in the IDE's config folder. A
+ * All resources are saved to `external-downloads` in the IDE's system folder. A
  * particular resource has one root folder which name is the [id]. Under that one
  * the different versions of the resource are stored e.g.
  *
@@ -44,7 +45,7 @@ private const val EXTERNAL_DOWNLOADS_DIR_NAME: String = "external-downloads"
  *    - chrome-devtools-cli/
  *        - chrome-devtools-cli-1.12.3/...
  *        - chrome-devtools-cli-1.11.0/...
- *    - prettier/...
+ *    - nodejs/...
  * ```
  *
  * Installed versions are marked as fully installed as long as a [ATOMIC_ENSURER_FILE_NAME]
@@ -58,7 +59,7 @@ abstract class VersionDownloadManager(
   val id: String,
 ) {
   protected open val resourceKeepDir: Path
-    get() = PathManager.getConfigDir()
+    get() = PathManager.getSystemDir()
       .resolve(EXTERNAL_DOWNLOADS_DIR_NAME)
       .resolve(validatePathSegment(id))
 
@@ -74,17 +75,56 @@ abstract class VersionDownloadManager(
 
   protected open suspend fun assertSafeToInstall(project: Project, version: SemVer, targetDir: Path) {}
 
-  protected abstract suspend fun getLatestVersion(): SemVer
+  /**
+   * Get the latest AVAILABLE for downloading version
+   * @param stable non-stable RC/EAP/similar version strings
+   * which resolve with more than MAJOR.MINOR.PATCH will be skipped
+   */
+  abstract suspend fun getLatestVersion(stable: Boolean): SemVer
 
+  /**
+   * Get versions AVAILABLE for download.
+   */
   abstract suspend fun getAvailableVersions(): List<SemVer>
 
   /**
+   * @param stable non-stable RC/EAP/similar version strings
+   * which resolve with more than MAJOR.MINOR.PATCH will be skipped
    * @throws VersionDownloadManagerError on issues with installation
    */
-  suspend fun downloadLatest(project: Project): SemVer {
-    val latest = getLatestVersion()
+  suspend fun downloadLatest(project: Project, stable: Boolean): SemVer {
+    val latest = getLatestVersion(stable)
     downloadItem(project, latest)
     return latest
+  }
+
+  /**
+   * Deletes local version directories except for the latest installed stable version and the latest installed version.
+   */
+  suspend fun purgeNonLatest(project: Project) {
+    withBackgroundProgress(project, IdeBundle.message("external.download.cleaning", id)) {
+      versionsAccessMutex.withLock {
+        withContext(Dispatchers.IO) {
+          val root = resourceKeepDir
+
+          if (!safeIsDirectory(root)) return@withContext
+
+          val installedVersions = getInstalledVersions()
+          val latest = installedVersions.firstOrNull()
+          val latestStable = installedVersions.firstOrNull { it.preRelease == null }
+          val versionsToKeep = setOfNotNull(latest, latestStable)
+
+          Files.newDirectoryStream(root, "$id-*").use { dirs ->
+            for (dir in dirs) {
+              ensureActive()
+              if (!safeIsDirectory(dir)) continue
+              val version = SemVer.parseFromText(dir.fileName.toString().removePrefix("$id-")) ?: continue
+              if (version !in versionsToKeep) deleteInstallation(dir)
+            }
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -125,7 +165,7 @@ abstract class VersionDownloadManager(
   fun getVersion(version: SemVer): Path? = versionPath(version).takeIf { isFullyInstalled(it) }
 
   fun getInstalledVersions(): List<SemVer> {
-    if (!Files.isDirectory(resourceKeepDir, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+    if (!safeIsDirectory(resourceKeepDir)) return emptyList()
     return Files.newDirectoryStream(resourceKeepDir, "$id-*").use { dirs ->
       dirs.filter { isFullyInstalled(it) }
         .mapNotNull { SemVer.parseFromText(it.fileName.toString().removePrefix("$id-")) }
@@ -140,8 +180,12 @@ abstract class VersionDownloadManager(
     return dir
   }
 
+  private fun safeIsDirectory(path: Path): Boolean {
+    return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+  }
+
   private fun isFullyInstalled(dir: Path): Boolean =
-    Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) &&
+    safeIsDirectory(dir) &&
     Files.isRegularFile(dir.resolve(ATOMIC_ENSURER_FILE_NAME), LinkOption.NOFOLLOW_LINKS)
 
   private fun addFullyInstalledMarker(dir: Path) {

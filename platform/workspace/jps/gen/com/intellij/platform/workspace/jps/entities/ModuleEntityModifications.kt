@@ -15,12 +15,13 @@ import org.jetbrains.annotations.ApiStatus.Internal
 
 @GeneratedCodeApiVersion(3)
 interface ModuleEntityBuilder : WorkspaceEntityBuilder<ModuleEntity> {
-  override var entitySource: EntitySource
   var name: String
   var type: ModuleTypeId?
   var dependencies: MutableList<ModuleDependencyItem>
   var contentRoots: List<ContentRootEntityBuilder>
   var moduleSettings: List<ModuleSettingsFacetBridgeEntityBuilder<out ModuleSettingsFacetBridgeEntity>>
+  val symbolicId: ModuleId
+    get() = ModuleId(name)
 }
 
 internal object ModuleEntityType : EntityType<ModuleEntity, ModuleEntityBuilder>() {
@@ -85,6 +86,11 @@ var ModuleEntityBuilder.facetOrder: FacetsOrderEntityBuilder?
 @set:Internal
 var ModuleEntityBuilder.groupPath: ModuleGroupPathEntityBuilder?
   by WorkspaceEntity.extensionBuilder(ModuleGroupPathEntity::class.java)
+
+@get:Internal
+@set:Internal
+var ModuleEntityBuilder.moduleImlFile: ModuleImlFileEntityBuilder?
+  by WorkspaceEntity.extensionBuilder(ModuleImlFileEntity::class.java)
 
 @get:Internal
 @set:Internal

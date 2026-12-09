@@ -44,15 +44,22 @@ import org.jdom.Element
  * [canBeMovedToEditorAction] decides per [Content] whether it may be moved to the editor and
  * defaults to accepting everything. [presentationFlowRequests] records contents passed to [getTabPresentationFlow],
  * so tests can assert that the presentation flow is requested only for accepted contents.
+ *
+ * [createContentForSplitAction] creates the content for an editor split. Without it, the support keeps the default
+ * and forbids the split. [splitRequests] records the contents passed to [createContentForSplit].
+ * [canCreateContentForSplitAction] replaces the answer of [canCreateContentForSplit].
  */
 internal class FakeToolWindowEditorTabSupport(
   private val presentationFlow: Flow<ToolWindowEditorTabPresentation>,
   private val canClose: Boolean = true,
   private val filterTabsToCloseAction: ((List<Content>) -> List<Content>)? = null,
   private val canBeMovedToEditorAction: ((Content) -> Boolean)? = null,
+  private val createContentForSplitAction: ((Content) -> Content?)? = null,
+  private val canCreateContentForSplitAction: ((Content) -> Boolean)? = null,
 ) : ToolWindowEditorTabSupport {
   val filterTabsToCloseInvocations: MutableList<List<Content>> = mutableListOf()
   val presentationFlowRequests: MutableList<Content> = mutableListOf()
+  val splitRequests: MutableList<Content> = mutableListOf()
 
   override fun filterTabsToClose(project: Project, contents: List<Content>): List<Content> {
     filterTabsToCloseInvocations += contents
@@ -67,15 +74,24 @@ internal class FakeToolWindowEditorTabSupport(
     presentationFlowRequests += content
     return presentationFlow
   }
+
+  override fun canCreateContentForSplit(content: Content): Boolean {
+    return canCreateContentForSplitAction?.invoke(content) ?: (createContentForSplitAction != null)
+  }
+
+  override fun createContentForSplit(project: Project, content: Content): Content? {
+    splitRequests += content
+    return createContentForSplitAction?.invoke(content)
+  }
 }
 
 /**
  * A configurable [ToolWindowEditorTabPersistenceProvider] used by the `tabInEditor` tests.
  *
  * [canSerializeResult] controls the [canSerialize] behavior. A test can change it after a tab is created
- * to emulate content that can no longer be serialized.
+ * to emulate content that can no longer be serialized. [canClosePendingStates] controls [filterPendingStatesToClose].
  * [serializeAction] and [deserializeAction] can emulate specific conversion logic and return custom results.
- * [serializeInvocations] and [deserializeInvocations] record the arguments passed to the provider,
+ * [serializeInvocations], [deserializeInvocations] and [releasePendingStateInvocations] record the arguments passed to the provider,
  * allowing tests to verify that the platform attempts to save/restore the correct contents.
  */
 internal class FakeToolWindowEditorTabPersistenceProvider(
@@ -86,6 +102,9 @@ internal class FakeToolWindowEditorTabPersistenceProvider(
 
   val serializeInvocations: MutableList<Content> = mutableListOf()
   val deserializeInvocations: MutableList<Element> = mutableListOf()
+  val releasePendingStateInvocations: MutableList<Element> = mutableListOf()
+  var canClosePendingStates: Boolean = true
+  val filterPendingStatesToCloseInvocations: MutableList<List<Element>> = mutableListOf()
 
   override fun canSerialize(content: Content): Boolean {
     return canSerializeResult
@@ -99,6 +118,15 @@ internal class FakeToolWindowEditorTabPersistenceProvider(
   override fun deserialize(project: Project, element: Element): Content? {
     deserializeInvocations += element
     return deserializeAction?.invoke(project, element)
+  }
+
+  override fun releasePendingState(project: Project, element: Element) {
+    releasePendingStateInvocations += element
+  }
+
+  override fun filterPendingStatesToClose(project: Project, states: List<Element>): List<Element> {
+    filterPendingStatesToCloseInvocations += states
+    return if (canClosePendingStates) states else emptyList()
   }
 }
 

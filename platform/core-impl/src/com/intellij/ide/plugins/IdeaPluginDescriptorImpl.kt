@@ -16,6 +16,7 @@ import com.intellij.platform.pluginSystem.parser.impl.elements.ActionElement
 import com.intellij.platform.pluginSystem.parser.impl.elements.DependenciesElement
 import com.intellij.platform.pluginSystem.parser.impl.elements.DependsElement
 import com.intellij.platform.pluginSystem.parser.impl.elements.ExtensionElement
+import com.intellij.platform.pluginSystem.parser.impl.elements.TechnologyElement
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.VisibleForTesting
@@ -36,9 +37,8 @@ sealed class IdeaPluginDescriptorImpl(
 
   abstract val moduleDependencies: ModuleDependencies
 
-  val packagePrefix: String? = raw.`package`
-
   val appContainerDescriptor: ContainerDescriptor = raw.appElementsContainer.convert()
+  val workspaceContainerDescriptor: ContainerDescriptor = raw.workspaceElementsContainer.convert()
   val projectContainerDescriptor: ContainerDescriptor = raw.projectElementsContainer.convert()
   val moduleContainerDescriptor: ContainerDescriptor = raw.moduleElementsContainer.convert()
 
@@ -47,6 +47,12 @@ sealed class IdeaPluginDescriptorImpl(
     .let(::sortExtensions)
 
   val actions: List<ActionElement> = raw.actions
+
+  /** The technologies that this descriptor declares with `<technology>` elements. A content module has its own list. */
+  val technologies: List<TechnologyElement> = raw.technologies
+
+  /** `true` when this descriptor has the `<technology-neutral/>` element. A content module has its own mark. */
+  val isTechnologyNeutral: Boolean = raw.isTechnologyNeutral
 
   var isDeleted: Boolean = false
 
@@ -136,7 +142,9 @@ internal fun reportSubDescriptorUnexpectedElements(raw: RawPluginDescriptor, rep
  * Both of them can be referenced either by plugin id or a module name (while [DependsSubDescriptor] can't be referenced).
  */
 @Internal
-sealed class PluginModuleDescriptor(raw: RawPluginDescriptor) : IdeaPluginDescriptorImpl(raw)
+sealed class PluginModuleDescriptor(raw: RawPluginDescriptor) : IdeaPluginDescriptorImpl(raw) {
+  val packagePrefix: String? = raw.`package`
+}
 
 @Internal
 class DependsSubDescriptor(
@@ -168,7 +176,6 @@ class DependsSubDescriptor(
     "DependsSubDescriptor(" +
     "target=$dependsTargetId, " +
     "descriptorPath=$descriptorPath" +
-    (if (packagePrefix == null) "" else ", package=$packagePrefix") +
     ") <- $parent"
 
   init {
@@ -249,9 +256,12 @@ class DependsSubDescriptor(
     @VisibleForTesting
     fun reportDependsSubDescriptorUnexpectedElements(raw: RawPluginDescriptor, reporter: (elementName: String) -> Unit) {
       reportSubDescriptorUnexpectedElements(raw, reporter)
+      if (raw.`package` != null) reporter(PluginXmlConst.PLUGIN_PACKAGE_ATTR)
       if (raw.isUseIdeaClassLoader) reporter(PluginXmlConst.PLUGIN_USE_IDEA_CLASSLOADER_ATTR)
       if (raw.dependencies.any { it is DependenciesElement.ModuleDependency }) reporter("<dependencies><module>")
       if (raw.dependencies.any { it is DependenciesElement.PluginDependency }) reporter("<dependencies><plugin>")
+      if (raw.technologies.isNotEmpty()) reporter(PluginXmlConst.TECHNOLOGY_ELEM)
+      if (raw.isTechnologyNeutral) reporter(PluginXmlConst.TECHNOLOGY_NEUTRAL_ELEM)
     }
   }
 }

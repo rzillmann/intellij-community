@@ -4,15 +4,15 @@ package com.intellij.openapi.extensions.impl;
 import com.intellij.openapi.extensions.LoadingOrder;
 import com.intellij.openapi.extensions.SortingException;
 import org.jetbrains.annotations.NotNull;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class LoadingOrderTest {
   @Test
@@ -85,6 +85,20 @@ public class LoadingOrderTest {
       createElement(LoadingOrder.readOrder("last,before 1"), null, "2"),
       createElement(LoadingOrder.ANY, null, "3"),
       createElement(LoadingOrder.before("1'"), null, "4")
+      )
+    );
+  }
+
+  @Test
+  public void testSortingByIdWithBracketsAndSemicolon() {
+    String splitId = "split-provider[text-editor;preview-editor]";
+
+    assertSequence(
+      "1 2 3",
+      Arrays.asList(
+      createElement(LoadingOrder.readOrder("after " + splitId), null, "3"),
+      createElement(LoadingOrder.ANY, splitId, "2"),
+      createElement(LoadingOrder.readOrder("before:" + splitId), null, "1")
       )
     );
   }

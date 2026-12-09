@@ -4,7 +4,6 @@ package com.intellij.execution.impl;
 import com.intellij.execution.filters.Filter;
 import com.intellij.execution.filters.HyperlinkInfo;
 import com.intellij.ide.OccurenceNavigator;
-import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
@@ -21,7 +20,6 @@ import com.intellij.openapi.editor.event.EditorMouseMotionListener;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
 import com.intellij.openapi.editor.ex.RangeHighlighterEx;
-import com.intellij.openapi.editor.ex.util.EditorUtil;
 import com.intellij.openapi.editor.markup.HighlighterLayer;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
@@ -54,6 +52,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -75,27 +74,36 @@ public final class EditorHyperlinkSupport {
   private static final Key<Unit> INLAY = Key.create("EDITOR_HYPERLINK_SUPPORT_INLAY");
   private static final Key<EditorHyperlinkSupport> EDITOR_HYPERLINK_SUPPORT_KEY = Key.create("EDITOR_HYPERLINK_SUPPORT_KEY");
   private static final Expirable ETERNAL_TOKEN = () -> false;
+  private static final Object LOCK = new Object();
 
   private final EditorEx myEditor;
   private final @NotNull Project myProject;
   private final EditorHyperlinkInteraction myLinkInteraction;
   private final AsyncFilterRunner myFilterRunner;
 
-  private final CopyOnWriteArrayList<EditorHyperlinkListener> myHyperlinkListeners = new CopyOnWriteArrayList<>();
+  private final CopyOnWriteArrayList<EditorHyperlinkListener> myHyperlinkListeners;
 
   /**
-   * If your editor has a project inside, better use {@link #get(Editor)}
+   * @deprecated use {@link #get(Editor)} instead
    */
+  @Deprecated
   public EditorHyperlinkSupport(@NotNull Editor editor, @NotNull Project project) {
-    this(editor, project, false);
+    this(doGet(editor, project, false));
+  }
+
+  private EditorHyperlinkSupport(@NotNull EditorHyperlinkSupport shared) {
+    myEditor = shared.myEditor;
+    myProject = shared.myProject;
+    myLinkInteraction = shared.myLinkInteraction;
+    myFilterRunner = shared.myFilterRunner;
+    myHyperlinkListeners = shared.myHyperlinkListeners;
   }
 
   private EditorHyperlinkSupport(@NotNull Editor editor, @NotNull Project project, boolean trackChangesManually) {
     myEditor = (EditorEx)editor;
     myProject = project;
-    Disposable editorDisposable = Disposer.newDisposable(project);
-    EditorUtil.disposeWithEditor(editor, editorDisposable);
-    myLinkInteraction = new EditorHyperlinkInteraction(myEditor, new MyEffectSupplier(), editorDisposable);
+    myHyperlinkListeners = new CopyOnWriteArrayList<>();
+    myLinkInteraction = new EditorHyperlinkInteraction(myEditor, new MyEffectSupplier(), editor.getCoroutineScope());
     myFilterRunner = new AsyncFilterRunner(this, myEditor, trackChangesManually);
 
     editor.addEditorMouseListener(new EditorMouseListener() {
@@ -170,12 +178,31 @@ public final class EditorHyperlinkSupport {
 
   @ApiStatus.Internal
   public static @NotNull EditorHyperlinkSupport get(@NotNull Editor editor, boolean trackDocumentChangesManually) {
+    Project project = Objects.requireNonNull(editor.getProject(), "editor.getProject() must be not-null");
+    return doGet(editor, project, trackDocumentChangesManually);
+  }
+
+  /**
+   * Returns a cached EditorHyperlinkSupport instance or creates a new one.
+   * Ensures that only a single instance is created per editor.
+   */
+  private static @NotNull EditorHyperlinkSupport doGet(
+    @NotNull Editor editor,
+    @NotNull Project project,
+    boolean trackDocumentChangesManually
+  ) {
     EditorHyperlinkSupport instance = editor.getUserData(EDITOR_HYPERLINK_SUPPORT_KEY);
     if (instance == null) {
-      Project project = editor.getProject();
-      assert project != null;
-      instance = new EditorHyperlinkSupport(editor, project, trackDocumentChangesManually);
-      editor.putUserData(EDITOR_HYPERLINK_SUPPORT_KEY, instance);
+      // Acquire LOCK to ensure that only a single instance is created per editor.
+      // Because the EditorHyperlinkSupport constructor adds hyperlink interaction listeners.
+      synchronized (LOCK) {
+        // All editors share LOCK, so the constructor must not block or take a read action.
+        instance = editor.getUserData(EDITOR_HYPERLINK_SUPPORT_KEY);
+        if (instance == null) {
+          instance = new EditorHyperlinkSupport(editor, project, trackDocumentChangesManually);
+          editor.putUserData(EDITOR_HYPERLINK_SUPPORT_KEY, instance);
+        }
+      }
     }
     return instance;
   }
@@ -298,14 +325,39 @@ public final class EditorHyperlinkSupport {
     return attributes != null ? attributes.hyperlinkInfo() : null;
   }
 
+  /**
+   * Returns {@code true} if {@code range} is an invisible link, see {@link Filter.ResultItem#isInvisibleLink()}.
+   */
+  @ApiStatus.Internal
+  public static boolean isInvisibleLink(@NotNull RangeHighlighter range) {
+    HyperlinkData data = getHyperlinkData(range);
+    return data != null && data.isInvisibleLink();
+  }
+
+  @ApiStatus.Internal
+  public static @Nullable TextAttributes getHoveredHyperlinkAttributes(@NotNull RangeHighlighter range) {
+    HyperlinkData data = getHyperlinkData(range);
+    return data == null ? null : data.hoveredHyperlinkAttributes();
+  }
+
+  @ApiStatus.Internal
+  public static @Nullable TextAttributes getFollowedHyperlinkAttributes(@NotNull RangeHighlighter range) {
+    HyperlinkData data = getHyperlinkData(range);
+    return data == null ? null : data.followedHyperlinkAttributes();
+  }
+
   private static @Nullable HyperlinkData getHyperlinkData(@NotNull RangeHighlighter range) {
     return range.getUserData(HYPERLINK);
   }
 
   private @Nullable RangeHighlighterEx findLinkRangeAt(int offset) {
+    return findLinkRangeAt(myEditor, offset);
+  }
+
+  private static @Nullable RangeHighlighterEx findLinkRangeAt(@NotNull Editor editor, int offset) {
     // It should be synced with c.i.o.editor.impl.view.IterationState.LayerComparator.compare()
     Ref<RangeHighlighterEx> result = new Ref<>();
-    processHyperlinksAndHighlightings(offset, offset, myEditor, true, false, highlighter -> {
+    processHyperlinksAndHighlightings(offset, offset, editor, true, false, highlighter -> {
       if (result.isNull()) {
         result.set(highlighter);
       }
@@ -339,7 +391,17 @@ public final class EditorHyperlinkSupport {
   }
 
   public @Nullable HyperlinkInfo getHyperlinkAt(int offset) {
-    RangeHighlighter range = findLinkRangeAt(offset);
+    return getHyperlinkAt(myEditor, offset);
+  }
+
+  /**
+   * Returns the hyperlink at the given offset, or {@code null} if there is none.
+   * Unlike {@link #getHyperlinkAt(int)}, this method doesn't require a project
+   * and does not create the EditorHyperlinkSupport instance.
+   */
+  @ApiStatus.Internal
+  public static @Nullable HyperlinkInfo getHyperlinkAt(@NotNull Editor editor, int offset) {
+    RangeHighlighter range = findLinkRangeAt(editor, offset);
     return range == null ? null : getHyperlinkInfo(range);
   }
 
@@ -404,6 +466,33 @@ public final class EditorHyperlinkSupport {
 
   public void createHyperlink(@NotNull RangeHighlighter highlighter, @NotNull HyperlinkInfo hyperlinkInfo) {
     associateHyperlink(highlighter, hyperlinkInfo, null, null, true, false);
+  }
+
+  /**
+   * Makes the existing {@code highlighter} a hyperlink with the given hover and follow effects.
+   * A {@code null} effect keeps the default one. An invisible link looks like plain text until
+   * the pointer is over it, see {@link Filter.ResultItem#isInvisibleLink()}.
+   */
+  @ApiStatus.Internal
+  public void createHyperlink(@NotNull RangeHighlighter highlighter,
+                              @NotNull HyperlinkInfo hyperlinkInfo,
+                              @Nullable TextAttributes followedHyperlinkAttributes,
+                              @Nullable TextAttributes hoveredHyperlinkAttributes,
+                              boolean isInvisibleLink) {
+    associateHyperlink(highlighter, hyperlinkInfo, followedHyperlinkAttributes, hoveredHyperlinkAttributes, true, isInvisibleLink);
+  }
+
+  /**
+   * Makes {@code target} a hyperlink equal to {@code source}: the same navigation target,
+   * hover and follow effects, and visibility. Does nothing if {@code source} is not a hyperlink.
+   */
+  @ApiStatus.Internal
+  public static void copyHyperlink(@NotNull RangeHighlighter source, @NotNull RangeHighlighter target) {
+    HyperlinkData data = getHyperlinkData(source);
+    if (data != null) {
+      associateHyperlink(target, data.hyperlinkInfo(), data.followedHyperlinkAttributes(), data.hoveredHyperlinkAttributes(),
+                         true, data.isInvisibleLink());
+    }
   }
 
   public @NotNull RangeHighlighter createHyperlink(int highlightStartOffset,
@@ -551,20 +640,17 @@ public final class EditorHyperlinkSupport {
   private static class MyEffectSupplier implements EditorHyperlinkEffectSupplier {
     @Override
     public @Nullable TextAttributes getFollowedHyperlinkAttributes(@NotNull RangeHighlighterEx highlighter) {
-      HyperlinkData data = getHyperlinkData(highlighter);
-      return data == null ? null : data.followedHyperlinkAttributes();
+      return EditorHyperlinkSupport.getFollowedHyperlinkAttributes(highlighter);
     }
 
     @Override
     public @Nullable TextAttributes getHoveredHyperlinkAttributes(@NotNull RangeHighlighterEx highlighter) {
-      HyperlinkData data = getHyperlinkData(highlighter);
-      return data == null ? null : data.hoveredHyperlinkAttributes();
+      return EditorHyperlinkSupport.getHoveredHyperlinkAttributes(highlighter);
     }
 
     @Override
     public boolean isInvisibleLink(@NotNull RangeHighlighterEx highlighter) {
-      HyperlinkData data = getHyperlinkData(highlighter);
-      return data != null && data.isInvisibleLink;
+      return EditorHyperlinkSupport.isInvisibleLink(highlighter);
     }
   }
 

@@ -1,23 +1,25 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk
 
-import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.startup.ProjectActivity
-import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.registry.Registry
-import com.intellij.openapi.vfs.VfsUtil
-import com.intellij.openapi.vfs.newvfs.RefreshQueue
+import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterKey
+import com.intellij.python.sdk.backend.key
+import com.intellij.python.sdk.backend.PythonInterpreterUpdateRequest
+import com.intellij.python.sdk.backend.PythonInterpreterUpdater
 import com.jetbrains.python.packaging.common.PythonPackageManagementListener
 import com.jetbrains.python.packaging.management.PythonPackageManager
-import com.jetbrains.python.sdk.skeleton.PySkeletonUtil.getSitePackagesDirectory
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class PythonSdkUpdateProjectActivity : ProjectActivity, DumbAware {
   override suspend fun execute(project: Project) {
@@ -41,6 +43,11 @@ internal class PythonSdkUpdateProjectActivity : ProjectActivity, DumbAware {
       override fun outdatedPackagesChanged(interpreter: PythonInterpreter) {
         DaemonCodeAnalyzer.getInstance(project).restart("PythonSdkUpdateProjectActivity.outdatedPackagesChanged")
       }
+
+      override fun declaredPackagesChanged(interpreter: PythonInterpreter) {
+        // The dependency inspections read the declared packages, which load after the start of the manager.
+        DaemonCodeAnalyzer.getInstance(project).restart("PythonSdkUpdateProjectActivity.declaredPackagesChanged")
+      }
     })
 
 
@@ -48,32 +55,36 @@ internal class PythonSdkUpdateProjectActivity : ProjectActivity, DumbAware {
     if (dropUpdaterInHeadless()) return  // see PythonHeadlessSdkUpdater
     if (project.isDisposed) return
 
-    for (sdk in PythonSdkUpdater.getPythonSdks(project)) {
-      PythonSdkUpdater.scheduleUpdate(sdk, project)
-    }
+    PythonInterpreterSessionUpdates.getInstance(project).start()
   }
 }
 
-internal suspend fun refreshPaths(project: Project, sdk: Sdk): Unit = withContext(Dispatchers.IO) {
-  // Background refreshing breaks structured concurrency: there is a some activity in background that locks files.
-  // Temporary folders can't be deleted on Windows due to that.
-  // That breaks tests.
-  // This code should be deleted, but disabled temporary to fix tests
-  if (!(ApplicationManager.getApplication().isUnitTestMode && SystemInfoRt.isWindows)) {
-    val files = sdk.rootProvider.getFiles(OrderRootType.CLASSES)
-    VfsUtil.markDirty(true, true, *files)
-    RefreshQueue.getInstance().refresh(true, files.toList())
-    RefreshQueue.getInstance().refresh(false, listOfNotNull(sdk.associatedModuleDir))
-  }
-  else {
-    RefreshQueue.getInstance().refresh(true, listOfNotNull(getSitePackagesDirectory(sdk), sdk.associatedModuleDir))
+/**
+ * Updates each interpreter of the project once in a session, when a snapshot first names it. The first snapshot does not
+ * wait for the JPS model, so a later snapshot can bring an interpreter of a module. Its record can hold the facts of
+ * another location, such as after a copy of the project, until an update reads them again.
+ */
+@Service(Service.Level.PROJECT)
+internal class PythonInterpreterSessionUpdates(private val project: Project, private val coroutineScope: CoroutineScope) {
+  private val started = AtomicBoolean()
+
+  fun start() {
+    if (!started.compareAndSet(false, true)) return
+    coroutineScope.launch {
+      val updated = HashSet<PythonInterpreterKey>()
+      EvoPyProjectModel.getInstance(project).snapshotFlow().collect { snapshot ->
+        for (interpreter in snapshot.interpreters) {
+          if (interpreter.key in updated) continue
+          val request = PythonInterpreterUpdateRequest(packages = true, background = false)
+          if (PythonInterpreterUpdater.getInstance(project).request(interpreter, request)) updated += interpreter.key
+        }
+      }
+    }
   }
 
-  // Do not start the update on a separate scope. `ProgressManager.run` returns at once for a background task, so a
-  // caller does not wait. A test gets a synchronous update, and no test must wait for a job it cannot see.
-  // The synchronous behaviour comes from `CoreProgressManager.isSynchronousHeadless`, and the property
-  // `intellij.progress.task.ignoreHeadless` removes it. `PythonSdkUpdater.setEnabledInTests` asserts that.
-  PythonSdkUpdater.scheduleUpdate(sdk, project, false)
+  companion object {
+    fun getInstance(project: Project): PythonInterpreterSessionUpdates = project.service()
+  }
 }
 
 internal fun dropUpdaterInHeadless(): Boolean {

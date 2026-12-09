@@ -7,6 +7,7 @@ import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileChooser.FileChooser;
 import com.intellij.openapi.fileChooser.FileChooserDescriptor;
+import com.intellij.openapi.fileChooser.NioFileChooserBuilder;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.progress.ProcessCanceledException;
@@ -23,6 +24,7 @@ import com.intellij.openapi.roots.ModuleRootModificationUtil;
 import com.intellij.openapi.roots.ProjectRootManager;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.openapi.util.io.NioFiles;
 import com.intellij.openapi.vfs.DiskQueryRelay;
 import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -32,6 +34,7 @@ import com.intellij.util.ArrayUtil;
 import com.intellij.util.Consumer;
 import com.intellij.util.NullableConsumer;
 import com.intellij.util.containers.ContainerUtil;
+import com.intellij.util.system.OS;
 import com.intellij.util.text.UniqueNameGenerator;
 import kotlinx.collections.immutable.ExtensionsKt;
 import org.jetbrains.annotations.ApiStatus;
@@ -41,6 +44,7 @@ import org.jetbrains.ide.PooledThreadExecutor;
 
 import java.awt.Component;
 import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -294,7 +298,7 @@ public final class SdkConfigurationUtil {
 
     Application application = ApplicationManager.getApplication();
     Runnable runnable = () -> sdkModificator.commitChanges();
-    if (application.isDispatchThread()) {
+    if (application.isDispatchThread() || application.isWriteAccessAllowed()) {
       application.runWriteAction(runnable);
     }
     else {
@@ -343,7 +347,7 @@ public final class SdkConfigurationUtil {
       }
     }
     for (SdkType sdkType : sdkTypes) {
-      for (String suggestedHomePath : sdkType.suggestHomePaths()) {
+      for (String suggestedHomePath : sdkType.suggestHomePaths(null)) {
         if (sdkType.isValidSdkHome(suggestedHomePath)) {
           Sdk an_sdk = createAndAddSDK(suggestedHomePath, sdkType);
           if (an_sdk != null) return an_sdk;
@@ -475,38 +479,46 @@ public final class SdkConfigurationUtil {
                                    final @NotNull Consumer<? super String> consumer) {
     if (selectSdkHomeForTests(sdkType, consumer)) return;
 
-    final FileChooserDescriptor descriptor = sdkType.getHomeChooserDescriptor();
-    descriptor.setEnvironmentRestricted(true);
-
-    Future<VirtualFile> sdkRootFuture = PooledThreadExecutor.INSTANCE.submit(() -> getSuggestedSdkRoot(sdkType, path));
-    VirtualFile suggestedSdkRoot = null;
+    Future<Path> sdkRootFuture = PooledThreadExecutor.INSTANCE.submit(() -> getSuggestedSdkRootPath(sdkType, path));
+    Path suggestedSdkRoot = null;
     try {
       suggestedSdkRoot = sdkRootFuture.get(200, TimeUnit.MILLISECONDS);
     }
     catch (InterruptedException | ExecutionException | TimeoutException ignored) {
     }
 
+    var chooserBuilder = new NioFileChooserBuilder(sdkType.getHomeChooserDescriptor()).withEnvironmentRestricted(true);
+    if (OS.CURRENT == OS.OHOS && suggestedSdkRoot != null) {
+      chooserBuilder.withPathRoots(suggestedSdkRoot).withShowFileSystemRoots(false);
+    }
+
     // passing project instance here seems to be the right idea, but it would make the dialog
     // selecting the last opened project path, instead of the suggested detected JDK home (one of many).
     // The behaviour may also depend on the FileChooser implementations which does not reuse that code
-    FileChooser.chooseFiles(descriptor, project, component, suggestedSdkRoot, chosen -> {
-      final String chosenPath = chosen.get(0).getPath();
-      if (!EelProviderUtil.getEelDescriptor(Path.of(chosenPath)).equals(EelProviderUtil.getEelDescriptor(path))) {
-        Messages.showErrorDialog(
-          component,
-          ProjectBundle.message("sdk.configure.sdk.not.accessible.from.current.environment.error", sdkType.getPresentableName()),
-          ProjectBundle.message("sdk.configure.jdk.environment.mismatch.title", sdkType.getPresentableName())
-        );
-        return;
-      }
-      final String adjustedPath = sdkType.adjustSelectedSdkHome(chosenPath);
-      AtomicBoolean isAdjustedPathValid = new AtomicBoolean(false);
-      ProgressManager.getInstance().runProcessWithProgressSynchronously(
-        () -> isAdjustedPathValid.set(DiskQueryRelay.compute(() -> sdkType.isValidSdkHome(adjustedPath))),
-        ProjectBundle.message("progress.title.checking.sdk.home"), true, null
+    Path chosen = chooserBuilder.chooseFile(project, suggestedSdkRoot, component);
+    if (chosen == null) return;
+    if (!EelProviderUtil.getEelDescriptor(chosen).equals(EelProviderUtil.getEelDescriptor(path))) {
+      Messages.showErrorDialog(
+        component,
+        ProjectBundle.message("sdk.configure.sdk.not.accessible.from.current.environment.error", sdkType.getPresentableName()),
+        ProjectBundle.message("sdk.configure.jdk.environment.mismatch.title", sdkType.getPresentableName())
       );
-      consumer.consume(isAdjustedPathValid.get() ? adjustedPath : chosenPath);
-    });
+      return;
+    }
+    final String chosenPath = FileUtil.toSystemIndependentName(chosen.toString());
+    final String adjustedPath = sdkType.adjustSelectedSdkHome(chosenPath);
+    AtomicBoolean isAdjustedPathValid = new AtomicBoolean(false);
+    ProgressManager.getInstance().runProcessWithProgressSynchronously(
+      () -> isAdjustedPathValid.set(DiskQueryRelay.compute(() -> sdkType.isValidSdkHome(adjustedPath))),
+      ProjectBundle.message("progress.title.checking.sdk.home"), true, null
+    );
+    consumer.consume(isAdjustedPathValid.get() ? adjustedPath : chosenPath);
+  }
+
+  private static @Nullable Path getSuggestedSdkRootPath(@NotNull SdkType sdkType, @NotNull Path path) {
+    String homePath = sdkType.suggestHomePath(path);
+    Path homeDir = homePath == null ? null : NioFiles.toPath(homePath);
+    return homeDir != null && Files.exists(homeDir) ? homeDir : null;
   }
 
   public static @Nullable VirtualFile getSuggestedSdkRoot(@NotNull SdkType sdkType, @NotNull Path path) {

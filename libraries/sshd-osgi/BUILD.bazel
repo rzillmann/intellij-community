@@ -1,13 +1,15 @@
-load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
 
 ### auto-generated section `build intellij.libraries.sshd.osgi` start
-jvm_library(
+ij_plugin_module(
     name = "sshd-osgi",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.libraries.sshd.osgi",
+    packed_deps = ["@lib//:libraries-sshd-osgi-apache-sshd-osgi"],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
@@ -20,31 +22,12 @@ jvm_library(
         "//libraries/sshj",
     ],
 )
-
-jvm_library(
-    name = "sshd-osgi_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.libraries.sshd.osgi",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-sshd-osgi-apache-sshd-osgi"],
-    runtime_deps = [
-        # do not sort,
-        ":sshd-osgi",
-        "//libraries/sshj:sshj_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.libraries.sshd.osgi` end
 
 ### auto-generated section `iml intellij.libraries.sshd.osgi` start
-exports_files(
-    [
-        "intellij.libraries.sshd.osgi.iml",
-        "resources/intellij.libraries.sshd.osgi.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.sshd.osgi",
+    descriptors = ["resources/intellij.libraries.sshd.osgi.xml"],
+    target = "sshd-osgi",
 )
 ### auto-generated section `iml intellij.libraries.sshd.osgi` end

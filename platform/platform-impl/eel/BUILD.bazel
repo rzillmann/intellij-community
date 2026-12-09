@@ -1,3 +1,5 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -5,6 +7,13 @@ load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_mod
 ### auto-generated section `dev intellij.platform.ide.impl.wsl` start
 content_module_jar(module = ":ide-impl-wsl")
 ### auto-generated section `dev intellij.platform.ide.impl.wsl` end
+
+jps_test(
+    name = "ide-impl-wsl-tests_test",
+    tags = ["community-aggregator"],
+    runtime_deps = [":ide-impl-wsl-tests_test_lib"],
+)
+### skip generation section `test intellij.platform.ide.impl.wsl.tests`
 
 ### auto-generated section `build intellij.platform.ide.impl.wsl` start
 create_kotlinc_options(
@@ -31,6 +40,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/diagnostic/telemetry-impl",
+        "//platform/execution",
+    ],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
@@ -39,12 +53,10 @@ jvm_library(
         "//libraries/caffeine",
         "//platform/core-nio-fs",
         "//platform/eel-provider",
-        "//platform/diagnostic/telemetry-impl",
         "//platform/platform-impl:ide-impl",
         "//platform/platform-util-io:ide-util-io",
         "//platform/ijent",
         "//platform/ijent/impl",
-        "//platform/execution",
         "//platform/util-ex",
         "//platform/util/coroutines",
         "//platform/eel-impl",
@@ -55,49 +67,51 @@ jvm_library(
         "//platform/util/annotations",
     ],
 )
-
-jvm_library(
-    name = "ide-impl-wsl_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_ide-impl-wsl",
-    module_name = "intellij.platform.ide.impl.wsl",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":ide-impl-wsl",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//libraries/caffeine:caffeine_test_lib",
-        "//platform/core-nio-fs:core-nio-fs_test_lib",
-        "//platform/eel-provider:eel-provider_test_lib",
-        "//platform/diagnostic/telemetry-impl:telemetry-impl_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/ijent:ijent_test_lib",
-        "//platform/ijent/impl:impl_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/eel-impl:eel-impl_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/eel-nioFs-impl:eel-nioFs-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/util/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.ide.impl.wsl` end
 
 ### auto-generated section `iml intellij.platform.ide.impl.wsl` start
-exports_files(
-    [
-        "intellij.platform.ide.impl.wsl.iml",
-        "resources/intellij.platform.ide.impl.wsl.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.ide.impl.wsl",
+    descriptors = ["resources/intellij.platform.ide.impl.wsl.xml"],
+    target = "ide-impl-wsl",
 )
 ### auto-generated section `iml intellij.platform.ide.impl.wsl` end
+
+### auto-generated section `build intellij.platform.ide.impl.wsl.tests` start
+create_kotlinc_options(
+    name = "custom_ide-impl-wsl-tests",
+    warn = "error",
+    x_warning_level = ["DEPRECATION:warning"],
+)
+
+jvm_library(
+    name = "ide-impl-wsl-tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = ["//platform/platform-impl/eel:ide-impl-wsl"],
+    kotlinc_opts = ":custom_ide-impl-wsl-tests",
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/junit6",
+        "//libraries/junit6-params",
+        "//platform/testFramework/junit5",
+    ],
+)
+### auto-generated section `build intellij.platform.ide.impl.wsl.tests` end
+
+### auto-generated section `iml intellij.platform.ide.impl.wsl.tests` start
+jps_module(
+    name = "intellij.platform.ide.impl.wsl.tests",
+    resources = False,
+    target = "ide-impl-wsl-tests_test_lib",
+)
+### auto-generated section `iml intellij.platform.ide.impl.wsl.tests` end

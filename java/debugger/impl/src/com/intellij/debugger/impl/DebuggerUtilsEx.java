@@ -12,9 +12,8 @@ import com.intellij.debugger.engine.DebugProcess;
 import com.intellij.debugger.engine.DebugProcessImpl;
 import com.intellij.debugger.engine.DebuggerManagerThreadImpl;
 import com.intellij.debugger.engine.DebuggerUtils;
-import com.intellij.debugger.engine.JVMNameUtil;
 import com.intellij.debugger.engine.JavaValue;
-import com.intellij.debugger.engine.PositionManagerImpl;
+import com.intellij.debugger.engine.JvmMethodMatcher;
 import com.intellij.debugger.engine.SourcePositionHighlighter;
 import com.intellij.debugger.engine.SuspendContextImpl;
 import com.intellij.debugger.engine.evaluation.CodeFragmentFactory;
@@ -27,7 +26,6 @@ import com.intellij.debugger.engine.evaluation.EvaluationContextImpl;
 import com.intellij.debugger.engine.evaluation.TextWithImports;
 import com.intellij.debugger.engine.evaluation.expression.ExpressionEvaluator;
 import com.intellij.debugger.engine.evaluation.expression.UnBoxingEvaluator;
-import com.intellij.debugger.engine.jdi.VirtualMachineProxy;
 import com.intellij.debugger.engine.requests.RequestManagerImpl;
 import com.intellij.debugger.engine.requests.StepRequestor;
 import com.intellij.debugger.jdi.GeneratedLocation;
@@ -41,11 +39,8 @@ import com.intellij.debugger.settings.DebuggerSettingsUtils;
 import com.intellij.debugger.ui.breakpoints.Breakpoint;
 import com.intellij.debugger.ui.impl.watch.ValueDescriptorImpl;
 import com.intellij.debugger.ui.tree.FieldDescriptor;
-import com.intellij.execution.filters.ExceptionFilters;
-import com.intellij.execution.filters.Filter;
 import com.intellij.execution.filters.LineNumbersMapping;
 import com.intellij.execution.ui.RunnerLayoutUi;
-import com.intellij.java.debugger.impl.shared.SharedDebuggerUtils;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
@@ -80,13 +75,9 @@ import com.intellij.psi.PsiParameterListOwner;
 import com.intellij.psi.PsiStatement;
 import com.intellij.psi.PsiTypes;
 import com.intellij.psi.SyntaxTraverser;
-import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.util.PsiTreeUtil;
-import com.intellij.threadDumpParser.ThreadState;
 import com.intellij.ui.classFilter.ClassFilter;
 import com.intellij.ui.content.Content;
-import com.intellij.unscramble.DumpItem;
-import com.intellij.unscramble.DumpItemKt;
 import com.intellij.util.DocumentUtil;
 import com.intellij.util.SmartList;
 import com.intellij.util.ThreeState;
@@ -117,6 +108,7 @@ import com.sun.jdi.Location;
 import com.sun.jdi.Method;
 import com.sun.jdi.ObjectCollectedException;
 import com.sun.jdi.ObjectReference;
+import com.sun.jdi.OpaqueFrameException;
 import com.sun.jdi.ReferenceType;
 import com.sun.jdi.StackFrame;
 import com.sun.jdi.StringReference;
@@ -327,12 +319,6 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
       }
     }
     return Collections.emptyList();
-  }
-
-  public static void addThreadDump(Project project, List<ThreadState> threads, RunnerLayoutUi ui, GlobalSearchScope searchScope) {
-    List<DumpItem> javaThreadDump = new ArrayList<>(DumpItemKt.toDumpItems(threads));
-    List<Filter> filters = ExceptionFilters.getFilters(searchScope);
-    SharedDebuggerUtils.createThreadDumpPanel(project, javaThreadDump, ui, filters);
   }
 
   public static void addCollectionHistoryTab(@NotNull XDebugSession session, @NotNull XValueNodeImpl node) {
@@ -666,6 +652,9 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
   public static List<Value> getArgumentValues(@NotNull StackFrame frame) {
     try {
       return frame.getArgumentValues();
+    }
+    catch (OpaqueFrameException ignored) {
+      return Collections.emptyList();
     }
     catch (InternalException e) {
       // From Oracle's forums:
@@ -1121,28 +1110,7 @@ public abstract class DebuggerUtilsEx extends DebuggerUtils {
                                       @Nullable String name,
                                       String signature,
                                       DebugProcessImpl process) {
-    PsiClass containingClass = psiMethod.getContainingClass();
-    try {
-      if (containingClass != null &&
-          (name == null || JVMNameUtil.getJVMMethodName(psiMethod).equals(name)) &&
-          JVMNameUtil.getJVMSignature(psiMethod).getName(process).equals(signature)) {
-        String methodClassName = JVMNameUtil.getClassVMName(containingClass);
-        if (Objects.equals(methodClassName, className)) {
-          return true;
-        }
-        if (methodClassName != null) {
-          if (ContainerUtil.exists(VirtualMachineProxy.getCurrent().classesByName(className), t -> instanceOf(t, methodClassName))) {
-            return true;
-          }
-          PsiClass aClass = PositionManagerImpl.findClass(process.getProject(), className, process.getSearchScope(), true);
-          return aClass != null && aClass.isInheritor(containingClass, true);
-        }
-      }
-    }
-    catch (EvaluateException e) {
-      LOG.debug(e);
-    }
-    return false;
+    return JvmMethodMatcher.matches(psiMethod, className, name, signature, process);
   }
 
   public static @Nullable PsiElement getContainingMethod(@Nullable PsiElement elem) {

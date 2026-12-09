@@ -7,13 +7,14 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.platform.searchEverywhere.SeComposedWeight
 import com.intellij.platform.searchEverywhere.SeItemData
 import com.intellij.platform.searchEverywhere.SeProviderId
+import com.intellij.platform.searchEverywhere.SeProviderIdUtils
 import com.intellij.platform.searchEverywhere.SeResultAddedEvent
 import com.intellij.platform.searchEverywhere.SeResultEndEvent
 import com.intellij.platform.searchEverywhere.SeResultEvent
 import com.intellij.platform.searchEverywhere.SeResultReplacedEvent
 import com.intellij.platform.searchEverywhere.SeResultSkippedEvent
 import com.intellij.platform.searchEverywhere.composedWeight
-import com.intellij.platform.searchEverywhere.frontend.vm.SeSearchContext
+import com.intellij.platform.searchEverywhere.equalityProviders.platformProviderPriority
 import com.intellij.platform.searchEverywhere.isCommand
 import com.intellij.platform.searchEverywhere.isExactMatch
 import com.intellij.platform.searchEverywhere.providers.SeLog
@@ -34,7 +35,7 @@ interface SeResultList {
 
   companion object {
     private val prioritizedProviders: List<SeProviderId> = listOfNotNull(
-      "CalculatorSEContributor",
+      SeProviderIdUtils.CALCULATOR_ID,
       "AutocompletionContributor",
       "CommandsContributor",
       if (AdvancedSettings.getBoolean("search.everywhere.recent.at.top")) RecentFilesSEContributor::class.java.getSimpleName() else null,
@@ -50,7 +51,7 @@ interface SeResultList {
 
 @ApiStatus.Internal
 fun SeResultList.handleEvent(
-  searchContext: SeSearchContext,
+  searchPattern: String,
   event: SeResultEvent,
   isZeroOffset: Boolean,
   onAdd: ((SeItemData) -> Unit)? = null,
@@ -62,7 +63,7 @@ fun SeResultList.handleEvent(
         SeLog.log(SeLog.DEFAULT) { "SeResultAddedEvent: uuid ${event.itemData.uuid} was skipped because it was supposed to be replaced by an element which came earlier" }
       }
       else {
-        val index = indexToAdd(event.itemData, searchContext.searchPattern, isZeroOffset)
+        val index = indexToAdd(event.itemData, searchPattern, isZeroOffset)
         addRow(index, SeResultListItemRow(event.itemData))
         onAdd?.invoke(event.itemData)
 
@@ -77,7 +78,7 @@ fun SeResultList.handleEvent(
     }
     is SeResultReplacedEvent -> {
       val indexes = event.uuidsToReplace.mapNotNull { uuidToReplace ->
-        val index = firstIndexOrNull(true) { uuidToReplace == it.uuid }
+        val index = firstIndexOrNull(0) { uuidToReplace == it.uuid }
         if (index == null) {
           pendingReplacementElementUuids.add(uuidToReplace)
           SeLog.log(SeLog.DEFAULT) { "SeResultReplacedEvent: uuid $uuidToReplace not found in the list, saved to pending replacement" }
@@ -87,20 +88,24 @@ fun SeResultList.handleEvent(
       }.sortedDescending()
 
       if (indexes.isEmpty()) {
-        val index = indexToAdd(event.newItemData, searchContext.searchPattern, isZeroOffset)
+        val index = indexToAdd(event.newItemData, searchPattern, isZeroOffset)
         addRow(index, SeResultListItemRow(event.newItemData))
         onAdd?.invoke(event.newItemData)
       }
       else {
+        // The new item goes to its place by the ordering key.
+        // A frozen item keeps its place, which is the smallest index of the replaced items.
+        val firstIndex = indexes.last()
+        val isReinserted = firstIndex >= frozenCount
+
         indexes.forEach { index ->
           removeRow(index)
           onRemove?.invoke()
-          if (index == indexes.last()) {
-            // We replace only one element with the smallest index
-            addRow(index, SeResultListItemRow(event.newItemData))
-            onAdd?.invoke(event.newItemData)
-          }
         }
+
+        val index = if (isReinserted) indexToAdd(event.newItemData, searchPattern, isZeroOffset) else firstIndex
+        addRow(index, SeResultListItemRow(event.newItemData))
+        onAdd?.invoke(event.newItemData)
       }
     }
     is SeResultEndEvent, is SeResultSkippedEvent -> {} // Do nothing
@@ -109,7 +114,7 @@ fun SeResultList.handleEvent(
 
 private fun SeResultList.indexToAdd(newItem: SeItemData, searchPattern: String, isZeroOffset: Boolean): Int {
   if (newItem.isCommand) {
-    val firstNotCommandIndex = firstIndexOrNull(true, true) { item -> !item.isCommand } ?: size
+    val firstNotCommandIndex = firstIndexOrNull(0, true) { item -> !item.isCommand } ?: size
 
     val comparator = compareBy<SeItemData>(
       { !it.presentation.text.lowercase().startsWith(searchPattern) },
@@ -128,49 +133,57 @@ private fun SeResultList.indexToAdd(newItem: SeItemData, searchPattern: String, 
     return firstNotCommandIndex
   }
 
-  val shouldIgnoreFrozenElements = isZeroOffset && newItem.isExactMatch
+  val startIndex =
+    if (isZeroOffset) {
+      if (newItem.isExactMatch) 0
+      else {
+        // Insert new elements above the 0 or lower weighted items
+        minOf(firstIndexOrNull(0) { it.weight <= 0 } ?: frozenCount, frozenCount)
+      }
+    }
+    else frozenCount
 
-  return firstIndexOrNull(shouldIgnoreFrozenElements) { item ->
+  val newItemKey = newItem.orderingKey
+  return firstIndexOrNull(startIndex) { item ->
     if (item.isCommand) return@firstIndexOrNull false
 
-    shouldInsertAbove(
-      newProviderPriority = SeResultList.prioritizedProvidersPriorities[newItem.providerId] ?: 0,
-      newIsExactMatch = newItem.isExactMatch,
-      newWeight = newItem.composedWeight,
-      itemProviderPriority = SeResultList.prioritizedProvidersPriorities[item.providerId] ?: 0,
-      itemIsExactMatch =  item.isExactMatch,
-      itemWeight = item.composedWeight,
-      prioritizeExactMatch = Registry.`is`("search.everywhere.exact.match.priority", false) && newItem.providerId == item.providerId
-    )
+    val prioritizeExactMatch = Registry.`is`("search.everywhere.exact.match.priority", false) && newItem.providerId == item.providerId
+    newItemKey.compare(item.orderingKey, prioritizeExactMatch) > 0
   } ?: lastIndexToInsertItem
 }
 
+/** The priority of the provider of this item in the result list. See [SeResultList.prioritizedProvidersPriorities]. */
+private val SeItemData.providerMajorPriority: Int get() = SeResultList.prioritizedProvidersPriorities[providerId] ?: 0
+
+/** The priority of the provider of this item among the platform providers. See [platformProviderPriority]. */
+private val SeItemData.providerMinorPriority: Int get() = platformProviderPriority(providerId.value)
+
+private val SeItemData.orderingKey: SeResultOrderingKey
+  get() = SeResultOrderingKey(providerMajorPriority, isExactMatch, composedWeight, providerMinorPriority)
+
 /**
- * Decides whether a freshly arrived item should be inserted before an already displayed one, within the not-frozen
- * region of the result list. Ordering, most-significant first:
- *  1. provider priority (existing behavior — pinned providers such as Calculator/TopHit stay on top);
- *  2. exact match of the search pattern (new: an exact match wins over a partial/fuzzy/ML-reweighted sibling);
- *  3. item weight (existing behavior).
+ * The values that decide the place of an item in the result list.
  *
- * Kept as a pure function so the ordering can be unit-tested without building the (DB-backed) [SeItemData] items.
+ * A test can build a key without the [SeItemData] of an item.
  */
-internal fun shouldInsertAbove(
-  newProviderPriority: Int,
-  newIsExactMatch: Boolean,
-  newWeight: SeComposedWeight,
-  itemProviderPriority: Int,
-  itemIsExactMatch: Boolean,
-  itemWeight: SeComposedWeight,
-  prioritizeExactMatch: Boolean
-): Boolean {
-  if (newProviderPriority != itemProviderPriority) return newProviderPriority > itemProviderPriority
-  if (prioritizeExactMatch && newIsExactMatch != itemIsExactMatch) return newIsExactMatch
-  return newWeight > itemWeight
+internal class SeResultOrderingKey(
+  val providerMajorPriority: Int,
+  val isExactMatch: Boolean,
+  val weight: SeComposedWeight,
+  val providerMinorPriority: Int,
+) {
+  fun compare(other: SeResultOrderingKey, prioritizeExactMatch: Boolean): Int {
+    if (providerMajorPriority != other.providerMajorPriority) return providerMajorPriority.compareTo(other.providerMajorPriority)
+    if (prioritizeExactMatch && isExactMatch != other.isExactMatch) return isExactMatch.compareTo(other.isExactMatch)
+
+    val weightOrder = weight.compareTo(other.weight)
+    if (weightOrder != 0) return weightOrder
+
+    return providerMinorPriority.compareTo(other.providerMinorPriority)
+  }
 }
 
-private fun SeResultList.firstIndexOrNull(fullSearch: Boolean, acceptMoreRow: Boolean = false, predicate: (SeItemData) -> Boolean): Int? {
-  val startIndex = if (fullSearch) 0 else frozenCount
-
+private fun SeResultList.firstIndexOrNull(startIndex: Int = frozenCount, acceptMoreRow: Boolean = false, predicate: (SeItemData) -> Boolean): Int? {
   return (startIndex until size).firstOrNull { index ->
     when (val row = getRow(index)) {
       is SeResultListItemRow -> {

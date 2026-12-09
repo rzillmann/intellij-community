@@ -5,11 +5,13 @@ import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
-import com.intellij.util.ThrowableRunnable
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.jetbrains.python.PythonFileType
+import com.jetbrains.python.psi.LanguageLevel
 
 interface PythonCommonCodeInsightTestFixture {
   val tempDirRoot: VirtualFile
@@ -17,6 +19,9 @@ interface PythonCommonCodeInsightTestFixture {
   val project: Project
 
   val module: Module
+
+  /** The interpreter of the Python project of [module], read from the snapshot when it holds the fixture SDK. */
+  val pythonInterpreter: PythonInterpreter?
 
   val file: PsiFile?
 
@@ -28,21 +33,10 @@ interface PythonCommonCodeInsightTestFixture {
 
   val caretOffset: Int
 
-  fun setUp() {
-  }
-
-  fun tearDown() {
-  }
-
   fun setTestDataPath(path: String)
 
-  @Throws(Exception::class)
-  fun runTest(test: ThrowableRunnable<Throwable>) {
-    test.run()
-  }
-
-  fun addSuppressedException(e: Throwable) {
-  }
+  /** Forces [languageLevel] for the files of [project], or clears it with `null`, and waits until the indexes are ready. */
+  fun setLanguageLevel(languageLevel: LanguageLevel?)
 
   fun configureByFile(filePath: String): PsiFile?
 
@@ -85,6 +79,13 @@ interface PythonCommonCodeInsightTestFixture {
   fun addExcludedRoot(rootPath: String)
 
   fun getLookupElements(): Array<LookupElement>?
+
+  /**
+   * Applies a change of the facts of [pythonInterpreter], such as a path that the user added. A test calls it after it
+   * writes the facts, so resolve sees the roots that follow.
+   */
+  fun interpreterFactsChanged() {
+  }
 
   // TODO: this belongs to test case not fixture [utikeev]
   fun runWithSourceRoots(sourceRoots: List<VirtualFile>, runnable: Runnable)

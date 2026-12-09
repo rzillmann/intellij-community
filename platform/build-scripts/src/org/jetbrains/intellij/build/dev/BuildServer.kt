@@ -3,14 +3,27 @@
 
 package org.jetbrains.intellij.build.dev
 
+import com.intellij.platform.ijent.community.buildConstants.isMultiRoutingFileSystemEnabledForProduct
 import kotlinx.serialization.json.Json
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.intellij.build.BuildLifetime
 import org.jetbrains.intellij.build.BuildOptions
 import org.jetbrains.intellij.build.JvmArchitecture
+import org.jetbrains.intellij.build.ModuleOutputProvider
 import org.jetbrains.intellij.build.OsFamily
+import org.jetbrains.intellij.build.ProductProperties
+import org.jetbrains.intellij.build.classPath.launchBootClassPathJarNames
+import org.jetbrains.intellij.build.classPath.splitDistributionCoreClassPathJarNames
+import org.jetbrains.intellij.build.impl.MAC_APP_TEMPLATE_PATH
+import org.jetbrains.intellij.build.impl.createPlatformLayout
+import org.jetbrains.intellij.build.impl.macAppIcnsFileName
+import org.jetbrains.intellij.build.impl.macAppIcons
+import org.jetbrains.intellij.build.impl.macDocTypes
 import org.jetbrains.intellij.build.impl.productInfo.ProductLaunchModel
 import org.jetbrains.intellij.build.impl.productInfo.computeDevProductLaunchModel
+import org.jetbrains.intellij.build.impl.productInfo.devMacAppIcons
+import org.jetbrains.intellij.build.impl.substituteMacAppPlaceholders
+import org.jetbrains.intellij.build.io.copyDir
 import org.jetbrains.intellij.build.productLayout.discovery.PRODUCT_REGISTRY_PATH
 import org.jetbrains.intellij.build.productLayout.discovery.ProductConfiguration
 import org.jetbrains.intellij.build.productLayout.discovery.ProductConfigurationRegistry
@@ -18,6 +31,8 @@ import org.jetbrains.intellij.build.telemetry.TraceManager
 import org.jetbrains.intellij.build.telemetry.use
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.io.path.invariantSeparatorsPathString
 
 /**
@@ -40,11 +55,23 @@ fun buildProductInProcess(request: BuildRequest): DevBuildResult {
 /**
  * What the production writers write for the `platform_resources` component of one product: [files] for each platform,
  * keyed by the path in the distribution, and the [model] the plan generator computes for the product.
+ *
+ * [coreClassPathJarNames] is the core classpath of the split distribution, see [splitDistributionCoreClassPathJarNames].
+ * It is `null` for a modular-loader product, whose launch does not read it.
+ *
+ * [macBundleFiles] holds `Info.plist` and the `InfoPlist.strings` files of each macOS platform, keyed by the path
+ * below `Contents`. [macAppIcons] holds the icon that the production writer copies into `Contents/Resources`, keyed by
+ * file name. [macAppIconSources] holds the release and the EAP icon of each name, as the plan names them. All three
+ * are empty for a product without a macOS app.
  */
 @ApiStatus.Internal
 class SplitPlatformResources(
   @JvmField val model: ProductLaunchModel,
   @JvmField val files: Map<Pair<OsFamily, JvmArchitecture>, Map<String, String>>,
+  @JvmField val coreClassPathJarNames: List<String>?,
+  @JvmField val macBundleFiles: Map<Pair<OsFamily, JvmArchitecture>, Map<String, String>>,
+  @JvmField val macAppIcons: Map<String, Path>,
+  @JvmField val macAppIconSources: Map<String, Pair<Path, Path>>,
 )
 
 /**
@@ -54,6 +81,9 @@ class SplitPlatformResources(
  * The files come from `writePlatformResourceFiles` over a build context with no additional modules, no runtime module
  * repository, and the pinned [buildDateInSeconds]. The launch model tests compare them with the renderers of [model].
  * [scratchDir] must be empty.
+ *
+ * No jar is packed, so `generateCoreClassPath` does not run. For a classic-loader product, the function sets the boot
+ * class path of the context from the core classpath of the split distribution, with the production rule.
  */
 @ApiStatus.Internal
 fun renderSplitPlatformResources(
@@ -73,7 +103,7 @@ fun renderSplitPlatformResources(
     runDirOverride = scratchDir.resolve("run"),
     scratchDir = scratchDir.resolve("scratch"),
     buildDateInSeconds = buildDateInSeconds,
-    fragment = DevBuildFragment(name = "platform_resources", platform = null, runtimeModuleRepository = false),
+    fragment = DevBuildFragment.PLATFORM_RESOURCES,
   )
   BuildLifetime().use { lifetime ->
     val context = createBuildContextFromProject(
@@ -83,14 +113,89 @@ fun renderSplitPlatformResources(
       buildOptionsTemplate = BuildOptions(),
       lifetime = lifetime,
     )
+    val coreClassPathJarNames = if (context.useModularLoader) {
+      null
+    }
+    else {
+      splitDistributionCoreClassPathJarNames(createPlatformLayout(context.productProperties, context.outputProvider))
+    }
+    if (coreClassPathJarNames != null) {
+      context.bootClassPathJarNames = launchBootClassPathJarNames(
+        coreClassPathJarNames = coreClassPathJarNames,
+        skipNioFs = isMultiRoutingFileSystemEnabledForProduct(context.productProperties.platformPrefix),
+      )
+    }
     val files = platforms.associateWith { (os, arch) ->
       configureTargetPlatform(context.options, request.copy(os = os, arch = arch))
       val runDir = Files.createDirectories(scratchDir.resolve("${os.osId}-${arch.name}"))
       writePlatformResourceFiles(context, os, arch, runDir).associate { runDir.relativize(it).invariantSeparatorsPathString to Files.readString(it) }
     }
+    // A dev build context has an empty macOS customizer, so the customizer comes from the product, as a release build
+    // context creates it.
+    val macCustomizer = context.productProperties.createMacCustomizer(context.paths.projectHome)
+    val model = computeDevProductLaunchModel(
+      properties = context.productProperties,
+      outputProvider = context.outputProvider,
+      buildDateInSeconds = buildDateInSeconds,
+      macCustomizer = macCustomizer,
+      linuxCustomizer = context.productProperties.createLinuxCustomizer(context.paths.projectHome),
+      windowsCustomizer = context.productProperties.createWindowsCustomizer(context.paths.projectHome),
+    )
+    val macBundleFiles = if (model.macBundle == null || macCustomizer == null) {
+      emptyMap()
+    }
+    else {
+      // The year of the pinned build date, in UTC, as the product files action takes it.
+      val year = Instant.ofEpochSecond(buildDateInSeconds).atZone(ZoneOffset.UTC).year.toString()
+      val baseFileName = context.productProperties.baseFileName
+      val docTypes = macDocTypes(macCustomizer, context.applicationInfo.fullProductName, macAppIcnsFileName(baseFileName))
+      platforms.filter { it.first == OsFamily.MACOS }.associateWith { (_, arch) ->
+        val appDir = scratchDir.resolve("mac-app-${arch.name}")
+        copyDir(context.paths.communityHomeDir.resolve(MAC_APP_TEMPLATE_PATH), appDir)
+        substituteMacAppPlaceholders(
+          macAppDir = appDir,
+          customizer = macCustomizer,
+          applicationInfo = context.applicationInfo,
+          fullBuildNumber = context.fullBuildNumber,
+          baseFileName = baseFileName,
+          docTypes = docTypes,
+          arch = arch,
+          year = year,
+        )
+        Files.walk(appDir).use { paths ->
+          paths.filter { Files.isRegularFile(it) }.toList().associate {
+            appDir.relativize(it).invariantSeparatorsPathString to Files.readString(it)
+          }
+        }
+      }
+    }
+    val hasMacApp = model.macBundle != null && macCustomizer != null
+    val macAppIcons = if (!hasMacApp) {
+      emptyMap()
+    }
+    else {
+      macAppIcons(
+        customizer = macCustomizer,
+        properties = context.productProperties,
+        isEap = context.applicationInfo.isEAP,
+        embeddedFrontendEnabled = context.isEmbeddedFrontendEnabled,
+      )
+    }
+    val macAppIconSources = if (!hasMacApp) {
+      emptyMap()
+    }
+    else {
+      val release = devMacAppIcons(macCustomizer, context.productProperties, isEap = false)
+      val eap = devMacAppIcons(macCustomizer, context.productProperties, isEap = true)
+      release.mapValues { (name, path) -> path to eap.getValue(name) }
+    }
     return SplitPlatformResources(
-      model = computeDevProductLaunchModel(context.productProperties, context.outputProvider, buildDateInSeconds),
+      model = model,
       files = files,
+      coreClassPathJarNames = coreClassPathJarNames,
+      macBundleFiles = macBundleFiles,
+      macAppIcons = macAppIcons,
+      macAppIconSources = macAppIconSources,
     )
   }
 }
@@ -104,6 +209,17 @@ internal fun getProductPropertiesPath(homePath: Path): Path {
   // handle a custom product properties path
   return System.getProperty(CUSTOM_PRODUCT_PROPERTIES_PATH)?.let { homePath.resolve(it) }?.takeIf { Files.exists(it) }
          ?: homePath.resolve(PRODUCT_REGISTRY_PATH)
+}
+
+/** Creates the `ProductProperties` that a dev build of [platformPrefix] uses. */
+@ApiStatus.Internal
+fun createProductProperties(projectDir: Path, platformPrefix: String, outputProvider: ModuleOutputProvider): ProductProperties {
+  return createProductProperties(
+    productConfiguration = getProductConfiguration(createConfiguration(projectDir), platformPrefix, baseIdePlatformPrefixForFrontend = null),
+    outputProvider = outputProvider,
+    projectDir = projectDir,
+    platformPrefix = platformPrefix,
+  )
 }
 
 private fun getProductConfiguration(configuration: ProductConfigurationRegistry, platformPrefix: String, baseIdePlatformPrefixForFrontend: String?): ProductConfiguration {

@@ -13,7 +13,6 @@ import com.intellij.markdown.utils.MarkdownToHtmlConverter;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.colors.CodeInsightColors;
-import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.editor.richcopy.HtmlSyntaxInfoUtil;
 import com.intellij.openapi.fileTypes.FileTypeManager;
@@ -42,6 +41,7 @@ import org.jetbrains.annotations.Nullable;
 import org.jspecify.annotations.NullMarked;
 
 import java.awt.Color;
+import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.Collection;
 import java.util.Locale;
@@ -328,7 +328,7 @@ public class JavaDocInfoHtmlPrinter implements JavaDocInfoPrinter {
 
   private static String getSpanForUnresolvedItem() {
     TextAttributes attributes =
-      EditorColorsManager.getInstance().getGlobalScheme().getAttributes(CodeInsightColors.WRONG_REFERENCES_ATTRIBUTES);
+      QuickDocHighlightingHelper.getAttributes(CodeInsightColors.WRONG_REFERENCES_ATTRIBUTES);
     Color color = attributes.getForegroundColor();
     String htmlColor = color == null ? "red" : ColorUtil.toHtmlColor(color);
     return "<span style=\"color:" + htmlColor + "\">";
@@ -350,11 +350,12 @@ public class JavaDocInfoHtmlPrinter implements JavaDocInfoPrinter {
       StringBuilder result = new StringBuilder();
       int lastRef = 0;
 
-      if (text.toUpperCase(Locale.ROOT).contains("HREF=\"")) {
+      if (text.toUpperCase(Locale.ROOT).contains("HREF")) {
         PsiFile fromText = PsiFileFactory.getInstance(project)
           .createFileFromText("DUMMY__.html", FileTypeManager.getInstance().getFileTypeByExtension("html"), text,
                               System.currentTimeMillis(), false);
         Collection<XmlTag> tags = PsiTreeUtil.findChildrenOfType(fromText, XmlTag.class);
+        var baseUrl = getBaseUrl(tags);
         for (XmlTag tag : tags) {
           if (!tag.getName().toLowerCase(Locale.ROOT).equals("a")) {
             continue;
@@ -374,6 +375,9 @@ public class JavaDocInfoHtmlPrinter implements JavaDocInfoPrinter {
           String reference = "";
           try {
             reference = JavaDocInfoGenerator.createReferenceForRelativeLink(href, context);
+            if (reference == null) {
+              reference = JavaDocInfoGenerator.resolveRelativeFileLink(href, baseUrl);
+            }
           }
           catch (IndexNotReadyException e) {
             LOG.debug(e);
@@ -398,5 +402,24 @@ public class JavaDocInfoHtmlPrinter implements JavaDocInfoPrinter {
     text = StringUtil.replaceIgnoreCase(text, "<p/>", "<p></p>"); //NON-NLS
     text = StringUtil.replace(text, "/>", ">");
     return text;
+  }
+
+  private static @Nullable URL getBaseUrl(Collection<? extends XmlTag> tags) {
+    for (var tag : tags) {
+      if (tag.getName().equalsIgnoreCase("base")) {
+        var href = tag.getAttributeValue(HREF_ATTRIBUTE_NAME);
+        if (href != null) {
+          try {
+            //noinspection deprecation
+            return new URL(href);
+          }
+          catch (MalformedURLException e) {
+            LOG.debug(e);
+          }
+        }
+        return null;
+      }
+    }
+    return null;
   }
 }

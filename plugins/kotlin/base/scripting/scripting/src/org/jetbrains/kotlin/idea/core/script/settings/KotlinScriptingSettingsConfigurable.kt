@@ -2,8 +2,9 @@
 package org.jetbrains.kotlin.idea.core.script.settings
 
 import com.intellij.diagnostic.rethrowControlFlowException
-import com.intellij.ide.BrowserUtil
 import com.intellij.icons.AllIcons
+import com.intellij.ide.BrowserUtil
+import com.intellij.ide.setToolTipText
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
@@ -11,6 +12,7 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
+import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
@@ -19,7 +21,6 @@ import com.intellij.openapi.ui.MessageType
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.Balloon
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.ide.setToolTipText
 import com.intellij.openapi.ui.setEmptyState
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.text.HtmlChunk
@@ -29,9 +30,9 @@ import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.ui.CollectionListModel
-import com.intellij.ui.awt.RelativePoint
+import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.ToolbarDecorator
-import com.intellij.ui.components.JBLabel
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.panels.Wrapper
 import com.intellij.ui.dsl.builder.Align
@@ -43,21 +44,25 @@ import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.gridLayout.UnscaledGaps
 import com.intellij.ui.dsl.gridLayout.UnscaledGapsY
 import com.intellij.ui.table.TableView
-import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.configuration.KOTLIN_SCRIPTING_SETTINGS_ID
 import org.jetbrains.kotlin.idea.core.script.KotlinBaseScriptingBundle
 import org.jetbrains.kotlin.idea.core.script.configurations.KotlinScriptService
+import org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionProviderImpl
 import org.jetbrains.kotlin.idea.core.script.statistics.KotlinScriptingSettingsCollector
+import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
+import java.awt.Rectangle
 import javax.swing.DefaultListCellRenderer
-import javax.swing.JList
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JList
+import javax.swing.JPanel
 import javax.swing.ListSelectionModel
+import javax.swing.Scrollable
+import javax.swing.SwingConstants
 import javax.swing.event.ListDataEvent
 import javax.swing.event.ListDataListener
 
@@ -68,62 +73,68 @@ private val reloadDisabledTooltip: HtmlChunk
 
 internal const val DISCOVERY_DOCUMENTATION_URL: String = "https://kotlinlang.org/docs/custom-script-deps-tutorial.html"
 
-internal class KotlinScriptingSettingsConfigurable(val project: Project) : SearchableConfigurable {
+/** The clean state of a page that shows nothing yet. */
+private fun emptySnapshot(): ScriptDefinitionsSnapshot = ScriptDefinitionsSnapshot(emptyList(), emptyList(), emptyList())
 
-    private val tableView = TableView(ScriptDefinitionTable(mutableListOf())).apply {
-        // A header and a column grid read as a spreadsheet. A definition row carries its own detail.
-        tableHeader = null
-        showVerticalLines = false
-        rowHeight = JBUI.scale(DEFINITION_ROW_HEIGHT)
-        setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
-        setEmptyState(KotlinBundle.message("status.text.no.definitions"))
-        emptyText.isShowAboveCenter = false
-    }
+/**
+ * The settings page owns its scroll pane, so the page always takes the width of the viewport. A wider
+ * page would push the Reload button past the right edge.
+ */
+internal class KotlinScriptingSettingsConfigurable(val project: Project) : SearchableConfigurable, Configurable.NoScroll,
+                                                                         Configurable.NoMargin {
 
-    private val definitionClassesModel = CollectionListModel<String>()
-    private val classpathModel = CollectionListModel<String>()
+    private var appliedSnapshot = emptySnapshot()
 
-    private val definitionClassesList = JBList(definitionClassesModel).apply {
-        selectionMode = ListSelectionModel.SINGLE_SELECTION
-        cellRenderer = definitionListRenderer()
-        setEmptyState(KotlinBaseScriptingBundle.message("manual.loading.definition.classes.empty"))
-        emptyText.isShowAboveCenter = false
-    }
-
-    private val classpathList = JBList(classpathModel).apply {
-        selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
-        cellRenderer = definitionListRenderer()
-        setEmptyState(KotlinBaseScriptingBundle.message("manual.loading.definition.classpath.empty"))
-        emptyText.isShowAboveCenter = false
-    }
-
-    private val definitionClassesPanel: JComponent = ToolbarDecorator.createDecorator(definitionClassesList)
-        .setAddAction { addDefinitionClass() }
-        .setEditAction { editDefinitionClass() }
-        .disableUpDownActions()
-        .createPanel()
-
-    private val classpathPanel: JComponent = ToolbarDecorator.createDecorator(classpathList)
-        .setAddAction { addClasspathEntries(chooseJars()) }
-        .setAddActionName(KotlinBaseScriptingBundle.message("manual.loading.definition.classpath.add.jar"))
-        .addExtraAction(AddClasspathDirectoryAction())
-        .setEditAction { editClasspathEntry() }
-        .disableUpDownActions()
-        .createPanel()
-
-    private val reloadButton = JButton(
-        KotlinBaseScriptingBundle.message("script.definitions.reload.button"), AllIcons.Actions.Refresh
-    ).apply {
-        addActionListener { reloadDefinitions() }
-    }
-
-    private val reloadButtonPanel = Wrapper(reloadButton).apply {
-        setToolTipText(reloadDisabledTooltip)
-    }
-
-    private var appliedSnapshot = ScriptDefinitionsSnapshot(emptyList(), emptyList(), emptyList())
+    /**
+     * The platform can create the page on a background thread, and calls [createComponent] on the EDT.
+     * Each Swing component of the page and each model it listens to therefore starts in [createComponent].
+     */
+    private lateinit var tableView: TableView<ScriptDefinitionTableModel>
+    private lateinit var definitionClassesModel: CollectionListModel<String>
+    private lateinit var classpathModel: CollectionListModel<String>
+    private lateinit var definitionClassesList: JBList<String>
+    private lateinit var classpathList: JBList<String>
+    private lateinit var reloadButton: JButton
+    private lateinit var reloadButtonPanel: Wrapper
 
     override fun createComponent(): JComponent {
+        appliedSnapshot = emptySnapshot()
+        tableView = createTableView()
+        definitionClassesModel = CollectionListModel()
+        classpathModel = CollectionListModel()
+        definitionClassesList = createDefinitionList(
+            definitionClassesModel,
+            ListSelectionModel.SINGLE_SELECTION,
+            KotlinBaseScriptingBundle.message("manual.loading.definition.classes.empty"),
+        )
+        classpathList = createDefinitionList(
+            classpathModel,
+            ListSelectionModel.MULTIPLE_INTERVAL_SELECTION,
+            KotlinBaseScriptingBundle.message("manual.loading.definition.classpath.empty"),
+        )
+        reloadButton = JButton(
+            KotlinBaseScriptingBundle.message("script.definitions.reload.button"), AllIcons.Actions.Refresh
+        ).apply {
+            addActionListener { reloadDefinitions() }
+        }
+        reloadButtonPanel = Wrapper(reloadButton).apply {
+            setToolTipText(reloadDisabledTooltip)
+        }
+
+        val definitionClassesPanel: JComponent = ToolbarDecorator.createDecorator(definitionClassesList)
+            .setAddAction { addDefinitionClass() }
+            .setEditAction { editDefinitionClass() }
+            .disableUpDownActions()
+            .createPanel()
+
+        val classpathPanel: JComponent = ToolbarDecorator.createDecorator(classpathList)
+            .setAddAction { addClasspathEntries(chooseJars()) }
+            .setAddActionName(KotlinBaseScriptingBundle.message("manual.loading.definition.classpath.add.jar"))
+            .addExtraAction(AddClasspathDirectoryAction())
+            .setEditAction { editClasspathEntry() }
+            .disableUpDownActions()
+            .createPanel()
+
         val panel = panel {
             customizeSpacingConfiguration(object : IntelliJSpacingConfiguration() {
                 override val verticalComponentGap: Int = 0
@@ -139,7 +150,7 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
                         .align(Align.FILL)
                 }.customize(UnscaledGapsY(top = 12))
                 row {
-                    cell(hint(KotlinBaseScriptingBundle.message("script.definitions.precedence.comment")))
+                    comment(KotlinBaseScriptingBundle.message("script.definitions.precedence.comment"))
                 }.customize(UnscaledGapsY(top = 8))
 
                 group(KotlinBaseScriptingBundle.message("manual.loading.title"), indent = false) {
@@ -158,11 +169,13 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
         }
 
 
+        // The margin that the settings dialog gives a GridLayout page it scrolls itself.
+        panel.border = JBUI.Borders.empty(5, 16, 10, 16)
+
         installDirtyListeners()
         bindCompactHeight(definitionClassesList, definitionClassesModel, definitionClassesPanel)
         bindCompactHeight(classpathList, classpathModel, classpathPanel)
-        reset()
-        return panel
+        return ScrollPaneFactory.createScrollPane(ViewportWidthPanel(panel), true)
     }
 
     override fun reset() {
@@ -176,10 +189,9 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
         val edited = currentSnapshot()
         reportChanges(edited)
         KotlinScriptingSettings.getInstance(project).update { edited.toSettingsState() }
-        appliedSnapshot = edited.detached()
-        updateReloadAvailability()
+        showSnapshot(readSnapshot() ?: edited)
 
-        KotlinScriptService.getInstance(project).scheduleReloadOpenScripts()
+        KotlinScriptService.getInstance(project).scheduleReloadOutdatedOpenScripts()
     }
 
     private fun reportChanges(edited: ScriptDefinitionsSnapshot) {
@@ -204,9 +216,10 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
 
     private fun reloadDefinitions() {
         KotlinScriptingSettingsCollector.logDefinitionsReloaded(project)
+        ScriptDefinitionProviderImpl.getInstance(project).scheduleLoading()
 
         val modality = ModalityState.stateForComponent(reloadButton)
-        KotlinScriptService.getInstance(project).scheduleReloadOpenScripts().invokeOnCompletion { failure ->
+        KotlinScriptService.getInstance(project).scheduleReloadOutdatedOpenScripts().invokeOnCompletion { failure ->
             if (failure != null) return@invokeOnCompletion
             ApplicationManager.getApplication().invokeLater({
                 showReloadDoneBalloon()
@@ -230,6 +243,7 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
 
     private fun readSnapshot(): ScriptDefinitionsSnapshot? =
         underModalProgress(KotlinBaseScriptingBundle.message("looking.for.script.definitions.in.classpath")) {
+            ScriptDefinitionProviderImpl.getInstance(project).awaitLoading()
             readScriptDefinitionsSnapshot(project)
         }
 
@@ -308,14 +322,35 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
 
     private fun Panel.definitionField(
         @NlsContexts.Label labelText: String,
-        @NlsContexts.Label hintText: String,
+        @NlsContexts.DetailedDescription hintText: String,
         editor: JComponent,
     ) {
         row {
             label(labelText).customize(UnscaledGaps(right = 8))
-            cell(hint(hintText))
+            comment(hintText).resizableColumn()
         }.customize(UnscaledGapsY(top = 16))
         row { cell(editor).align(AlignX.FILL) }.customize(UnscaledGapsY(top = 4))
+    }
+
+    private fun createTableView(): TableView<ScriptDefinitionTableModel> = TableView(ScriptDefinitionTable(mutableListOf())).apply {
+        // A header and a column grid read as a spreadsheet. A definition row carries its own detail.
+        tableHeader = null
+        showVerticalLines = false
+        rowHeight = JBUI.scale(DEFINITION_ROW_HEIGHT)
+        setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+        setEmptyState(KotlinBundle.message("status.text.no.definitions"))
+        emptyText.isShowAboveCenter = false
+    }
+
+    private fun createDefinitionList(
+        model: CollectionListModel<String>,
+        selectionMode: Int,
+        @NlsContexts.StatusText emptyState: String,
+    ): JBList<String> = JBList(model).apply {
+        this.selectionMode = selectionMode
+        cellRenderer = definitionListRenderer()
+        setEmptyState(emptyState)
+        emptyText.isShowAboveCenter = false
     }
 
     private fun definitionListRenderer(): DefaultListCellRenderer = object : DefaultListCellRenderer() {
@@ -324,11 +359,6 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
         ): Component = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus).apply {
             (this as JComponent).border = JBUI.Borders.empty(2, DEFINITION_ROW_LEFT_INSET)
         }
-    }
-
-    private fun hint(@NlsContexts.Label text: String): JBLabel = JBLabel(text).apply {
-        font = JBFont.small()
-        foreground = UIUtil.getContextHelpForeground()
     }
 
     private fun addDefinitionClass() {
@@ -406,4 +436,22 @@ internal class KotlinScriptingSettingsConfigurable(val project: Project) : Searc
         )?.trim()?.takeIf { it.isNotEmpty() } ?: return
         classpathModel.setElementAt(edited, index)
     }
+}
+
+/** Takes the width of the viewport, so the content wraps instead of scrolling sideways. Below its minimum it scrolls. */
+private class ViewportWidthPanel(content: JComponent) : JPanel(BorderLayout()), Scrollable {
+    init {
+        add(content)
+    }
+
+    override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
+
+    override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int = JBUI.scale(16)
+
+    override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
+        if (orientation == SwingConstants.VERTICAL) visibleRect.height else visibleRect.width
+
+    override fun getScrollableTracksViewportWidth(): Boolean = (parent?.width ?: 0) >= minimumSize.width
+
+    override fun getScrollableTracksViewportHeight(): Boolean = false
 }

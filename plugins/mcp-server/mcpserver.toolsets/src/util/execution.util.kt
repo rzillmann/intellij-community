@@ -1,5 +1,6 @@
 package com.intellij.mcpserver.toolsets.util
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.execution.CommonProgramRunConfigurationParameters
 import com.intellij.execution.ExecutionManager
 import com.intellij.execution.ExecutionTargetManager
@@ -13,7 +14,7 @@ import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.lineMarker.RunLineMarkerContributor
-import com.intellij.execution.lineMarker.RunLineMarkerContributor.Info
+import com.intellij.execution.lineMarker.RunLineMarkerContributorBase
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputType
@@ -24,6 +25,7 @@ import com.intellij.mcpserver.McpExpectedError
 import com.intellij.mcpserver.McpServerBundle
 import com.intellij.mcpserver.annotations.McpDescription
 import com.intellij.mcpserver.impl.McpServerService
+import com.intellij.mcpserver.impl.McpServerServiceImpl
 import com.intellij.mcpserver.mcpCallInfo
 import com.intellij.mcpserver.mcpFail
 import com.intellij.mcpserver.project
@@ -37,7 +39,6 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.fileLogger
-import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.colors.EditorFontType
@@ -77,7 +78,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.EncodeDefault
-import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
@@ -495,7 +495,7 @@ private suspend fun executeResolvedRunConfiguration(
     // if process exited and output is not big/truncated, delete output file, because the whole output will be returned in the result
     if (!startedExecution.outputCollector.isOutputPreviewTruncated) {
       logger.trace { "Output is truncated. Scheduling temp file deletion: ${startedExecution.outputCollector.outputPath}..." }
-      McpServerService.getInstance().cs.launch(Dispatchers.IO) {
+      McpServerServiceImpl.getInstance().coroutineScope.launch(Dispatchers.IO) {
         try {
           logger.trace { "Deleting temp file: ${startedExecution.outputCollector.outputPath}..." }
           startedExecution.outputCollector.outputPath.deleteIfExists()
@@ -608,15 +608,15 @@ private fun createProcessCallback(
       val outputPath = createRunConfigurationOutputFile(sessionName)
       // remove on IDE close
       @OptIn(AwaitCancellationAndInvoke::class)
-      McpServerService.getInstance().cs.awaitCancellationAndInvoke(Dispatchers.IO) {
+      McpServerServiceImpl.getInstance().coroutineScope.awaitCancellationAndInvoke(Dispatchers.IO) {
         try {
           outputPath.deleteIfExists()
         }
-        catch (_: Exception) {
-          // ignore
+        catch (e: Exception) {
+          logger.debug("Failed to delete temp output file: ${outputPath}", e)
         }
       }
-      OutputCollector(McpServerService.getInstance().cs, outputPath)
+      OutputCollector(McpServerServiceImpl.getInstance().coroutineScope, outputPath)
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)
@@ -777,9 +777,9 @@ fun collectRunPoints(psiFile: PsiFile, document: Document, project: Project): Li
     ProgressManager.checkCanceled()
 
     val contributors = DumbService.getInstance(project)
-      .filterByDumbAwareness(RunLineMarkerContributor.EXTENSION.allForLanguageOrAny(element.language))
+      .filterByDumbAwareness(RunLineMarkerContributor.EXTENSION.allForLanguageOrAny(element.language, project))
 
-    var bestInfo: Info? = null
+    var bestInfo: RunLineMarkerContributorBase.InfoBase? = null
     for (contributor in contributors) {
       val info = contributor.getInfo(element)
                  ?: contributor.getSlowInfo(element)
@@ -794,7 +794,7 @@ fun collectRunPoints(psiFile: PsiFile, document: Document, project: Project): Li
       if (!result.containsKey(line)) {
         val configFromContext = findConfigurationFromContext(element) ?: continue
         val tooltip = try {
-          bestInfo.tooltipProvider?.apply(element)
+          bestInfo.tooltipProvider?.invoke(element)
         }
         catch (_: Exception) {
           null
@@ -885,7 +885,6 @@ fun resolveRunConfigurationFromCodeLocation(
   return settings
 }
 
-@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RunPoint(
   @property:McpDescription("1-based line number of the executable code location.")

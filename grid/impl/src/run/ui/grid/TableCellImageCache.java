@@ -1,6 +1,5 @@
 package com.intellij.database.run.ui.grid;
 
-import com.intellij.database.run.ui.ResultViewWithRows;
 import com.intellij.idea.AppMode;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.impl.InternalUICustomization;
@@ -50,13 +49,13 @@ public final class TableCellImageCache {
   private CacheImpl myImageCache;
   private Map<TableCellRenderer, CachingCellRendererWrapper> myCellRendererWrappers;
 
-  private final ResultViewWithRows myTable;
+  private final CacheComponent myTable;
   private int myCacheLevel;
   private boolean myWrappedGraphics;
   private final Random myRandom = new Random();
   private final boolean myCacheEnabled;
 
-  public TableCellImageCache(@NotNull ResultViewWithRows table, @NotNull Disposable disposable) {
+  public TableCellImageCache(@NotNull CacheComponent table, @NotNull Disposable disposable) {
     myTable = table;
     myCacheEnabled = Registry.is("database.grid.render.cache");
     reset();
@@ -153,10 +152,6 @@ public final class TableCellImageCache {
 
     public void clearCache() {
       myImageCache.clear();
-    }
-
-    public @NotNull TableCellRenderer getDelegate() {
-      return myWrappee;
     }
 
     @Override
@@ -267,7 +262,7 @@ public final class TableCellImageCache {
       RepaintManager.currentManager(c).setDoubleBufferingEnabled(false);
       c.setOpaque(true);
       c.setBackground(myIsSelected || !hasAlpha ? c.getBackground() : Gray.TRANSPARENT);
-      if (c instanceof CellRendererPanel) ((CellRendererPanel)c).setSelected(myIsSelected || !hasAlpha);
+      if (c instanceof CellRendererPanel rendererPanel) rendererPanel.setSelected(myIsSelected || !hasAlpha);
 
       Graphics2D g = image.createGraphics();
       try {

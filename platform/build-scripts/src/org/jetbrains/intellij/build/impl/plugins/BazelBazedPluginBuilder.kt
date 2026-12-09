@@ -9,6 +9,8 @@ import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import org.jetbrains.intellij.build.BuildContext
+import org.jetbrains.intellij.build.JvmArchitecture
+import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.PLUGIN_XML_RELATIVE_PATH
 import org.jetbrains.intellij.build.SearchableOptionSetDescriptor
 import org.jetbrains.intellij.build.classPath.PluginBuildResult
@@ -29,6 +31,8 @@ import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
 import java.nio.file.Path
 import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 
 internal data class PluginsSplitByBuildingMethod(
@@ -39,7 +43,8 @@ internal data class PluginsSplitByBuildingMethod(
 internal data class PluginBuiltByBazelDescriptor(
   val mainModule: String,
   val bazelTarget: String,
-  val pluginDistributionDirectory: Path,
+  /** The `<target name>_dist` directory of [bazelTarget]. It holds the plugin directory, `packed-modules.yaml` and `file-attributes.txt`. */
+  val distributionDirectory: Path,
 )
 
 internal fun partitionPluginsByBuildingMethod(pluginLayouts: Collection<PluginLayout>, buildContext: BuildContext): PluginsSplitByBuildingMethod {
@@ -52,9 +57,10 @@ internal fun partitionPluginsByBuildingMethod(pluginLayouts: Collection<PluginLa
   val pluginsToBuildByBazel = ArrayList<PluginBuiltByBazelDescriptor>()
   for (layout in pluginLayouts) {
     val bazelTargetDescription = outputProvider.findPluginDistributionTargetDescription(layout.mainModule)
-    // An entry with no `target` is one that only records the plugin's dev-distribution content target, which says
+    // An entry with no `target` is one that only records the plugin's distribution content target, which says
     // nothing about whether Bazel can package the plugin - `ij_plugin` is what does, and it is opt-in per descriptor.
-    if (bazelTargetDescription != null && bazelTargetDescription.target.isNotEmpty()) {
+    // The `ij_plugin` target gives the cross-platform variant here, so a layout for some platforms only stays with the build scripts.
+    if (bazelTargetDescription != null && bazelTargetDescription.target.isNotEmpty() && !isPlatformSpecific(layout)) {
       pluginsToBuildByBazel.add(PluginBuiltByBazelDescriptor(layout.mainModule, bazelTargetDescription.target, buildContext.paths.projectHome.resolve(bazelTargetDescription.distributionDirectory)))
     }
     else {
@@ -62,6 +68,11 @@ internal fun partitionPluginsByBuildingMethod(pluginLayouts: Collection<PluginLa
     }
   }
   return PluginsSplitByBuildingMethod(pluginsToBuildByScripts, pluginsToBuildByBazel)
+}
+
+private fun isPlatformSpecific(layout: PluginLayout): Boolean {
+  val restrictions = layout.bundlingRestrictions
+  return restrictions.supportedOs != OsFamily.ALL || restrictions.supportedArch != JvmArchitecture.ALL
 }
 
 internal fun buildPluginsByBazel(
@@ -101,16 +112,26 @@ internal fun buildPluginsByBazel(
 
   val buildResults = spanBuilder("copy plugins built by Bazel").use {
     plugins.mapConcurrent { plugin ->
-      if (!plugin.pluginDistributionDirectory.exists()) {
-        buildContext.messages.logErrorAndThrow("Cannot copy the plugin distribution for '${plugin.mainModule}' because '${plugin.pluginDistributionDirectory}' does not exist")
+      if (!plugin.distributionDirectory.exists()) {
+        buildContext.messages.logErrorAndThrow("Cannot copy the plugin distribution for '${plugin.mainModule}' because '${plugin.distributionDirectory}' does not exist")
       }
-      val pluginTargetDir = targetDir.resolve(plugin.pluginDistributionDirectory.name)
-      copyDir(plugin.pluginDistributionDirectory, pluginTargetDir)
-      val packedModulesPath = plugin.pluginDistributionDirectory.parent.resolve("packed-modules.yaml")
+      val pluginDirectories = plugin.distributionDirectory.listDirectoryEntries().filter { it.isDirectory() }
+      val pluginDirectory = pluginDirectories.singleOrNull()
+                            ?: error("Cannot copy the plugin distribution for '${plugin.mainModule}' because '${plugin.distributionDirectory}' " +
+                                     "must contain one directory, but it contains ${pluginDirectories.map { it.name }}")
+      val pluginTargetDir = targetDir.resolve(pluginDirectory.name)
+      copyDir(pluginDirectory, pluginTargetDir)
+      val packedModulesPath = plugin.distributionDirectory.resolve("packed-modules.yaml")
       if (!packedModulesPath.exists()) {
         buildContext.messages.logErrorAndThrow("Cannot build '${plugin.mainModule}' because '${packedModulesPath}' does not exist")
       }
       val distributionFileEntries = readPackedModules(packedModulesPath, plugin.mainModule, pluginTargetDir, buildContext.outputProvider)
+      val fileAttributesPath = plugin.distributionDirectory.resolve(IJ_PLUGIN_FILE_ATTRIBUTES_FILE_NAME)
+      if (!fileAttributesPath.exists()) {
+        buildContext.messages.logErrorAndThrow("Cannot build '${plugin.mainModule}' because '${fileAttributesPath}' does not exist")
+      }
+      val fileModes = readIjPluginFileModes(fileAttributesPath)
+      applyIjPluginFileModes(pluginTargetDir, fileModes)
       if (searchableOptionSet != null) {
         // `ij_plugin` never packs searchable options: the index is produced by running the IDE assembled from
         // index-free plugin distributions, so it can only be added to the distribution afterwards
@@ -128,7 +149,7 @@ internal fun buildPluginsByBazel(
           }
       }
       storeXmlDescriptorsInCache(descriptorCacheContainer.forPlugin(pluginTargetDir), plugin.mainModule, distributionFileEntries)
-      val pluginBuildResult = PluginBuildResult(plugin.mainModule, pluginTargetDir, os = null, arch = null, distributionFileEntries)
+      val pluginBuildResult = PluginBuildResult(plugin.mainModule, pluginTargetDir, os = null, arch = null, distributionFileEntries, fileModes)
       if (pluginBuilt != null) {
         val additionalEntries = pluginBuilt(pluginBuildResult, null, pluginTargetDir)
         pluginBuildResult.copy(distribution = distributionFileEntries + additionalEntries)
@@ -173,7 +194,7 @@ internal fun computeSearchableOptionsInjections(
   return entriesByJar.map { SearchableOptionsInjection(it.key, it.value) }
 }
 
-private fun getPluginId(mainModule: String, buildContext: BuildContext): String {
+internal fun getPluginId(mainModule: String, buildContext: BuildContext): String {
   val module = buildContext.outputProvider.findRequiredModule(mainModule)
   return (buildContext as BuildContextImpl).jarPackagerDependencyHelper.getPluginIdByModule(module)
 }

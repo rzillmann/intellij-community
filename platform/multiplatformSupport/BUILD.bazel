@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.multiplatformSupport` start
@@ -21,30 +22,12 @@ jvm_library(
         "//libraries/jetbrains/annotations",
     ],
 )
-
-jvm_library(
-    name = "multiplatformSupport_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.multiplatformSupport",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":multiplatformSupport",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.multiplatformSupport` end
 
 ### auto-generated section `iml intellij.platform.multiplatformSupport` start
-exports_files(
-    [
-        "intellij.platform.multiplatformSupport.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.multiplatformSupport",
+    resources = False,
+    target = "multiplatformSupport",
 )
 ### auto-generated section `iml intellij.platform.multiplatformSupport` end

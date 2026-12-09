@@ -73,6 +73,7 @@ import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtEnumEntrySuperclassReferenceExpression
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -89,7 +90,6 @@ import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isExpectDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.parameterIndex
 import org.jetbrains.kotlin.psi.psiUtil.parents
-import org.jetbrains.kotlin.utils.addToStdlib.popLast
 
 data class KotlinReferencesSearchOptions(
     val acceptCallableOverrides: Boolean = false,
@@ -168,7 +168,7 @@ class KotlinAliasedImportedElementSearcher : QueryExecutorBase<PsiReference, Ref
         private val mySession: SearchSession
     ) : RequestResultProcessor(myTarget) {
         override fun processTextOccurrence(element: PsiElement, offsetInElement: Int, consumer: Processor<in PsiReference>): Boolean {
-            val importStatement = element.parent as? KtImportDirective ?: return true
+            val importStatement = (element as? KtExpression)?.parent as? KtImportDirective ?: return true
             val alias = importStatement.alias ?: return true
             val importAlias = alias.name ?: return true
 
@@ -201,13 +201,24 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
 
         fun executeLongRunningTasks() {
             while (longTasks.isNotEmpty()) {
-                longTasks.popLast()()
+                longTasks.removeAt(longTasks.lastIndex)()
+            }
+        }
+
+        /**
+         * ensure to execute conventions search after current search has already processed the usages
+         */
+        private fun scheduleConventionSearch(createSearcher: (SearchRequestCollector) -> OperatorReferenceSearcher<*>?) {
+            val conventionCollector = SearchRequestCollector(queryParameters.optimizer.searchSession)
+            val searcher = createSearcher(conventionCollector) ?: return
+            queryParameters.optimizer.searchCustom {
+                searcher.processOperatorUsages() && PsiSearchHelper.getInstance(queryParameters.project).processRequests(conventionCollector, consumer)
             }
         }
 
         fun process() {
             var element: SmartPsiElementPointer<PsiElement>? = null
-            var classNameForCompanionObject: String? = null
+
 
             val (elementToSearchPointer: SmartPsiElementPointer<PsiNamedElement>, effectiveSearchScope) =
                 DumbService.getInstance(queryParameters.project).runReadActionInSmartMode( Computable{
@@ -222,7 +233,6 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                 val effectiveSearchScope = queryParameters.effectiveSearchScope(elementToSearch)
 
                 element = SmartPointerManager.createPointer(psiElement)
-                classNameForCompanionObject = elementToSearch.getClassNameForCompanionObject()
 
                 SmartPointerManager.createPointer(elementToSearch) to effectiveSearchScope
             }) ?: return
@@ -250,7 +260,7 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                         }
                     }
 
-                    classNameForCompanionObject?.let { name ->
+                    elementToSearch.getClassNameForCompanionObject()?.let { name ->
                         longTasks.add {
                             runReadAction { elementToSearchPointer.element }?.let { elementToSearch ->
                                 queryParameters.optimizer.searchWord(
@@ -270,7 +280,7 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                     }
                 }
 
-                if (runReadAction { elementToSearchPointer.element is KtElement && !isOnlyKotlinSearch(effectiveSearchScope) }) {
+                if (elementToSearchPointer.element is KtElement && !isOnlyKotlinSearch(effectiveSearchScope)) {
                     longTasks.add {
                         DumbService.getInstance(queryParameters.project).runReadActionInSmartMode(Runnable {
                             element?.element?.let(::searchLightElements)
@@ -278,15 +288,12 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                     }
                 }
 
-                element?.element?.takeIf { it is KtFunction || it is PsiMethod }?.let { _ ->
-                    element.element?.let {
+                scheduleConventionSearch { conventionCollector ->
+                    element?.element?.takeIf { it is KtFunction || it is PsiMethod }?.let { target ->
                         OperatorReferenceSearcher.create(
-                            it, effectiveSearchScope, consumer, queryParameters.optimizer, kotlinOptions
+                            target, effectiveSearchScope, consumer, conventionCollector, kotlinOptions
                         )
                     }
-                        ?.let { searcher ->
-                            longTasks.add { searcher.run() }
-                        }
                 }
 
                 element?.element?.takeIf { (it as? KtConstructor<*>)?.containingClass()?.isEnum() == true }?.let { el ->
@@ -350,35 +357,26 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
 
         @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
         private fun searchLightElements(element: PsiElement) {
-            val project = element.project
             when (element) {
                 is KtClassOrObject -> {
                     processKtClassOrObject(element)
                 }
 
                 is KtConstructor<*> -> {
-                    val psiMethods = findAllRelatedActualsOrSelf(element)
-                        .filterIsInstance<KtConstructor<*>>()
-                        .flatMap { getLightClassMethods(it) }
-
-                    psiMethods.forEach { psiMethod ->
-                        val pointer = psiMethod.createSmartPointer()
-                        longTasks.add {
-                            runReadAction { pointer.element }?.let {
-                                MethodReferencesSearch.search(
-                                    it,
-                                    queryParameters.effectiveSearchScope.excludeFileTypes(
-                                        project, KotlinFileType.INSTANCE
-                                    ),
-                                    true
-                                ).forEach(consumer)
-                            }
-                        }
+                    val containingClass = element.containingClass()
+                    if (containingClass?.isAnnotation() == true) {
+                        searchLightElements(containingClass)
+                        return
                     }
+                    searchLightMethods<KtConstructor<*>>(element)
                 }
 
                 is KtNamedFunction -> {
-                    element.name?.let { getLightClassMethods(element).forEach(::searchNamedElement) }
+                    if (kotlinOptions.acceptCallableOverrides) {
+                        searchLightMethods<KtNamedFunction>(element)
+                    } else {
+                        element.name?.let { getLightClassMethods(element).forEach(::searchNamedElement) }
+                    }
 
                     processStaticsFromCompanionObject(element)
                 }
@@ -388,7 +386,11 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                             .filterIsInstance<KtProperty>()
                             .map { getLightClassPropertyMethods(it) }
                     propertyAccessors.forEach { propertyAccessor ->
-                        propertyAccessor.allDeclarations.forEach(::searchNamedElement)
+                        if (kotlinOptions.acceptCallableOverrides) {
+                            searchMethodReferences(propertyAccessor)
+                        } else {
+                            propertyAccessor.allDeclarations.forEach(::searchNamedElement)
+                        }
                     }
                     processStaticsFromCompanionObject(element)
                 }
@@ -425,21 +427,37 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
             }
         }
 
+        @RequiresReadLock
+        private inline fun <reified T: KtFunction> searchLightMethods(element: T) {
+            val psiMethods = findAllRelatedActualsOrSelf(element)
+                .filterIsInstance<T>()
+                .flatMap { getLightClassMethods(it) }
+
+            searchMethodReferences(psiMethods)
+        }
+
+        @RequiresReadLock
+        private fun searchMethodReferences(psiMethods: Iterable<PsiMethod>) {
+            psiMethods.forEach { psiMethod ->
+                val pointer = psiMethod.createSmartPointer()
+                queryParameters.optimizer.searchCustom {
+                    val method = runReadAction { pointer.element } ?: return@searchCustom true
+                    MethodReferencesSearch.search(
+                        method,
+                        runReadAction { queryParameters.effectiveSearchScope(method) },
+                        true
+                    ).forEach(consumer)
+                }
+            }
+        }
+
         @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
         private fun searchPropertyAccessorMethods(origin: KtParameter) {
             val lightMethods = findAllRelatedActualsOrSelf(origin)
                 .filterIsInstance<KtParameter>()
-                .flatMap { it.toLightElements() }
-                .toList()
-            val namedElements = lightMethods.filterDataClassComponentsIfDisabled(kotlinOptions).filterIsInstance<PsiMethod>()
-            for (element in namedElements) {
-                val pointer = element.createSmartPointer()
-                longTasks.add {
-                    runReadAction { pointer.element }?.let {
-                        MethodReferencesSearch.search(it, queryParameters.effectiveSearchScope, true).forEach(consumer)
-                    }
-                }
-            }
+                .flatMap { getLightClassPropertyMethods(it) }
+                .filterDataClassComponentsIfDisabled(kotlinOptions)
+            searchMethodReferences(lightMethods)
         }
 
         /**
@@ -497,16 +515,18 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                         searchNamedElement(element, componentMethodName)
 
                         if (kotlinOptions.searchForComponentConventions) {
-                            val componentIndex = element.parameterIndex()
-                            val searcher = DestructuringDeclarationReferenceSearcher(
-                                element,
-                                componentIndex + 1,
-                                queryParameters.effectiveSearchScope,
-                                consumer,
-                                queryParameters.optimizer,
-                                kotlinOptions
-                            )
-                            longTasks.add { searcher.run() }
+                            scheduleConventionSearch { conventionCollector ->
+                                val param = elementPointer.element as? KtParameter ?: return@scheduleConventionSearch null
+                                val componentIndex = element.parameterIndex()
+                                DestructuringDeclarationReferenceSearcher(
+                                    param,
+                                    componentIndex + 1,
+                                    queryParameters.effectiveSearchScope,
+                                    consumer,
+                                    conventionCollector,
+                                    kotlinOptions
+                                )
+                            }
                         }
                     }
 
@@ -536,10 +556,13 @@ class KotlinReferencesSearcher : QueryExecutorBase<PsiReference, ReferencesSearc
                 it.name == componentMethodName && it.parameterList.parametersCount == 0
             }?.let {
                 searchNamedElement(it)
-
-                OperatorReferenceSearcher.create(
-                    it, queryParameters.effectiveSearchScope, consumer, queryParameters.optimizer, kotlinOptions
-                )?.let { searcher -> longTasks.add { searcher.run() } }
+                val pointer = it.createSmartPointer()
+                scheduleConventionSearch { conventionCollector ->
+                    val method = pointer.element ?: return@scheduleConventionSearch null
+                    OperatorReferenceSearcher.create(
+                        method, queryParameters.effectiveSearchScope, consumer, conventionCollector, kotlinOptions
+                    )
+                }
             }
         }
 

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.ml.models.local` start
@@ -17,6 +18,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/indexing-api:indexing"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -26,45 +28,17 @@ jvm_library(
         "//platform/core-impl",
         "//platform/platform-impl:ide-impl",
         "//platform/ide-core-impl",
-        "//platform/indexing-api:indexing",
         "//platform/projectModel-api:projectModel",
         "//platform/lang-impl",
         "//platform/util-ex",
     ],
 )
-
-jvm_library(
-    name = "ml-models-local_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.ml.models.local",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":ml-models-local",
-        "//libraries/gson:gson_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core-impl:ide-core-impl_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.ml.models.local` end
 
 ### auto-generated section `iml intellij.ml.models.local` start
-exports_files(
-    [
-        "intellij.ml.models.local.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.ml.models.local",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    target = "ml-models-local",
 )
 ### auto-generated section `iml intellij.ml.models.local` end

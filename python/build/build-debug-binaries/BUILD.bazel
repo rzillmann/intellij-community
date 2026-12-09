@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.pycharm.community.build.debugBinaries` start
@@ -10,25 +11,12 @@ jvm_library(
     module_name = "intellij.pycharm.community.build.debugBinaries",
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "pycharm-community-build-debugBinaries_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.pycharm.community.build.debugBinaries",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":pycharm-community-build-debugBinaries"],
-)
 ### auto-generated section `build intellij.pycharm.community.build.debugBinaries` end
 
 ### auto-generated section `iml intellij.pycharm.community.build.debugBinaries` start
-exports_files(
-    [
-        "intellij.pycharm.community.build.debugBinaries.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.pycharm.community.build.debugBinaries",
+    resources = False,
+    target = "pycharm-community-build-debugBinaries",
 )
 ### auto-generated section `iml intellij.pycharm.community.build.debugBinaries` end

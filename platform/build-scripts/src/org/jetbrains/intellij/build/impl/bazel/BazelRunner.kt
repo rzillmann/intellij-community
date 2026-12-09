@@ -6,6 +6,10 @@ import org.jetbrains.intellij.build.io.runProcess
 import kotlin.io.path.exists
 import kotlin.io.path.pathString
 
+/**
+ * Runs `bazel.cmd build` of [targets] in the project home of [buildContext], for a build that does not run under Bazel.
+ * The outputs are in `out/bazel-bin` of the project home.
+ */
 internal fun runBazelBuild(targets: List<String>, additionalArguments: List<String>, buildContext: BuildContext) {
   val projectHome = buildContext.paths.projectHome
   val bazelExecutable = projectHome.resolve("bazel.cmd")

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -10,7 +11,7 @@ fleet_wasmjs_module(
     plugins = ["@community//fleet/compiler-plugins/expects:expects-plugin"],
     visibility = ["//visibility:public"],
     exports = ["@community//fleet/util/multiplatform:wasmjs_module_lib"],
-    deps = ["@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib"],
+    deps = ["@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib"],
 )
 
 ### auto-generated section `dev fleet.util.codepoints` start
@@ -58,32 +59,12 @@ jvm_library(
         ":fleet_util_multiplatform_provided",
     ],
 )
-
-jvm_library(
-    name = "codepoints_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_codepoints",
-    module_name = "fleet.util.codepoints",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":codepoints",
-        "//fleet/util/multiplatform",
-        "//fleet/util/multiplatform:multiplatform_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.util.codepoints` end
 
 ### auto-generated section `iml fleet.util.codepoints` start
-exports_files(
-    [
-        "fleet.util.codepoints.iml",
-        "resources/fleet.util.codepoints.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.util.codepoints",
+    descriptors = ["resources/fleet.util.codepoints.xml"],
+    target = "codepoints",
 )
 ### auto-generated section `iml fleet.util.codepoints` end

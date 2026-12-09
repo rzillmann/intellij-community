@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -31,34 +32,13 @@ jvm_library(
         "//libraries/jetbrains/annotations",
     ],
 )
-
-jvm_library(
-    name = "ml_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.ml",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":ml",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.ml` end
 
 ### auto-generated section `iml intellij.platform.ml` start
-exports_files(
-    [
-        "intellij.platform.ml.iml",
-        "resources/META-INF/ml-api.xml",
-        "resources/intellij.platform.ml.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.ml",
+    descriptors = ["resources/intellij.platform.ml.xml"],
+    target = "ml",
+    exports = ["resources/META-INF/ml-api.xml"],
 )
 ### auto-generated section `iml intellij.platform.ml` end

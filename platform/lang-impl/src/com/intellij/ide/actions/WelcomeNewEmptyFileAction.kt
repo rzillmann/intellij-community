@@ -2,20 +2,23 @@
 package com.intellij.ide.actions
 
 import com.intellij.ide.IdeBundle
-import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.scratch.RootType
-import com.intellij.ide.scratch.ScratchFileActions
-import com.intellij.ide.scratch.ScratchFileActions.ChangeLanguageAction
 import com.intellij.ide.scratch.ScratchFileCreationHelper
+import com.intellij.ide.scratch.ScratchFileCreator
+import com.intellij.ide.scratch.ScratchFileService
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.trustedProjects.TrustedProjectsLocator
 import com.intellij.ide.ui.WindowFocusFrontendService
 import com.intellij.ide.util.DeleteHandler
 import com.intellij.ide.welcomeScreen.WelcomeUtils
-import com.intellij.idea.ActionsBundle
+import com.intellij.idea.AppMode
+import com.intellij.internal.statistic.eventLog.events.EventPair
+import com.intellij.lang.Language
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.actionSystem.impl.FusAwareAction
 import com.intellij.openapi.application.ApplicationBundle
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.undo.UndoUtil
@@ -24,22 +27,25 @@ import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.fileEditor.ex.IdeDocumentHistory
-import com.intellij.openapi.fileEditor.impl.EditorWindow
+import com.intellij.openapi.fileEditor.FileEditorManagerKeys
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistory
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.NonProjectFileWritingAccessExtension
 import com.intellij.openapi.fileEditor.impl.NonProjectFileWritingAccessProvider
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectCloseHandler
+import com.intellij.openapi.project.impl.getPostOpenEditorsDeferred
+import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.ui.MessageConstants.YesNoCancelResult
 import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages
-import com.intellij.openapi.util.Condition
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.findFile
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
 import com.intellij.util.Consumer
@@ -48,7 +54,25 @@ import com.intellij.util.containers.toArray
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
 
-internal class WelcomeNewEmptyFileAction : DumbAwareAction() {
+/**
+ * The extension of the new Home file.
+ * [WelcomeNewEmptyFileAction] uses it when the data context has no [WELCOME_NEW_LANGUAGE].
+ * For example, the language plugin is disabled.
+ */
+@ApiStatus.Internal
+@JvmField
+val WELCOME_NEW_FILE_EXTENSION: DataKey<String> = DataKey.create("WelcomeNewFileExtension")
+
+/**
+ * The language of the new Home file.
+ * [WelcomeNewEmptyFileAction] creates an empty file in this language.
+ * The action does not read [CommonDataKeys.LANGUAGE], because the focused editor also sets that key.
+ */
+@ApiStatus.Internal
+@JvmField
+val WELCOME_NEW_LANGUAGE: DataKey<Language> = DataKey.create("WelcomeNewFileLanguage")
+
+internal class WelcomeNewEmptyFileAction : DumbAwareAction(), FusAwareAction {
   override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
   override fun update(e: AnActionEvent) {
@@ -61,31 +85,19 @@ internal class WelcomeNewEmptyFileAction : DumbAwareAction() {
     val context = ScratchFileCreationHelper.Context()
     context.defaultRootType = WelcomeFilesRootType.Util.instance
     context.filePrefix = "Untitled"
-    context.language = CommonDataKeys.LANGUAGE.getData(e.dataContext)
+    context.language = WELCOME_NEW_LANGUAGE.getData(e.dataContext)
     if (context.language == null) {
-      context.fileExtension = "txt"
+      context.fileExtension = WELCOME_NEW_FILE_EXTENSION.getData(e.dataContext)
     }
     else {
       context.prepareText = false
     }
-    ScratchFileActions.doCreateNewScratch(project, context, e.dataContext)
-  }
-}
-
-internal class WelcomeChangeLanguageAction : ChangeLanguageAction() {
-  override fun update(e: AnActionEvent) {
-    val project = e.project
-    if (project != null && !WelcomeUtils.isWelcomeProject(project)) {
-      e.presentation.isEnabledAndVisible = false
-    }
-    else {
-      super.update(e)
+    if (ScratchFileCreator.doCreateNewScratch(project, context, e.dataContext) != null) {
+      rememberWelcomeNewFile(e, context.language)
     }
   }
 
-  override fun fileFilter(project: Project): Condition<VirtualFile> {
-    return Condition { file -> !file.isDirectory() && WelcomeFilesRootType.Util.instance.containsFile(file) }
-  }
+  override fun getAdditionalUsageData(event: AnActionEvent): List<EventPair<*>> = welcomeNewFileUsageData(event)
 }
 
 @ApiStatus.Internal
@@ -100,47 +112,49 @@ class WelcomeFilesRootType : RootType("HomeFiles", "") {
   }
 }
 
-internal class WelcomeNonProjectFileWritingAccessExtension : NonProjectFileWritingAccessExtension {
-  override fun isWritable(file: VirtualFile): Boolean {
-    val project = ProjectUtil.getActiveProject()
-    return project != null && WelcomeFilesRootType.Util.isWelcomeFile(project, file)
+/**
+ * Opens every Home file that has no editor after the welcome project restores its editors.
+ * A file opens without the focus and does not become the selected tab.
+ * A remote dev host opens nothing, because the client restores the editors.
+ */
+internal class WelcomeFilesReopenActivity : ProjectActivity {
+  override suspend fun execute(project: Project) {
+    if (AppMode.isRemoteDevHost() || !WelcomeUtils.isWelcomeProject(project)) {
+      return
+    }
+    // null when the project opens without a frame
+    val postOpenEditors = project.getPostOpenEditorsDeferred() ?: return
+    postOpenEditors.await()
+    if (FileEditorManagerKeys.DO_NOT_REOPEN_FILES.isIn(project)) {
+      return
+    }
+
+    val root = ScratchFileService.getInstance().getVirtualFile(WelcomeFilesRootType.Util.instance) ?: return
+    val files = root.children.filter { !it.isDirectory }.sortedBy { it.name }
+    if (files.isEmpty()) {
+      return
+    }
+
+    val fileEditorManager = FileEditorManager.getInstanceAsync(project)
+    val request = FileEditorOpenRequest.defaults().withSelectAsCurrent(false)
+    for (file in files) {
+      if (!project.isDisposed && file.isValid && !fileEditorManager.isFileOpen(file)) {
+        fileEditorManager.openFile(file, request)
+      }
+    }
   }
 }
 
-@ApiStatus.Internal
-class WelcomeSaveFileAction : DumbAwareAction() {
-  override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
-
-  override fun update(event: AnActionEvent) {
-    val project = event.project
-    event.presentation.isEnabledAndVisible = project != null && isWelcomeFile(project, event)
-    event.presentation.text = ActionsBundle.message("action.WelcomeSaveFileAction.text")
-  }
-
-  override fun actionPerformed(event: AnActionEvent) {
-    val project = event.project ?: return
-    val file = getFile(project, event) ?: return
-    saveWelcomeFileAs(project, file, true)
-  }
-
-  @ApiStatus.Internal
-  fun isWelcomeFile(project: Project, event: AnActionEvent): Boolean = getFile(project, event) != null
-
-  private fun getFile(project: Project, event: AnActionEvent): VirtualFile? {
+/**
+ * Lets the user write a Home file and a standalone file that is open at Home.
+ * An open file stays writable in a later session, where the access granted on the first open is gone.
+ */
+internal class WelcomeNonProjectFileWritingAccessExtension(private val project: Project) : NonProjectFileWritingAccessExtension {
+  override fun isWritable(file: VirtualFile): Boolean {
     if (!WelcomeUtils.isWelcomeProject(project)) {
-      return null
+      return false
     }
-    val document = event.getData(CommonDataKeys.EDITOR)?.document
-    val file = if (document == null) {
-      event.getData(EditorWindow.DATA_KEY)?.getContextFile() ?: return null
-    }
-    else {
-      FileDocumentManager.getInstance().getFile(document) ?: return null
-    }
-    if (!WelcomeFilesRootType.Util.instance.containsFile(file)) {
-      return null
-    }
-    return file
+    return WelcomeFilesRootType.Util.instance.containsFile(file) || FileEditorManager.getInstance(project).isFileOpen(file)
   }
 }
 
@@ -181,9 +195,11 @@ private fun closeWelcomeFilesWithProject(project: Project, files: List<VirtualFi
 @ApiStatus.Internal
 @YesNoCancelResult
 fun askSaveWelcomeFile(file: VirtualFile, project: Project): Int {
-  return MessageDialogBuilder.yesNoCancel(IdeBundle.message("welcome.file.dialog.title", file.name),
-                                          IdeBundle.message("welcome.file.dialog.messages"))
+  val result = MessageDialogBuilder.yesNoCancel(IdeBundle.message("welcome.file.dialog.title", file.name),
+                                                IdeBundle.message("welcome.file.dialog.messages"))
     .yesText(IdeBundle.message("button.save")).noText(ApplicationBundle.message("settings.switch.project.button.dont.save")).show(project)
+  WelcomeFilesUsageCollector.logCloseDialogClosed(project, result, 1)
+  return result
 }
 
 /**
@@ -194,11 +210,13 @@ fun askSaveWelcomeFile(file: VirtualFile, project: Project): Int {
 @YesNoCancelResult
 fun askSaveWelcomeFiles(files: List<VirtualFile>, project: Project): Int {
   files.singleOrNull()?.let { return askSaveWelcomeFile(it, project) }
-  return MessageDialogBuilder.yesNoCancel(IdeBundle.message("welcome.files.dialog.title"),
-                                          IdeBundle.message("welcome.files.dialog.messages",
-                                                            files.size.toString(),
-                                                            files.joinToString("<br>") { it.name }))
+  val result = MessageDialogBuilder.yesNoCancel(IdeBundle.message("welcome.files.dialog.title"),
+                                                IdeBundle.message("welcome.files.dialog.messages",
+                                                                  files.size.toString(),
+                                                                  files.joinToString("<br>") { it.name }))
     .yesText(IdeBundle.message("button.save")).noText(ApplicationBundle.message("settings.switch.project.button.dont.save")).show(project)
+  WelcomeFilesUsageCollector.logCloseDialogClosed(project, result, files.size)
+  return result
 }
 
 /**
@@ -226,7 +244,12 @@ fun saveWelcomeFileAs(project: Project, file: VirtualFile, closeCurrentTab: Bool
         if (!file.isValid) {
           return@Runnable
         }
-        writeFile(FileDocumentManager.getInstance(), file, targetFile)
+
+        val fileDocumentManager = FileDocumentManager.getInstance()
+        writeFile(fileDocumentManager, file, targetFile)
+        fileDocumentManager.getCachedDocument(targetFile)?.let {
+          PsiDocumentManager.getInstance(project).commitDocument(it)
+        }
 
         ApplicationManager.getApplication().invokeLater(
           {
@@ -261,6 +284,7 @@ private fun doSaveFileOnExit(project: Project, file: VirtualFile): Boolean {
 
 private fun showSaveFileDialog(project: Project, file: VirtualFile): VirtualFile? {
   val descriptor = FileSaverDescriptor(IdeBundle.message("dialog.title.save.as"), IdeBundle.message("label.choose.target.file"))
+  file.extension?.let { descriptor.withExtensionFilter(it) }
   val dialog = FileChooserFactory.getInstance().createSaveFileDialog(descriptor, project)
 
   val fileWrapper = dialog.save(Path.of(SystemProperties.getUserHome()), file.name)
@@ -269,11 +293,10 @@ private fun showSaveFileDialog(project: Project, file: VirtualFile): VirtualFile
 }
 
 private fun doSaveFilesOnExit(project: Project, files: List<VirtualFile>): Boolean {
-  var targetDirRef: VirtualFile? = null
-  val dialog = FileChooserFactory.getInstance().createPathChooser(FileChooserDescriptorFactory.singleDir(), project, null)
-  dialog.choose(VfsUtil.getUserHomeDir(), Consumer { targetDirRef = it.firstOrNull() })
-
-  val targetDir = targetDirRef ?: return false
+  val targetDir = FileChooserFactory.getInstance()
+    .createFileChooser(FileChooserDescriptorFactory.singleDir(), project, null)
+    .choose(project, VfsUtil.getUserHomeDir())
+    .firstOrNull() ?: return false
 
   ApplicationManager.getApplication().runWriteAction(Runnable {
     val manager = FileDocumentManager.getInstance()

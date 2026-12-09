@@ -82,7 +82,10 @@ sealed interface EelExecApi {
   }
 
   /**
-   * Options for [spawnProcess]: the executable plus how to run it (arguments, working directory, environment, terminal mode, lifetime).
+   * Options for [spawnProcess]: the executable, its arguments, and how to run it (working directory, environment, terminal mode,
+   * standard stream redirection, lifetime).
+   *
+   * [EelExecWindowsApi.ExecuteProcessWindowsOptions] extends this interface with a raw command line and two `CreateProcessW` flags.
    *
    * Normally built fluently via the [spawnProcess] builder rather than implemented directly.
    */
@@ -112,6 +115,10 @@ sealed interface EelExecApi {
      * This terminal should also be set in `TERM` environment variable, so setting it in [env] worth doing.
      * If not set, `xterm` will be used as a most popular one.
      *
+     * A pty owns all three standard streams, so it merges `stderr` into `stdout` and it ignores no redirection.
+     * Keep [stdIn], [stdOut] and [stdErr] at their default `Pipe` value together with [Pty].
+     * An implementation rejects any other combination with an [ExecuteProcessException].
+     *
      * See `termcap(2)`, `terminfo(2)`, `ncurses(3X)` and ISBN `0937175226`.
      */
     @get:ApiStatus.Experimental
@@ -131,16 +138,44 @@ sealed interface EelExecApi {
     /**
      * Either an *absolute* path to the executable file or a binary name.
      *
-     * When it's a binary name, the corresponginf executable is searched in the environment variable `PATH`.
+     * When it's a binary name, the corresponding executable is searched in the environment variable `PATH`.
+     *
+     * The Windows options that need `CreateProcessW` are the one exception: the implementation passes this value as
+     * `lpApplicationName`, which searches nothing. See [EelExecWindowsApi.ExecuteProcessWindowsOptions].
      */
     @get:ApiStatus.Experimental
     val exe: String
+
+    /**
+     * Where the process reads its standard input from. [Redirect.Pipe] by default, which makes [EelProcess.stdin] usable.
+     *
+     * Only [Redirect.Pipe] works over IJent. An implementation throws an [ExecuteProcessException] for a value it cannot honour.
+     */
+    @get:ApiStatus.Experimental
+    val stdIn: Redirect get() = Redirect.Pipe
+
+    /**
+     * Where the process writes its standard output to. [Redirect.Pipe] by default, which makes [EelProcess.stdout] usable.
+     *
+     * Only [Redirect.Pipe] works over IJent. An implementation throws an [ExecuteProcessException] for a value it cannot honour.
+     */
+    @get:ApiStatus.Experimental
+    val stdOut: Redirect get() = Redirect.Pipe
+
+    /**
+     * Where the process writes its standard error to. [RedirectStdErrTo.Pipe] by default, which makes [EelProcess.stderr] usable.
+     *
+     * IJent honours every value but [RedirectStdErrTo.File]. An implementation throws an [ExecuteProcessException] for a value it
+     * cannot honour.
+     */
+    @get:ApiStatus.Experimental
+    val stdErr: RedirectStdErrTo get() = RedirectStdErrTo.Pipe
   }
 
+  // TODO VisibleForClasses can't restrict usage of this method.
   @Suppress("FunctionName")
   @ApiStatus.Internal
   @ApiStatus.Obsolete
-  @VisibleToClasses("com.intellij.platform.ijent.impl.base.GrpcIjentExecPosixApi")
   suspend fun `_private useEnvironmentVariableDefaultInFetchLoginShellEnvVariables`(): EnvironmentVariablesOptions.Mode? = null
 
   /**
@@ -483,7 +518,7 @@ sealed interface EelExecApi {
     val message: String
   }
 
-  @Deprecated("Switch to InteractionOptions", replaceWith = ReplaceWith("InteractionOptions"))
+  @Deprecated("Switch to InteractionOptions")
   @ApiStatus.Internal
   sealed interface PtyOrStdErrSettings
 
@@ -518,9 +553,12 @@ sealed interface EelExecApi {
   /**
    * Do not use pty, but redirect `stderr` to [to]
    */
+  @Suppress("DEPRECATION")  // A deprecated class may name its own deprecated enum.
+  @Deprecated("Switch to ExecuteProcessOptions.stdErr", replaceWith = ReplaceWith("stdErr"))
   @ApiStatus.Experimental
   class RedirectStdErr(val to: RedirectTo) : InteractionOptions
 
+  @Deprecated("Switch to RedirectStdErrTo", replaceWith = ReplaceWith("RedirectStdErrTo"))
   @ApiStatus.Experimental
   enum class RedirectTo {
     /**
@@ -532,6 +570,63 @@ sealed interface EelExecApi {
      * `stdout` much like `redirectErrorStream` in JVM
      */
     STDOUT
+  }
+
+  /**
+   * Where [ExecuteProcessOptions.stdIn] or [ExecuteProcessOptions.stdOut] is connected.
+   */
+  @ApiStatus.Experimental
+  sealed interface Redirect {
+    /**
+     * An anonymous pipe to the IDE, reachable through [EelProcess.stdin] or [EelProcess.stdout]. The default.
+     */
+    @ApiStatus.Experimental
+    object Pipe : Redirect
+
+    /**
+     * `/dev/null` on POSIX and `NUL` on Windows, much like `DISCARD` in JVM. The matching [EelProcess] channel reads nothing
+     * and accepts nothing.
+     */
+    @ApiStatus.Experimental
+    object Null : Redirect
+
+    /**
+     * A file in the environment. [ExecuteProcessOptions.stdIn] reads it, and it must exist.
+     * [ExecuteProcessOptions.stdOut] writes it, and it is created when it is absent.
+     */
+    @ApiStatus.Experimental
+    data class File(val path: EelPath) : Redirect
+  }
+
+  /**
+   * Where [ExecuteProcessOptions.stdErr] is connected. Same as [Redirect], plus [Stdout].
+   */
+  @ApiStatus.Experimental
+  sealed interface RedirectStdErrTo {
+    /**
+     * An anonymous pipe to the IDE, reachable through [EelProcess.stderr]. The default.
+     */
+    @ApiStatus.Experimental
+    object Pipe : RedirectStdErrTo
+
+    /**
+     * `/dev/null` on POSIX and `NUL` on Windows, much like `DISCARD` in JVM. [EelProcess.stderr] reads nothing.
+     */
+    @ApiStatus.Experimental
+    object Null : RedirectStdErrTo
+
+    /**
+     * `stdout`, much like `redirectErrorStream` in JVM. [EelProcess.stderr] reads nothing, and both streams arrive through
+     * [EelProcess.stdout].
+     */
+    @ApiStatus.Experimental
+    object Stdout : RedirectStdErrTo
+
+    /**
+     * A file in the environment, created when it is absent.
+     */
+    @ApiStatus.Experimental
+    data class File(val path: EelPath) : RedirectStdErrTo
   }
 }
 
@@ -560,9 +655,16 @@ interface EelExecPosixApi : EelExecApi {
  */
 @ApiStatus.Experimental
 interface EelExecWindowsApi : EelExecApi {
+  /**
+   * Spawns a process on Windows. The builder exposes [ExecuteProcessWindowsOptions], so a caller can add a raw
+   * [ExecuteProcessWindowsOptions.commandLine] or one of the `CreateProcessW` flags to the shared options.
+   */
+  @Throws(ExecuteProcessException::class)
   @ThrowsChecked(ExecuteProcessException::class)
   @ApiStatus.Experimental
-  override suspend fun spawnProcess(@GeneratedBuilder generatedBuilder: ExecuteProcessOptions): EelWindowsProcess
+  override suspend fun spawnProcess(
+    @GeneratedBuilder(ExecuteProcessWindowsOptions::class) generatedBuilder: ExecuteProcessOptions,
+  ): EelWindowsProcess
 
   @ApiStatus.Experimental
   override fun environmentVariables(
@@ -573,6 +675,56 @@ interface EelExecWindowsApi : EelExecApi {
   override val processManagement: EelProcessManagementWindowsApi
 
   interface WindowsEnvironmentVariablesOptions : EelExecApi.EnvironmentVariablesOptions
+
+  /**
+   * Options for [spawnProcess] on Windows: [EelExecApi.ExecuteProcessOptions] plus a raw [commandLine] and two `CreateProcessW` flags.
+   *
+   * Only `CreateProcessW` offers [commandLine], [startSuspended] and [newConsole]. When one of them is set, the implementation calls
+   * it directly, and it passes [exe] as `lpApplicationName`, which searches nothing. Without them, these options run the same way as
+   * [EelExecApi.ExecuteProcessOptions].
+   *
+   * Normally built fluently via the [spawnProcess] builder rather than implemented directly.
+   */
+  @ApiStatus.Experimental
+  interface ExecuteProcessWindowsOptions : ExecuteProcessOptions {
+    /**
+     * The arguments of the process, as one raw string, quoted by the caller. It replaces [args]: an implementation rejects options
+     * that set both with an [ExecuteProcessException].
+     *
+     * The string holds no `argv[0]`. The implementation builds the `lpCommandLine` of `CreateProcessW` from
+     * [EelExecApi.ExecuteProcessOptions.exe] and this string. It puts `exe` in double quotes, then it adds this string after
+     * a space. So the child reads `exe` back as its own `argv[0]`.
+     *
+     * The implementation changes no character of this string. Quote each argument that holds a space, a tab or a quote. An empty
+     * string, the default, means that [args] carry the arguments.
+     *
+     * [EelExecApi.ExecuteProcessOptions.exe] stays the authoritative path of the file to run. It goes to `CreateProcessW` as
+     * `lpApplicationName`. Windows therefore searches neither `PATH` nor the working directory for it. Pass an absolute path with
+     * its extension, and use [EelExecApi.findExeFilesInPath] first when you only have a name.
+     */
+    @get:ApiStatus.Experimental
+    val commandLine: String get() = ""
+
+    /**
+     * Creates the process with `CREATE_SUSPENDED`, so its main thread does not run until someone calls
+     * [EelWindowsProcess.ensureProcessStarted].
+     *
+     * This exists so a debugger or a profiler can attach before the program reaches `main`. The caller owns the window between the
+     * spawn and the [EelWindowsProcess.ensureProcessStarted] call: a process left suspended never exits, and
+     * [EelProcess.exitCode] never completes.
+     */
+    @get:ApiStatus.Experimental
+    val startSuspended: Boolean get() = false
+
+    /**
+     * Gives the process a console of its own (`CREATE_NEW_CONSOLE` and `CREATE_NEW_PROCESS_GROUP`) instead of hiding it
+     * (`CREATE_NO_WINDOW`).
+     *
+     * A new process group does not receive the CTRL+C that [EelProcess.interrupt] sends to this one.
+     */
+    @get:ApiStatus.Experimental
+    val newConsole: Boolean get() = false
+  }
 }
 
 /**
@@ -649,10 +801,15 @@ interface LocalEelExecApi
  * * `true` if the cache corresponds to a success record, false otherwise.
  */
 @ApiStatus.Internal
-@VisibleToClasses("com.intellij.platform.ijent.functional.processes.EelExecApiTest")
+@VisibleToClasses(
+  "com.intellij.platform.ijent.functional.processes.EelExecApiTest",
+)
 val cacheForObsoleteEnvVarExpireAt: MutableMap<EelDescriptor, Pair<Long, Boolean>> = Collections.synchronizedMap(WeakHashMap())
 
 // The previous implementation used the same timeout, and in the previous implementation it was chosen as a wild guess.
 @ApiStatus.Internal
-@VisibleToClasses("com.intellij.platform.ijent.functional.processes.EelExecApiTest")
+@VisibleToClasses(
+  "com.intellij.platform.ijent.LoginShellEnvVarMode",
+  "com.intellij.platform.ijent.functional.processes.EelExecApiTest",
+)
 var fetchLoginShellEnvVariablesCacheExpirationTime: Duration = 10.seconds

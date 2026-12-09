@@ -1,20 +1,25 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
-load("@rules_jvm//:jvm.bzl", "jvm_library")
-load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dev_dist_complex_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_non_classpath_data.bzl", "ij_plugin_archive_data")
+load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dist_complex_plugin")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+load("//platform/build-scripts/bazel-rules/ij-target-platforms:defs.bzl", "IJ_TARGET_PLATFORMS", "select_for_target_platform")
+load(":downloads_test.bzl", "downloads_test_suite")
 
 ### auto-generated section `dev intellij.jcef.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.libraries.jcef",
-        "intellij.platform.ui.jcef",
-        "intellij.platform.ide.impl.jcef",
-        "intellij.platform.ide.newUiOnboarding.jcef",
-        "intellij.jcef.frontend",
-        "intellij.internal.jcef",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.libraries.jcef": "//libraries/jcef",
+        "intellij.platform.ui.jcef": "//platform/ui.jcef",
+        "intellij.platform.ide.impl.jcef": "//platform/platform-impl/jcef",
+        "intellij.platform.ide.newUiOnboarding.jcef": "//platform/new-ui-onboarding/jcef",
+        "intellij.jcef.frontend": "//plugins/jcef/frontend",
+        "intellij.internal.jcef": "//platform/platform-impl/internal/jcef",
+    },
     descriptor = "resources/META-INF/plugin.xml",
     main_module = "intellij.jcef.plugin",
+    module_labels = {"intellij.jcef.plugin": "//plugins/jcef/plugin"},
     variants = [
         "darwin_aarch64",
         "darwin_x64",
@@ -25,7 +30,7 @@ dev_dist_plugin(
     ],
 )
 
-dev_dist_complex_plugin(
+dist_complex_plugin(
     artifact_inputs = {
         "//plugins/jcef/plugin:plugin.jar": "intellij.jcef.plugin",
     },
@@ -53,19 +58,40 @@ dev_dist_complex_plugin(
     },
     remainder_trees = ["jcef"],
     resource_inputs = {
-        "@dev_launch_{platform}_jcef//:files": "layout-source:resource-generator:0:0",
+        "@jcef_{platform}//:files": "layout-source:resource-generator:0:0",
     },
 )
 ### auto-generated section `dev intellij.jcef.plugin` end
 
+downloads_test_suite(name = "downloads_test")
+
+# The JCEF archive has the `<root>/jcef` prefix in each entry.
+[
+    ij_plugin_archive_data(
+        name = "jcef-files-" + platform,
+        archive = "@jcef_%s//:files" % platform,
+        destination = "jcef",
+        strip_components = 2,
+    )
+    for platform in IJ_TARGET_PLATFORMS
+]
+
+# The binaries of the target platform. The cross-platform variant of the plugin has no binaries.
+JCEF_FILES = select_for_target_platform(
+    {platform: [":jcef-files-" + platform] for platform in IJ_TARGET_PLATFORMS},
+    default = [],
+)
+
 ### auto-generated section `build intellij.jcef.plugin` start
-jvm_library(
+ij_plugin_module(
     name = "plugin",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.jcef.plugin",
+    # manually written attribute
+    non_classpath_data = JCEF_FILES,
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
@@ -73,26 +99,32 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["@lib//:kotlin-stdlib"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.jcef.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.jcef.plugin` end
 
-### auto-generated section `iml intellij.jcef.plugin` start
-exports_files(
-    [
-        "intellij.jcef.plugin.iml",
-        "resources/META-INF/plugin.xml",
+### auto-generated section `plugin intellij.jcef.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin_plugin_module",
+    content_modules = [
+        # do not sort,
+        "//libraries/jcef:jcef_plugin_module",
+        "//platform/ui.jcef",
+        "//platform/platform-impl/jcef",
+        "//platform/new-ui-onboarding/jcef",
+        "//plugins/jcef/frontend",
+        "//platform/platform-impl/internal/jcef",
     ],
+    # manually written attribute
+    platform_specific = True,
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.jcef.plugin` end
+
+### auto-generated section `iml intellij.jcef.plugin` start
+jps_module(
+    name = "intellij.jcef.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.jcef.plugin` end

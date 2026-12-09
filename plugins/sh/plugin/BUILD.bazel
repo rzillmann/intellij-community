@@ -1,21 +1,23 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.sh.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.sh.core",
-        "intellij.sh.execution",
-        "intellij.sh.backend",
-        "intellij.sh.terminal",
-        "intellij.sh.terminal.frontend",
-        "intellij.sh.copyright",
-        "intellij.sh.markdown",
-        "intellij.sh.python",
-        "intellij.sh.spellchecker",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.sh.core": "//plugins/sh/core",
+        "intellij.sh.execution": "//plugins/sh/execution",
+        "intellij.sh.backend": "//plugins/sh/backend",
+        "intellij.sh.terminal": "//plugins/sh/terminal",
+        "intellij.sh.terminal.frontend": "//plugins/sh/terminal/frontend",
+        "intellij.sh.copyright": "//plugins/sh/copyright",
+        "intellij.sh.markdown": "//plugins/sh/markdown",
+        "intellij.sh.python": "//plugins/sh/python",
+        "intellij.sh.spellchecker": "//plugins/sh/spellchecker",
+    },
     main_module = "intellij.sh.plugin",
+    module_labels = {"intellij.sh.plugin": "//plugins/sh/plugin"},
 )
 ### auto-generated section `dev intellij.sh.plugin` end
 
@@ -33,27 +35,39 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.sh.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.sh.plugin` end
 
-### auto-generated section `iml intellij.sh.plugin` start
-exports_files(
-    [
-        "intellij.sh.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.sh.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/sh/core",
+        "//plugins/sh/execution",
+        "//plugins/sh/backend",
+        "//plugins/sh/terminal",
+        "//plugins/sh/terminal/frontend",
+        "//plugins/sh/copyright",
+        "//plugins/sh/markdown",
+        "//plugins/sh/python",
+        "//plugins/sh/spellchecker",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//remote-dev/cwm-guest/plugins/sh-frontend:sh-frontend-split",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.sh.plugin` end
+
+### auto-generated section `iml intellij.sh.plugin` start
+jps_module(
+    name = "intellij.sh.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.sh.plugin` end
 
@@ -79,37 +93,12 @@ jvm_library(
         "//plugins/sh/spellchecker",
     ],
 )
-
-jvm_library(
-    name = "plugin-main_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.sh.plugin.main",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":plugin-main",
-        "//plugins/sh/plugin:plugin_test_lib",
-        "//plugins/sh/core:core_test_lib",
-        "//plugins/sh/execution:execution_test_lib",
-        "//plugins/sh/backend:backend_test_lib",
-        "//plugins/sh/terminal:terminal_test_lib",
-        "//plugins/sh/copyright:copyright_test_lib",
-        "//plugins/sh/markdown:markdown_test_lib",
-        "//plugins/sh/python:python_test_lib",
-        "//plugins/sh/spellchecker:spellchecker_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.sh.plugin.main` end
 
 ### auto-generated section `iml intellij.sh.plugin.main` start
-exports_files(
-    [
-        "intellij.sh.plugin.main.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.sh.plugin.main",
+    resources = False,
+    target = "plugin-main",
 )
 ### auto-generated section `iml intellij.sh.plugin.main` end

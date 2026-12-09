@@ -111,7 +111,9 @@ public class BuildContextImpl implements BuildContext {
     }
 
     List<Pair<String, byte[]>> untrackedInputs = new ArrayList<>();
-    for (String path : unique(flat(map(CLFlags.PLUGIN_CLASSPATH.getValue(flags), cp -> cp.isBlank()? List.of() : asIterable(cp.split(":")))))) {
+    // the compiler plugin jars and the files the plugin options name: a change in any of them changes every output
+    Iterable<String> pluginClasspath = unique(flat(map(CLFlags.PLUGIN_CLASSPATH.getValue(flags), cp -> cp.isBlank()? List.of() : asIterable(cp.split(":")))));
+    for (String path : flat(pluginClasspath, CLFlags.PLUGIN_DATA.getValue(flags))) {
       byte[] digest = digestsMap.get(path);
       if (digest != null) {
         untrackedInputs.add(Pair.create(path, digest));
@@ -124,7 +126,7 @@ public class BuildContextImpl implements BuildContext {
     Base64.Encoder base64 = Base64.getEncoder().withoutPadding();
     Function<String, String> getDigest = path -> base64.encodeToString(Objects.requireNonNull(digestsMap.remove(path)));
 
-    Map<NodeSource, String> sourcesMap = new HashMap<>();
+    Map<NodeSource, String> sourcesMap = new LinkedHashMap<>(); // preserve Bazel's source order
     for (String src : CLFlags.SRCS.getValue(flags)) {
       Path inputPath = baseDir.resolve(src).normalize();
       assert isSourceDependency(inputPath);
@@ -235,7 +237,7 @@ public class BuildContextImpl implements BuildContext {
     }
 
     StringBuilder optIns = new StringBuilder();
-    for (String annotName : CLFlags.OPT_IN.getValue(flags)) {
+    for (String annotName : CLFlags.X_OPTIN.getValue(flags)) {
       optIns.append(annotName).append(",");
     }
     if (!optIns.isEmpty()) {
@@ -253,11 +255,9 @@ public class BuildContextImpl implements BuildContext {
       throw new IllegalArgumentException("Unsupported kotlinc warning option: " + warn);
     }
 
-    if (CLFlags.X_ALLOW_RESULT_RETURN_TYPE.isFlagSet(flags)) {
-      options.add("-Xallow-result-return-type");
-    }
-    if (CLFlags.X_STRICT_JAVA_NULLABILITY_ASSERTIONS.isFlagSet(flags)) {
-      options.add("-Xstrict-java-nullability-assertions");
+    Iterable<String> jsr305 = CLFlags.X_JSR_305.getValue(flags);
+    if (jsr305.iterator().hasNext()) {
+      options.add("-Xjsr305=" + String.join(",", jsr305));
     }
     // One comma-joined flag, not repeated: kotlinc parses with overrideArguments=true, where a repeated
     // array arg overwrites (last wins); warningLevels' default ',' delimiter splits it back into an array.
@@ -301,6 +301,9 @@ public class BuildContextImpl implements BuildContext {
     }
     if (JavaCompilerConfig.REPORT_DEPRECATION) {
       options.add("-deprecation");
+    }
+    if (JavaCompilerConfig.KEEP_PARAMETER_NAMES) {
+      options.add("-parameters"); // mirror rules_java standard behavior
     }
 
     String warn = CLFlags.WARN.getOptionalScalarValue(flags);

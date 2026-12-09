@@ -2,9 +2,11 @@
 package com.intellij.platform.debugger.impl.rpc
 
 import com.intellij.ide.rpc.DocumentPatchVersion
+import com.intellij.ide.rpc.awaitWithOptionalLocalFallback
 import com.intellij.ide.rpc.util.TextRangeDto
 import com.intellij.ide.ui.icons.IconId
 import com.intellij.ide.vfs.VirtualFileId
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.platform.project.ProjectId
 import com.intellij.platform.rpc.Id
 import com.intellij.platform.rpc.UID
@@ -33,9 +35,11 @@ interface XBreakpointTypeApi : RemoteApi<Unit> {
   suspend fun toggleLineBreakpoint(projectId: ProjectId, request: XLineBreakpointInstallationRequest): XToggleLineBreakpointResponse?
 
   suspend fun removeBreakpoint(breakpointId: XBreakpointId)
+  suspend fun removeBreakpointUndoable(breakpointId: XBreakpointId)
 
   suspend fun rememberRemovedBreakpoint(breakpointId: XBreakpointId)
   suspend fun restoreRemovedBreakpoint(projectId: ProjectId)
+  suspend fun restoreRemovedBreakpointById(projectId: ProjectId, breakpointId: XBreakpointId, line: Int?): XBreakpointId?
 
   suspend fun copyLineBreakpoint(breakpointId: XBreakpointId, fileId: VirtualFileId, line: Int)
   suspend fun onBreakpointRemoval(breakpointId: XBreakpointId, sessionId: XDebugSessionId)
@@ -51,8 +55,7 @@ interface XBreakpointTypeApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XBreakpointTypeApi {
-      // TODO: IJPL-252054
-      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XBreakpointTypeApi>())
+      return LiteRemoteApiProviderService.awaitWithOptionalLocalFallback(remoteApiDescriptor<XBreakpointTypeApi>()) { serviceOrNull<XBreakpointTypeApi>() }
     }
   }
 }

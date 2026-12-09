@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -7,7 +8,10 @@ jps_test(
     name = "foundation-tests_test",
     timeout = "moderate",
     data = ["//platform/jewel:jewel_build_metadata"],
-    tags = ["community-aggregator"],
+    tags = [
+        "community-aggregator",
+        "community-aggregator-dirty",
+    ],
     runtime_deps = [":foundation-tests_test_lib"],
 )
 
@@ -63,42 +67,13 @@ jvm_library(
         "//libraries/skiko",
     ],
 )
-
-jvm_library(
-    name = "foundation_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_foundation",
-    module_name = "intellij.platform.jewel.foundation",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//libraries/compose-foundation-desktop",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/skiko",
-        "//libraries/skiko:skiko_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":foundation",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/skiko:skiko_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.jewel.foundation` end
 
 ### auto-generated section `iml intellij.platform.jewel.foundation` start
-exports_files(
-    [
-        "intellij.platform.jewel.foundation.iml",
-        "src/main/resources/intellij.platform.jewel.foundation.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jewel.foundation",
+    descriptors = ["src/main/resources/intellij.platform.jewel.foundation.xml"],
+    target = "foundation",
 )
 ### auto-generated section `iml intellij.platform.jewel.foundation` end
 
@@ -116,21 +91,6 @@ create_kotlinc_options(
 )
 
 jvm_library(
-    name = "foundation-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.jewel.foundation.tests",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//libraries/compose-foundation-desktop",
-        "//libraries/skiko",
-    ],
-)
-
-jvm_library(
     name = "foundation-tests_test_lib",
     testonly = True,
     srcs = glob(
@@ -141,44 +101,24 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/jewel/foundation",
-        "//platform/jewel/foundation:foundation_test_lib",
-    ],
+    associates = ["//platform/jewel/foundation"],
     kotlinc_opts = ":custom_foundation-tests",
     visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//libraries/compose-foundation-desktop",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/skiko",
-        "//libraries/skiko:skiko_test_lib",
-    ],
-    runtime_deps = [":foundation-tests"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/compose-foundation-desktop",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/skiko",
-        "//libraries/skiko:skiko_test_lib",
-        "//libraries/compose-foundation-desktop-junit",
         "//libraries/compose-foundation-desktop-junit:compose-foundation-desktop-junit_test_lib",
         "//platform/bazel-runfiles",
-        "//platform/bazel-runfiles:bazel-runfiles_test_lib",
+        "//libraries/junit6",
     ],
 )
 ### auto-generated section `build intellij.platform.jewel.foundation.tests` end
 
 ### auto-generated section `iml intellij.platform.jewel.foundation.tests` start
-exports_files(
-    [
-        "intellij.platform.jewel.foundation.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jewel.foundation.tests",
+    resources = False,
+    target = "foundation-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.jewel.foundation.tests` end

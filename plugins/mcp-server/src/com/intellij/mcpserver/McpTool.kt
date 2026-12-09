@@ -1,6 +1,9 @@
 package com.intellij.mcpserver
 
+import com.intellij.mcpserver.annotations.McpToolApi
+import com.intellij.mcpserver.annotations.McpToolApiVersion
 import kotlinx.serialization.json.JsonObject
+import org.jetbrains.annotations.ApiStatus
 import kotlin.coroutines.CoroutineContext
 
 interface McpTool {
@@ -13,6 +16,22 @@ interface McpTool {
    */
   val isUserConfigurable: Boolean
     get() = true
+
+  /**
+   * Whether this tool is enabled while MCP tool settings hold no state for it.
+   *
+   * A tool that needs an explicit opt-in should return `false`. The user then enables it in MCP tool settings.
+   */
+  val isEnabledByDefault: Boolean
+    get() = true
+
+  /**
+   * The `execute_tool` command contract that the router serves this tool with. See [McpToolApi].
+   * A tool that does not come from a toolset function reads no annotation, so it must override this to be V2.
+   */
+  @get:ApiStatus.Experimental
+  val apiVersion: McpToolApiVersion
+    get() = McpToolApiVersion.V1
 
   /**
    * Descriptor of the tool: name, description, and input parameters.

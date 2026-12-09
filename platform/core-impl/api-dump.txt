@@ -480,7 +480,7 @@ c:com.intellij.openapi.editor.ex.util.ShortBasedStorage
 - <init>():V
 - p:<init>(S[]):V
 f:com.intellij.openapi.editor.impl.DocumentImpl
-- com.intellij.psi.impl.source.tree.mvcc.userData.VersionedUserDataHolderBase
+- com.intellij.openapi.util.UserDataHolderBase
 - com.intellij.openapi.editor.ex.DocumentEx
 - <init>(java.lang.String):V
 - acceptsSlashR():Z
@@ -783,6 +783,9 @@ a:com.intellij.psi.filters.position.PositionElementFilter
 com.intellij.psi.impl.AnyPsiChangeListener
 - afterPsiChanged(Z):V
 - beforePsiChanged(Z):V
+com.intellij.psi.impl.AnyPsiChangeListenerBackgroundable
+- com.intellij.psi.impl.AnyPsiChangeListener
+- sf:TOPIC:com.intellij.util.messages.Topic
 f:com.intellij.psi.impl.CheckUtil
 - s:checkDelete(com.intellij.openapi.vfs.VirtualFile):V
 - s:checkWritable(com.intellij.psi.PsiElement):V
@@ -1080,6 +1083,8 @@ c:com.intellij.psi.impl.source.resolve.ResolveCache
 - <init>(com.intellij.openapi.project.Project):V
 - clearCache(Z):V
 - s:getInstance(com.intellij.openapi.project.Project):com.intellij.psi.impl.source.resolve.ResolveCache
+- resolveWithCaching(com.intellij.model.psi.PsiSymbolReference,com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver):java.util.Collection
+- resolveWithCaching(com.intellij.model.psi.PsiSymbolReference,Z,com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver):java.util.Collection
 com.intellij.psi.impl.source.resolve.ResolveCache$AbstractResolver
 - a:resolve(com.intellij.psi.PsiReference,Z):java.lang.Object
 com.intellij.psi.impl.source.resolve.ResolveCache$PolyVariantContextResolver
@@ -1087,6 +1092,8 @@ com.intellij.psi.impl.source.resolve.ResolveCache$PolyVariantContextResolver
 com.intellij.psi.impl.source.resolve.ResolveCache$PolyVariantResolver
 - com.intellij.psi.impl.source.resolve.ResolveCache$AbstractResolver
 - a:resolve(com.intellij.psi.PsiPolyVariantReference,Z):com.intellij.psi.ResolveResult[]
+com.intellij.psi.impl.source.resolve.ResolveCache$PsiSymbolReferenceResolver
+- a:resolve(com.intellij.model.psi.PsiSymbolReference):java.util.Collection
 com.intellij.psi.impl.source.resolve.ResolveCache$Resolver
 - com.intellij.psi.impl.source.resolve.ResolveCache$AbstractResolver
 f:com.intellij.psi.impl.source.resolve.reference.ReferenceProvidersRegistryImpl
@@ -1251,6 +1258,7 @@ c:com.intellij.psi.impl.source.tree.PsiWhiteSpaceImpl
 - com.intellij.psi.PsiWhiteSpace
 - <init>(java.lang.CharSequence):V
 a:com.intellij.psi.impl.source.tree.RecursiveLighterASTNodeWalkingVisitor
+- com.intellij.lang.LighterASTNodeVisitor
 - p:<init>(com.intellij.lang.LighterAST):V
 - visitNode(com.intellij.lang.LighterASTNode):V
 a:com.intellij.psi.impl.source.tree.RecursiveTreeElementWalkingVisitor

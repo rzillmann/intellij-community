@@ -98,6 +98,11 @@ a:com.intellij.ide.structureView.StructureViewFactory
 - a:handleClick(com.intellij.ide.structureView.StructureViewClickEvent):java.util.concurrent.CompletableFuture
 com.intellij.ide.structureView.StructureViewModel$ExpandInfoProvider
 - *:getMinimumAutoExpandDepth():I
+com.intellij.ide.structureView.StructureViewTreeElement
+- com.intellij.ide.util.treeView.smartTree.TreeElement
+- com.intellij.pom.Navigatable
+- *:getPresentableTextForComparison():java.lang.String
+- *:getValueForComparison():java.lang.Object
 *:com.intellij.ide.ui.ToolbarSettings
 - com.intellij.openapi.components.PersistentStateComponent
 - *sf:Companion:com.intellij.ide.ui.ToolbarSettings$Companion
@@ -121,16 +126,26 @@ a:com.intellij.openapi.actionSystem.AnAction
 - *:<init>(java.util.function.Supplier,java.util.function.Supplier):V
 - *:<init>(java.util.function.Supplier,java.util.function.Supplier,com.intellij.platform.icons.IconDescriptor,javax.swing.Icon):V
 - *:<init>(java.util.function.Supplier,java.util.function.Supplier,java.util.function.Supplier):V
+c:com.intellij.openapi.actionSystem.AnActionEvent
+- com.intellij.ui.PlaceProvider
+- *f:getWorkspace():com.intellij.openapi.workspace.Workspace
+c:com.intellij.openapi.actionSystem.CommonDataKeys
+- *sf:WORKSPACE:com.intellij.openapi.actionSystem.DataKey
 f:com.intellij.openapi.actionSystem.Presentation
 - java.lang.Cloneable
-- *sf:NO_ICON_DESCRIPTOR:com.intellij.platform.icons.IconDescriptor
+- *sf:PROP_HOVERED_ICON_DESCRIPTOR:java.lang.String
 - *sf:PROP_ICON_DESCRIPTOR:java.lang.String
+- *sf:PROP_SELECTED_ICON_DESCRIPTOR:java.lang.String
+- *:getHoveredIconDescriptor():com.intellij.platform.icons.IconDescriptor
 - *:getIconDescriptor():com.intellij.platform.icons.IconDescriptor
 - *:getIconDescriptorSupplier():java.util.function.Supplier
+- *:getSelectedIconDescriptor():com.intellij.platform.icons.IconDescriptor
 - *:isRWLockRequired():Z
+- *:setHoveredIconDescriptor(com.intellij.platform.icons.IconDescriptor):V
 - *:setIconDescriptor(com.intellij.platform.icons.IconDescriptor):V
 - *:setIconDescriptorSupplier(java.util.function.Supplier):V
 - *:setRWLockRequired(Z):V
+- *:setSelectedIconDescriptor(com.intellij.platform.icons.IconDescriptor):V
 *:com.intellij.openapi.editor.CustomFoldRegion
 - com.intellij.openapi.editor.FoldRegion
 - a:getGutterIconRenderer():com.intellij.openapi.editor.markup.GutterIconRenderer
@@ -176,6 +191,25 @@ com.intellij.openapi.editor.Editor
 - com.intellij.openapi.util.UserDataHolder
 - *:getCustomWrapModel():com.intellij.openapi.editor.CustomWrapModel
 - *:getStickyLinesPanelHeight():I
+*:com.intellij.openapi.editor.EditorProjection
+- com.intellij.openapi.editor.Editor
+- *sf:Companion:com.intellij.openapi.editor.EditorProjection$Companion
+- sf:EDITOR_PROJECTION:com.intellij.openapi.actionSystem.DataKey
+- *s:findAt(com.intellij.openapi.editor.Editor,I):com.intellij.openapi.editor.EditorProjection
+- a:fromHostOffset(I):I
+- a:getHostEditor():com.intellij.openapi.editor.Editor
+- *s:registerProvider(com.intellij.openapi.editor.Editor,com.intellij.openapi.editor.EditorProjection$Provider):V
+- *s:resolveAt(com.intellij.openapi.editor.Editor,I):com.intellij.openapi.editor.Editor
+- *s:resolveAtCaret(com.intellij.openapi.editor.Editor):com.intellij.openapi.editor.Editor
+- a:toHostOffset(I):I
+- a:toHostRange(com.intellij.openapi.util.TextRange):com.intellij.openapi.util.TextRange
+*f:com.intellij.openapi.editor.EditorProjection$Companion
+- f:findAt(com.intellij.openapi.editor.Editor,I):com.intellij.openapi.editor.EditorProjection
+- f:registerProvider(com.intellij.openapi.editor.Editor,com.intellij.openapi.editor.EditorProjection$Provider):V
+- f:resolveAt(com.intellij.openapi.editor.Editor,I):com.intellij.openapi.editor.Editor
+- f:resolveAtCaret(com.intellij.openapi.editor.Editor):com.intellij.openapi.editor.Editor
+*:com.intellij.openapi.editor.EditorProjection$Provider
+- a:getProjection(I):com.intellij.openapi.editor.EditorProjection
 com.intellij.openapi.editor.EditorSettings
 - *a:getCaretEasing():com.intellij.openapi.editor.EditorSettings$CaretEasing
 - *a:isSmoothCaretBlinking():Z
@@ -221,6 +255,16 @@ com.intellij.openapi.editor.colors.EditorColors
 - *sf:SELECTION_BACKGROUND_COLOR_INACTIVE:com.intellij.openapi.editor.colors.ColorKey
 a:com.intellij.openapi.editor.colors.EditorColorsManager
 - *a:getSchemeModificationCounter():J
+c:com.intellij.openapi.editor.colors.FontPreferences
+- *:getLetterSpacing():F
+- *:getSnapshot():com.intellij.openapi.editor.colors.FontPreferences
+a:com.intellij.openapi.editor.colors.ModifiableFontPreferences
+- com.intellij.openapi.editor.colors.FontPreferences
+- *:runBatchUpdate(java.util.function.Consumer):V
+- *:setLetterSpacing(F):V
+com.intellij.openapi.editor.highlighter.EditorHighlighter
+- com.intellij.openapi.editor.event.DocumentListener
+- *:getTextAttributesFontFamilies():java.util.Set
 com.intellij.openapi.editor.highlighter.HighlighterIterator
 - *:getTextAttributesKeys():com.intellij.openapi.editor.colors.TextAttributesKey[]
 *e:com.intellij.openapi.editor.markup.CustomHighlighterOrder

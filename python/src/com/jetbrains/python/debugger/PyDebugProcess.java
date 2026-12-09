@@ -37,6 +37,7 @@ import com.intellij.psi.PsiElement;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.remote.RemoteSdkException;
 import com.intellij.ui.ExperimentalUI;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.xdebugger.XDebugProcess;
@@ -64,10 +65,12 @@ import com.intellij.xdebugger.stepping.XSmartStepIntoHandler;
 import com.intellij.xdebugger.ui.XDebugTabLayouter;
 import com.jetbrains.python.PyBundle;
 import com.jetbrains.python.PythonFileType;
+import com.jetbrains.python.ast.PyAstFunction;
 import com.jetbrains.python.console.PythonConsoleView;
 import com.jetbrains.python.console.PythonDebugLanguageConsoleView;
 import com.jetbrains.python.console.pydev.PydevCompletionVariant;
 import com.jetbrains.python.debugger.containerview.PyViewNumericContainerAction;
+import com.jetbrains.python.debugger.pydev.AbstractCommand;
 import com.jetbrains.python.debugger.pydev.ClientModeMultiProcessDebugger;
 import com.jetbrains.python.debugger.pydev.MultiProcessDebugger;
 import com.jetbrains.python.debugger.pydev.ProcessDebugger;
@@ -79,16 +82,15 @@ import com.jetbrains.python.debugger.pydev.dataviewer.DataViewerCommandBuilder;
 import com.jetbrains.python.debugger.pydev.dataviewer.DataViewerCommandResult;
 import com.jetbrains.python.debugger.settings.PyDebuggerSettings;
 import com.jetbrains.python.debugger.smartstepinto.PySmartStepIntoContext;
-import com.jetbrains.python.debugger.smartstepinto.PySmartStepIntoHandler;
 import com.jetbrains.python.debugger.smartstepinto.PySmartStepIntoVariant;
-import com.jetbrains.python.debugger.variablesview.usertyperenderers.ConfigureTypeRenderersHyperLink;
 import com.jetbrains.python.debugger.variablesview.usertyperenderers.PyUserNodeRenderer;
 import com.jetbrains.python.debugger.variablesview.usertyperenderers.PyUserTypeRenderersSettings;
-import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.remote.RemoteProcessControl;
 import com.jetbrains.python.tables.TableCommandParameters;
 import com.jetbrains.python.tables.TableCommandType;
-import com.jetbrains.python.testing.AbstractPythonTestRunConfiguration;
+import com.jetbrains.python.testing.PythonTestRunConfiguration;
+import kotlinx.coroutines.CoroutineScope;
+import kotlinx.coroutines.CoroutineScopeKt;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
@@ -107,11 +109,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static com.jetbrains.python.debugger.variablesview.usertyperenderers.ConfigureTypeRenderersActionKt.getTypeRenderer;
-import static com.jetbrains.python.debugger.variablesview.usertyperenderers.ConfigureTypeRenderersActionKt.loadTypeRendererChildren;
+import static com.jetbrains.python.debugger.variablesview.usertyperenderers.PyUserNodeRendererKt.getTypeRenderer;
+import static com.jetbrains.python.debugger.variablesview.usertyperenderers.PyUserNodeRendererKt.loadTypeRendererChildren;
 import static com.jetbrains.python.statistics.PythonDebuggerIdsHolder.CONNECTION_FAILED;
 
-public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, ProcessListener, PyDebugProcessWithConsole, PyStepIntoSupport {
+public class PyDebugProcess extends XDebugProcess
+  implements IPyDebugProcess, ProcessListener, PyDebugProcessWithConsole, PyStepIntoSupport, PyStepOutOfBlockSupport {
   private static final Logger LOG = Logger.getInstance(PyDebugProcess.class);
   private static final int CONNECTION_TIMEOUT = 60000;
 
@@ -121,7 +124,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
 
   private final ProcessDebugger myDebugger;
   private final XBreakpointHandler<?>[] myBreakpointHandlers;
-  private final PyDebuggerEditorsProvider myEditorsProvider;
+  private final XDebuggerEditorsProvider myEditorsProvider;
   private final ProcessHandler myProcessHandler;
   private final ExecutionConsole myExecutionConsole;
   private final Map<PySourcePosition, XLineBreakpoint<?>> myRegisteredBreakpoints = new ConcurrentHashMap<>();
@@ -137,13 +140,15 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
 
   private final List<BreakpointHitContext> myBreakpointHits = new LinkedList<>();
 
+  private final PyCodeBlockStepper<String> myBlockStepper = new PyCodeBlockStepper<>();
+
   private final Map<String, XValueChildrenList> myStackFrameCache = Maps.newConcurrentMap();
   private final Object myFrameCacheObject = new Object();
   private final Map<String, PyDebugValue> myNewVariableValue = Maps.newHashMap();
   private boolean myDownloadSources = false;
 
   protected PyPositionConverter myPositionConverter;
-  private final @NotNull XSmartStepIntoHandler<?> mySmartStepIntoHandler;
+  private final @Nullable XSmartStepIntoHandler<?> mySmartStepIntoHandler;
   private boolean myWaitingForConnection = false;
   private PyStackFrame myConsoleContextFrame = null;
   private PyReferrersLoader myReferrersProvider;
@@ -153,6 +158,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   private final Map<String, Map<String, PyDebugValueDescriptor>> myDescriptorsCache = Maps.newConcurrentMap();
 
   private final AtomicBoolean myInlayForFailedTestIsAlreadyShownSentinel = new AtomicBoolean();
+
+  private final @NotNull CoroutineScope myCoroutineScope;
 
   public PyDebugProcess(@NotNull XDebugSession session,
                         @NotNull ServerSocket serverSocket,
@@ -172,7 +179,6 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
                         final @NotNull ExecutionConsole executionConsole,
                         final @Nullable ProcessHandler processHandler,
                         @NotNull String serverHost, int serverPort) {
-    //noinspection deprecation
     this(session, process -> new ClientModeMultiProcessDebugger(process, serverHost, serverPort), executionConsole, processHandler);
   }
 
@@ -181,6 +187,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
                          @NotNull ExecutionConsole executionConsole,
                          @Nullable ProcessHandler processHandler) {
     super(session);
+    myCoroutineScope = PythonDebuggerScope.childScope(session.getProject(), "PyDebugProcess");
 
     session.setPauseActionSupported(true);
 
@@ -194,20 +201,20 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
     }
     myBreakpointHandlers = breakpointHandlers.toArray(XBreakpointHandler.EMPTY_ARRAY);
 
-    myEditorsProvider = new PyDebuggerEditorsProvider();
+    myEditorsProvider = PyDebuggerFacade.getInstance().createEditorsProvider();
     myProcessHandler = processHandler;
     myExecutionConsole = executionConsole;
     if (myProcessHandler != null) {
       myProcessHandler.addProcessListener(this);
     }
-    if (processHandler instanceof PositionConverterProvider) {
-      myPositionConverter = ((PositionConverterProvider)processHandler).createPositionConverter(this);
+    if (processHandler instanceof PositionConverterProvider provider) {
+      myPositionConverter = provider.createPositionConverter(this);
     }
     else {
       myPositionConverter = new PyLocalPositionConverter();
     }
 
-    mySmartStepIntoHandler = new PySmartStepIntoHandler(this);
+    mySmartStepIntoHandler = PyDebuggerFacade.getInstance().createSmartStepIntoHandler(this);
 
     PyDebugValueExecutionService executionService = PyDebugValueExecutionService.getInstance(getProject());
     executionService.sessionStarted(this);
@@ -240,8 +247,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
       public void stackFrameChanged() {
         String currentFrameThreadId = null;
         final XStackFrame currentFrame = session.getCurrentStackFrame();
-        if (currentFrame instanceof PyStackFrame) {
-          currentFrameThreadId = ((PyStackFrame)currentFrame).getThreadId();
+        if (currentFrame instanceof PyStackFrame stackFrame) {
+          currentFrameThreadId = stackFrame.getThreadId();
         }
         var suspendContext = session.getSuspendContext();
         if (suspendContext == null) {
@@ -253,8 +260,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
         }
         final XStackFrame frameFromSuspendContext = activeStack.getTopFrame();
         String activeStackThreadId = null;
-        if (frameFromSuspendContext instanceof PyStackFrame) {
-          activeStackThreadId = ((PyStackFrame)frameFromSuspendContext).getThreadId();
+        if (frameFromSuspendContext instanceof PyStackFrame stackFrame) {
+          activeStackThreadId = stackFrame.getThreadId();
         }
         if (!currentFrameThreadId.equals(activeStackThreadId)) {
           // another thread was selected, we should update suspendContext
@@ -355,7 +362,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   }
 
   @Override
-  public @NotNull XSmartStepIntoHandler<?> getSmartStepIntoHandler() {
+  public @Nullable XSmartStepIntoHandler<?> getSmartStepIntoHandler() {
     return mySmartStepIntoHandler;
   }
 
@@ -415,6 +422,18 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   }
 
   @Override
+  @ApiStatus.Internal
+  public boolean canLoadLazyImports() {
+    return true;
+  }
+
+  @Override
+  @ApiStatus.Internal
+  public void loadLazyImport(@NotNull PyDebugValue value) {
+    PyLoadLazyImportHyperlinkKt.launchLazyImportLoad(myCoroutineScope, this, value, getSession());
+  }
+
+  @Override
   public void init() {
     getSession().rebuildViews();
     registerBreakpoints();
@@ -425,8 +444,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
 
   @Override
   public int handleDebugPort(int localPort) throws IOException {
-    if (myProcessHandler instanceof RemoteProcessControl) {
-      return getRemoteHostPortForDebuggerConnection(localPort, (RemoteProcessControl)myProcessHandler).getSecond();
+    if (myProcessHandler instanceof RemoteProcessControl processControl) {
+      return getRemoteHostPortForDebuggerConnection(localPort, processControl).getSecond();
     }
     else {
       return localPort;
@@ -461,8 +480,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
 
   @Override
   public void consoleInputRequested(boolean isStarted) {
-    if (myExecutionConsole instanceof PythonDebugLanguageConsoleView) {
-      PythonConsoleView consoleView = ((PythonDebugLanguageConsoleView)myExecutionConsole).getPydevConsoleView();
+    if (myExecutionConsole instanceof PythonDebugLanguageConsoleView languageConsoleView) {
+      PythonConsoleView consoleView = languageConsoleView.getPydevConsoleView();
       if (isStarted) {
         consoleView.inputRequested();
       }
@@ -545,7 +564,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
 
   @Override
   public @Nullable XDebuggerTreeNodeHyperlink getUserTypeRenderersLink(@NotNull String typeRendererId) {
-    return new ConfigureTypeRenderersHyperLink(typeRendererId, getProject(), null);
+    return PyDebuggerFacade.getInstance().createConfigureTypeRendererLink(typeRendererId, getProject(), null);
   }
 
   public void registerLineBreakpoints() {
@@ -567,7 +586,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
     ExecutionEnvironment environment = getSession().getExecutionEnvironment();
     if (environment == null) return;
     RunProfile runProfile = environment.getRunProfile();
-    if (runProfile instanceof AbstractPythonTestRunConfiguration
+    if (runProfile instanceof PythonTestRunConfiguration
         && PyDebuggerOptionsProvider.getInstance(getProject()).isDropIntoDebuggerOnFailedTest()) {
       myDebugger.setUnitTestDebuggingMode();
     }
@@ -628,9 +647,68 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
     passToCurrentThread(context, ResumeOrStepCommand.Mode.STEP_OUT);
   }
 
+  @ApiStatus.Internal
+  @Override
+  public void performStepOutOfBlock() {
+    if (!checkCanPerformCommands()) return;
+    XSuspendContext context = getSession().getSuspendContext();
+    if (!(context instanceof PySuspendContext suspendContext)) return;
+    PyExecutionStack stack = suspendContext.getActiveExecutionStack();
+    List<PyStackFrameInfo> frames = stack.getThreadInfo().getFrames();
+    PyStackFrame topFrame = stack.getTopFrame();
+    XSourcePosition position = topFrame != null ? topFrame.getSourcePosition() : null;
+    if (frames == null || position == null) {
+      stepOutOfBlock(suspendContext, null);
+      return;
+    }
+    // the PSI of the paused file can be unloaded, so the block is found off the EDT
+    ReadAction.nonBlocking(() -> PyCodeBlockStepping.find(getProject(), position, frames.size()))
+      .submit(AppExecutorUtil.getAppExecutorService())
+      .onSuccess(block -> stepOutOfBlock(suspendContext, block));
+  }
+
+  private void stepOutOfBlock(@NotNull PySuspendContext context, @Nullable PyCodeBlockStepping block) {
+    // the user can resume or step while the block is found
+    if (getSession().getSuspendContext() != context) return;
+    getSession().sessionResumed();
+    PyCodeBlockStepper.Command command = myBlockStepper.start(context.getActiveExecutionStack().getThreadId(), block);
+    if (command instanceof PyCodeBlockStepper.Command.RunTo runTo) {
+      runToPosition(runTo.getExit(), context);
+    }
+    else if (command instanceof PyCodeBlockStepper.Command.StepOver) {
+      // passToCurrentThread would cancel the steps that start has just set
+      sendToCurrentThread(context, ResumeOrStepCommand.Mode.STEP_OVER);
+    }
+    else {
+      passToCurrentThread(context, ResumeOrStepCommand.Mode.STEP_OUT);
+    }
+  }
+
+  /** Steps over again when the step out of the code block is still in its block. The session then does not see the stop. */
+  private boolean continueBlockStepping(@NotNull PyThreadInfo threadInfo) {
+    if (!myBlockStepper.isActive()) return false;
+    List<PyStackFrameInfo> frames = threadInfo.getFrames();
+    PyStackFrameInfo topFrame = frames != null && !frames.isEmpty() ? frames.getFirst() : null;
+    XSourcePosition position = topFrame != null ? getPositionConverter().convertFromPython(topFrame.getPosition(), topFrame.getName()) : null;
+    // pydevd reports a step stop on a line with a breakpoint as a step, so the breakpoint must end the steps here
+    boolean isStepStop = threadInfo.getStopReason() == AbstractCommand.STEP_OVER && topFrame != null &&
+                         !myRegisteredBreakpoints.containsKey(myPositionConverter.convertFrameToPython(topFrame.getPosition()));
+    PyCodeBlockStepper.Stop stop = new PyCodeBlockStepper.Stop(position != null ? position.getFile() : null,
+                                                               position != null ? position.getLine() : -1,
+                                                               frames != null ? frames.size() : 0, isStepStop);
+    // pydevd keeps a temporary breakpoint until a stop on it, so a stop elsewhere must remove it
+    boolean continues = myBlockStepper.onStop(threadInfo.getId(), stop, target -> {
+      PySourcePosition pyTarget = myPositionConverter.convertToPython(target);
+      myDebugger.removeTempBreakpoint(pyTarget.getFile(), pyTarget.getLine());
+    });
+    if (continues) myDebugger.resumeOrStep(threadInfo.getId(), ResumeOrStepCommand.Mode.STEP_OVER);
+    return continues;
+  }
+
   public void startSmartStepInto(@NotNull PySmartStepIntoVariant variant) {
     String threadId = variant.getContext().getFrame().getThreadId();
     String frameId = variant.getContext().getFrame().getFrameId();
+    myBlockStepper.cancel();
     if (isConnected()) {
       dropFrameCaches();
       for (PyThreadInfo suspendedThread : mySuspendedThreads) {
@@ -658,6 +736,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
 
   @Override
   public void stop() {
+    CoroutineScopeKt.cancel(myCoroutineScope, null);
     myDebugger.close();
   }
 
@@ -721,6 +800,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   }
 
   private void passResumeToAllThreads() {
+    myBlockStepper.cancel();
     dropFrameCaches();
     myInlayForFailedTestIsAlreadyShownSentinel.set(false);
     if (isConnected()) {
@@ -731,6 +811,11 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   }
 
   private void passToCurrentThread(@Nullable XSuspendContext context, final ResumeOrStepCommand.Mode mode) {
+    myBlockStepper.cancel();
+    sendToCurrentThread(context, mode);
+  }
+
+  private void sendToCurrentThread(@Nullable XSuspendContext context, final ResumeOrStepCommand.Mode mode) {
     dropFrameCaches();
     myBreakpointHits.clear();
     if (isConnected()) {
@@ -746,8 +831,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   }
 
   private static @Nullable String threadIdBeforeResumeOrStep(@Nullable XSuspendContext context) {
-    if (context instanceof PySuspendContext) {
-      return ((PySuspendContext)context).getActiveExecutionStack().getThreadId();
+    if (context instanceof PySuspendContext pySuspendContext) {
+      return pySuspendContext.getActiveExecutionStack().getThreadId();
     }
     else {
       return null;
@@ -787,8 +872,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
           final Document document = FileDocumentManager.getInstance().getDocument(position.getFile());
           if (document != null) {
             for (XBreakpointType<?, ?> breakpointType : XBreakpointType.EXTENSION_POINT_NAME.getExtensionList()) {
-              if (breakpointType instanceof PyBreakpointType &&
-                  ((PyBreakpointType)breakpointType).isBreakpointTypeAllowedInDocument(getSession().getProject(), document)) {
+              if (breakpointType instanceof PyBreakpointType pyBreakpointType &&
+                  pyBreakpointType.isBreakpointTypeAllowedInDocument(getSession().getProject(), document)) {
                 breakpointTypeId = breakpointType.getId();
                 break;
               }
@@ -947,10 +1032,12 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
             if (node != null && !node.isObsolete()) {
               if (e.getMessage().startsWith("Timeout")) {
                 value.updateNodeValueAfterLoading(node, " ", "", PyBundle.message("debugger.variables.view.loading.timed.out"));
-                ConfigureTypeRenderersHyperLink configureLink = new ConfigureTypeRenderersHyperLink(null, getProject(), value);
+                XDebuggerTreeNodeHyperlink configureLink = PyDebuggerFacade.getInstance().createConfigureTypeRendererLink(null, getProject(), value);
                 if (node instanceof XValueNodeEx valueNode) {
                   valueNode.clearAdditionalHyperlinks();
-                  valueNode.addAdditionalHyperlink(configureLink);
+                  if (configureLink != null) {
+                    valueNode.addAdditionalHyperlink(configureLink);
+                  }
                 }
               }
               else {
@@ -1101,7 +1188,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
           if (breakpointLine < document.getLineCount()) {
             PsiElement psiElement = XDebuggerUtil.getInstance().
               findContextElement(file, document.getLineStartOffset(breakpointLine), project, false);
-            PyFunction function = PsiTreeUtil.getParentOfType(psiElement, PyFunction.class);
+            PyAstFunction function = PsiTreeUtil.getParentOfType(psiElement, PyAstFunction.class);
             if (function != null) {
               return function.getName();
             }
@@ -1172,6 +1259,7 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   @Override
   public void threadSuspended(final PyThreadInfo threadInfo, boolean updateSourcePosition) {
     if (!mySuspendedThreads.contains(threadInfo)) {
+      if (continueBlockStepping(threadInfo)) return;
       mySuspendedThreads.add(threadInfo);
 
       final List<PyStackFrameInfo> frames = threadInfo.getFrames();
@@ -1311,8 +1399,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   public @Nullable XSourcePosition getSourcePositionForName(String name, String parentType) {
     try {
       PyStackFrame frame = currentFrame();
-      PySourcePositionResolver resolver = new PySourcePositionResolver(frame, getProject());
-      return resolver.getSourcePositionForName(name, parentType);
+      PySourcePositionResolverBase resolver = PyDebuggerFacade.getInstance().createSourcePositionResolver(frame, getProject());
+      return resolver != null ? resolver.getSourcePositionForName(name, parentType) : null;
     } catch (PyDebuggerException e) {
       LOG.warn("Could not retrieve current frame for source position resolution", e);
       return null;
@@ -1323,8 +1411,8 @@ public class PyDebugProcess extends XDebugProcess implements IPyDebugProcess, Pr
   public @Nullable XSourcePosition getSourcePositionForType(String typeName) {
     try {
       PyStackFrame frame = currentFrame();
-      PySourcePositionResolver resolver = new PySourcePositionResolver(frame, getProject());
-      return resolver.getSourcePositionForType(typeName);
+      PySourcePositionResolverBase resolver = PyDebuggerFacade.getInstance().createSourcePositionResolver(frame, getProject());
+      return resolver != null ? resolver.getSourcePositionForType(typeName) : null;
     } catch (PyDebuggerException e) {
       LOG.warn("Could not retrieve current frame for source position resolution", e);
       return null;

@@ -4,15 +4,24 @@ package com.intellij.openapi.actionSystem;
 import com.intellij.ide.ui.UISettings;
 import com.intellij.ide.ui.UISettingsState;
 import com.intellij.openapi.util.text.TextWithMnemonic;
-import com.intellij.testFramework.LightPlatformTestCase;
+import com.intellij.testFramework.junit5.TestApplication;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import java.awt.event.KeyEvent;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
-public class PresentationTest extends LightPlatformTestCase {
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@TestApplication
+public class PresentationTest {
   private final Data[] data = new Data[]{
     new Data("No mnemonic", "No mnemonic", "No mnemonic", "No mnemonic", 0, -1),
     new Data("_First char", "&First char", "First char", "_First char", 'F', 0),
@@ -55,6 +64,7 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
   public void testSetTextWithUnderscores() {
     for (Data testCase : data) {
       Presentation p = new Presentation();
@@ -66,6 +76,7 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
   public void testSetTextWithAmpersands() {
     for (Data testCase : data) {
       Presentation p = new Presentation();
@@ -79,6 +90,7 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
   public void testGetTextWithMnemonic() {
     for (Data testCase : data) {
       Presentation p1 = new Presentation();
@@ -93,6 +105,7 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
   public void testMnemonicCharacters() {
     for (Data testCase : data) {
       Presentation p1 = new Presentation();
@@ -106,6 +119,7 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
   public void testPresentationCopying() {
     for (Data testCase : data) {
       Presentation p1 = new Presentation();
@@ -120,6 +134,56 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
+  public void testCopyUnsetTemplatePropertiesDoesNotReadTexts() {
+    AtomicInteger reads = new AtomicInteger();
+    Presentation stub = Presentation.newTemplatePresentation();
+    stub.setText(() -> {
+      reads.incrementAndGet();
+      return "Stub text";
+    });
+    stub.setDescription(() -> {
+      reads.incrementAndGet();
+      return "Stub description";
+    });
+
+    Presentation target = Presentation.newTemplatePresentation();
+    target.copyUnsetTemplateProperties(stub);
+    assertEquals(0, reads.get());
+
+    assertEquals("Stub text", target.getText());
+    assertEquals("Stub description", target.getDescription());
+    assertEquals(2, reads.get());
+  }
+
+  @Test
+  public void testCopyUnsetTemplatePropertiesKeepsSetTexts() {
+    Presentation stub = Presentation.newTemplatePresentation();
+    stub.setText("Stub text");
+    stub.setDescription("Stub description");
+
+    Presentation target = Presentation.newTemplatePresentation();
+    target.setText("Own text");
+    target.setDescription("Own description");
+    target.copyUnsetTemplateProperties(stub);
+
+    assertEquals("Own text", target.getText());
+    assertEquals("Own description", target.getDescription());
+  }
+
+  @Test
+  public void testCopyUnsetTemplatePropertiesKeepsEmptyTextWhenBothAreEmpty() {
+    Presentation stub = Presentation.newTemplatePresentation();
+    Presentation target = Presentation.newTemplatePresentation();
+    target.setText("");
+    target.copyUnsetTemplateProperties(stub);
+
+    assertTrue(target.hasText());
+    assertEquals("", target.getText());
+    assertNull(target.getDescription());
+  }
+
+  @Test
   public void testPresentationWithDisabledMnemonics() {
     UISettingsState uiSettings = UISettings.getInstance().getState();
     uiSettings.setDisableMnemonics(true);
@@ -134,6 +198,7 @@ public class PresentationTest extends LightPlatformTestCase {
     }
   }
 
+  @Test
   public void testEvents() {
     Presentation p = new Presentation();
     Map<String, String> actualEvents = new HashMap<>();
@@ -141,7 +206,7 @@ public class PresentationTest extends LightPlatformTestCase {
       @Override
       public void propertyChange(PropertyChangeEvent evt) {
         String oldValue = actualEvents.put(evt.getPropertyName(), evt.getOldValue() + "->" + evt.getNewValue());
-        assertNull("Repeating event: " + evt.getPropertyName(), oldValue);
+        assertNull(oldValue, "Repeating event: " + evt.getPropertyName());
       }
     });
     Map<String, String> expectedEvents =
@@ -162,27 +227,18 @@ public class PresentationTest extends LightPlatformTestCase {
     assertEquals(expectedEvents2, actualEvents);
   }
 
-  @Override
-  public void setUp() throws Exception {
-    super.setUp();
+  @BeforeEach
+  public void setUp() {
     UISettingsState uiSettings = UISettings.getInstance().getState();
     uiSettings.setDisableMnemonics(false);
     uiSettings.setDisableMnemonicsInControls(false);
   }
 
-  @Override
-  public void tearDown() throws Exception {
-    try {
-      UISettingsState defaults = new UISettingsState();
-      UISettingsState uiSettings = UISettings.getInstance().getState();
-      uiSettings.setDisableMnemonics(defaults.getDisableMnemonics());
-      uiSettings.setDisableMnemonicsInControls(defaults.getDisableMnemonicsInControls());
-    }
-    catch (Throwable e) {
-      addSuppressedException(e);
-    }
-    finally {
-      super.tearDown();
-    }
+  @AfterEach
+  public void tearDown() {
+    UISettingsState defaults = new UISettingsState();
+    UISettingsState uiSettings = UISettings.getInstance().getState();
+    uiSettings.setDisableMnemonics(defaults.getDisableMnemonics());
+    uiSettings.setDisableMnemonicsInControls(defaults.getDisableMnemonicsInControls());
   }
 }

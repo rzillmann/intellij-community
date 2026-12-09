@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.tasks.compatibility` start
@@ -12,6 +13,10 @@ jvm_library(
         allow_empty = True,
     ),
     module_name = "intellij.tasks.compatibility",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
     visibility = ["//visibility:public"],
     exports = ["@lib//:tasks-compatibility-http-client-3-1"],
     deps = [
@@ -23,33 +28,12 @@ jvm_library(
         "//platform/credential-store",
     ],
 )
-
-jvm_library(
-    name = "compatibility_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.tasks.compatibility",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:tasks-compatibility-http-client-3-1"],
-    runtime_deps = [
-        # do not sort,
-        ":compatibility",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//plugins/tasks/tasks-api:tasks_test_lib",
-        "//platform/credential-store:credential-store_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.tasks.compatibility` end
 
 ### auto-generated section `iml intellij.tasks.compatibility` start
-exports_files(
-    [
-        "intellij.tasks.compatibility.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.tasks.compatibility",
+    descriptors = ["resources/intellij.tasks.compatibility.xml"],
+    target = "compatibility",
 )
 ### auto-generated section `iml intellij.tasks.compatibility` end

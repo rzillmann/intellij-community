@@ -1,9 +1,10 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.ijent
 
-import com.intellij.execution.process.SelfKiller
+import com.intellij.execution.process.ProcessTreeKiller
 import com.intellij.platform.eel.EelProcess
 import com.intellij.platform.eel.EelProcessManagementApi
+import com.intellij.platform.util.annotations.VisibleToClasses
 import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.annotations.ApiStatus
 import java.io.InputStream
@@ -17,15 +18,26 @@ import java.util.concurrent.TimeUnit
  * See also [IjentChildPtyProcessAdapter].
  */
 @ApiStatus.Internal
+@VisibleToClasses(
+  "com.intellij.execution.wsl.WslIjentManager",
+  "com.intellij.execution.wsl.WslIjentUtil",
+  "com.intellij.platform.ijent.functional.processes.EelExecuteProcessTest",
+  "com.intellij.platform.ijent.impl.base.GrpcIjentChildProcessDelegate",
+)
 class IjentChildProcessAdapter(
   private val coroutineScope: CoroutineScope,
   private val ijentChildProcess: EelProcess,
   private val processManagement: EelProcessManagementApi? = null,
-) : Process(), SelfKiller {
+) : Process(), ProcessTreeKiller {
   private val delegate = IjentChildProcessAdapterDelegate(
     coroutineScope,
     ijentChildProcess,
   )
+
+  override fun killProcessTree(): Boolean {
+    destroy()
+    return true
+  }
 
   override fun toString(): String = "${javaClass.simpleName}($ijentChildProcess)"
 
@@ -64,7 +76,11 @@ class IjentChildProcessAdapter(
    */
   override fun toHandle(): ProcessHandle =
     if (processManagement != null)
-      IjentChildProcessHandlerAdapter(processManagement, coroutineScope, ijentChildProcess.pid.value, ownProcess = ijentChildProcess, cachedInfo = null)
+      IjentChildProcessHandlerAdapter(processManagement,
+                                      coroutineScope,
+                                      ijentChildProcess.pid.value,
+                                      ownProcess = ijentChildProcess,
+                                      cachedInfo = null)
     else
       super.toHandle()
 

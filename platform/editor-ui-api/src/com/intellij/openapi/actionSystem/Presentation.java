@@ -13,6 +13,8 @@ import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.Strings;
 import com.intellij.openapi.util.text.TextWithMnemonic;
 import com.intellij.platform.icons.IconDescriptor;
+import com.intellij.platform.icons.scale.IconScale;
+import com.intellij.platform.icons.swing.SwingIconKt;
 import com.intellij.util.BitUtil;
 import com.intellij.util.SmartFMap;
 import com.intellij.util.containers.ContainerUtil;
@@ -58,18 +60,12 @@ public final class Presentation implements Cloneable {
   /** value: {@link IconDescriptor} descriptor, see {@link #getIconDescriptor()} */
   @ApiStatus.Experimental
   public static final @NonNls String PROP_ICON_DESCRIPTOR = "iconDescriptor";
-
-  /**
-   * Returned by {@link #getIconDescriptor()} while the experimental icons pipeline is off ({@link ExperimentalIcons}).
-   * Means "must not be rendered": never pass it to the icons API, compare by identity.
-   */
+  /** value: {@link IconDescriptor} descriptor, see {@link #getHoveredIconDescriptor()} */
   @ApiStatus.Experimental
-  public static final IconDescriptor NO_ICON_DESCRIPTOR = new IconDescriptor() {
-    @Override
-    public String toString() {
-      return "NO_ICON_DESCRIPTOR";
-    }
-  };
+  public static final @NonNls String PROP_HOVERED_ICON_DESCRIPTOR = "hoveredIconDescriptor";
+  /** value: {@link IconDescriptor} descriptor, see {@link #getSelectedIconDescriptor()} */
+  @ApiStatus.Experimental
+  public static final @NonNls String PROP_SELECTED_ICON_DESCRIPTOR = "selectedIconDescriptor";
   public static final @NonNls String PROP_DISABLED_ICON = "disabledIcon";
   public static final @NonNls String PROP_SELECTED_ICON = "selectedIcon";
   public static final @NonNls String PROP_HOVERED_ICON = "hoveredIcon";
@@ -97,10 +93,24 @@ public final class Presentation implements Cloneable {
   private @NotNull SmartFMap<String, Object> myUserMap = SmartFMap.emptyMap();
 
   private @Nullable Supplier<? extends @Nullable Icon> icon;
-  private @Nullable Supplier<? extends @Nullable IconDescriptor> iconDescriptor;
   private Icon disabledIcon;
   private Icon hoveredIcon;
   private Icon selectedIcon;
+
+  /**
+   * The descriptor of the experimental icons pipeline: set by {@link #setIconDescriptorSupplier}, or a
+   * {@link BridgedIconDescriptor} of the legacy icon that {@link #setIcon} or {@link #setIconSupplier} set later.
+   */
+  private @Nullable Supplier<? extends @Nullable IconDescriptor> iconDescriptor;
+  /** The descriptor of a presentation whose icon was removed with {@link #setIconDescriptor}, while a legacy icon is set. */
+  private static final Supplier<@Nullable IconDescriptor> NO_ICON_DESCRIPTOR = () -> null;
+  private @Nullable IconDescriptor hoveredIconDescriptor;
+  private @Nullable IconDescriptor selectedIconDescriptor;
+  /**
+   * The last Swing icon that {@link #getIcon} created from the main descriptor under the experimental icons pipeline, and that
+   * descriptor. The descriptors of the hovered and the selected state do not use it.
+   */
+  private @Nullable SwingIconOfDescriptor lastDescriptorSwingIcon;
 
   private @NotNull FList<PropertyChangeListener> myListeners = FList.emptyList();
 
@@ -246,8 +256,14 @@ public final class Presentation implements Cloneable {
     setText(text, true);
   }
 
+  /**
+   * Sets {@code supplier} as the fallback of the text set before: the text is computed on read,
+   * and {@code supplier} is called when the text set before is {@code null}.
+   * Neither supplier is evaluated and listeners are not notified,
+   * so it is meant for a template presentation while the actions are registered.
+   */
   @ApiStatus.Internal
-  public void setFallbackPresentationText(@NotNull Supplier<String> supplier) {
+  public void initFallbackText(@NotNull Supplier<String> supplier) {
     Supplier<TextWithMnemonic> original = textWithMnemonicSupplier;
     Supplier<TextWithMnemonic> fallback = getTextWithMnemonic(supplier, true);
     textWithMnemonicSupplier = () -> {
@@ -296,9 +312,59 @@ public final class Presentation implements Cloneable {
     fireObjectPropertyChange(PROP_DESCRIPTION, oldDescriptionSupplier.get(), description);
   }
 
+  /**
+   * Sets {@code supplier} as the description, with the description set before as its fallback.
+   * The description is computed on read: {@link #getDescription()} calls {@code supplier}.
+   * When {@code supplier} returns an empty description, the description set before is returned, unless it is {@code null}.
+   * Neither supplier is evaluated and listeners are not notified,
+   * so it is meant for a template presentation while the actions are registered.
+   */
+  @ApiStatus.Internal
+  public void initDescriptionWithFallback(@NotNull Supplier<@ActionDescription String> supplier) {
+    Supplier<String> fallback = descriptionSupplier;
+    descriptionSupplier = () -> {
+      String description = supplier.get();
+      if (Strings.isNotEmpty(description)) {
+        return description;
+      }
+      String fallbackDescription = fallback.get();
+      return fallbackDescription == null ? description : fallbackDescription;
+    };
+  }
+
+  /**
+   * Under the experimental icons pipeline, the icon follows the descriptor. A descriptor that bridges the legacy icon gives
+   * that icon itself, so {@code getIcon()} returns the icon that {@link #setIcon} set. Another descriptor gives a Swing icon
+   * of it, and the same instance while the descriptor stays equal.
+   */
   public @Nullable Icon getIcon() {
+    if (ExperimentalIconRendering.isEnabled()) {
+      Supplier<? extends IconDescriptor> iconDescriptor = this.iconDescriptor;
+      if (iconDescriptor == null || iconDescriptor instanceof BridgedIconDescriptor) {
+        // the descriptor is a bridge of the legacy icon, or the icon was set while the pipeline was off
+        Supplier<? extends Icon> icon = this.icon;
+        return icon == null ? null : icon.get();
+      }
+      return toSwingIcon(iconDescriptor.get());
+    }
     Supplier<? extends Icon> icon = this.icon;
     return icon == null ? null : icon.get();
+  }
+
+  private @Nullable Icon toSwingIcon(@Nullable IconDescriptor descriptor) {
+    if (descriptor == null) {
+      return null;
+    }
+    SwingIconOfDescriptor cached = lastDescriptorSwingIcon;
+    if (cached != null && cached.descriptor.equals(descriptor)) {
+      return cached.icon;
+    }
+    Icon icon = SwingIconKt.createSwingIcon(descriptor, IconScale.Default);
+    lastDescriptorSwingIcon = new SwingIconOfDescriptor(descriptor, icon);
+    return icon;
+  }
+
+  private record SwingIconOfDescriptor(@NotNull IconDescriptor descriptor, @NotNull Icon icon) {
   }
 
   public @Nullable Supplier<? extends @Nullable Icon> getIconSupplier() {
@@ -306,20 +372,27 @@ public final class Presentation implements Cloneable {
   }
 
   /**
-   * Icon descriptor for the experimental icons pipeline (see {@link ExperimentalIcons}).
+   * Icon descriptor for the experimental icons pipeline (see {@link ExperimentalIconRendering}).
    *
-   * @return {@link #NO_ICON_DESCRIPTOR} when the pipeline is off, otherwise the descriptor or {@code null} when none is set
+   * @return {@code null} when the pipeline is off; otherwise the descriptor, a descriptor bridged from the legacy icon when
+   * only an icon is set, or {@code null} when there is neither or {@link #setIconDescriptor} removed the icon
    */
   @ApiStatus.Experimental
   public @Nullable IconDescriptor getIconDescriptor() {
-    if (!ExperimentalIcons.isEnabled()) {
-      return NO_ICON_DESCRIPTOR;
+    if (!ExperimentalIconRendering.isEnabled()) {
+      return null;
     }
     Supplier<? extends IconDescriptor> iconDescriptor = this.iconDescriptor;
-    return iconDescriptor == null ? null : iconDescriptor.get();
+    if (iconDescriptor != null) {
+      return iconDescriptor.get();
+    }
+    // The icon was set while the pipeline was off. Convert it on each call, and keep no state for this rare case.
+    Supplier<? extends Icon> iconSupplier = this.icon;
+    Icon icon = iconSupplier == null ? null : iconSupplier.get();
+    return icon == null ? null : SwingIconKt.toIconDescriptor(icon);
   }
 
-  /** The raw supplier, not gated by {@link ExperimentalIcons}. */
+  /** The raw supplier, not gated by {@link ExperimentalIconRendering}. */
   @ApiStatus.Experimental
   public @Nullable Supplier<? extends @Nullable IconDescriptor> getIconDescriptorSupplier() {
     return iconDescriptor;
@@ -330,20 +403,101 @@ public final class Presentation implements Cloneable {
     setIconDescriptorSupplier(iconDescriptor == null ? null : () -> iconDescriptor);
   }
 
+  /**
+   * Sets the descriptor supplier. Under the experimental icons pipeline, {@code null} removes the icon, also when a legacy
+   * icon is set: {@link #getIconDescriptor} does not bridge that icon again. The pipeline derives {@link #getIcon} from the
+   * descriptor, so a change fires both {@link #PROP_ICON_DESCRIPTOR} and {@link #PROP_ICON}.
+   */
   @ApiStatus.Experimental
   public void setIconDescriptorSupplier(@Nullable Supplier<? extends @Nullable IconDescriptor> iconDescriptor) {
-    if (myListeners.isEmpty() || !ExperimentalIcons.isEnabled()) {
+    if (!ExperimentalIconRendering.isEnabled()) {
       this.iconDescriptor = iconDescriptor;
       return;
     }
 
-    IconDescriptor oldValue = this.iconDescriptor == null ? null : this.iconDescriptor.get();
-    this.iconDescriptor = iconDescriptor;
-    IconDescriptor newValue = iconDescriptor == null ? null : iconDescriptor.get();
+    Supplier<? extends @Nullable IconDescriptor> value = iconDescriptor == null && this.icon != null ? NO_ICON_DESCRIPTOR : iconDescriptor;
+    if (myListeners.isEmpty()) {
+      this.iconDescriptor = value;
+      return;
+    }
+
+    // the values that getIconDescriptor and getIcon give, so that the events match what a listener reads
+    IconDescriptor oldValue = getIconDescriptor();
+    Icon oldIcon = getIcon();
+    this.iconDescriptor = value;
+    IconDescriptor newValue = getIconDescriptor();
     if (Objects.equals(oldValue, newValue)) return;
     fireObjectPropertyChange(PROP_ICON_DESCRIPTOR, oldValue, newValue);
+    fireObjectPropertyChange(PROP_ICON, oldIcon, getIcon());
   }
 
+  /**
+   * Icon descriptor for the hovered state in the experimental icons pipeline.
+   * This method does not read {@link ExperimentalIconRendering}. A component calls it only while the pipeline is on.
+   *
+   * @return the descriptor, or {@code null} when none is set. A component then uses the base descriptor.
+   */
+  @ApiStatus.Experimental
+  public @Nullable IconDescriptor getHoveredIconDescriptor() {
+    return hoveredIconDescriptor;
+  }
+
+  /**
+   * Sets the icon descriptor for the hovered state in the experimental icons pipeline.
+   * The presentation fires {@link #PROP_HOVERED_ICON_DESCRIPTOR} when the value changes while the pipeline is on.
+   *
+   * @param hoveredIconDescriptor the descriptor, or {@code null} to use the base descriptor.
+   */
+  @ApiStatus.Experimental
+  public void setHoveredIconDescriptor(@Nullable IconDescriptor hoveredIconDescriptor) {
+    if (myListeners.isEmpty() || !ExperimentalIconRendering.isEnabled()) {
+      this.hoveredIconDescriptor = hoveredIconDescriptor;
+      return;
+    }
+
+    IconDescriptor old = this.hoveredIconDescriptor;
+    this.hoveredIconDescriptor = hoveredIconDescriptor;
+    fireObjectPropertyChange(PROP_HOVERED_ICON_DESCRIPTOR, old, this.hoveredIconDescriptor);
+  }
+
+  /**
+   * Icon descriptor for the selected state in the experimental icons pipeline.
+   * This method does not read {@link ExperimentalIconRendering}. A component calls it only while the pipeline is on.
+   *
+   * @return the descriptor, or {@code null} when none is set. A component then uses the base descriptor.
+   */
+  @ApiStatus.Experimental
+  public @Nullable IconDescriptor getSelectedIconDescriptor() {
+    return selectedIconDescriptor;
+  }
+
+  /**
+   * Sets the icon descriptor for the selected state in the experimental icons pipeline.
+   * The presentation fires {@link #PROP_SELECTED_ICON_DESCRIPTOR} when the value changes while the pipeline is on.
+   *
+   * @param selectedIconDescriptor the descriptor, or {@code null} to use the base descriptor.
+   */
+  @ApiStatus.Experimental
+  public void setSelectedIconDescriptor(@Nullable IconDescriptor selectedIconDescriptor) {
+    if (myListeners.isEmpty() || !ExperimentalIconRendering.isEnabled()) {
+      this.selectedIconDescriptor = selectedIconDescriptor;
+      return;
+    }
+
+    IconDescriptor old = this.selectedIconDescriptor;
+    this.selectedIconDescriptor = selectedIconDescriptor;
+    fireObjectPropertyChange(PROP_SELECTED_ICON_DESCRIPTOR, old, this.selectedIconDescriptor);
+  }
+
+  /**
+   * Sets the properties of {@code other} as the fallback of the properties that this presentation does not set.
+   * The icon and the icon descriptor are copied when this presentation has none.
+   * The text and the description are computed on read: the value of this presentation is returned when it is not empty,
+   * otherwise the value of {@code other} is returned when it is not empty.
+   * The user data of {@code other} is added to this presentation.
+   * Neither supplier is evaluated and listeners are not notified,
+   * so it is meant for a template presentation while an action stub becomes an action.
+   */
   @ApiStatus.Internal // do not expose
   public void copyUnsetTemplateProperties(@NotNull Presentation other) {
     if (icon == null) {
@@ -352,37 +506,160 @@ public final class Presentation implements Cloneable {
     if (iconDescriptor == null) {
       iconDescriptor = other.iconDescriptor;
     }
-    if (Strings.isEmpty(getText()) && Strings.isNotEmpty(other.getText())) {
-      textWithMnemonicSupplier = other.textWithMnemonicSupplier;
-    }
-    if (Strings.isEmpty(descriptionSupplier.get()) && Strings.isNotEmpty(other.descriptionSupplier.get())) {
-      descriptionSupplier = other.descriptionSupplier;
-    }
+    Supplier<TextWithMnemonic> ownText = textWithMnemonicSupplier;
+    Supplier<TextWithMnemonic> otherText = other.textWithMnemonicSupplier;
+    textWithMnemonicSupplier = () -> {
+      TextWithMnemonic result = ownText.get();
+      if (result != null && !result.getText().isEmpty()) {
+        return result;
+      }
+      TextWithMnemonic fallback = otherText.get();
+      return fallback != null && !fallback.getText().isEmpty() ? fallback : result;
+    };
+    Supplier<@ActionDescription String> ownDescription = descriptionSupplier;
+    Supplier<@ActionDescription String> otherDescription = other.descriptionSupplier;
+    descriptionSupplier = () -> {
+      String result = ownDescription.get();
+      if (Strings.isNotEmpty(result)) {
+        return result;
+      }
+      String fallback = otherDescription.get();
+      return Strings.isNotEmpty(fallback) ? fallback : result;
+    };
     myUserMap = myUserMap.plusAll(other.myUserMap);
   }
 
+  /**
+   * Sets the legacy icon. Under the experimental icons pipeline, the icon also replaces the descriptor, so that an icon set
+   * in {@link AnAction#update} wins over the descriptor of the template presentation. To set both, set the icon first.
+   */
   public void setIcon(@Nullable Icon icon) {
+    Supplier<Icon> supplier = icon == null ? null : () -> icon;
     if (myListeners.isEmpty()) {
-      this.icon = icon == null ? null : () -> icon;
+      this.icon = supplier;
+      bridgeIconDescriptor(supplier, icon);
       return;
     }
 
-    Icon oldIcon = this.icon == null ? null : this.icon.get();
-    this.icon = () -> icon;
-    fireObjectPropertyChange(PROP_ICON, oldIcon, icon);
+    // the values of getIcon: under the experimental icons pipeline, the icon follows the descriptor
+    Icon oldIcon = getIcon();
+    Supplier<? extends @Nullable IconDescriptor> oldDescriptor = iconDescriptor;
+    this.icon = supplier;
+    bridgeIconDescriptor(supplier, icon);
+    fireObjectPropertyChange(PROP_ICON, oldIcon, getIcon());
+    fireBridgedIconDescriptorChange(oldDescriptor);
   }
 
+  /** Sets the legacy icon supplier, see {@link #setIcon}. */
   public void setIconSupplier(@Nullable Supplier<? extends @Nullable Icon> icon) {
     if (myListeners.isEmpty()) {
       this.icon = icon;
+      bridgeIconDescriptor(icon, null);
       return;
     }
 
-    Icon oldIcon = this.icon == null ? null : this.icon.get();
+    // the values of getIcon: under the experimental icons pipeline, the icon follows the descriptor
+    Icon oldIcon = getIcon();
+    Supplier<? extends @Nullable IconDescriptor> oldDescriptor = iconDescriptor;
     this.icon = icon;
-    Icon newIcon = icon == null ? null : icon.get();
-    if (Objects.equals(oldIcon, newIcon)) return;
-    fireObjectPropertyChange(PROP_ICON, oldIcon, newIcon);
+    bridgeIconDescriptor(icon, null);
+    Icon newIcon = getIcon();
+    if (!Objects.equals(oldIcon, newIcon)) {
+      fireObjectPropertyChange(PROP_ICON, oldIcon, newIcon);
+    }
+    fireBridgedIconDescriptorChange(oldDescriptor);
+  }
+
+  /**
+   * Fires {@link #PROP_ICON_DESCRIPTOR} if {@link #bridgeIconDescriptor} replaced the descriptor {@code oldDescriptor} with a
+   * descriptor of another value. The legacy icon can stay equal while the descriptor changes, for example when an icon
+   * replaces an explicit descriptor.
+   */
+  private void fireBridgedIconDescriptorChange(@Nullable Supplier<? extends @Nullable IconDescriptor> oldDescriptor) {
+    Supplier<? extends @Nullable IconDescriptor> newDescriptor = iconDescriptor;
+    if (newDescriptor == oldDescriptor) return;
+    IconDescriptor oldValue = oldDescriptor == null ? null : oldDescriptor.get();
+    IconDescriptor newValue = newDescriptor == null ? null : newDescriptor.get();
+    if (Objects.equals(oldValue, newValue)) return;
+    fireObjectPropertyChange(PROP_ICON_DESCRIPTOR, oldValue, newValue);
+  }
+
+  /**
+   * Sets the icon and the descriptor together, and then fires the events, so that a listener never reads one of them new
+   * and the other old.
+   */
+  private void setIconAndDescriptor(@Nullable Supplier<? extends @Nullable Icon> icon,
+                                    @Nullable Supplier<? extends @Nullable IconDescriptor> iconDescriptor) {
+    if (myListeners.isEmpty()) {
+      this.icon = icon;
+      this.iconDescriptor = iconDescriptor;
+      return;
+    }
+
+    boolean descriptorEvents = ExperimentalIconRendering.isEnabled();
+    // the values of getIcon: under the experimental icons pipeline, the icon follows the descriptor
+    Icon oldIcon = getIcon();
+    IconDescriptor oldDescriptor = descriptorEvents ? getIconDescriptor() : null;
+    this.icon = icon;
+    this.iconDescriptor = iconDescriptor;
+    Icon newIcon = getIcon();
+    if (!Objects.equals(oldIcon, newIcon)) {
+      fireObjectPropertyChange(PROP_ICON, oldIcon, newIcon);
+    }
+    if (descriptorEvents) {
+      IconDescriptor newDescriptor = getIconDescriptor();
+      if (!Objects.equals(oldDescriptor, newDescriptor)) {
+        fireObjectPropertyChange(PROP_ICON_DESCRIPTOR, oldDescriptor, newDescriptor);
+      }
+    }
+  }
+
+  /**
+   * Under the experimental icons pipeline, makes the descriptor a bridge of the legacy icon {@code source}. A bridge of the
+   * same supplier, or of the same {@code constantIcon}, is kept. Does nothing, and allocates nothing, while the pipeline is off.
+   */
+  private void bridgeIconDescriptor(@Nullable Supplier<? extends @Nullable Icon> source, @Nullable Icon constantIcon) {
+    if (!ExperimentalIconRendering.isEnabled()) return;
+    if (source == null) {
+      iconDescriptor = null;
+      return;
+    }
+    if (iconDescriptor instanceof BridgedIconDescriptor bridged && bridged.isBridgeOf(source, constantIcon)) return;
+    iconDescriptor = new BridgedIconDescriptor(source, constantIcon);
+  }
+
+  /**
+   * The descriptor of a legacy icon supplier. It reads the supplier on each call, as {@link #getIcon} does while the
+   * pipeline is off, so a supplier whose icon changes is followed. It converts an icon only once, and again only for
+   * another icon.
+   */
+  private static final class BridgedIconDescriptor implements Supplier<@Nullable IconDescriptor> {
+    private final @NotNull Supplier<? extends @Nullable Icon> source;
+    private final @Nullable Icon constantIcon;
+    private @Nullable Icon lastIcon;
+    private @Nullable IconDescriptor lastDescriptor;
+
+    BridgedIconDescriptor(@NotNull Supplier<? extends @Nullable Icon> source, @Nullable Icon constantIcon) {
+      this.source = source;
+      this.constantIcon = constantIcon;
+    }
+
+    boolean isBridgeOf(@NotNull Supplier<? extends @Nullable Icon> source, @Nullable Icon constantIcon) {
+      return this.source == source || (constantIcon != null && this.constantIcon == constantIcon);
+    }
+
+    @Override
+    public synchronized @Nullable IconDescriptor get() {
+      Icon icon = source.get();
+      if (icon == null) {
+        return null;
+      }
+      if (icon != lastIcon) {
+        lastDescriptor = SwingIconKt.toIconDescriptor(icon);
+        lastIcon = icon;
+      }
+      return lastDescriptor;
+    }
   }
 
   public @Nullable Icon getDisabledIcon() {
@@ -713,12 +990,18 @@ public final class Presentation implements Cloneable {
     setTextWithMnemonic(presentation.getTextWithPossibleMnemonic());
     setDescription(presentation.descriptionSupplier);
 
-    setIconSupplier(presentation.icon);
-    setIconDescriptorSupplier(presentation.iconDescriptor);
+    if (lastDescriptorSwingIcon == null) {
+      // the descriptor of the other presentation is usually equal, so reuse its Swing icon
+      lastDescriptorSwingIcon = presentation.lastDescriptorSwingIcon;
+    }
+    setIconAndDescriptor(presentation.icon, presentation.iconDescriptor);
 
     setSelectedIcon(presentation.getSelectedIcon());
     setDisabledIcon(presentation.getDisabledIcon());
     setHoveredIcon(presentation.getHoveredIcon());
+
+    setSelectedIconDescriptor(presentation.selectedIconDescriptor);
+    setHoveredIconDescriptor(presentation.hoveredIconDescriptor);
 
     if (!myUserMap.equals(presentation.myUserMap)) {
       Set<String> allKeys = new HashSet<>(presentation.myUserMap.keySet());

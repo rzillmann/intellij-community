@@ -28,7 +28,7 @@ import com.intellij.database.run.actions.DumpSource;
 import com.intellij.database.run.actions.DumpSource.DataGridSource;
 import com.intellij.database.run.ui.DataAccessType;
 import com.intellij.database.run.ui.text.TextResultView;
-import com.intellij.database.util.Out;
+import com.intellij.util.io.Out;
 import com.intellij.lang.Language;
 import com.intellij.lang.LanguageUtil;
 import com.intellij.openapi.Disposable;
@@ -208,7 +208,7 @@ public class DumpDataForm {
       panel2.add(myOutputFileOrDirectory, new GridConstraints(10, 0, 1, 4, GridConstraints.ANCHOR_CENTER, GridConstraints.FILL_HORIZONTAL,
                                                               GridConstraints.SIZEPOLICY_CAN_SHRINK | GridConstraints.SIZEPOLICY_CAN_GROW,
                                                               GridConstraints.SIZEPOLICY_CAN_SHRINK | GridConstraints.SIZEPOLICY_CAN_GROW,
-                                                              null, null, null, 0, false));
+                                                              new Dimension(0, -1), null, null, 0, false));
       myExtractorCombobox = LabeledComponent.create(
         new ComboBox<>(),
         DataGridBundle.message("settings.database.DumpDialog.Extractor")

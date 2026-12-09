@@ -4,6 +4,7 @@ package com.jetbrains.python.inspections
 import com.intellij.codeInspection.LocalInspectionToolSession
 import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemsHolder
+import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiElementVisitor
 import com.intellij.psi.util.parents
@@ -15,10 +16,11 @@ import com.jetbrains.python.psi.PyExpressionStatement
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyLambdaExpression
 import com.jetbrains.python.psi.PyParenthesizedExpression
+import com.jetbrains.python.psi.resolve.isElementInSkeletons
 import com.jetbrains.python.psi.search.PyOverridingMethodsSearch
 import com.jetbrains.python.psi.types.TypeEvalContext
 import com.jetbrains.python.psi.types.isNoneType
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import org.jetbrains.annotations.ApiStatus
 
 /**
  * User: ktisha
@@ -28,6 +30,7 @@ import com.jetbrains.python.sdk.legacy.PythonSdkUtil
  * Used when an assignment is done on a function call but the inferred function doesn't return anything.
  * Also reports when the result of such a function is used in other contexts (e.g., as an argument, in f-strings).
  */
+@ApiStatus.Internal
 class PyNoneFunctionAssignmentInspection : PyInspection() {
   override fun buildVisitor(
     holder: ProblemsHolder,
@@ -52,15 +55,17 @@ class PyNoneFunctionAssignmentInspection : PyInspection() {
       val callables = call.multiResolveCalleeFunction(resolveContext)
       if (callables.isEmpty() || callables.any { callable ->
           !myTypeEvalContext.getReturnType(callable).isNoneType ||
-          PythonSdkUtil.isElementInSkeletons(callable) ||
+          isElementInSkeletons(callable) ||
           callable is PyFunction && callable.hasInheritors()
         }) return
      when (val parent = call.parent) {
         is PyLambdaExpression -> return
         is PyAssignmentStatement -> {
+          // The statement text also holds a trailing comment or a semicolon, so the range ends at the call.
           registerProblem(
             parent, PyPsiBundle.problemMessage("INSP.none.function.assignment", callee.name),
-            ProblemHighlightType.GENERIC_ERROR_OR_WARNING, PyRemoveAssignmentQuickFix()
+            ProblemHighlightType.GENERIC_ERROR_OR_WARNING, PyRemoveAssignmentQuickFix(),
+            rangeInElement = TextRange(0, call.textRangeInParent.endOffset),
           )
         }
         else -> {

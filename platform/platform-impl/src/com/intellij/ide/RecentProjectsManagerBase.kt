@@ -5,6 +5,7 @@ package com.intellij.ide
 
 import com.intellij.configurationStore.ProjectStorePathManager
 import com.intellij.ide.RecentProjectsManager.RecentProjectsChange
+import com.intellij.ide.impl.AlreadyOpenProjectListener
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.impl.ProjectUtil.isSameProject
@@ -44,6 +45,7 @@ import com.intellij.openapi.wm.IdeFrame
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.ProjectFrameTypeService
 import com.intellij.openapi.wm.ex.WindowManagerEx
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.openapi.wm.impl.FrameInfo
 import com.intellij.openapi.wm.impl.IDE_FRAME_EVENT_LOG
 import com.intellij.openapi.wm.impl.IdeFrameImpl
@@ -345,16 +347,26 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
       }
 
       for (project in openProjects) {
+        if (IdeFrameGuests.isFrameGuest(project)) continue
         val path = getProjectPath(project)?.invariantSeparatorsPathString ?: continue
         val info = state.additionalInfo.get(path) ?: continue
         info.opened = true
-        info.displayName = getProjectDisplayName(project)
+        info.recordName(path, project)
       }
       modCounter.increment()
     }
   }
 
   protected open fun getProjectDisplayName(project: Project): String? = null
+
+  /**
+   * Records the display name of the open [project] at [path], and its name in [nameCache]. A row without a display name
+   * shows the cached name, so a cache from an earlier open must not outlive a rename.
+   */
+  private fun RecentProjectMetaInfo.recordName(path: String, project: Project) {
+    displayName = getProjectDisplayName(project)
+    nameCache.put(path, project.name)
+  }
 
   fun getProjectIcon(path: Path, isProjectValid: Boolean): Icon {
     return projectIconHelper.getProjectIcon(path, isProjectValid)
@@ -402,7 +414,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
       modCounter.increment()
 
       val appInfo = ApplicationInfoEx.getInstanceEx()
-      info.displayName = getProjectDisplayName(project)
+      info.recordName(path, project)
       info.projectWorkspaceId = project.stateStore.projectWorkspaceId
       ProjectFrameBounds.getInstance(project).frameInfoHelper.info?.let {
         info.frame = it
@@ -439,6 +451,12 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
   @Internal
   fun updateRecentMetadata(project: Project, metaInfoUpdater: RecentProjectMetaInfo.() -> Unit) {
     val projectPath = getProjectPath(project)?.invariantSeparatorsPathString ?: return
+    updateRecentMetadata(projectPath, metaInfoUpdater)
+  }
+
+  /** Updates a stored project before its project instance exists. */
+  @Internal
+  fun updateRecentMetadata(projectPath: String, metaInfoUpdater: RecentProjectMetaInfo.() -> Unit) {
     synchronized(stateLock) {
       val currentProjectMetaInfo = state.additionalInfo.get(projectPath) ?: return
       metaInfoUpdater(currentProjectMetaInfo)
@@ -490,6 +508,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
         withContext(Dispatchers.EDT) {
           ProjectUtilService.getInstance(project).focusProjectWindow()
         }
+        ApplicationManager.getApplication().messageBus.syncPublisher(AlreadyOpenProjectListener.TOPIC).openRequested(project)
         return project
       }
       return projectManager.openProjectAsync(projectFile, effectiveOptions)
@@ -507,7 +526,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
   override fun setActivationTimestamp(project: Project, timestamp: Long) {
     LOG.trace { "setActivationTimestamp: project=$project, timestamp=$timestamp" }
 
-    if (disableUpdatingRecentInfo.get()) {
+    if (disableUpdatingRecentInfo.get() || IdeFrameGuests.isFrameGuest(project)) {
       LOG.trace { "setActivationTimestamp: updating recent info is disabled" }
       return
     }
@@ -519,7 +538,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
       val info = state.additionalInfo.computeIfAbsent(pathString) { RecentProjectMetaInfo() }
       info.activationTimestamp = timestamp
       info.opened = true
-      info.displayName = getProjectDisplayName(project)
+      info.recordName(pathString, project)
       state.lastOpenedProject = pathString
     }
     modCounter.increment()
@@ -539,7 +558,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
   internal fun projectOpened(project: Project, openTimestamp: Long) {
     LOG.trace { "projectOpened: project=$project, openTimestamp=$openTimestamp" }
 
-    if (disableUpdatingRecentInfo.get() || LightEdit.owns(project)) {
+    if (disableUpdatingRecentInfo.get() || LightEdit.owns(project) || IdeFrameGuests.isFrameGuest(project)) {
       LOG.trace { "projectOpened: updating recent info is disabled" }
       return
     }
@@ -550,7 +569,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
       findAndRemoveNewlyClonedProject(projectPath)
       val info = markPathRecent(path = projectPathString, project = project)
       info.opened = true
-      info.displayName = getProjectDisplayName(project)
+      info.recordName(projectPathString, project)
       info.projectOpenTimestamp = openTimestamp
 
       state.lastOpenedProject = projectPathString
@@ -857,6 +876,24 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
     }
   }
 
+  /**
+   * Shows or hides the existing row of [path], see the overload for a project. A path without a row stays without one.
+   *
+   * [path] has the form that [hasPath] takes. The call needs no open project.
+   */
+  @Internal
+  fun setProjectHidden(path: String, hidden: Boolean) {
+    synchronized(stateLock) {
+      val info = state.additionalInfo[path] ?: return
+      if (info.hidden == hidden) {
+        return
+      }
+
+      info.hidden = hidden
+      modCounter.increment()
+    }
+  }
+
   override val groups: List<ProjectGroup>
     get() {
       synchronized(stateLock) {
@@ -909,6 +946,10 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
   }
 
   private fun updateProjectInfo(project: Project, windowManager: WindowManagerImpl, writeLastProjectInfo: Boolean, appClosing: Boolean) {
+    if (windowManager.isFrameGuest(project)) {
+      // the frame belongs to another project, and the info of the frame is recorded for that project
+      return
+    }
     val frameHelper = windowManager.getFrameHelper(project)
     if (frameHelper == null) {
       LOG.warn("Cannot update frame info (project=${project.name}, reason=frame helper is not found)")
@@ -936,7 +977,7 @@ open class RecentProjectsManagerBase(coroutineScope: CoroutineScope) :
             IDE_FRAME_EVENT_LOG.debug("Saved updated frame info ${info.frame} for project '${project.name}'")
           }
         }
-        info.displayName = getProjectDisplayName(project)
+        if (path == null) info.displayName = getProjectDisplayName(project) else info.recordName(path, project)
         info.customProjectName = project.name.takeIf { path == null || it != getProjectNameOnlyByPath(path) }
         info.projectWorkspaceId = workspaceId
         info.projectFrameTypeId = frameHelper.projectFrameTypeId
@@ -1082,7 +1123,8 @@ int32 "extendedState"
       else {
         val manager = getInstanceEx()
         val windowManager = WindowManager.getInstance() as WindowManagerImpl
-        for ((index, project) in openProjects.withIndex()) {
+        // a frame guest records no frame info, so the first project with a frame of its own writes the last frame info
+        openProjects.filter { !windowManager.isFrameGuest(it) }.forEachIndexed { index, project ->
           manager.updateProjectInfo(project = project,
                                     windowManager = windowManager,
                                     writeLastProjectInfo = index == 0,
@@ -1196,9 +1238,14 @@ value class ProjectNameOrPathIfNotYetComputed(@JvmField val nameOnlyByProjectPat
 
 @Internal
 data class OpenProjectImplOptions(
-  @JvmField val recentProjectMetaInfo: RecentProjectMetaInfo,
+  @JvmField val recentProjectMetaInfo: RecentProjectMetaInfo? = null,
   @JvmField val frameInfo: FrameInfo? = null,
   @JvmField val frame: IdeFrameImpl? = null,
+  /**
+   * The project whose frame shows the opened project. The project then opens as a frame guest: it gets no frame of its own,
+   * see `GuestProjectFrameAllocator`.
+   */
+  @JvmField val frameOwner: Project? = null,
 )
 
 val OpenProjectTask.frame: IdeFrameImpl?
@@ -1209,6 +1256,9 @@ val OpenProjectTask.frameInfo: FrameInfo?
 
 val OpenProjectTask.recentProjectMetaInfo: RecentProjectMetaInfo?
   @Internal get() = (effectiveImplOptions as OpenProjectImplOptions?)?.recentProjectMetaInfo
+
+val OpenProjectTask.frameOwner: Project?
+  @Internal get() = (effectiveImplOptions as? OpenProjectImplOptions)?.frameOwner
 
 @Internal
 interface SystemDock {

@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins.unified
 
+import com.intellij.ide.plugins.PluginBundleId
+import com.intellij.ide.plugins.UnifiedPluginBundleItem
 import com.intellij.openapi.extensions.PluginId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +27,7 @@ internal class UnifiedPluginsPageController(
   private val sectionInsertionOrder = HashMap<PluginSectionId, Long>()
   private val expandedSections = hashSetOf(PluginSectionId.Suggested, PluginSectionId.Marketplace)
   private var installingExpansionDefaultHandled = false
+  private var keepInstalledCollapsedDuringInstall = false
   private var nextInsertionOrder = 0L
   private var query = initialQuery
   private var projectedQueryRevision = initialQuery.revision
@@ -32,6 +35,9 @@ internal class UnifiedPluginsPageController(
   private val automaticallyCollapsedSections = HashSet<PluginSectionId>()
   private var searchControls = UnifiedPluginsSearchControlsState()
   private var selectedOccurrences: List<PluginOccurrenceId> = emptyList()
+  private var bundleItems: List<UnifiedPluginBundleItem> = emptyList()
+  private var bundleMembers = BundleMemberModels()
+  private var selectedBundle: PluginBundleId? = null
   private var initialSelectionPending = true
   private var pendingQuerySelectionRevision: Long? = null
   private val priorityBundledCategories = priorityBundledCategories.toSet()
@@ -99,6 +105,26 @@ internal class UnifiedPluginsPageController(
     updateSections(listOf(section))
   }
 
+  fun updateBundles(items: List<UnifiedPluginBundleItem>, members: BundleMemberModels) {
+    synchronized(lock) {
+      if (bundleItems == items && bundleMembers == members) return
+      bundleItems = items
+      bundleMembers = members
+      publish(establishSelection = false)
+    }
+  }
+
+  fun selectBundle(id: PluginBundleId?) {
+    synchronized(lock) {
+      if (id != null && mutableState.value.bundles.none { it.id == id }) return
+      selectedBundle = id
+      selectedOccurrences = emptyList()
+      initialSelectionPending = false
+      pendingQuerySelectionRevision = null
+      publish(establishSelection = false)
+    }
+  }
+
   fun removeSection(sectionId: PluginSectionId) {
     synchronized(lock) {
       if (sectionId in REQUIRED_SECTION_IDS || sections.remove(sectionId) == null) {
@@ -146,6 +172,7 @@ internal class UnifiedPluginsPageController(
     synchronized(lock) {
       val visibleSections = visibleSections()
       if (occurrenceIds.any { !containsOccurrence(visibleSections, it) }) return
+      selectedBundle = null
       selectedOccurrences = normalizeSelection(occurrenceIds)
       initialSelectionPending = false
       pendingQuerySelectionRevision = null
@@ -165,6 +192,7 @@ internal class UnifiedPluginsPageController(
       selectedOccurrences = normalizeSelection(visibleSections()
         .filter { pluginDetailsMode(it.id) == mode }
         .flatMap { section -> section.displayItems.map { section.occurrenceId(it.pluginId) } })
+      selectedBundle = null
       initialSelectionPending = false
       pendingQuerySelectionRevision = null
       publish(establishSelection = false)
@@ -189,6 +217,7 @@ internal class UnifiedPluginsPageController(
         }
       }
       selectedOccurrences = normalizeSelection(occurrenceIds)
+      selectedBundle = null
       initialSelectionPending = false
       pendingQuerySelectionRevision = null
       publish(establishSelection = false)
@@ -238,7 +267,15 @@ internal class UnifiedPluginsPageController(
   }
 
   private fun publish(establishSelection: Boolean, collapsedSectionId: PluginSectionId? = null) {
-    val visibleSections = visibleSections().map { section ->
+    val bundles = visibleBundles()
+    selectedBundle = selectedBundle?.takeIf { id -> bundles.any { it.id == id } }
+    val orderedSections = visibleSections()
+    val installed = orderedSections.firstOrNull { it.id == PluginSectionId.Installed }
+    val sessionInstallIds = installed?.sessionInstallGroups.orEmpty().flatMapTo(HashSet(), SessionPluginInstallGroup::pluginIds)
+    if (projectedQueryRevision == query.revision) {
+      updateInstalledExpansion(installed, sessionInstallIds, collapsedSectionId)
+    }
+    val visibleSections = orderedSections.map { section ->
       val expanded = isSectionExpanded(section.id)
       section.copy(
         expanded = expanded,
@@ -252,7 +289,15 @@ internal class UnifiedPluginsPageController(
     }
 
     val currentSelection = selectedOccurrences
-    val retainedSelection = currentSelection.filter { containsOccurrence(visibleSections, it, collapsedSectionId) }
+    val retainedSelection = normalizeSelection(currentSelection.mapNotNull { occurrence ->
+      when {
+        containsOccurrence(visibleSections, occurrence, collapsedSectionId) -> occurrence
+        collapsedSectionId == null && pluginDetailsMode(occurrence.sectionId) == PluginDetailsMode.MARKETPLACE &&
+        occurrence.pluginId in sessionInstallIds && installed?.displayItems.orEmpty().any { it.pluginId == occurrence.pluginId } ->
+          PluginOccurrenceId(PluginSectionId.Installed, occurrence.pluginId)
+        else -> null
+      }
+    })
     if (retainedSelection.isNotEmpty()) {
       selectedOccurrences = retainedSelection
       initialSelectionPending = false
@@ -263,7 +308,7 @@ internal class UnifiedPluginsPageController(
         initialSelectionPending = true
       }
       selectedOccurrences = emptyList()
-      if (establishSelection && initialSelectionPending && projectedQueryRevision == query.revision) {
+      if (selectedBundle == null && establishSelection && initialSelectionPending && projectedQueryRevision == query.revision) {
         firstOccurrence(visibleSections)?.let { selectedOccurrences = listOf(it) }
         if (selectedOccurrences.isNotEmpty()) {
           initialSelectionPending = false
@@ -277,7 +322,41 @@ internal class UnifiedPluginsPageController(
       sections = visibleSections,
       selectedOccurrences = selectedOccurrences,
       searchControls = searchControls,
+      bundles = bundles,
+      selectedBundle = selectedBundle,
+      bundleMembers = bundleMembers,
     )
+  }
+
+  private fun visibleBundles(): List<UnifiedPluginBundleItem> {
+    if (bundleItems.isEmpty() || query.scope != PluginsQueryScope.Unified) return emptyList()
+    val text = query.normalizedQuery
+    if (text.isEmpty()) return bundleItems
+    if (text.startsWith('/')) return emptyList()
+    return bundleItems.filter { bundle ->
+      sequenceOf(bundle.name, bundle.vendor, bundle.id.value, bundle.replaces).filterNotNull().any { it.contains(text, ignoreCase = true) } ||
+      (bundle.included.asSequence() + bundle.recommended.asSequence()).any { id ->
+        id.idString.contains(text, ignoreCase = true) || bundleMembers[id]?.name?.contains(text, ignoreCase = true) == true
+      }
+    }
+  }
+
+  private fun updateInstalledExpansion(
+    installed: PluginSectionState?,
+    sessionInstallIds: Set<PluginId>,
+    collapsedSectionId: PluginSectionId?,
+  ) {
+    val activeItems = installed?.displayItems.orEmpty().filter {
+      it.pluginId in sessionInstallIds && it.rowInput?.operationInProgress == true
+    }
+    if (activeItems.isEmpty()) {
+      keepInstalledCollapsedDuringInstall = false
+      return
+    }
+    if (collapsedSectionId == PluginSectionId.Installed) keepInstalledCollapsedDuringInstall = true
+    if (keepInstalledCollapsedDuringInstall || isSectionExpanded(PluginSectionId.Installed)) return
+    val preview = checkNotNull(installed).displayItems.take(collapsedItemLimit)
+    if (!preview.containsAll(activeItems)) expandSectionForReveal(PluginSectionId.Installed)
   }
 
   private fun visibleSections(): List<PluginSectionState> {
@@ -289,8 +368,40 @@ internal class UnifiedPluginsPageController(
       .filter { section -> isVisibleForCurrentQuery(section, selectedRepositoryIds) }
       .map(::orderBundledItems)
       .map { section -> if (projected) stabilizeItemOrder(section) else section }
+      .map(::orderRecentInstalls)
       .sortedWith(compareBy({ section: PluginSectionState -> sectionRank(section.id) }, { sectionInsertionOrder.getValue(it.id) }))
       .toList()
+  }
+
+  private fun orderRecentInstalls(section: PluginSectionState): PluginSectionState {
+    if (section.id != PluginSectionId.Installed || section.recentInstallGroups.isEmpty() || query.normalizedQuery.isNotEmpty()) {
+      return section
+    }
+    val visibleIds = section.items.mapTo(HashSet(), PluginItemState::pluginId)
+    val remaining = section.items.associateByTo(LinkedHashMap(), PluginItemState::pluginId)
+    val leading = ArrayList<PluginItemState>()
+    val dependenciesByMain = LinkedHashMap<PluginId, MutableList<PluginItemState>>()
+    for (group in section.recentInstallGroups) {
+      val rows = group.pluginIds.mapNotNull(remaining::remove)
+      if (group.mainPluginId in visibleIds && group.mainPluginId !in group.pluginIds) {
+        dependenciesByMain.getOrPut(group.mainPluginId) { ArrayList() }.addAll(rows)
+      }
+      else {
+        leading.addAll(rows)
+      }
+    }
+    val ordered = buildList {
+      fun addWithDependencies(item: PluginItemState) {
+        add(item)
+        dependenciesByMain.remove(item.pluginId).orEmpty().forEach(::addWithDependencies)
+      }
+      (leading + remaining.values).forEach(::addWithDependencies)
+      while (dependenciesByMain.isNotEmpty()) {
+        val unplaced = dependenciesByMain.remove(dependenciesByMain.keys.first()).orEmpty()
+        unplaced.forEach(::addWithDependencies)
+      }
+    }
+    return section.copy(items = ordered)
   }
 
   private fun stabilizeItemOrder(section: PluginSectionState): PluginSectionState {
@@ -329,7 +440,8 @@ internal class UnifiedPluginsPageController(
     else {
       previousOrder.pluginIds + newItems.map(PluginItemState::pluginId)
     }
-    val orderedItems = updatedPluginIds.mapNotNull(itemsById::get)
+    val stableItems = updatedPluginIds.mapNotNull(itemsById::get)
+    val orderedItems = if (section.id == PluginSectionId.Suggested) stableItems.sortedBy(PluginItemState::suggestedGroup) else stableItems
     sectionItemOrders[orderKey] = PluginSectionItemOrder(
       pluginIds = updatedPluginIds,
       bundledCategories = updatedCategories,
@@ -367,9 +479,6 @@ internal class UnifiedPluginsPageController(
     selectedRepositoryIds: Set<String>,
   ): Boolean {
     val marketplaceFamilyId = marketplaceSectionId(query)
-    if (section.id is PluginSectionId.CustomRepository && query.normalizedQuery.isEmpty()) {
-      return section.status is PluginSectionStatus.Failed
-    }
     if (section.id is PluginSectionId.CustomRepository && section.id.repositoryId in selectedRepositoryIds) {
       return true
     }

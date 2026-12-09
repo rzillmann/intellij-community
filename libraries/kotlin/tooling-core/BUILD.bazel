@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.kotlin.tooling.core` start
@@ -16,28 +17,12 @@ jvm_library(
     exports = ["@lib//:libraries-kotlin-tooling-core-kotlin-tooling-core"],
     runtime_deps = ["@lib//:libraries-kotlin-tooling-core-kotlin-tooling-core"],
 )
-
-jvm_library(
-    name = "libraries-kotlin-tooling-core_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.kotlin.tooling.core",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-kotlin-tooling-core-kotlin-tooling-core"],
-    runtime_deps = [":libraries-kotlin-tooling-core"],
-)
 ### auto-generated section `build intellij.libraries.kotlin.tooling.core` end
 
 ### auto-generated section `iml intellij.libraries.kotlin.tooling.core` start
-exports_files(
-    [
-        "intellij.libraries.kotlin.tooling.core.iml",
-        "resources/intellij.libraries.kotlin.tooling.core.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.kotlin.tooling.core",
+    descriptors = ["resources/intellij.libraries.kotlin.tooling.core.xml"],
+    target = "libraries-kotlin-tooling-core",
 )
 ### auto-generated section `iml intellij.libraries.kotlin.tooling.core` end

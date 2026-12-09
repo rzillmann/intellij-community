@@ -3,7 +3,6 @@ package com.intellij.openapi.editor.impl;
 
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.editor.RangeMarker;
-import com.intellij.openapi.editor.actionSystem.ReadonlyFragmentModificationHandler;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.editor.ex.DocumentCore;
 import com.intellij.openapi.editor.ex.DocumentEx;
@@ -12,13 +11,13 @@ import com.intellij.openapi.editor.ex.EditReadOnlyListener;
 import com.intellij.openapi.editor.ex.LineIterator;
 import com.intellij.openapi.editor.ex.RangeMarkerEx;
 import com.intellij.openapi.editor.ex.RangeMarkers;
-import com.intellij.openapi.editor.impl.marker.FileMarkerRoot;
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerStores;
+import com.intellij.openapi.editor.impl.marker.VirtualFileMarkerRoot;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.TextRange;
+import com.intellij.openapi.util.UserDataHolderBase;
 import com.intellij.openapi.vfs.VirtualFile;
-import com.intellij.psi.impl.source.tree.mvcc.userData.VersionedUserDataHolderBase;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.Processor;
@@ -38,7 +37,7 @@ import java.util.List;
  * All methods delegate to {@link #impl}.
  * Never add a new field or method implementation here but use {@link DocumentCore} to add new functionality.
  */
-public final class DocumentImpl extends VersionedUserDataHolderBase implements DocumentEx {
+public final class DocumentImpl extends UserDataHolderBase implements DocumentEx {
 
   /**
    * Actual document implementation hidden behind an interface
@@ -117,7 +116,7 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
 
   @Override
   public @NotNull String getText(@NotNull TextRange range) {
-    return impl.snapshot().text().string(range);
+    return impl.snapshot().text().string(range.getStartOffset(), range.getEndOffset());
   }
 
   @Override
@@ -167,7 +166,7 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
 
   @Override
   public void replaceString(int startOffset, int endOffset, @NotNull CharSequence s) {
-    replaceString(startOffset, endOffset, startOffset, s, DocumentModStamp.next(), false);
+    replaceString(startOffset, endOffset, startOffset, s, DocumentModStamp.next());
   }
 
   @Override
@@ -237,7 +236,7 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
 
   @Override
   public boolean processRangeMarkers(@NotNull Processor<? super RangeMarker> processor) {
-    return processRangeMarkersOverlappingWith(0, getTextLength(), processor);
+    return rangeMarkers.processRangeMarkers(processor);
   }
 
   @Override
@@ -342,7 +341,7 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
 
   @Override
   public boolean isWritable() {
-    return impl.settings().isWritable(hostDocument());
+    return impl.settings().isWritable();
   }
 
   @Override
@@ -387,15 +386,15 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
     impl.settings().unsuppressGuardCheck(onlyWholeText);
   }
 
-  @ApiStatus.Internal
+  @ApiStatus.Experimental
   @Override
-  public @NotNull DocumentText getDocText() {
+  public @NotNull DocumentText getDocumentText() {
     return impl.snapshot().text();
   }
 
   @ApiStatus.Internal
   public void documentCreatedFrom(@NotNull VirtualFile f, int tabSize) {
-    FileMarkerRoot.restoreRangeMarkersFromFile(this, f, tabSize);
+    VirtualFileMarkerRoot.restoreRangeMarkersFromFile(this, f, tabSize);
     rangeMarkers.restoreRangeMarkersFromFile(f, hostDocument(), tabSize);
   }
 
@@ -404,9 +403,8 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
                             int endOffset,
                             int moveOffset,
                             @NotNull CharSequence s,
-                            long newModificationStamp,
-                            boolean wholeTextReplaced) {
-    impl.mutator().replaceString(hostDocument(), startOffset, endOffset, moveOffset, s, newModificationStamp, wholeTextReplaced);
+                            long newModificationStamp) {
+    impl.mutator().replaceString(hostDocument(), startOffset, endOffset, moveOffset, s, newModificationStamp);
   }
 
   /**
@@ -418,16 +416,6 @@ public final class DocumentImpl extends VersionedUserDataHolderBase implements D
       return true;
     }
     return StripTrailingSpacesUtil.stripTrailingSpaces(project, hostDocument(), inChangedLinesOnly, caretOffsets);
-  }
-
-  @ApiStatus.Internal
-  public @Nullable ReadonlyFragmentModificationHandler getReadonlyFragmentModificationHandler() {
-    return impl.settings().readOnlyHandler();
-  }
-
-  @ApiStatus.Internal
-  public void setReadonlyFragmentModificationHandler(@Nullable ReadonlyFragmentModificationHandler readonlyFragmentModificationHandler) {
-    impl.settings().setReadOnlyHandler(readonlyFragmentModificationHandler);
   }
 
   @ApiStatus.Internal

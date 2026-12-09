@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:JvmName("StartupUtil")
 @file:OptIn(LowLevelLocalMachineAccess::class)
-
+@file:Suppress("UseOptimizedEelFunctions")
 package com.intellij.platform.ide.bootstrap
 
 import com.intellij.BundleBase
@@ -11,6 +11,7 @@ import com.intellij.ide.BootstrapBundle
 import com.intellij.ide.CliResult
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.bootstrap.InitAppContext
+import com.intellij.ide.gdpr.ConsentOptions
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.startup.StartupActionScriptManager
 import com.intellij.idea.AppExitCodes
@@ -34,22 +35,23 @@ import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.util.awaitWithCheckCanceled
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.ShutDownTracker
+import com.intellij.openapi.wm.impl.EarlyProjectFrame
+import com.intellij.openapi.wm.impl.loadFrameClasses
 import com.intellij.platform.diagnostic.telemetry.impl.span
-import com.intellij.platform.ide.bootstrap.kernel.startClientKernel
-import com.intellij.platform.ide.bootstrap.kernel.startServerKernel
+import com.intellij.platform.ide.bootstrap.productMigration.scheduleMigrationRedirect
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.ui.mac.initMacApplication
 import com.intellij.ui.mac.screenmenu.Menu
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.ui.svg.SvgCacheManager
 import com.intellij.util.EnvironmentUtil
-import com.intellij.util.PlatformUtils
 import com.intellij.util.ShellEnvironmentReader
 import com.intellij.util.containers.Java11Shim
 import com.intellij.util.lang.ZipFilePool
 import com.intellij.util.singleProduct.migrateCommunityToSingleProductIfNeeded
 import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
+import com.intellij.util.ui.RawSwingDispatcher
 import com.jetbrains.JBR
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CompletableDeferred
@@ -97,9 +99,12 @@ private const val MAGIC_MAC_PATH = "/AppTranslocation/"
 private const val LOAD_SHELL_ENV_PROPERTY = "ij.load.shell.env"
 private const val LOAD_SHELL_ENV_TIMEOUT_PROPERTY = "ij.load.shell.env.timeout"
 
-private val commandProcessor: AtomicReference<(List<String>) -> Deferred<CliResult>> = AtomicReference {
+/** The processor of a later start before the application exists. */
+internal val notInitializedProcessor: (List<String>) -> Deferred<CliResult> = {
   CompletableDeferred(CliResult(AppExitCodes.ACTIVATE_NOT_INITIALIZED, IdeBundle.message("activation.not.initialized")))
 }
+
+private val commandProcessor: AtomicReference<(List<String>) -> Deferred<CliResult>> = AtomicReference(notInitializedProcessor)
 
 // checked - using a Deferred type doesn't lead to loading this class on StartupUtil init
 internal var shellEnvDeferred: Deferred<Boolean?>? = null
@@ -165,6 +170,8 @@ fun startApplication(
     initUi(initAwtToolkitJob, isHeadless, scope)
   }
 
+  // the splash does not show before the decision of the migration redirect, which can exit the process
+  val migrationRedirectGate = CompletableDeferred<Unit>()
   var initUiScale: Job? = null
   if (!isHeadless) {
     initUiScale = scope.launch {
@@ -180,9 +187,7 @@ fun startApplication(
       }
     }
 
-    scheduleUpdateFrameClassAndWindowIconAndPreloadSystemFonts(scope, initAwtToolkitJob, initUiScale, appInfoDeferred)
-
-    scheduleShowSplashIfNeeded(scope, lockSystemDirsJob, initUiScale, appInfoDeferred, args)
+    scheduleShowSplashIfNeeded(scope, lockSystemDirsJob, initUiScale, appInfoDeferred, args, gate = migrationRedirectGate)
   }
 
   val initLafJob = scope.launch {
@@ -191,6 +196,10 @@ fun startApplication(
     if (!isHeadless) {
       configureCssUiDefaults()
     }
+  }
+
+  if (initUiScale != null) {
+    scheduleUpdateFrameClassAndWindowIcon(scope, initAwtToolkitJob, initUiScale, initLafJob, appInfoDeferred)
   }
 
   val zipPoolDeferred = scope.async {
@@ -236,16 +245,42 @@ fun startApplication(
     }
   }
 
-  scheduleSystemLibSetupAndLogInfoAndInitMacApp(
-    scope = scope,
-    logDeferred = logDeferred,
-    appInfoDeferred = appInfoDeferred,
-    initUiDeferred = initLafJob,
-    args = args,
-    mainScope = mainScope,
+  val migrationRedirect = scheduleMigrationRedirect(
+    scope, args, isHeadless, configImportNeededDeferred, lockSystemDirsJob, logDeferred, initAwtToolkitJob, initLafJob, appInfoDeferred
   )
+  migrationRedirect.redirect.invokeOnCompletion { migrationRedirectGate.complete(Unit) }
+
+  scheduleSystemLibSetupAndLogInfoAndInitMacApp(scope, logDeferred, appInfoDeferred, initLafJob, args, mainScope, migrationRedirect.job)
 
   val euaDocumentDeferred = scope.async { loadEuaDocument(appInfoDeferred) }
+
+  if (!isHeadless && !AppMode.isRemoteDevHost() && EarlyProjectFrame.isEnabled) {
+    scope.launch(CoroutineName("early project frame")) {
+      if (!EarlyProjectFrame.isExpected(args) || configImportNeededDeferred.await()) {
+        return@launch
+      }
+      launch {
+        initAwtToolkitJob.join()
+        loadFrameClasses()
+      }
+      // the agreement and the consent dialogs come before any project; the frame must not stand behind them
+      if (euaDocumentDeferred.await() is EndUserAgreementStatus.Required) {
+        return@launch
+      }
+      if (migrationRedirect.redirect.await() != null) {
+        return@launch
+      }
+      appInfoDeferred.await()
+      if (ConsentOptions.needToShowUsageStatsConsent()) {
+        return@launch
+      }
+      lockSystemDirsJob.join()
+      initLafJob.join()
+      withContext(RawSwingDispatcher) {
+        EarlyProjectFrame.show()
+      }
+    }
+  }
 
   val configImportDeferred = scope.async {
     importConfigIfNeeded(
@@ -302,23 +337,14 @@ fun startApplication(
     }
   }
 
-  val kernelStarted = scope.async {
-    span("Starting Kernel") {
-      if (PlatformUtils.isJetBrainsClient()) {
-        startClientKernel(mainScope)
-      }
-      else {
-        startServerKernel(mainScope)
-      }
-    }
-  }
-
   val appRegisteredJob = CompletableDeferred<Unit>()
 
   val appLoaded = scope.async {
     val initEventQueueJob = scheduleInitIdeEventQueue(scope, initAwtToolkitJob, isHeadless)
 
     checkSystemDirJob.join()
+    // the redirect window can exit the process, so it comes before the application
+    migrationRedirect.job.join()
 
     val classBeforeAppProperty = System.getProperty(IDEA_CLASS_BEFORE_APPLICATION_PROPERTY)
     if (classBeforeAppProperty != null && !configImportNeededDeferred.await()) {
@@ -329,7 +355,7 @@ fun startApplication(
     val app = span("app instantiation") {
       // we don't want to inherit mainScope Dispatcher and CoroutineTimeMeasurer, we only want the job
       @Suppress("SSBasedInspection")
-      ApplicationImpl(CoroutineScope(mainScope.coroutineContext.job + kernelStarted.await().coroutineContext).childScope("Application"), isInternal)
+      ApplicationImpl(CoroutineScope(mainScope.coroutineContext.job).childScope("Application"), isInternal)
     }
 
     val args = ApplicationStartArguments.stripKnownArguments(args)
@@ -363,8 +389,7 @@ fun startApplication(
 
   // out of appLoaded scope
   scope.launch {
-    // wait for the kernel to start
-    withContext(kernelStarted.await().coroutineContext) {
+    coroutineScope {
       // starter is used later, but we need to wait for appLoaded completion
       val starter = appLoaded.await()
 
@@ -410,6 +435,7 @@ private fun scheduleSystemLibSetupAndLogInfoAndInitMacApp(
   initUiDeferred: Job,
   args: List<String>,
   mainScope: CoroutineScope,
+  migrationRedirectJob: Job,
 ) {
   scope.launch {
     if (OS.CURRENT == OS.Windows) {
@@ -428,7 +454,9 @@ private fun scheduleSystemLibSetupAndLogInfoAndInitMacApp(
       if (windowsDirectory != null) {
         val libraryPath = System.getProperty("jna.platform.library.path")
         val systemDirectory = "$windowsDirectory\\System32"
-        System.setProperty("jna.platform.library.path", if (libraryPath == null) systemDirectory else "$libraryPath;$systemDirectory")
+        if (libraryPath == null || systemDirectory !in libraryPath.split(';')) {
+          System.setProperty("jna.platform.library.path", if (libraryPath == null) systemDirectory else "$libraryPath;$systemDirectory")
+        }
       }
     }
 
@@ -439,6 +467,8 @@ private fun scheduleSystemLibSetupAndLogInfoAndInitMacApp(
 
     if (OS.CURRENT == OS.macOS && !AppMode.isHeadless() && !AppMode.isRemoteDevHost()) {
       initUiDeferred.join()
+      // the migration redirect takes the open events of this start before these handlers
+      migrationRedirectJob.join()
       launch(CoroutineName("macOS app init")) {
         runCatching {
           initMacApplication(mainScope)
@@ -492,14 +522,6 @@ private fun checkDirectories(scope: CoroutineScope, lockSystemDirJob: Job): Job 
 }
 
 private suspend fun checkDirectories(homePath: String, configPath: Path, systemPath: Path): Boolean {
-  if (configPath == systemPath) {
-    StartupErrorReporter.showError(
-      BootstrapBundle.message("bootstrap.error.title.settings"),
-      BootstrapBundle.message("bootstrap.error.message.same.paths", PathManager.PROPERTY_CONFIG_PATH, PathManager.PROPERTY_SYSTEM_PATH)
-    )
-    return false
-  }
-
   if (OS.CURRENT == OS.macOS && homePath.contains(MAGIC_MAC_PATH)) {
     StartupErrorReporter.showError(
       BootstrapBundle.message("bootstrap.error.title.settings"),
@@ -557,6 +579,7 @@ private fun lockSystemDirs(args: List<String>) {
   val directoryLock = DirectoryLock(PathManager.getConfigDir(), PathManager.getSystemDir()) { processorArgs ->
     @Suppress("RAW_RUN_BLOCKING")
     runBlocking {
+      @Suppress("SuppressedCancellationException")
       try {
         commandProcessor.get().invoke(processorArgs).await()
       }
@@ -586,13 +609,29 @@ private fun lockSystemDirs(args: List<String>) {
       exitProcess(result.exitCode)
     }
   }
-  catch (e: DirectoryLock.CannotActivateException) {
-    StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), e)
-    exitProcess(AppExitCodes.INSTANCE_CHECK_FAILED)
-  }
-  catch (e: Throwable) {
-    StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), e)
-    exitProcess(AppExitCodes.STARTUP_EXCEPTION)
+  catch (t: Throwable) {
+    when {
+      StartupErrorReporter.isNoDiskSpaceError(t) -> {
+        StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), BootstrapBundle.message("bootstrap.error.no.disk.space", StartupErrorReporter.getStackTrace(t)))
+        exitProcess(AppExitCodes.NO_DISK_SPACE)
+      }
+      t is DirectoryLock.DirectoryAccessException -> {
+        StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), BootstrapBundle.message("bootstrap.error.dir.access", StartupErrorReporter.getStackTrace(t.cause!!)))
+        exitProcess(AppExitCodes.DIR_CHECK_FAILED)
+      }
+      t is DirectoryLock.DirectoryConfigurationException -> {
+        StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), BootstrapBundle.message("bootstrap.error.message.same.paths", PathManager.PROPERTY_CONFIG_PATH, PathManager.PROPERTY_SYSTEM_PATH))
+        exitProcess(AppExitCodes.DIR_CHECK_FAILED)
+      }
+      t is DirectoryLock.CannotActivateException -> {
+        StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), t)
+        exitProcess(AppExitCodes.INSTANCE_CHECK_FAILED)
+      }
+      else -> {
+        StartupErrorReporter.showError(BootstrapBundle.message("bootstrap.error.title.start.failed"), t)
+        exitProcess(AppExitCodes.STARTUP_EXCEPTION)
+      }
+    }
   }
 }
 
@@ -664,7 +703,16 @@ fun logEssentialInfoAboutIde(log: Logger, appInfo: ApplicationInfo, args: List<S
   val cores = Runtime.getRuntime().availableProcessors()
   val pool = ForkJoinPool.commonPool()
   log.info("CPU cores: $cores; ForkJoinPool.commonPool: $pool; factory: ${pool.factory}")
+  log.info("Dispatchers.Default parallelism: ${coroutineDefaultDispatcherParallelism(cores)}")
 }
+
+/**
+ * Mirrors the `kotlinx.coroutines` scheduler: the `kotlinx.coroutines.scheduler.core.pool.size` property wins,
+ * otherwise the pool size is the CPU count, but at least 2.
+ */
+private fun coroutineDefaultDispatcherParallelism(cores: Int): Int =
+  // Kotlin coroutines do not provide a way to get the effective parallelism, so it is recalculated
+  System.getProperty("kotlinx.coroutines.scheduler.core.pool.size")?.trim()?.toIntOrNull() ?: maxOf(2, cores)
 
 private fun logEnvVar(log: Logger, variable: String) {
   System.getenv(variable)?.let {

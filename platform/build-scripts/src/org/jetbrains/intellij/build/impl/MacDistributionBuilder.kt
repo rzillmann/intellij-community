@@ -29,6 +29,7 @@ import org.jetbrains.intellij.build.impl.productInfo.PRODUCT_INFO_FILE_NAME
 import org.jetbrains.intellij.build.impl.productInfo.generateEmbeddedFrontendLaunchData
 import org.jetbrains.intellij.build.impl.productInfo.generateIjLightLaunchData
 import org.jetbrains.intellij.build.impl.productInfo.generateProductInfoJson
+import org.jetbrains.intellij.build.impl.productInfo.productInfoJsonWithoutRuntime
 import org.jetbrains.intellij.build.impl.productInfo.resolveProductInfoJsonSibling
 import org.jetbrains.intellij.build.impl.productInfo.validateProductJson
 import org.jetbrains.intellij.build.impl.productInfo.writeProductInfoJson
@@ -52,14 +53,15 @@ import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.extension
-import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.nameWithoutExtension
-import kotlin.io.path.walk
 import kotlin.io.path.writeText
 
 private const val NO_RUNTIME_SUFFIX = "-no-jdk"
+
+/** The path of the Java home in the macOS runtime bundle, relative to [HOME_RUNTIME_DIR_NAME]. */
+private const val MAC_RUNTIME_HOME_PATH = "Contents/Home"
 
 // keep in sync with the DMG_FORMAT case in makedmg.sh
 private val SUPPORTED_DMG_FORMATS = setOf("ULFO", "ULMO", "UDZO", "UDBZ")
@@ -76,46 +78,10 @@ class MacDistributionBuilder(
     get() = MacLibcImpl.DEFAULT
 
   private val targetIcnsFileName: String
-    get() = "${context.productProperties.baseFileName}.icns"
+    get() = macAppIcnsFileName(context.productProperties.baseFileName)
 
   private val productInfoPathPrefix: String
     get() = if (context.isLanguageServer) "" else "Resources/"
-
-  private fun getDocTypes(): String {
-    val associations = mutableListOf<String>()
-
-    if (customizer.associateIpr) {
-      associations += """
-        |<dict>
-        |        <key>CFBundleTypeExtensions</key>
-        |        <array>
-        |          <string>ipr</string>
-        |        </array>
-        |        <key>CFBundleTypeIconFile</key>
-        |        <string>${targetIcnsFileName}</string>
-        |        <key>CFBundleTypeName</key>
-        |        <string>${context.applicationInfo.fullProductName} Project File</string>
-        |        <key>CFBundleTypeRole</key>
-        |        <string>Editor</string>
-        |      </dict>""".trimMargin()
-    }
-
-    for ((extension, iconPath) in customizer.fileAssociations) {
-      associations += """
-        |<dict>
-        |        <key>CFBundleTypeExtensions</key>
-        |        <array>
-        |          <string>${extension}</string>
-        |        </array>
-        |        <key>CFBundleTypeIconFile</key>
-        |        <string>${if (iconPath.isEmpty()) targetIcnsFileName else Path.of(iconPath).name}</string>        
-        |        <key>CFBundleTypeRole</key>
-        |        <string>Editor</string>
-        |      </dict>""".trimMargin()
-    }
-
-    return associations.joinToString(separator = "\n      ", postfix = customizer.additionalDocTypes)
-  }
 
   override fun copyFilesForOsDistribution(targetPath: Path, arch: JvmArchitecture) {
     doCopyFilesForOsDistribution(targetPath = targetPath, arch = arch, copyDistFiles = true)
@@ -140,55 +106,37 @@ class MacDistributionBuilder(
     }
     copyDeclaredOsSpecificFiles(targetPath, arch, context.distributionState().platformLayout, context)
 
-    val ideaPropertiesContent = if (context.isLanguageServer) {
-      ideaProperties!!
-    }
-    else {
-      val platformProperties = mutableListOf(
-        "\n#---------------------------------------------------------------------",
-        "# macOS-specific system properties",
-        "#---------------------------------------------------------------------",
-        "com.apple.mrj.application.live-resize=false",
-        "apple.awt.fileDialogForDirectories=true",
-        "apple.awt.graphics.UseQuartz=true",
-        "apple.awt.fullscreencapturealldisplays=false"
-      )
-      for ((k, v) in customizer.getCustomIdeaProperties(context.applicationInfo)) {
-        platformProperties.add("$k=$v")
-      }
-      (ideaProperties!!.lineSequence() + platformProperties).joinToString(separator = "\n")
-    }
     Files.writeString(
       macBinDir.resolve(PROPERTIES_FILE_NAME),
-      ideaPropertiesContent
+      osIdeaProperties(OsFamily.MACOS, ideaProperties!!, context.isLanguageServer, customizer.getCustomIdeaProperties(context.applicationInfo)),
     )
 
     if (context.isLanguageServer) {
       layoutMacCli(targetPath, arch)
     }
     else {
-      layoutMacApp(getDocTypes(), targetPath, arch)
+      layoutMacApp(targetPath, arch)
     }
     generateBuildTxt(targetPath.resolve(productInfoPathPrefix), context)
 
     // if copyDistFiles false, it means that we will copy dist files directly without a stage dir
     if (copyDistFiles) {
-      copyDistFiles(newDir = targetPath, os = OsFamily.MACOS, arch = arch, libcImpl = MacLibcImpl.DEFAULT, context = context)
+      copyDistFiles(targetPath, OsFamily.MACOS, arch, MacLibcImpl.DEFAULT, context)
     }
 
-    customizer.copyAdditionalFiles(context, targetDir = targetPath, arch = arch)
+    customizer.copyAdditionalFiles(context, targetPath, arch)
   }
 
   override fun buildArtifacts(osAndArchSpecificDistPath: Path, arch: JvmArchitecture) {
-    doCopyFilesForOsDistribution(osAndArchSpecificDistPath, arch, false)
+    doCopyFilesForOsDistribution(osAndArchSpecificDistPath, arch, copyDistFiles = false)
 
     context.executeStep(spanBuilder("build macOS artifacts").setAttribute("arch", arch.name), BuildOptions.MAC_ARTIFACTS_STEP) {
       setLastModifiedTime(osAndArchSpecificDistPath, context)
 
-      val executableFileMatchers = generateExecutableFilesMatchers(includeRuntime = true, arch = arch).keys
+      val executableFileMatchers = generateExecutableFilesMatchers(includeRuntime = true, arch).keys
       updateExecutablePermissions(osAndArchSpecificDistPath, executableFileMatchers)
 
-      val runtimeDir = context.bundledRuntime.extract(os = OsFamily.MACOS, arch = arch, libc = MacLibcImpl.DEFAULT)
+      val runtimeDir = context.bundledRuntime.extract(OsFamily.MACOS, arch, MacLibcImpl.DEFAULT)
       updateExecutablePermissions(runtimeDir, executableFileMatchers)
 
       if (context.isMacCodeSignEnabled) {
@@ -197,65 +145,96 @@ class MacDistributionBuilder(
          * preventing concurrent modifications by different [OsSpecificDistributionBuilder]s,
          * otherwise zip/tar build may fail due to FS change (changed attributes) while reading a file.
          */
-        signMacBinaries(osAndArchSpecificDistPath, runtimeDir, arch)
+        signMacBinaries(osAndArchSpecificDistPath, listOf(osAndArchSpecificDistPath, runtimeDir), arch)
       }
 
-      val baseName = context.productProperties.getBaseArtifactName(context.applicationInfo, context.buildNumber)
-      val publishZipOnly = !publishSitArchive && context.isStepSkipped(BuildOptions.MAC_DMG_STEP)
-      val macZip = (if (publishZipOnly) context.paths.artifactDir else context.paths.tempDir).resolve("$baseName.mac.${arch.name}.zip")
-      val macZipProductInfoJson = macZip.resolveProductInfoJsonSibling()
-      val macZipWithoutRuntime = macZip.resolveSibling(macZip.nameWithoutExtension + NO_RUNTIME_SUFFIX + ".zip")
-      val macZipWithoutRuntimeProductInfoJson = macZipWithoutRuntime.resolveProductInfoJsonSibling()
-      val zipRoot = getMacZipRoot(customizer, context)
-      val compressionLevel = if (publishSitArchive || publishZipOnly) Deflater.DEFAULT_COMPRESSION else Deflater.BEST_SPEED
-      val extraFiles = context.getDistFiles(OsFamily.MACOS, arch, MacLibcImpl.DEFAULT)
       val directories = listOf(context.paths.distAllDir, osAndArchSpecificDistPath, runtimeDir)
-      val builder = this@MacDistributionBuilder
+      buildMacArchives(
+        arch = arch,
+        productJson = generateProductJson(arch, true, context),
+        productJsonWithoutRuntime = generateProductJson(arch, withRuntime = false, context),
+        directories = directories,
+        directoriesWithoutRuntime = { directories.filterNot { it == runtimeDir } },
+        extraFiles = context.getDistFiles(OsFamily.MACOS, arch, MacLibcImpl.DEFAULT),
+        fromHome = false,
+      )
+    }
+  }
 
-      val productJson = generateProductJson(arch = arch, withRuntime = true, context = context)
-      val productJsonWithoutRuntime = generateProductJson(arch = arch, withRuntime = false, context = context)
-      macZipProductInfoJson.writeText(productJson)
-      macZipWithoutRuntimeProductInfoJson.writeText(productJsonWithoutRuntime)
+  override fun buildArtifactsFromHome(home: Path, arch: JvmArchitecture) {
+    context.executeStep(spanBuilder("build macOS artifacts").setAttribute("arch", arch.name), BuildOptions.MAC_ARTIFACTS_STEP) {
+      setLastModifiedTime(home, context)
 
-      buildMacZip(
-        macDistributionBuilder = builder,
-        targetFile = macZip,
-        zipRoot = zipRoot,
+      if (context.isMacCodeSignEnabled) {
+        signMacBinaries(home, listOf(home), arch)
+      }
+
+      val productInfoPath = "${productInfoPathPrefix}${PRODUCT_INFO_FILE_NAME}"
+      val productJson = Files.readString(home.resolve(productInfoPath))
+      buildMacArchives(
         arch = arch,
         productJson = productJson,
-        directories = directories,
-        extraFiles = extraFiles,
-        includeRuntime = true,
-        compressionLevel = compressionLevel
+        productJsonWithoutRuntime = productInfoJsonWithoutRuntime(productJson),
+        directories = listOf(home),
+        directoriesWithoutRuntime = {
+          val stage = context.paths.tempDir.resolve("mac.home-without-runtime.${arch.name}")
+          listOf(stageHomeWithoutRuntime(home, productInfoPath, stage, context.options.buildDateInSeconds))
+        },
+        extraFiles = emptyList(),
+        fromHome = true,
       )
+    }
+  }
 
+  /**
+   * Writes the `.zip` files from [directories], then the `.sit` and `.dmg` files, unless the build skips them.
+   *
+   * [directoriesWithoutRuntime] gives the content of the `.zip` without a runtime. [productJson] and [productJsonWithoutRuntime]
+   * are the `product-info.json` files of the two archives. When [fromHome] is true, the directories hold `product-info.json`,
+   * so the archive gets no extra copy of it.
+   */
+  private fun buildMacArchives(
+    arch: JvmArchitecture,
+    productJson: String,
+    productJsonWithoutRuntime: String,
+    directories: List<Path>,
+    directoriesWithoutRuntime: () -> List<Path>,
+    extraFiles: Collection<DistFile>,
+    fromHome: Boolean,
+  ) {
+    val baseName = context.productProperties.getBaseArtifactName(context.applicationInfo, context.buildNumber)
+    val publishZipOnly = !publishSitArchive && context.isStepSkipped(BuildOptions.MAC_DMG_STEP)
+    val macZip = (if (publishZipOnly) context.paths.artifactDir else context.paths.tempDir).resolve("$baseName.mac.${arch.name}.zip")
+    val macZipProductInfoJson = macZip.resolveProductInfoJsonSibling()
+    val macZipWithoutRuntime = macZip.resolveSibling(macZip.nameWithoutExtension + NO_RUNTIME_SUFFIX + ".zip")
+    val macZipWithoutRuntimeProductInfoJson = macZipWithoutRuntime.resolveProductInfoJsonSibling()
+    val zipRoot = getMacZipRoot(customizer, context)
+    val compressionLevel = if (publishSitArchive || publishZipOnly) Deflater.DEFAULT_COMPRESSION else Deflater.BEST_SPEED
+    val builder = this@MacDistributionBuilder
+
+    macZipProductInfoJson.writeText(productJson)
+    macZipWithoutRuntimeProductInfoJson.writeText(productJsonWithoutRuntime)
+
+    buildMacZip(builder, macZip, zipRoot, arch, productJson, directories, extraFiles, includeRuntime = true, compressionLevel, fromHome)
+
+    if (customizer.buildArtifactWithoutRuntime) {
+      buildMacZip(
+        builder, macZipWithoutRuntime, zipRoot, arch, productJsonWithoutRuntime, directoriesWithoutRuntime(), extraFiles,
+        includeRuntime = false, compressionLevel, fromHome,
+      )
+    }
+
+    if (publishZipOnly) {
+      Span.current().addEvent("skip .dmg and .sit artifacts producing")
+      context.notifyArtifactBuilt(macZip)
+      context.notifyArtifactBuilt(macZipWithoutRuntimeProductInfoJson)
       if (customizer.buildArtifactWithoutRuntime) {
-        val directoriesSansRuntime = directories.filterNot { it == runtimeDir }
-        buildMacZip(
-          macDistributionBuilder = builder,
-          targetFile = macZipWithoutRuntime,
-          zipRoot = zipRoot,
-          arch = arch,
-          productJson = productJsonWithoutRuntime,
-          directories = directoriesSansRuntime,
-          extraFiles = extraFiles,
-          includeRuntime = false,
-          compressionLevel = compressionLevel
-        )
-      }
-
-      if (publishZipOnly) {
-        Span.current().addEvent("skip .dmg and .sit artifacts producing")
-        context.notifyArtifactBuilt(macZip)
+        context.notifyArtifactBuilt(macZipWithoutRuntime)
         context.notifyArtifactBuilt(macZipWithoutRuntimeProductInfoJson)
-        if (customizer.buildArtifactWithoutRuntime) {
-          context.notifyArtifactBuilt(macZipWithoutRuntime)
-          context.notifyArtifactBuilt(macZipWithoutRuntimeProductInfoJson)
-        }
       }
-      else {
-        buildForArch(arch, macZip, macZipProductInfoJson, macZipWithoutRuntime, macZipWithoutRuntimeProductInfoJson)
-      }
+    }
+    else {
+      buildForArch(arch, macZip, macZipProductInfoJson, macZipWithoutRuntime, macZipWithoutRuntimeProductInfoJson)
     }
   }
 
@@ -266,14 +245,14 @@ class MacDistributionBuilder(
     return file
   }
 
-  private fun signMacBinaries(osAndArchSpecificDistPath: Path, runtimeDist: Path, arch: JvmArchitecture) {
-    val binariesToSign = customizer.getBinariesToSign(context, arch).map(osAndArchSpecificDistPath::resolve)
-    val matchers = generateExecutableFilesMatchers(includeRuntime = false, arch).keys
+  /** Signs the binaries that the customizer names relative to [contentDir], then each binary and archive under [directories]. */
+  private fun signMacBinaries(contentDir: Path, directories: List<Path>, arch: JvmArchitecture) {
+    val binariesToSign = customizer.getBinariesToSign(context, arch).map(contentDir::resolve)
     signMacBinaries(binariesToSign, context)
     taskScope {
-      for (dir in listOf(osAndArchSpecificDistPath, runtimeDist)) {
+      for (dir in directories) {
         fork("recursively signing macOS binaries in $dir") {
-          recursivelySignMacBinaries(dir, context, matchers)
+          recursivelySignMacBinaries(dir, context)
         }
       }
       join()
@@ -282,19 +261,22 @@ class MacDistributionBuilder(
 
   override fun writeVmOptions(distBinDir: Path): Path = writeMacOsVmOptions(distBinDir, context)
 
+  override fun writeEmbeddedFrontendVmOptions(distBinDir: Path): Path? {
+    return context.getEmbeddedFrontendProductContext()?.let { writeMacOsVmOptions(distBinDir, it) }
+  }
+
   private fun layoutMacCli(macDistDir: Path, arch: JvmArchitecture) {
     val executable = context.productProperties.baseFileName
     val (execPath, licensePath) = NativeBinaryDownloader.getLauncher(context, OsFamily.MACOS, arch)
     val copy = macDistDir.resolve("bin/${executable}")
-    context.addExtraExecutablePattern(OsFamily.MACOS, "bin/${executable}")
     copyFile(execPath, copy)
     MachOUuid(copy, customizer, context).patch()
     copyFile(licensePath, macDistDir.resolve("license/launcher-third-party-libraries.html"))
     macDistDir.resolve("Resources").createDirectories()
   }
 
-  private fun layoutMacApp(docTypes: String?, macDistDir: Path, arch: JvmArchitecture) {
-    copyDir(context.paths.communityHomeDir.resolve("platform/build-scripts/resources/mac/Contents"), macDistDir)
+  private fun layoutMacApp(macDistDir: Path, arch: JvmArchitecture) {
+    copyDir(context.paths.communityHomeDir.resolve(MAC_APP_TEMPLATE_PATH), macDistDir)
 
     val (execPath, licensePath) = NativeBinaryDownloader.getLauncher(context, OsFamily.MACOS, arch)
     val copy = macDistDir.resolve("MacOS/${context.productProperties.baseFileName}")
@@ -302,33 +284,29 @@ class MacDistributionBuilder(
     MachOUuid(copy, customizer, context).patch()
     copyFile(licensePath, macDistDir.resolve("license/launcher-third-party-libraries.html"))
 
-    val icnsPath = locateIcnsForMacApp(customizer, context)
     val resourcesDistDir = macDistDir.resolve("Resources")
-    copyFile(icnsPath, resourcesDistDir.resolve(targetIcnsFileName))
-
-    @Suppress("DEPRECATION")
-    val alternativeIcon = customizer.icnsPathForAlternativeIconForEAP?.takeIf { context.applicationInfo.isEAP } ?: customizer.icnsPathForAlternativeIcon
-    if (alternativeIcon != null) {
-      copyFile(alternativeIcon, resourcesDistDir.resolve("custom.icns"))
-    }
-    if (context.isEmbeddedFrontendEnabled) {
-      val icnsForFrontendApp = locateIcnsForFrontendMacApp(context)
-      if (icnsForFrontendApp != null) {
-        //path to the copied file will be passed as the value of `apple.awt.application.icon` property in `getAdditionalEmbeddedClientVmOptions`
-        copyFile(icnsForFrontendApp, resourcesDistDir.resolve("frontend.icns"))
-      }
+    val icons = macAppIcons(
+      customizer = customizer,
+      properties = context.productProperties,
+      isEap = context.applicationInfo.isEAP,
+      embeddedFrontendEnabled = context.isEmbeddedFrontendEnabled,
+    )
+    for ([name, source] in icons) {
+      val dest = resourcesDistDir.resolve(name)
+      Files.deleteIfExists(dest)
+      copyFile(source, dest)
     }
 
-    for ((_, iconPath) in customizer.fileAssociations) {
-      if (!iconPath.isEmpty()) {
-        val source = Path.of(iconPath)
-        val dest = resourcesDistDir.resolve(source.fileName)
-        Files.deleteIfExists(dest)
-        copyFile(source, dest)
-      }
-    }
-
-    substitutePlaceholdersInInfoPlist(macDistDir, docTypes, arch)
+    substituteMacAppPlaceholders(
+      macAppDir = macDistDir,
+      customizer = customizer,
+      applicationInfo = context.applicationInfo,
+      fullBuildNumber = context.fullBuildNumber,
+      baseFileName = context.productProperties.baseFileName,
+      docTypes = macDocTypes(customizer, context.applicationInfo.fullProductName, targetIcnsFileName),
+      arch = arch,
+      year = LocalDate.now().year.toString(),
+    )
   }
 
   override fun generateExecutableFilesPatterns(includeRuntime: Boolean, arch: JvmArchitecture, libc: LibcImpl): Sequence<String> {
@@ -413,16 +391,18 @@ class MacDistributionBuilder(
           mainClass = context.ideMainClassName,
           stdioRedirectArg = context.productProperties.stdioRedirectArg,
           customCommands = run {
-            val vmOptionsFilePath: (BuildContext) -> String = {
-              "${toRoot}bin/${it.productProperties.baseFileName}.vmoptions"
+            if (context.productProperties.launcherCustomCommands) {
+              val vmOptionsFilePath: (BuildContext) -> String = {
+                "${toRoot}bin/${it.productProperties.baseFileName}.vmoptions"
+              }
+              listOfNotNull(
+                generateEmbeddedFrontendLaunchData(arch, OsFamily.MACOS, context, vmOptionsFilePath),
+                generateIjLightLaunchData(arch, OsFamily.MACOS, context, vmOptionsFilePath),
+                generateQodanaLaunchData(context, arch, OsFamily.MACOS),
+                generateStdioMcpRunnerLaunchData(context, OsFamily.MACOS)
+              )
             }
-            val base = listOfNotNull(
-              generateEmbeddedFrontendLaunchData(arch, OsFamily.MACOS, context, vmOptionsFilePath),
-              generateIjLightLaunchData(arch, OsFamily.MACOS, context, vmOptionsFilePath),
-              generateQodanaLaunchData(context, arch, OsFamily.MACOS),
-              generateStdioMcpRunnerLaunchData(context, OsFamily.MACOS)
-            )
-            if (context.productProperties.launcherCustomCommands) base else emptyList()
+            else emptyList()
           }
         )
       ),
@@ -440,6 +420,7 @@ class MacDistributionBuilder(
     extraFiles: Collection<DistFile>,
     includeRuntime: Boolean,
     compressionLevel: Int,
+    fromHome: Boolean,
   ) {
     val executableFileMatchers = macDistributionBuilder.generateExecutableFilesMatchers(includeRuntime, arch)
     spanBuilder("build zip archive for macOS")
@@ -462,13 +443,20 @@ class MacDistributionBuilder(
               zipOutStream.setUseZip64(Zip64Mode.Never)
             }
 
-            zipOutStream.entry("${zipRoot}/${productInfoPathPrefix}${PRODUCT_INFO_FILE_NAME}", productJson.encodeToByteArray())
+            if (!fromHome) {
+              zipOutStream.entry("${zipRoot}/${productInfoPathPrefix}${PRODUCT_INFO_FILE_NAME}", productJson.encodeToByteArray())
+            }
 
-            val excludedRuntimePaths = context.productProperties.excludedRuntimePaths.mapTo(HashSet()) { "jbr/Contents/Home/$it" }
+            val excludedRuntimePaths = context.productProperties.excludedRuntimePaths.mapTo(HashSet()) {
+              "$HOME_RUNTIME_DIR_NAME/$MAC_RUNTIME_HOME_PATH/$it"
+            }
             val fileFilter: (Path, String) -> Boolean = { sourceFile, relativePath ->
               val isContentDir = !relativePath.contains('/')
               when {
-                isContentDir && relativePath.endsWith(".txt") -> {
+                // a language server home holds `product-info.json` and `build.txt` at the root
+                isContentDir && fromHome && productInfoPathPrefix.isEmpty() &&
+                (relativePath == PRODUCT_INFO_FILE_NAME || relativePath.endsWith(".txt")) -> true
+                isContentDir && !fromHome && relativePath.endsWith(".txt") -> {
                   zipOutStream.entry("${zipRoot}/${productInfoPathPrefix}${relativePath}", sourceFile)
                   false
                 }
@@ -523,72 +511,6 @@ class MacDistributionBuilder(
     return vmOptionsPath
   }
 
-  private fun substitutePlaceholdersInInfoPlist(macAppDir: Path, docTypes: String?, arch: JvmArchitecture) {
-    val fullName = context.applicationInfo.fullProductName
-    //todo improve
-    val minor = context.applicationInfo.minorVersion
-    val isNotRelease = context.applicationInfo.isEAP && !minor.contains("RC") && !minor.contains("Beta")
-    val version = if (isNotRelease) "EAP ${context.fullBuildNumber}" else "${context.applicationInfo.majorVersion}.${minor}"
-    val isEap = if (isNotRelease) "-EAP" else ""
-    val urlSchemes = customizer.urlSchemes
-    val urlSchemesString = if (urlSchemes.isEmpty()) ""
-    else """
-      |<key>CFBundleURLTypes</key>
-      |    <array>
-      |      <dict>
-      |        <key>CFBundleTypeRole</key>
-      |        <string>Editor</string>
-      |        <key>CFBundleURLName</key>
-      |        <string>Stacktrace</string>
-      |        <key>CFBundleURLSchemes</key>
-      |        <array>
-      |          ${urlSchemes.joinToString(separator = "\n          ") { "<string>${it}</string>" }}
-      |        </array>
-      |      </dict>
-      |    </array>""".trimMargin()
-    val architecture = when (arch) {
-      JvmArchitecture.x64 -> "x86_64"
-      JvmArchitecture.aarch64 -> "arm64"
-    }
-    val todayYear = LocalDate.now().year.toString()
-
-    substituteTemplatePlaceholders(
-      inputFile = macAppDir.resolve("Info.plist"),
-      outputFile = macAppDir.resolve("Info.plist"),
-      placeholder = "@@",
-      values = listOf(
-        Pair("build", context.fullBuildNumber),
-        Pair("doc_types", docTypes ?: ""),
-        Pair("executable", context.productProperties.baseFileName),
-        Pair("icns", targetIcnsFileName),
-        Pair("bundle_name", fullName),
-        Pair("product_state", isEap),
-        Pair("bundle_identifier", customizer.bundleIdentifier),
-        Pair("year", todayYear),
-        Pair("version", version),
-        Pair("url_schemes", urlSchemesString),
-        Pair("architecture", architecture),
-        Pair("min_osx", customizer.minOSXVersion),
-      )
-    )
-
-    macAppDir.resolve("Resources").walk()
-      .filter { it.extension == "strings" && it.isRegularFile() }
-      .forEach { file ->
-        substituteTemplatePlaceholders(
-          inputFile = file,
-          outputFile = file,
-          placeholder = "@@",
-          values = listOf(
-            Pair("bundle_name", fullName),
-            Pair("version", version),
-            Pair("year", todayYear),
-            Pair("build", context.fullBuildNumber)
-          )
-        )
-      }
-  }
-
   private fun getMacZipRoot(customizer: MacDistributionCustomizer, context: BuildContext): String {
     return if (context.isLanguageServer) {
       customizer.getRootDirectoryName(context.applicationInfo, context.buildNumber)
@@ -618,7 +540,7 @@ class MacDistributionBuilder(
       notarize(sitFile, context)
     }
 
-    buildDmg(sitFile = sitFile, productInfoJson = productInfoJson, dmgName = "${baseName}.dmg", staple = notarize)
+    buildDmg(sitFile, productInfoJson, dmgName = "${baseName}.dmg", staple = notarize)
 
     if (publishSitArchive) {
       context.notifyArtifactBuilt(sitFile)
@@ -626,12 +548,11 @@ class MacDistributionBuilder(
     }
 
     val zipRoot = getMacZipRoot(customizer, context)
-    checkExecutablePermissions(distribution = sitFile, root = zipRoot, includeRuntime = isRuntimeBundled, arch = arch, libc = targetLibcImpl, context = context)
+    checkExecutablePermissions(sitFile, zipRoot, isRuntimeBundled, arch, targetLibcImpl, context)
 
-    createChecksumAndGpgSignFiles(
-      context = context,
-      buildArtifact = { sitFile }
-    )
+    createChecksumAndGpgSignFiles(context) {
+      sitFile
+    }
 
     if (isRuntimeBundled) {
       generateIntegrityManifest(sitFile, zipRoot, arch, context)
@@ -721,6 +642,7 @@ class MacDistributionBuilder(
     NioFiles.setExecutable(tempDir.resolve("makedmg.sh"))
     Files.copy(scriptsDir.resolve("makedmg.py"), tempDir.resolve("makedmg.py"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
     Files.copy(scriptsDir.resolve("staple.sh"), tempDir.resolve("staple.sh"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
+    Files.copy(scriptsDir.resolve("retry.sh"), tempDir.resolve("retry.sh"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
     val entrypoint = tempDir.resolve("build.sh")
     Files.writeString(
       entrypoint,

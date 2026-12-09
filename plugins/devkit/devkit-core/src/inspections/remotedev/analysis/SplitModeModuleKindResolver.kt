@@ -52,7 +52,7 @@ internal object SplitModeModuleKindResolver {
    */
   fun getOrComputeModuleAnalysis(module: Module): ModuleAnalysis {
     if (findOwnDescriptor(module) == null) {
-      return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ""))
+      return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ModuleKindReason.None))
     }
 
     return CachedValuesManager.getManager(module.project).getCachedValue(module, MODULE_ID_ANALYSIS_KEY, {
@@ -61,6 +61,7 @@ internal object SplitModeModuleKindResolver {
         computeModuleAnalysis(module, null),
         ProjectRootModificationTracker.getInstance(project),
         PsiManager.getInstance(project).modificationTracker.forLanguage(XMLLanguage.INSTANCE),
+        SplitModeApiRestrictionsService.getInstance(project).getModificationTracker(),
       )
     }, false)
   }
@@ -79,12 +80,13 @@ internal object SplitModeModuleKindResolver {
         computeDescriptorAnalysis(descriptorFile),
         ProjectRootModificationTracker.getInstance(project),
         PsiManager.getInstance(project).modificationTracker.forLanguage(XMLLanguage.INSTANCE),
+        SplitModeApiRestrictionsService.getInstance(project).getModificationTracker(),
       )
     }, false)
   }
 
   private fun computeDescriptorAnalysis(descriptorFile: XmlFile): ModuleAnalysis {
-    val module = ModuleUtilCore.findModuleForPsiElement(descriptorFile) ?: return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ""))
+    val module = ModuleUtilCore.findModuleForPsiElement(descriptorFile) ?: return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ModuleKindReason.None))
     return computeModuleAnalysis(module, descriptorFile)
   }
 
@@ -95,7 +97,7 @@ internal object SplitModeModuleKindResolver {
   private fun computeModuleAnalysis(module: Module, descriptorFile: XmlFile?): ModuleAnalysis {
     val xmlDescriptor = descriptorFile ?: findOwnDescriptor(module)
     if (xmlDescriptor == null) {
-      return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ""))
+      return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ModuleKindReason.None))
     }
 
     val parsedXmlDescriptor = DescriptorUtil.getIdeaPlugin(xmlDescriptor)
@@ -103,12 +105,12 @@ internal object SplitModeModuleKindResolver {
       SplitModeApiRestrictionsService.getInstance(module.project).getPredefinedModuleKind(module, xmlDescriptor, parsedXmlDescriptor)
     if (predefinedModuleKind != null) {
       return ModuleAnalysis(
-        resolvedModuleKind = ResolvedModuleKind(predefinedModuleKind.moduleKind, predefinedModuleKind.reasoning),
+        resolvedModuleKind = ResolvedModuleKind(predefinedModuleKind.moduleKind, ModuleKindReason.Predefined(predefinedModuleKind.reasoning)),
         apiUsagePolicy = predefinedModuleKind.apiUsagePolicy,
       )
     }
     if (parsedXmlDescriptor == null) {
-      return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ""))
+      return ModuleAnalysis(ResolvedModuleKind(SplitModeApiRestrictionsService.ModuleKind.SHARED, ModuleKindReason.None))
     }
 
     val mainPluginXmlDescriptor = PluginModuleType.getPluginXml(module)
@@ -134,7 +136,7 @@ internal object SplitModeModuleKindResolver {
       hasOwnExplicitFrontendDependency = directDependencyNames.any(::isExplicitFrontendDependency),
       hasOwnExplicitBackendDependency = directDependencyNames.any(::isExplicitBackendDependency),
       hasOwnExplicitMonolithDependency = directDependencyNames.any(::isExplicitMonolithDependency),
-      analysisTargetDescription = getAnalysisTargetDescription(module.name, descriptorFile),
+      analysisTarget = AnalysisTarget(module.name, descriptorFile?.name),
     )
   }
 
@@ -144,10 +146,10 @@ internal object SplitModeModuleKindResolver {
     hasOwnExplicitFrontendDependency: Boolean,
     hasOwnExplicitBackendDependency: Boolean,
     hasOwnExplicitMonolithDependency: Boolean,
-    analysisTargetDescription: String,
+    analysisTarget: AnalysisTarget,
   ): ModuleAnalysis {
     val dependencyAnalysis = DependencyAnalysis(
-      analysisTargetDescription = analysisTargetDescription,
+      analysisTarget = analysisTarget,
       ownFacts = ownDependencyFacts,
       containingPlugins = containingPlugins,
       hasOwnExplicitFrontendDependency = hasOwnExplicitFrontendDependency,
@@ -168,14 +170,8 @@ internal object SplitModeModuleKindResolver {
       )
       dependencyAnalysis.lacksOwnDependencies
       && dependencyAnalysis.hasContainingPlugins
-      && dependencyAnalysis.containingPluginKind == SplitModeApiRestrictionsService.ModuleKind.FRONTEND -> ResolvedModuleKind(
-        SplitModeApiRestrictionsService.ModuleKind.FRONTEND,
-        dependencyAnalysis.buildContainingPluginsReasoning(),
-      )
-      dependencyAnalysis.lacksOwnDependencies
-      && dependencyAnalysis.hasContainingPlugins
-      && dependencyAnalysis.containingPluginKind == SplitModeApiRestrictionsService.ModuleKind.BACKEND -> ResolvedModuleKind(
-        SplitModeApiRestrictionsService.ModuleKind.BACKEND,
+      && dependencyAnalysis.inheritedModuleKind != null -> ResolvedModuleKind(
+        dependencyAnalysis.inheritedModuleKind,
         dependencyAnalysis.buildContainingPluginsReasoning(),
       )
       dependencyAnalysis.lacksOwnDependencies && dependencyAnalysis.hasContainingPlugins -> ResolvedModuleKind(
@@ -186,18 +182,12 @@ internal object SplitModeModuleKindResolver {
         SplitModeApiRestrictionsService.ModuleKind.MIXED,
         dependencyAnalysis.buildMixedReasoning(),
       )
-      dependencyAnalysis.hasOwnExplicitFrontendDependency -> ResolvedModuleKind(
-        SplitModeApiRestrictionsService.ModuleKind.FRONTEND,
-        dependencyAnalysis.buildOwnReasoning(SplitModeApiRestrictionsService.ModuleKind.FRONTEND, true),
-      )
+      dependencyAnalysis.hasOwnExplicitFrontendDependency -> dependencyAnalysis.resolveFrontendKind(true)
       dependencyAnalysis.hasOwnExplicitBackendDependency -> ResolvedModuleKind(
         SplitModeApiRestrictionsService.ModuleKind.BACKEND,
         dependencyAnalysis.buildOwnReasoning(SplitModeApiRestrictionsService.ModuleKind.BACKEND, true),
       )
-      dependencyAnalysis.hasOwnFrontendEvidence -> ResolvedModuleKind(
-        SplitModeApiRestrictionsService.ModuleKind.FRONTEND,
-        dependencyAnalysis.buildOwnReasoning(SplitModeApiRestrictionsService.ModuleKind.FRONTEND, false),
-      )
+      dependencyAnalysis.hasOwnFrontendEvidence -> dependencyAnalysis.resolveFrontendKind(false)
       dependencyAnalysis.hasOwnBackendEvidence -> ResolvedModuleKind(
         SplitModeApiRestrictionsService.ModuleKind.BACKEND,
         dependencyAnalysis.buildOwnReasoning(SplitModeApiRestrictionsService.ModuleKind.BACKEND, false),
@@ -247,7 +237,7 @@ internal object SplitModeModuleKindResolver {
           .getPredefinedModuleKind(containingModule, pluginXml, ideaPlugin)
         val resolvedModuleKind =
           if (predefinedModuleKind != null) {
-            ResolvedModuleKind(predefinedModuleKind.moduleKind, predefinedModuleKind.reasoning)
+            ResolvedModuleKind(predefinedModuleKind.moduleKind, ModuleKindReason.Predefined(predefinedModuleKind.reasoning))
           }
           else {
             computeModuleAnalysis(
@@ -256,13 +246,15 @@ internal object SplitModeModuleKindResolver {
               hasOwnExplicitFrontendDependency = directDependencyNames.any(::isExplicitFrontendDependency),
               hasOwnExplicitBackendDependency = directDependencyNames.any(::isExplicitBackendDependency),
               hasOwnExplicitMonolithDependency = directDependencyNames.any(::isExplicitMonolithDependency),
-              analysisTargetDescription = getAnalysisTargetDescription(containingModule.name, pluginXml),
+              analysisTarget = AnalysisTarget(containingModule.name, pluginXml.name),
             ).resolvedModuleKind
           }
 
         yield(
           ContainingPlugin(
             descriptorPath = pluginXml.virtualFile.path,
+            descriptorName = pluginXml.name,
+            pluginId = ideaPlugin.pluginId,
             moduleName = containingModule.name,
             moduleKind = resolvedModuleKind,
             dependencyFacts = asContainingPluginFacts(ownDependencyFacts),
@@ -286,13 +278,15 @@ internal object SplitModeModuleKindResolver {
 
 private data class ContainingPlugin(
   val descriptorPath: String,
+  val descriptorName: String,
+  val pluginId: String?,
   val moduleName: String,
   val moduleKind: ResolvedModuleKind,
   val dependencyFacts: DependencyFacts,
 )
 
 private class DependencyAnalysis(
-  private val analysisTargetDescription: String,
+  private val analysisTarget: AnalysisTarget,
   private val ownFacts: DependencyFacts,
   private val containingPlugins: List<ContainingPlugin>,
   val hasOwnExplicitFrontendDependency: Boolean,
@@ -308,6 +302,26 @@ private class DependencyAnalysis(
   val hasOwnFrontendEvidence: Boolean = ownFacts.frontendEvidence != null
 
   val hasOwnBackendEvidence: Boolean = ownFacts.backendEvidence != null
+
+  private val hasOwnRpcEvidence: Boolean = ownFacts.rpcEvidence != null
+
+  /**
+   * The kind that a module without own frontend or backend dependencies takes from its containing plugins.
+   * [SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND] becomes a regular frontend kind
+   * when the module itself depends on `intellij.platform.rpc`.
+   */
+  val inheritedModuleKind: SplitModeApiRestrictionsService.ModuleKind? = when (containingPluginKind) {
+    SplitModeApiRestrictionsService.ModuleKind.FRONTEND,
+    SplitModeApiRestrictionsService.ModuleKind.BACKEND,
+      -> containingPluginKind
+    SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND ->
+      if (hasOwnRpcEvidence) SplitModeApiRestrictionsService.ModuleKind.FRONTEND else containingPluginKind
+    SplitModeApiRestrictionsService.ModuleKind.MONOLITH,
+    SplitModeApiRestrictionsService.ModuleKind.MIXED,
+    SplitModeApiRestrictionsService.ModuleKind.SHARED,
+    is SplitModeApiRestrictionsService.ModuleKind.Composite,
+      -> null
+  }
 
   val hasFrontendDependencies: Boolean =
     hasOwnFrontendEvidence || containingFacts.frontendEvidence != null
@@ -335,36 +349,36 @@ private class DependencyAnalysis(
     )
   }
 
-  fun buildOwnReasoning(kind: SplitModeApiRestrictionsService.ModuleKind, explicitOnly: Boolean): String {
-    return collectOwnReasoningLines(kind, explicitOnly).joinToString("\n")
+  fun buildOwnReasoning(kind: SplitModeApiRestrictionsService.ModuleKind, explicitOnly: Boolean): ModuleKindReason {
+    return ModuleKindReason.OwnDependency(findOwnEvidence(kind, explicitOnly), isRpcMissing = false)
   }
 
-  fun buildMixedReasoning(): String {
-    val frontendLines = collectDependencyLines(SplitModeApiRestrictionsService.ModuleKind.FRONTEND)
-    val backendLines = collectDependencyLines(SplitModeApiRestrictionsService.ModuleKind.BACKEND)
-    val sections = mutableListOf<String>()
-    if (frontendLines.isNotEmpty()) {
-      sections.add(frontendLines.joinToString("\n"))
-    }
-    if (backendLines.isNotEmpty()) {
-      sections.add(backendLines.joinToString("\n"))
-    }
-    return sections.joinToString("\n\n")
+  /**
+   * Resolves a frontend module to [SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND]
+   * when it does not depend on `intellij.platform.rpc`.
+   */
+  fun resolveFrontendKind(explicitOnly: Boolean): ResolvedModuleKind {
+    val evidence = findOwnEvidence(SplitModeApiRestrictionsService.ModuleKind.FRONTEND, explicitOnly)
+    val kind =
+      if (hasOwnRpcEvidence) SplitModeApiRestrictionsService.ModuleKind.FRONTEND
+      else SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND
+    return ResolvedModuleKind(kind, ModuleKindReason.OwnDependency(evidence, isRpcMissing = !hasOwnRpcEvidence))
   }
 
-  fun buildContainingPluginsReasoning(): String {
-    if (containingPlugins.isEmpty()) {
-      return "No containing plugin descriptors were found"
-    }
-
-    return "Module declares no own FE/BE dependencies, but the containing plugin.xml files do:\n${
-      containingPlugins.sortedBy { it.moduleName }.joinToString("\n") { containingPlugin ->
-        "Module '${containingPlugin.moduleName}'  -> ${containingPlugin.moduleKind.kind.id}"
-      }
-    }"
+  fun buildMixedReasoning(): ModuleKindReason {
+    return ModuleKindReason.MixedDependencies(
+      frontendEvidence = findEvidence(SplitModeApiRestrictionsService.ModuleKind.FRONTEND),
+      backendEvidence = findEvidence(SplitModeApiRestrictionsService.ModuleKind.BACKEND),
+    )
   }
 
-  fun buildSharedReasoning(): String {
+  fun buildContainingPluginsReasoning(): ModuleKindReason {
+    return ModuleKindReason.ContainingPlugins(
+      containingPlugins.sortedBy { it.moduleName }.map { ContainingPluginKind(it.moduleName, it.descriptorName, it.pluginId, it.moduleKind.kind) }
+    )
+  }
+
+  fun buildSharedReasoning(): ModuleKindReason {
     val dependencyNames = listOfNotNull(
       ownFacts.frontendEvidence?.name,
       ownFacts.backendEvidence?.name,
@@ -373,34 +387,20 @@ private class DependencyAnalysis(
       containingFacts.backendEvidence?.name,
       containingFacts.monolithEvidence?.name,
     ).distinct()
-    if (dependencyNames.isEmpty()) {
-      return "No frontend or backend dependencies were found for $analysisTargetDescription"
-    }
-
-    return "No frontend or backend dependencies were found among:\n${dependencyNames.joinToString("\n") { dependencyName -> "'$dependencyName'" }}"
+    return ModuleKindReason.NoPlatformDependencies(analysisTarget, dependencyNames)
   }
 
-  private fun collectOwnReasoningLines(
-    kind: SplitModeApiRestrictionsService.ModuleKind,
-    explicitOnly: Boolean,
-  ): List<String> {
-    val lines = mutableListOf<String>()
-    val kindName = getReasoningKindName(kind)
-    val dependencyInfo = ownFacts.evidence(kind)
-    if (dependencyInfo != null && (!explicitOnly || isExplicitDependency(kind, dependencyInfo.name))) {
-      lines.add("$kindName dependency '${dependencyInfo.name}' from ${dependencyInfo.originDescription}")
+  private fun findOwnEvidence(kind: SplitModeApiRestrictionsService.ModuleKind, explicitOnly: Boolean): KindEvidence? {
+    val dependencyInfo = ownFacts.evidence(kind) ?: return null
+    if (explicitOnly && !isExplicitDependency(kind, dependencyInfo.name)) {
+      return null
     }
-    return lines
+    return KindEvidence(kind, dependencyInfo)
   }
 
-  private fun collectDependencyLines(kind: SplitModeApiRestrictionsService.ModuleKind): List<String> {
-    val lines = mutableListOf<String>()
-    val kindName = getReasoningKindName(kind)
-    val dependencyInfo = ownFacts.evidence(kind) ?: containingFacts.evidence(kind)
-    if (dependencyInfo != null) {
-      lines.add("$kindName dependency '${dependencyInfo.name}' from ${dependencyInfo.originDescription}")
-    }
-    return lines
+  private fun findEvidence(kind: SplitModeApiRestrictionsService.ModuleKind): KindEvidence? {
+    val dependencyInfo = ownFacts.evidence(kind) ?: containingFacts.evidence(kind) ?: return null
+    return KindEvidence(kind, dependencyInfo)
   }
 
   private fun isExplicitDependency(kind: SplitModeApiRestrictionsService.ModuleKind, dependencyName: String): Boolean {
@@ -411,15 +411,6 @@ private class DependencyAnalysis(
       else -> false
     }
   }
-
-  private fun getReasoningKindName(kind: SplitModeApiRestrictionsService.ModuleKind): String {
-    return when (kind) {
-      SplitModeApiRestrictionsService.ModuleKind.FRONTEND -> "Frontend"
-      SplitModeApiRestrictionsService.ModuleKind.BACKEND -> "Backend"
-      SplitModeApiRestrictionsService.ModuleKind.MONOLITH -> "Monolith"
-      else -> error("Unsupported module kind for reasoning: $kind")
-    }
-  }
 }
 
 private fun computeContainingPluginsKind(containingPlugins: List<ContainingPlugin>): SplitModeApiRestrictionsService.ModuleKind {
@@ -427,13 +418,13 @@ private fun computeContainingPluginsKind(containingPlugins: List<ContainingPlugi
     return SplitModeApiRestrictionsService.ModuleKind.SHARED
   }
 
-  val firstKind = containingPlugins.first().moduleKind.kind
-  for ((_, _, moduleKind) in containingPlugins) {
-    if (moduleKind.kind != firstKind) {
-      return SplitModeApiRestrictionsService.ModuleKind.MIXED
-    }
+  val kinds = containingPlugins.mapTo(LinkedHashSet()) { it.moduleKind.kind }
+  return when {
+    kinds.size == 1 -> kinds.single()
+    kinds == setOf(SplitModeApiRestrictionsService.ModuleKind.FRONTEND, SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND) ->
+      SplitModeApiRestrictionsService.ModuleKind.FRONTEND
+    else -> SplitModeApiRestrictionsService.ModuleKind.MIXED
   }
-  return firstKind
 }
 
 private fun collectContainingPluginFacts(containingPlugins: List<ContainingPlugin>): DependencyFacts {
@@ -448,16 +439,7 @@ private fun asContainingPluginFacts(dependencyFacts: DependencyFacts): Dependenc
   return dependencyFacts.mapTraces { trace ->
     DependencyTrace(
       cacheKey = "containing|${trace.cacheKey}",
-      description = "containing plugin ${trace.description}",
+      steps = listOf(DependencyTraceStep.ContainingPlugin) + trace.steps,
     )
-  }
-}
-
-private fun getAnalysisTargetDescription(moduleName: String, descriptorFile: XmlFile?): String {
-  return if (descriptorFile != null) {
-    "descriptor '${descriptorFile.name}' in module '$moduleName'"
-  }
-  else {
-    "module '$moduleName'"
   }
 }

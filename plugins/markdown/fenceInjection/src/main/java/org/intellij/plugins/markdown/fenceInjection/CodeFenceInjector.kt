@@ -5,6 +5,7 @@ import com.intellij.lang.Language
 import com.intellij.lang.LanguageParserDefinitions
 import com.intellij.lang.injection.MultiHostInjector
 import com.intellij.lang.injection.MultiHostRegistrar
+import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
@@ -23,11 +24,9 @@ import org.intellij.plugins.markdown.settings.MarkdownSettings
  * * Top-level code fences with support of formatting and correct alignment on Enter.
  *
  * * Blockquote/in-list code fences with a formatting model.
- *   But in that case indentation is disabled via [MarkdownEnterHandler]
- *   and formatting is disabled via [MarkdownFormattingBlock].
- *   The reason for it is many problems with injection-based formatting.
+ *   These fences use multiple injection fragments to preserve their container indentation.
  */
-internal open class CodeFenceInjector : MultiHostInjector {
+internal open class CodeFenceInjector : MultiHostInjector, DumbAware {
   private val toInject = listOf(MarkdownCodeFence::class.java)
 
   override fun elementsToInjectIn(): List<Class<out PsiElement>?> = toInject
@@ -39,7 +38,7 @@ internal open class CodeFenceInjector : MultiHostInjector {
     if (host.children.all { it.elementType != MarkdownTokenTypes.CODE_FENCE_CONTENT }) {
       return
     }
-    val (language, extension) = findLangForInjection(host) ?: return
+    val [language, extension] = findLangForInjection(host) ?: return
     if (!canBeInjected(language)) {
       return
     }
@@ -48,7 +47,7 @@ internal open class CodeFenceInjector : MultiHostInjector {
       return
     }
     registrar.startInjecting(language, extension)
-    injectInMultiplePlaces(host, registrar, language, places)
+    injectInMultiplePlaces(host, registrar, places)
     registrar.makeInspectionsLenient(true)
     registrar.doneInjecting()
   }
@@ -80,26 +79,21 @@ internal open class CodeFenceInjector : MultiHostInjector {
     }
   }
 
-  private fun injectInMultiplePlaces(host: MarkdownCodeFence, registrar: MultiHostRegistrar, language: Language, places: List<InjectionPlace>) {
-    val surroundings = FenceSurroundingsProvider.EP_NAME.extensionList.find { it.language == language }?.getCodeFenceSurroundings()
+  private fun injectInMultiplePlaces(host: MarkdownCodeFence, registrar: MultiHostRegistrar, places: List<InjectionPlace>) {
     if (places.size == 1) {
       val place = places.single()
-      registrar.addPlace(
-        combine(surroundings?.prefix, place.prefix),
-        combine(place.suffix, surroundings?.suffix),
-        host, place.range
-      )
+      registrar.addPlace(place.prefix, place.suffix, host, place.range)
       return
     }
 
     val first = places.first()
     val last = places.last()
 
-    registrar.addPlace(combine(surroundings?.prefix, first.prefix), first.suffix, host, first.range)
+    registrar.addPlace(first.prefix, first.suffix, host, first.range)
     for ((range, prefix, suffix) in places.drop(1).dropLast(1)) {
       registrar.addPlace(prefix, suffix, host, range)
     }
-    registrar.addPlace(last.prefix, combine(last.suffix, surroundings?.suffix), host, last.range)
+    registrar.addPlace(last.prefix, last.suffix, host, last.range)
   }
 
   private fun createInjectionPlaces(elements: List<PsiElement>): List<InjectionPlace> {
@@ -133,7 +127,12 @@ internal open class CodeFenceInjector : MultiHostInjector {
         }
         else {
           val last = places.last()
-          places[places.lastIndex] = last.copy(suffix = last.suffix + element.text)
+          places[places.lastIndex] = when {
+            last.suffix.isEmpty() && last.range.endOffset == element.startOffsetInParent -> {
+              last.copy(range = TextRange(last.range.startOffset, element.startOffsetInParent + element.textLength))
+            }
+            else -> last.copy(suffix = last.suffix + element.text)
+          }
         }
         continue
       }
@@ -161,6 +160,4 @@ internal open class CodeFenceInjector : MultiHostInjector {
   }
 
   private data class InjectionPlace(val range: TextRange, val prefix: String = "", val suffix: String = "")
-
-  private fun combine(first: String?, second: String?): String? = (first.orEmpty() + second.orEmpty()).ifEmpty { null }
 }

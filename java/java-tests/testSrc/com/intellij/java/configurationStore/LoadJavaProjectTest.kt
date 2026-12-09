@@ -1,37 +1,29 @@
 // Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.configurationStore
 
-import com.intellij.openapi.application.ex.PathManagerEx
+import com.intellij.JavaTestUtil
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.module.LanguageLevelUtil
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.roots.LanguageLevelModuleExtensionImpl
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.pom.java.LanguageLevel
-import com.intellij.testFramework.ApplicationRule
-import com.intellij.testFramework.TemporaryDirectory
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.loadProjectAndCheckResults
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
-import org.junit.ClassRule
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import java.nio.file.Paths
 
+@TestApplication
 class LoadJavaProjectTest {
-  companion object {
-    @JvmField
-    @ClassRule
-    val appRule = ApplicationRule()
-  }
-
-  @get:Rule
-  val tempDirectory = TemporaryDirectory()
+  private val tempDirectory = tempPathFixture()
 
   @Test
-  fun `load java project with custom language level`() = runBlocking {
-    val projectPath = Paths.get(PathManagerEx.getCommunityHomePath()).resolve("java/java-tests/testData/configurationStore/java-module-with-custom-language-level")
-    loadProjectAndCheckResults(listOf(projectPath), tempDirectory) { project ->
+  fun `load java project with custom language level`(): Unit = runBlocking {
+    val projectPath = Paths.get(JavaTestUtil.getJavaTestDataPath()).resolve("configurationStore/java-module-with-custom-language-level")
+    loadProjectAndCheckResults(listOf(projectPath), tempDirectory.get()) { project ->
       val modules = ModuleManager.getInstance(project).modules.sortedBy { it.name }
       assertThat(modules).hasSize(2)
       val (bar, foo) = modules

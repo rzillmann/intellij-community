@@ -1,27 +1,17 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.dotenv` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.dotenv.kotlin",
-        "intellij.dotenv.java",
-        "intellij.dotenv.python",
-    ],
-    descriptor = "src/main/resources/META-INF/plugin.xml",
-    jars = {
-        "lib/dotenv.jar": [
-            "intellij.dotenv",
-            "intellij.dotenv.kotlin",
-            "intellij.dotenv.java",
-            "intellij.dotenv.python",
-        ],
+dist_plugin(
+    content_modules = {
+        "intellij.dotenv.kotlin": "//plugins/env-files-support/kotlin",
+        "intellij.dotenv.java": "//plugins/env-files-support/java",
+        "intellij.dotenv.python": "//plugins/env-files-support/python",
     },
     main_module = "intellij.dotenv",
-    mode_refused_content_modules = {
-        "frontend": ["intellij.dotenv.python"],
-    },
+    module_labels = {"intellij.dotenv": "//plugins/env-files-support:dotenv"},
 )
 ### auto-generated section `dev intellij.dotenv` end
 
@@ -44,12 +34,16 @@ jvm_library(
         ["src/main/resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/lang-core",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+    ],
     deps = [
         # do not sort,
         "//platform/analysis-api:analysis",
         "//platform/core-api:core",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/lang-core",
         "//platform/indexing-api:indexing",
         "//platform/projectModel-api:projectModel",
         "//platform/core-impl",
@@ -61,49 +55,40 @@ jvm_library(
         "//platform/refactoring",
         "//platform/lang-impl",
         "//platform/lang-api:lang",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-    ],
-)
-
-jvm_library(
-    name = "dotenv_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.dotenv",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":dotenv",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/analysis-impl:analysis-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/refactoring:refactoring_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
     ],
 )
 ### auto-generated section `build intellij.dotenv` end
 
-### auto-generated section `iml intellij.dotenv` start
-exports_files(
-    [
-        "intellij.dotenv.iml",
-        "src/main/resources/META-INF/js.xml",
-        "src/main/resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.dotenv` start
+ij_plugin(
+    name = "dotenv_plugin",
+    descriptor_module = ":dotenv",
+    content_modules = [
+        # do not sort,
+        "//plugins/env-files-support/kotlin",
+        "//plugins/env-files-support/java",
+        "//plugins/env-files-support/python",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            # do not sort,
+            "@@//plugins/dotenv-ultimate/php",
+            "@@//plugins/dotenv-ultimate/go",
+            "@@//plugins/dotenv-ultimate/rust",
+            "@@//plugins/dotenv-ultimate/ruby",
+            "@@//plugins/dotenv-ultimate/docker",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.dotenv` end
+
+### auto-generated section `iml intellij.dotenv` start
+jps_module(
+    name = "intellij.dotenv",
+    descriptors = ["src/main/resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "dotenv",
+    exports = ["src/main/resources/META-INF/js.xml"],
 )
 ### auto-generated section `iml intellij.dotenv` end

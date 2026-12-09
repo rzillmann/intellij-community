@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:ApiStatus.Internal
 
 package com.intellij.openapi.editor.colors.impl
@@ -335,7 +335,7 @@ class EditorColorsManagerImpl @NonInjectable constructor(schemeManagerFactory: S
     setGlobalScheme(scheme, processChangeSynchronously = false)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun setCurrentSchemeOnLafChange(scheme: EditorColorsScheme) {
     if (scheme === schemeManager.activeScheme) {
       return
@@ -355,14 +355,14 @@ class EditorColorsManagerImpl @NonInjectable constructor(schemeManagerFactory: S
   }
 
   // refreshAllEditors is not enough - for example, change "Errors and warnings -> Typo" from green (default) to red
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun dropPsiCaches() {
     for (project in ProjectManager.getInstance().getOpenProjects()) {
       PsiManager.getInstance(project).dropPsiCaches()
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun callGlobalSchemeChange(scheme: EditorColorsScheme?) {
     schemeModificationCounter.incrementAndGet()
     // we need to push events to components that use editor font, e.g., HTML editor panes
@@ -547,7 +547,7 @@ class EditorColorsManagerImpl @NonInjectable constructor(schemeManagerFactory: S
       if (isBundled ||
           (ApplicationManager.getApplication().isUnitTestMode() && scheme.metaProperties.getProperty("forceOptimize").toBoolean())) {
         val parentScheme = scheme.getParentScheme()
-        if (parentScheme is AbstractColorsScheme) {
+        if (parentScheme is AbstractColorsScheme && parentScheme.isReadOnly) {
           val attributesEPs = additionalTextAttributes.remove(parentScheme.name)
           if (!attributesEPs.isNullOrEmpty()) {
             loadAdditionalTextAttributesForScheme(scheme = parentScheme, attributesProviders = attributesEPs)
@@ -628,7 +628,6 @@ class EditorColorsManagerImpl @NonInjectable constructor(schemeManagerFactory: S
     }
 
     if (name == "Solarized Dark" || name == "Solarized Light") {
-      @Suppress("SpellCheckingInspection")
       val solarizedPluginsContainingSchemesWithTheSameName = arrayOf(
         PluginId.getId("solarized"),
         PluginId.getId("com.tylerthrailkill.intellij.solarized")
@@ -870,7 +869,7 @@ private fun createBundledEditorColorScheme(
   // 1) it can be computed on demand later (because a bundled scheme is not mutable)
   // 2) in the future, user copies of bundled schemes will use a bundled scheme as parent (not as full copy)
   val parentScheme = scheme.getParentScheme()
-  if (parentScheme is AbstractColorsScheme) {
+  if (parentScheme is AbstractColorsScheme && parentScheme.isReadOnly) {
     val attributesEPs = additionalTextAttributesProviders.remove(parentScheme.name)
     if (!attributesEPs.isNullOrEmpty()) {
       loadAdditionalTextAttributesForScheme(parentScheme, attributesEPs)

@@ -51,10 +51,12 @@ import com.jetbrains.python.psi.types.PyTypedDictType.Companion.TYPED_DICT_EXTRA
 import com.jetbrains.python.psi.types.PyTypedDictType.Companion.TYPED_DICT_TOTAL_PARAMETER
 import com.jetbrains.python.psi.types.PyUnionType
 import com.jetbrains.python.psi.types.TypeEvalContext
+import org.jetbrains.annotations.ApiStatus
 import java.util.stream.Collectors
 
 typealias TDFields = LinkedHashMap<String, PyTypedDictType.FieldTypeAndTotality>
 
+@ApiStatus.Internal
 class PyTypedDictTypeProvider : PyTypeProviderBase() {
   override fun getReferenceExpressionType(referenceExpression: PyReferenceExpression, context: TypeEvalContext): PyType? {
     return getTypedDictTypeForCallee(referenceExpression, context)
@@ -208,11 +210,11 @@ private fun buildGetMethodType(
 ): PyCallableType {
   val parameters = mutableListOf<PyCallableParameter>()
   val builtinCache = PyBuiltinCache.getInstance(referenceTarget)
-  parameters.add(PyCallableParameterImpl.nonPsi("key", builtinCache.strType))
+  parameters.add(PyCallableParameterImpl.nonPsi("key", builtinCache.strType ?: PyAnyType.unknown))
   parameters.add(PyCallableParameterImpl.nonPsi("default", PyAnyType.any, PyNames.NONE))
   val key = PyEvaluator.evaluate(callExpression.getArgument(0, "key", PyExpression::class.java), String::class.java)
   val defaultArgument = callExpression.getArgument(1, "default", PyExpression::class.java)
-  val default = if (defaultArgument != null) context.getType(defaultArgument) else builtinCache.noneType
+  val default = if (defaultArgument != null) context.getType(defaultArgument) else builtinCache.noneTypeOrUnknown
   val valueTypeAndTotality = typedDictType.fields(context)[key]
   return PyCallableTypeImpl(parameters,
                             when {
@@ -455,7 +457,7 @@ private fun collectDeclaredFields(cls: PyClass, context: TypeEvalContext): TDFie
       else {
         val stubAnnotation = stub.annotation
         if (stubAnnotation != null) {
-          val annotation = PyUtil.createExpressionFromFragment(stubAnnotation, cls)
+          val annotation = PyUtil.createExpressionFromFragment(stubAnnotation, element)
           fields.add(Pair(stub.psi, checkTypeSpecification(annotation, context, totality)))
         }
       }

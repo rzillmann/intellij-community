@@ -1,12 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:Suppress("SSBasedInspection")
-
 package com.jetbrains.python.psi.types
 
 import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.psi.PsiElement
-import com.intellij.psi.impl.source.resolve.FileContextUtil
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyTokenTypes
 import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil
@@ -32,14 +29,16 @@ import com.jetbrains.python.psi.PyPrefixExpression
 import com.jetbrains.python.psi.PyReferenceExpression
 import com.jetbrains.python.psi.PySetCompExpression
 import com.jetbrains.python.psi.PySetLiteralExpression
+import com.jetbrains.python.psi.PyDoubleStarExpression
 import com.jetbrains.python.psi.PyStarExpression
 import com.jetbrains.python.psi.PyStringLiteralExpression
 import com.jetbrains.python.psi.PySubscriptionExpression
 import com.jetbrains.python.psi.PyTupleExpression
 import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.impl.PyBuiltinCache
+import com.jetbrains.python.psi.impl.PyConstantFolder
+import com.jetbrains.python.psi.impl.PyConstantValue
 import com.jetbrains.python.psi.impl.PyEvaluator
-import com.jetbrains.python.psi.impl.PyPsiFacadeImpl
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.resolve.PyResolveUtil
 import com.jetbrains.python.psi.stubs.PyLiteralKind
@@ -52,18 +51,29 @@ import java.math.BigInteger
 private sealed interface PyLiteralValue {
   val text: String
 
-  data class IntValue(val value: BigInteger) : PyLiteralValue {
-    override val text: String get() = value.toString()
+  /**
+   * The value of a builtin `str`, `int` or `bool` literal. A `str` literal keeps its [sourceText], if it has one.
+   */
+  class Constant(val value: PyConstantValue, private val sourceText: String? = null) : PyLiteralValue {
+    override val text: String
+      get() = sourceText ?: when (value) {
+        is PyConstantValue.Str -> "\"${value.value}\""
+        is PyConstantValue.Int -> value.value.toString()
+        is PyConstantValue.Bool -> if (value.value) PyNames.TRUE else PyNames.FALSE
+        is PyConstantValue.Sequence -> throw IllegalStateException("A literal type has no sequence value")
+      }
+
+    // Different string literals may have the same value: 'str' vs "str"
+    override fun equals(other: Any?): Boolean = this === other || other is Constant && value == other.value
+    override fun hashCode(): Int = value.hashCode()
   }
 
+  /**
+   * The decoded value of a string literal of a class other than `str`, such as `bytes`.
+   */
   class StringValue(val stringValue: String, override val text: String) : PyLiteralValue {
-    // Different string literals may have the same stringValue: 'str' vs "str"
     override fun equals(other: Any?): Boolean = this === other || other is StringValue && stringValue == other.stringValue
     override fun hashCode(): Int = stringValue.hashCode()
-  }
-
-  data class BoolValue(val value: Boolean) : PyLiteralValue {
-    override val text: String get() = if (value) PyNames.TRUE else PyNames.FALSE
   }
 
   data class EnumMemberValue(private val enumClass: PyClass, val memberName: String) : PyLiteralValue {
@@ -90,19 +100,23 @@ class PyLiteralType private constructor(
    * Returns the decoded string value if this literal type represents a string, `null` otherwise.
    */
   val stringValue: String?
-    get() = (value as? PyLiteralValue.StringValue)?.stringValue
+    get() = when (value) {
+      is PyLiteralValue.Constant -> (value.value as? PyConstantValue.Str)?.value
+      is PyLiteralValue.StringValue -> value.stringValue
+      is PyLiteralValue.EnumMemberValue -> null
+    }
 
   /**
    * Returns the integer value if this literal type represents an integer, `null` otherwise.
    */
   val intValue: BigInteger?
-    get() = (value as? PyLiteralValue.IntValue)?.value
+    get() = (constantValue as? PyConstantValue.Int)?.value
 
   /**
    * Returns the boolean value if this literal type represents a boolean, `null` otherwise.
    */
   val boolValue: Boolean?
-    get() = (value as? PyLiteralValue.BoolValue)?.value
+    get() = (constantValue as? PyConstantValue.Bool)?.value
 
   /**
    * Returns the enum member name if this literal type represents an enum member, `null` otherwise.
@@ -111,13 +125,28 @@ class PyLiteralType private constructor(
   val enumMemberName: String?
     get() = (value as? PyLiteralValue.EnumMemberValue)?.memberName
 
+  /**
+   * Returns the value of a builtin `str`, `int` or `bool` literal type, or `null` for another literal type, such as a `bytes`
+   * literal or an enum member. A `bool` literal gives a [PyConstantValue.Bool]. Like [intValue], it does not check [isDefinition].
+   * [fromConstantValue] is the reverse conversion.
+   */
+  @get:ApiStatus.Internal
+  val constantValue: PyConstantValue?
+    get() = when (value) {
+      is PyLiteralValue.Constant -> value.value
+      is PyLiteralValue.StringValue, is PyLiteralValue.EnumMemberValue -> null
+    }
+
   override fun toString(): String = "PyLiteralType: $expressionText"
 
   override fun equals(other: Any?): Boolean {
-    return this === other || javaClass == other?.javaClass && pyClass == (other as PyLiteralType).pyClass && value == other.value
+    if (this === other) return true
+    if (javaClass != other?.javaClass) return false
+    other as PyLiteralType
+    return myIsDefinition == other.myIsDefinition && pyClass == other.pyClass && value == other.value
   }
 
-  override fun hashCode(): Int = 31 * pyClass.hashCode() + value.hashCode()
+  override fun hashCode(): Int = 31 * (31 * pyClass.hashCode() + value.hashCode()) + if (myIsDefinition) 1 else 0
 
   override fun <T> acceptTypeVisitor(visitor: PyTypeVisitor<T>): T? {
     if (visitor is PyTypeVisitorExt) {
@@ -147,14 +176,14 @@ class PyLiteralType private constructor(
     /**
      * Tries to construct literal type for index passed to `typing.Literal[...]`
      */
-    fun fromLiteralParameter(expression: PyExpression, context: TypeEvalContext, typeRepresentation: Boolean = false): PyType? =
+    fun fromLiteralParameter(expression: PyExpression, context: TypeEvalContext): PyType? =
       when (expression) {
         is PyTupleExpression -> {
           val elements = expression.elements
-          val classes = elements.mapNotNull { createFromLiteralParameter(it, context, typeRepresentation) }
+          val classes = elements.mapNotNull { createFromLiteralParameter(it, context) }
           if (elements.size == classes.size) PyUnionType.unionOrUnknown(classes) else null
         }
-        else -> createFromLiteralParameter(expression, context, typeRepresentation)
+        else -> createFromLiteralParameter(expression, context)
       }
 
     @JvmStatic
@@ -163,10 +192,7 @@ class PyLiteralType private constructor(
     }
 
     @JvmStatic
-    fun stringLiteral(anchor: PsiElement, value: String): PyLiteralType? {
-      val strClass = PyBuiltinCache.getInstance(anchor).strType?.pyClass
-      return strClass?.let { PyLiteralType(it, PyLiteralValue.StringValue(value, "\"${value}\"")) }
-    }
+    fun stringLiteral(anchor: PsiElement, value: String): PyLiteralType? = fromConstantValue(anchor, PyConstantValue.Str(value))
 
     /**
      * Build a `Literal[<integer>]` type from a raw [BigInteger] value, anchored at [anchor]
@@ -174,10 +200,7 @@ class PyLiteralType private constructor(
      * when `int` cannot be resolved (e.g. broken interpreter).
      */
     @JvmStatic
-    fun intLiteral(anchor: PsiElement, value: BigInteger): PyLiteralType? {
-      val intClass = PyBuiltinCache.getInstance(anchor).intType?.pyClass
-      return intClass?.let { PyLiteralType(it, PyLiteralValue.IntValue(value)) }
-    }
+    fun intLiteral(anchor: PsiElement, value: BigInteger): PyLiteralType? = fromConstantValue(anchor, PyConstantValue.Int(value))
 
     /**
      * Build a `Literal[True]` or `Literal[False]` type from a raw [Boolean] value, anchored
@@ -185,23 +208,23 @@ class PyLiteralType private constructor(
      * Returns `null` when `bool` cannot be resolved.
      */
     @JvmStatic
-    fun boolLiteral(anchor: PsiElement, value: Boolean): PyLiteralType? {
-      val boolClass = PyBuiltinCache.getInstance(anchor).boolType?.pyClass
-      return boolClass?.let { PyLiteralType(it, PyLiteralValue.BoolValue(value)) }
-    }
+    fun boolLiteral(anchor: PsiElement, value: Boolean): PyLiteralType? = fromConstantValue(anchor, PyConstantValue.Bool(value))
 
     /**
-     * Build a [PyLiteralType] from a raw deserialized value whose runtime type
-     * determines the literal kind (`Boolean` → bool, `Number` → int, `String` → str).
-     * Returns `null` when the value type is unsupported or the backing class cannot
-     * be resolved.
+     * Returns the literal type of a `str`, an `int` or a `bool` [value]. The builtin cache of [anchor] gives the class.
+     * Returns `null` for a sequence, or when the class does not resolve. [constantValue] is the reverse conversion.
      */
+    @ApiStatus.Internal
     @JvmStatic
-    fun fromLiteralValue(anchor: PsiElement, value: Any): PyLiteralType? = when (value) {
-      is Boolean -> boolLiteral(anchor, value)
-      is Number -> intLiteral(anchor, BigInteger.valueOf(value.toLong()))
-      is String -> stringLiteral(anchor, value)
-      else -> null
+    fun fromConstantValue(anchor: PsiElement, value: PyConstantValue): PyLiteralType? {
+      val builtinCache = PyBuiltinCache.getInstance(anchor)
+      val classType = when (value) {
+        is PyConstantValue.Str -> builtinCache.strType
+        is PyConstantValue.Int -> builtinCache.intType
+        is PyConstantValue.Bool -> builtinCache.boolType
+        is PyConstantValue.Sequence -> return null
+      }
+      return classType?.let { PyLiteralType(it.pyClass, PyLiteralValue.Constant(value)) }
     }
 
     /**
@@ -217,6 +240,17 @@ class PyLiteralType private constructor(
       PyLiteralKind.STRING -> stringLiteral(anchor, valueText)
       PyLiteralKind.BOOL -> boolLiteral(anchor, valueText.toBoolean())
       PyLiteralKind.FLOAT, PyLiteralKind.NONE -> null
+    }
+
+    /**
+     * Builds a `Literal[b"..."]` type from the decoded [value]. The builtin cache of [anchor] gives the `bytes` class.
+     * Returns `null` when `bytes` does not resolve.
+     */
+    @ApiStatus.Internal
+    @JvmStatic
+    fun bytesLiteral(anchor: PsiElement, value: String): PyLiteralType? {
+      val bytesClass = PyBuiltinCache.getInstance(anchor).getObjectType(PyNames.TYPE_BYTES)?.pyClass
+      return bytesClass?.let { PyLiteralType(it, PyLiteralValue.StringValue(value, "b\"$value\"")) }
     }
 
     @ApiStatus.Internal
@@ -288,6 +322,10 @@ class PyLiteralType private constructor(
           else if (candidate is PyClassType && !candidate.isDefinition && acceptsDictLiteral(candidate, dictLiteral)) {
             return candidate
           }
+        }
+        // Per-entry promotion would drop the `**` entries, so defer to regular inference, as for a starred tuple.
+        if (dictLiteral.children.any { it is PyDoubleStarExpression }) {
+          return context.getType(dictLiteral)
         }
         return promoteDictLiteralOrDictComprehension(expectedType, dictLiteral, dictLiteral.elements.asList())
       }
@@ -395,15 +433,26 @@ class PyLiteralType private constructor(
              LanguageLevel.forElement(expression).isPython2
     }
 
-    private fun createFromLiteralParameter(expression: PyExpression, context: TypeEvalContext, typeRepresentation: Boolean): PyType? {
+    private fun createFromLiteralParameter(expression: PyExpression, context: TypeEvalContext): PyType? {
       if (isNone(expression)) return PyBuiltinCache.getInstance(expression).noneType
 
       if (expression is PyReferenceExpression || expression is PySubscriptionExpression) {
-        val subLiteralType = Ref.deref(PyTypingTypeProvider.getType(expression, context, typeRepresentation))
-        if (subLiteralType.toStream().all { it is PyLiteralType }) return subLiteralType
+        val subLiteralType = Ref.deref(PyTypingTypeProvider.getType(expression, context))
+        if (subLiteralType.toStream().all { it is PyLiteralType || it.isNoneType }) return subLiteralType
       }
 
-      return literalType(expression, context, true, typeRepresentation)
+      return literalType(expression, context, true) ?: unfoldedStringType(expression, context)
+    }
+
+    /**
+     * Returns the type `str` for a `str` literal that a `Literal[...]` subscript accepts, but whose value
+     * [PyEvaluator.evaluateStringLiteral] does not fold, such as `'\N{NBSP}'`. Python accepts such a literal, so the
+     * subscript stays valid, and its member has no value.
+     */
+    private fun unfoldedStringType(expression: PyExpression, context: TypeEvalContext): PyType? {
+      if (expression !is PyStringLiteralExpression) return null
+      val cls = classOfAcceptableLiteral(expression, context, true) ?: return null
+      return if (cls.name == PyNames.TYPE_STR) PyClassTypeImpl(cls, false) else null
     }
 
     @ApiStatus.Internal
@@ -416,7 +465,7 @@ class PyLiteralType private constructor(
           }
         )
       }
-      return literalType(expression, context, false, false)
+      return literalType(expression, context, false)
     }
 
     private fun getLiteralOrLiteralStringType(expression: PyExpression, context: TypeEvalContext): PyType? {
@@ -434,37 +483,22 @@ class PyLiteralType private constructor(
       return expression.getLiteralType(context)
     }
 
-    private fun literalType(expression: PyExpression, context: TypeEvalContext, index: Boolean, typeRepresentation: Boolean): PyLiteralType? {
+    private fun literalType(expression: PyExpression, context: TypeEvalContext, index: Boolean): PyLiteralType? {
       if (expression is PyReferenceExpression && expression.isQualified) {
-        val type = if (typeRepresentation) {
-          getEnumMemberType(expression)
-        }
-        else {
-          PyUtil.multiResolveTopPriority(expression, PyResolveContext.defaultContext(context)).firstNotNullOfOrNull {
-            PyStdlibTypeProvider.getEnumMemberType(it!!, context)
-          }
-          // When regular reference resolution yields nothing because the reference lives in a stub-only file rather than
-          // the one being analyzed (e.g. an overload signature `Literal[E.a]` in an imported module), fall back to
-          // stub-safe scope resolution of the enum member's qualified name. Without this, the literal type is lost and
-          // overload resolution can't tell the overloads apart. PY-42473.
-          ?: resolveEnumMemberInScope(expression, context)
-        }
+        // When regular reference resolution yields nothing because the reference lives in a stub-only file rather than
+        // the one being analyzed (e.g. an overload signature `Literal[E.a]` in an imported module), fall back to
+        // stub-safe scope resolution of the enum member's qualified name. Without this, the literal type is lost and
+        // overload resolution can't tell the overloads apart. PY-42473.
+        val type = PyUtil.multiResolveTopPriority(expression, PyResolveContext.defaultContext(context)).firstNotNullOfOrNull {
+          PyStdlibTypeProvider.getEnumMemberType(it!!, context)
+        } ?: resolveEnumMemberInScope(expression, context)
         if (type != null) {
           return type
         }
       }
       val cls = classOfAcceptableLiteral(expression, context, index) ?: return null
-      val value = extractLiteralValue(expression) ?: return null
+      val value = extractLiteralValue(expression, cls) ?: return null
       return PyLiteralType(cls, value)
-    }
-
-    private fun getEnumMemberType(typeRepresentationRef: PyReferenceExpression): PyLiteralType? {
-      val contextFile = FileContextUtil.getContextFile(typeRepresentationRef) ?: return null
-      val qualifiedName = typeRepresentationRef.asQualifiedName() ?: return null
-      val enumClass = PyPsiFacadeImpl.resolveQName(qualifiedName.removeLastComponent(), contextFile).singleOrNull()
-                        as? PyClass ?: return null
-      val enumMemberName = qualifiedName.lastComponent ?: return null
-      return enumMember(enumClass, enumMemberName)
     }
 
     private fun resolveEnumMemberInScope(reference: PyReferenceExpression, context: TypeEvalContext): PyLiteralType? {
@@ -474,24 +508,31 @@ class PyLiteralType private constructor(
         .firstNotNullOfOrNull { PyStdlibTypeProvider.getEnumMemberType(it, context) }
     }
 
-    private fun extractLiteralValue(expression: PyExpression): PyLiteralValue? {
-      return when {
-        expression is PyNumericLiteralExpression && expression.isIntegerLiteral ->
-          PyLiteralValue.IntValue(expression.bigIntegerValue)
-        expression is PyStringLiteralExpression ->
-          PyLiteralValue.StringValue(expression.stringValue, expression.text)
-        expression is PyPrefixExpression -> {
-          val operand = expression.operand as? PyNumericLiteralExpression ?: return null
-          if (!operand.isIntegerLiteral) return null
-          val bigInt = operand.bigIntegerValue
-          if (expression.operator == PyTokenTypes.MINUS) PyLiteralValue.IntValue(bigInt.negate())
-          else PyLiteralValue.IntValue(bigInt)
+    /**
+     * Returns the value of an [expression] that [classOfAcceptableLiteral] accepts as a literal of [cls].
+     * A string literal keeps its text for the name of the type. A `str` literal that [PyEvaluator.evaluateStringLiteral] does
+     * not fold gives `null`.
+     */
+    private fun extractLiteralValue(expression: PyExpression, cls: PyClass): PyLiteralValue? {
+      if (expression is PyStringLiteralExpression) {
+        if (cls.name != PyNames.TYPE_STR) {
+          return PyLiteralValue.StringValue(expression.stringValue, expression.text)
         }
-        else -> {
-          val boolVal = PyEvaluator.getBooleanLiteralValue(expression)
-          if (boolVal != null) PyLiteralValue.BoolValue(boolVal) else null
-        }
+        val value = PyEvaluator.evaluateStringLiteral(expression) ?: return null
+        return PyLiteralValue.Constant(PyConstantValue.Str(value), expression.text)
       }
+      val value = when (expression) {
+        is PyNumericLiteralExpression -> integerLiteralValue(expression)
+        // classOfAcceptableLiteral accepts only `+` and `-` on an integer literal
+        is PyPrefixExpression -> PyConstantFolder.prefix(expression.operator, integerLiteralValue(expression.operand))
+        else -> PyEvaluator.getBooleanLiteralValue(expression)?.let { PyConstantValue.Bool(it) }
+      }
+      return value?.let { PyLiteralValue.Constant(it) }
+    }
+
+    private fun integerLiteralValue(expression: PyExpression?): PyConstantValue.Int? {
+      return if (expression is PyNumericLiteralExpression && expression.isIntegerLiteral) PyConstantValue.Int(expression.bigIntegerValue)
+      else null
     }
 
     private fun classOfAcceptableLiteral(expression: PyExpression, context: TypeEvalContext, index: Boolean): PyClass? {

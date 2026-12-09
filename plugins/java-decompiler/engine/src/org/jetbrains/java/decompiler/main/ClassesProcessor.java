@@ -47,6 +47,7 @@ public class ClassesProcessor {
 
   private final StructContext context;
   private final Map<String, ClassNode> mapRootClasses = new HashMap<>();
+  private final Map<String, String> memberSimpleNames = new HashMap<>();
   private final Set<String> mustBeDecompiled = new HashSet<>();
 
   private static class Inner {
@@ -104,9 +105,11 @@ public class ClassesProcessor {
 
     boolean bDecompileInner = DecompilerContext.getOption(IFernflowerPreferences.DECOMPILE_INNER);
     boolean verifyAnonymousClasses = DecompilerContext.getOption(IFernflowerPreferences.VERIFY_ANONYMOUS_CLASSES);
+    CancellationManager cancellationManager = DecompilerContext.getCancellationManager();
 
     // create class nodes
     for (StructClass cl : context.getClasses().values()) {
+      cancellationManager.checkCanceled();
       if (cl.isOwn() && !mapRootClasses.containsKey(cl.qualifiedName)) {
         if (bDecompileInner) {
           StructInnerClassesAttribute inner = cl.getAttribute(StructGeneralAttribute.ATTRIBUTE_INNER_CLASSES);
@@ -166,6 +169,10 @@ public class ClassesProcessor {
               }
               if (rec.type == ClassNode.CLASS_MEMBER && !innerName.equals(enclClassName + '$' + entry.simpleName)) {
                 continue;  // not a real inner class
+              }
+
+              if (rec.type == ClassNode.CLASS_MEMBER && entry.enclosingName != null && entry.simpleName != null) {
+                memberSimpleNames.putIfAbsent(innerName, entry.simpleName);
               }
 
               StructClass enclosingClass = context.getClasses().get(enclClassName);
@@ -249,6 +256,7 @@ public class ClassesProcessor {
               }
 
               for (StructInnerClassesAttribute.Entry entry : inner.getEntries()) {
+                cancellationManager.checkCanceled();
                 String nestedClass = entry.innerName;
                 if (!setNestedClasses.contains(nestedClass)) {
                   continue;
@@ -358,9 +366,11 @@ public class ClassesProcessor {
 
     StructEnclosingMethodAttribute attribute = cl.getAttribute(StructGeneralAttribute.ATTRIBUTE_ENCLOSING_METHOD);
     String enclosingMethod = attribute != null ? attribute.getMethodName() : null;
+    CancellationManager cancellationManager = DecompilerContext.getCancellationManager();
 
     // checking references in the enclosing class
     for (StructMethod mt : enclosingCl.getMethods()) {
+      cancellationManager.checkCanceled();
       if (enclosingMethod != null && !enclosingMethod.equals(mt.getName())) {
         continue;
       }
@@ -521,6 +531,16 @@ public class ClassesProcessor {
     for (ClassNode nd : node.nested) {
       destroyWrappers(nd);
     }
+  }
+
+  public String getExternalNestedName(String binaryName) {
+    String simpleName = memberSimpleNames.get(binaryName);
+    if (simpleName == null) {
+      return binaryName.substring(binaryName.lastIndexOf('/') + 1).replace('$', '.');
+    }
+
+    String enclosingName = binaryName.substring(0, binaryName.length() - simpleName.length() - 1);
+    return getExternalNestedName(enclosingName) + '.' + simpleName;
   }
 
   public Map<String, ClassNode> getMapRootClasses() {

@@ -122,15 +122,15 @@ class GradleJvmSupportMatrix : IdeVersionedDataStorage<GradleCompatibilityState>
   }
 
   private fun suggestRecommendedGradleVersionByIdeaImpl(): GradleVersion {
-    return GradleVersion.current()
+    return suggestLatestSupportedGradleVersionByIdeaImpl()
   }
 
   private fun suggestOldestSupportedJavaVersionByIdeaImpl(): JavaVersion {
     return getAllSupportedJavaVersionsByIdeaImpl().min()
   }
 
-  private fun suggestLatestMinorGradleVersionImpl(major: Int): GradleVersion {
-    return getAllSupportedGradleVersionsByIdeaImpl().filter { it.majorVersion == major }.max()
+  private fun suggestLatestMinorGradleVersionImpl(major: Int): GradleVersion? {
+    return getAllSupportedGradleVersionsByIdeaImpl().filter { it.majorVersion == major }.maxOrNull()
   }
 
   @TestOnly
@@ -140,7 +140,7 @@ class GradleJvmSupportMatrix : IdeVersionedDataStorage<GradleCompatibilityState>
 
   companion object {
 
-    const val OLDEST_NON_DEPRECATED_GRADLE_VERSION_STRING: String = "6.0"
+    const val OLDEST_NON_DEPRECATED_GRADLE_VERSION_STRING: String = "8.14"
 
     @JvmStatic
     fun getInstance(): GradleJvmSupportMatrix {
@@ -222,6 +222,7 @@ class GradleJvmSupportMatrix : IdeVersionedDataStorage<GradleCompatibilityState>
       return getInstance().suggestLatestSupportedGradleVersionByIdeaImpl()
     }
 
+    @JvmStatic
     fun suggestRecommendedGradleVersionByIdea(): GradleVersion {
       return getInstance().suggestRecommendedGradleVersionByIdeaImpl()
     }
@@ -234,8 +235,12 @@ class GradleJvmSupportMatrix : IdeVersionedDataStorage<GradleCompatibilityState>
       return getInstance().suggestOldestSupportedJavaVersionByIdeaImpl()
     }
 
+    /**
+     * Returns the latest known Gradle version of the [major] version.
+     * Returns `null` when the compatibility data has no version of the [major] version.
+     */
     @JvmStatic
-    fun suggestLatestMinorGradleVersion(major: Int): GradleVersion {
+    fun suggestLatestMinorGradleVersion(major: Int): GradleVersion? {
       return getInstance().suggestLatestMinorGradleVersionImpl(major)
     }
 

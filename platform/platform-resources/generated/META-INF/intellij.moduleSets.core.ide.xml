@@ -35,6 +35,7 @@
     <module name="intellij.libraries.ktor.network.tls" loading="embedded"/>
     <module name="intellij.libraries.ktor.client" loading="embedded"/>
     <module name="intellij.libraries.ktor.client.cio"/>
+    <module name="intellij.libraries.ktor.server.core"/>
     <module name="intellij.libraries.ktor.server.cio"/>
     <!-- endregion -->
 
@@ -144,15 +145,10 @@
     <!-- region nested: core.platform > rpc.minimal > fleet -->
     <module name="fleet.bifurcan" loading="embedded"/>
     <module name="fleet.fastutil" loading="embedded"/>
-    <module name="fleet.kernel" loading="embedded"/>
     <module name="fleet.multiplatform.shims" loading="embedded"/>
     <module name="fleet.openmap" loading="embedded"/>
-    <module name="fleet.radixTrie" loading="embedded"/>
     <module name="fleet.reporting.api" loading="embedded"/>
     <module name="fleet.reporting.shared" loading="embedded"/>
-    <module name="fleet.rhizomedb" loading="embedded"/>
-    <module name="fleet.rhizomedb.transactor" loading="embedded"/>
-    <module name="fleet.rhizomedb.transactor.rebase" loading="embedded"/>
     <module name="fleet.rpc" loading="embedded"/>
     <module name="fleet.util.codepoints" loading="embedded"/>
     <module name="fleet.util.core" loading="embedded"/>
@@ -165,7 +161,6 @@
     <module name="intellij.platform.klogger" loading="embedded"/>
     <module name="intellij.platform.rpc"/>
     <module name="intellij.platform.rpc.lite" loading="embedded"/>
-    <module name="intellij.platform.kernel" loading="embedded"/>
     <!-- endregion -->
     <!-- endregion -->
 
@@ -220,6 +215,8 @@
     <module name="intellij.platform.ide.core" loading="embedded"/>
     <module name="intellij.platform.ide.core.impl" loading="embedded"/>
     <module name="intellij.platform.ide.core.plugins" loading="embedded"/>
+    <module name="intellij.platform.settings.v2" loading="embedded"/>
+    <module name="intellij.platform.settings.v2.shared"/>
     <!-- endregion -->
     <!-- endregion -->
 

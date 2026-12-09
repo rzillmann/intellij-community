@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -42,49 +43,17 @@ jvm_library(
         "//platform/util/base",
     ],
 )
-
-jvm_library(
-    name = "instanceContainer_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.instanceContainer",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":instanceContainer",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/util/base:base_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.instanceContainer` end
 
 ### auto-generated section `iml intellij.platform.instanceContainer` start
-exports_files(
-    [
-        "intellij.platform.instanceContainer.iml",
-        "resources/intellij.platform.instanceContainer.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.instanceContainer",
+    descriptors = ["resources/intellij.platform.instanceContainer.xml"],
+    target = "instanceContainer",
 )
 ### auto-generated section `iml intellij.platform.instanceContainer` end
 
 ### auto-generated section `build intellij.platform.instanceContainer.tests` start
-jvm_library(
-    name = "instanceContainer-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.instanceContainer.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "instanceContainer-tests_test_lib",
     testonly = True,
@@ -98,33 +67,24 @@ jvm_library(
     ),
     module_name = "intellij.platform.instanceContainer.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [":instanceContainer-tests"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
         "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
         "//platform/instanceContainer",
-        "//platform/instanceContainer:instanceContainer_test_lib",
         "//platform/testFramework/common",
-        "//platform/testFramework/common:common_test_lib",
         "//platform/testFramework/core",
-        "//platform/testFramework/core:core_test_lib",
         "//platform/util",
-        "//platform/util:util_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.instanceContainer.tests` end
 
 ### auto-generated section `iml intellij.platform.instanceContainer.tests` start
-exports_files(
-    [
-        "intellij.platform.instanceContainer.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.instanceContainer.tests",
+    resources = False,
+    target = "instanceContainer-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.instanceContainer.tests` end

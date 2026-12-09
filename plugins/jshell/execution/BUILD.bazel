@@ -1,5 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
 load("@rules_java//java:defs.bzl", "java_import")
-load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `local-libs` start
 java_import(
@@ -18,13 +19,14 @@ exports_files(
 ### auto-generated section `local-libs` end
 
 ### auto-generated section `build intellij.java.jshell.execution` start
-jvm_library(
+ij_plugin_module(
     name = "execution",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.java.jshell.execution",
+    packed_deps = ["//plugins/jshell/execution:java-jshell-execution-jshell-frontend"],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
@@ -32,26 +34,13 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//plugins/jshell/execution:java-jshell-execution-jshell-frontend"],
 )
-
-jvm_library(
-    name = "execution_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.jshell.execution",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":execution"],
-)
 ### auto-generated section `build intellij.java.jshell.execution` end
 
 ### auto-generated section `iml intellij.java.jshell.execution` start
-exports_files(
-    [
-        "intellij.java.jshell.execution.iml",
-        "resources/intellij.java.jshell.execution.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.jshell.execution",
+    descriptors = ["resources/intellij.java.jshell.execution.xml"],
+    libraries = ["//plugins/jshell/execution:jshell-frontend.jar"],
+    target = "execution",
 )
 ### auto-generated section `iml intellij.java.jshell.execution` end

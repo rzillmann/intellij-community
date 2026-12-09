@@ -7,47 +7,51 @@ import com.intellij.openapi.editor.FoldRegion
 import com.intellij.openapi.editor.FoldingGroup
 import com.intellij.openapi.editor.InlayModel
 import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.ex.DocumentSnapshot
 import com.intellij.openapi.editor.ex.DocumentText
-import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.impl.marker.DefaultMarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerSpec
+import com.intellij.openapi.editor.impl.marker.MarkerTransformError
 import com.intellij.openapi.editor.impl.marker.MarkerTransformResult
+import com.intellij.openapi.editor.impl.marker.PMarkerResolution
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerReference
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
 import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.util.Key
-import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.util.TextRangeScalarUtil
 import com.intellij.util.Processor
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import com.intellij.util.containers.ConcurrentLongObjectMap
-import com.intellij.util.containers.Java11Shim
-import it.unimi.dsi.fastutil.longs.LongList
 import java.awt.Point
+import java.util.Arrays
+import java.util.concurrent.ConcurrentHashMap
 
 private const val FOLD_REGION_FLAVOR: Int = 1
 private const val CUSTOM_FOLD_REGION_FLAVOR: Int = 2
 
-/** Stores fold regions for one editor in the snapshot marker [rootStore]. */
+/**
+ * Stores fold regions for one editor in [rootStore].
+ * [runInBatch] buffers eligible insertions while each document edit keeps its marker queries and callbacks available.
+ */
 internal class SnapshotFoldingRegionStorage(
   internal val model: FoldingModelImpl,
   internal val editor: EditorImpl,
   val document: DocumentImpl,
 ) : FoldingRegionStorage {
-  private val regionsById: ConcurrentLongObjectMap<SnapshotFoldRegion> = Java11Shim.createConcurrentLongObjectMap()
+  private val registeredRegions: MutableSet<SnapshotMarkerReference<*>> = ConcurrentHashMap.newKeySet()
   private val foldRegionMarkerPolicy: MarkerPolicy = FoldRegionMarkerPolicy {
     model.setComplexDocumentChange(true)
   }
-  val rootStore: SnapshotMarkerRootStore = SnapshotMarkerRootStore(
-    document,
+  val rootStore: SnapshotMarkerRootStore<SnapshotFoldRegion> = SnapshotMarkerRootStore(
+    document, SnapshotFoldRegion::class.java, retainStrong = true,
     onMarkersInvalidated = ::processInvalidatedRegions,
     onMarkersAffected = ::processAffectedRegions,
   )
-  private var sizesBeforeUpdate: Map<Long, Int> = emptyMap()
+  private var sizesBeforeUpdate: Map<SnapshotMarkerReference<*>, Int> = emptyMap()
 
   override fun createFoldRegion(
     startOffset: Int,
@@ -56,18 +60,17 @@ internal class SnapshotFoldingRegionStorage(
     group: FoldingGroup?,
     neverExpands: Boolean,
   ): FoldRegionMarker {
-    val markerId = SnapshotMarkerEngineImpl.nextMarkerId()
-    val spec = MarkerSpec(isGreedyToLeft = false, isGreedyToRight = false, policy = foldRegionMarkerPolicy)
+    val specMask = MarkerSpec.create(isGreedyToLeft = false, isGreedyToRight = false)
     val region = SnapshotFoldRegion(
       storage = this,
-      markerId = markerId,
-      spec = spec,
-      initialRange = TextRange(startOffset, endOffset),
+      specMask = specMask,
+      initialRange = TextRangeScalarUtil.toScalarRange(startOffset, endOffset),
       placeholder = placeholder,
       group = group,
       neverExpands = neverExpands,
     )
-    return register(region, startOffset, endOffset, spec)
+    register(region, startOffset, endOffset, specMask, foldRegionMarkerPolicy)
+    return region
   }
 
   override fun createCustomFoldRegion(
@@ -75,39 +78,96 @@ internal class SnapshotFoldingRegionStorage(
     endOffset: Int,
     renderer: CustomFoldRegionRenderer,
   ): CustomFoldRegionMarker {
-    val markerId = SnapshotMarkerEngineImpl.nextMarkerId()
-    val spec = MarkerSpec(isGreedyToLeft = false, isGreedyToRight = false, policy = CustomFoldRegionMarkerPolicy)
+    val specMask = MarkerSpec.create(isGreedyToLeft = false, isGreedyToRight = false)
     val region = SnapshotCustomFoldRegion(
       storage = this,
-      markerId = markerId,
-      spec = spec,
-      initialRange = TextRange(startOffset, endOffset),
+      specMask = specMask,
+      initialRange = TextRangeScalarUtil.toScalarRange(startOffset, endOffset),
       renderer = renderer,
     )
-    return register(region, startOffset, endOffset, spec)
+    register(region, startOffset, endOffset, specMask, CustomFoldRegionMarkerPolicy)
+    return region
   }
 
   override fun removeRegion(region: FoldRegionMarker): Boolean {
-    if (region !is SnapshotFoldRegion || region.storage !== this || regionsById.get(region.id) !== region || !region.isValid) return false
+    if (region !is SnapshotFoldRegion || region.storage !== this) return false
+    if (region.markerHandle !in registeredRegions || !region.isValid) return false
     model.notifyBeforeFoldRegionDisposed(region)
-    val removed = SnapshotMarkerEngineImpl.removeRangeMarker(region)
-    regionsById.remove(region.id, region)
+    val removed = region.removeFromCurrentRoot()
+    registeredRegions.remove(region.markerHandle)
     return removed
   }
 
   override fun clearRegions() {
-    collectRegions(0, document.textLength).forEach(::removeRegion)
+    processAllRegions { region ->
+      removeRegion(region)
+      true
+    }
   }
 
   override fun dispose() {
     rootStore.dispose(document.snapshotMarkerStores)
-    regionsById.clear()
+    registeredRegions.clear()
   }
 
-  override fun size(): Int = regionsById.size()
+  override fun size(): Int = registeredRegions.size
 
+  /** Lets an empty store buffer ordered insertions. Otherwise runs [runnable] directly. */
+  override fun runInFoldingBatch(runnable: Runnable) {
+    if (registeredRegions.isEmpty()) {
+      rootStore.runInAppendBatch(runnable)
+    }
+    else {
+      runnable.run()
+    }
+  }
+
+  /** Uses [SnapshotMarkerRootStore.runInBatch] for registered regions. Empty stores run [runnable] directly. */
+  override fun runInBatch(runnable: Runnable) {
+    if (registeredRegions.isEmpty()) {
+      runnable.run()
+    }
+    else {
+      rootStore.runInBatch(runnable)
+    }
+  }
+
+  /**
+   * Processes all regions from one captured root.
+   * Orders regions by start offset, length, region kind (regular precede custom), and marker ID,
+   * This is the same order as [processRegionsOverlappingWith].
+   *
+   * Stops when [processor] returns `false`, without resolving regions in later groups.
+   */
   override fun processAllRegions(processor: Processor<in FoldRegionMarker>): Boolean {
-    return processRegionsOverlappingWith(0, document.textLength, processor)
+    val root = rootStore.root(currentSnapshot()) ?: return true
+    var regions = arrayOfNulls<SnapshotFoldRegion>(4)
+    var regionCount = 0
+    var groupStart = -1
+
+    fun processGroup(): Boolean {
+      if (regionCount > 1) Arrays.sort(regions, 0, regionCount, REGION_COMPARATOR)
+      for (index in 0 until regionCount) {
+        if (!processor.process(regions[index]!!)) return false
+      }
+      regionCount = 0
+      return true
+    }
+
+    val completed = root.processAllRangeMarkers { entry, ancestorDelta ->
+      val start = entry.nodeStart + ancestorDelta
+      if (start != groupStart) {
+        if (!processGroup()) return@processAllRangeMarkers false
+        groupStart = start
+      }
+      val region = entry.marker as? SnapshotFoldRegion
+      if (region != null) {
+        if (regionCount == regions.size) regions = regions.copyOf(regions.size * 2)
+        regions[regionCount++] = region
+      }
+      true
+    }
+    return completed && processGroup()
   }
 
   override fun processRegionsContaining(offset: Int, processor: Processor<in FoldRegionMarker>): Boolean {
@@ -121,21 +181,48 @@ internal class SnapshotFoldingRegionStorage(
     }
   }
 
+  /**
+   * Processes overlapping regions from one captured snapshot root.
+   * Uses [processAllRegions] for queries that cover the whole document.
+   *
+   * Orders regions by start offset, length, region kind (regular precede custom), and marker ID,
+   *
+   * Stops when [processor] returns `false`, without resolving regions in later groups.
+   * The iterator can read one entry from the next group to find the current group's boundary.
+   */
   override fun processRegionsOverlappingWith(
     startOffset: Int,
     endOffset: Int,
     processor: Processor<in FoldRegionMarker>,
   ): Boolean {
-    for (region in collectRegions(startOffset, endOffset)) {
-      if (!processor.process(region)) return false
+    if (startOffset == 0 && endOffset >= document.textLength) {
+      return processAllRegions(processor)
+    }
+    val root = rootStore.root(currentSnapshot()) ?: return true
+    val iterator = root.overlappingIterator(startOffset, endOffset, 0)
+    var entry: PMarkerRoot.MarkerEntry? = if (iterator.hasNext()) iterator.next() else return true
+    val regions = ArrayList<SnapshotFoldRegion>()
+    while (entry != null) {
+      val regionStart = entry.nodeStart
+      while (entry != null && entry.nodeStart == regionStart) {
+        val region = entry.marker as? SnapshotFoldRegion
+        if (region != null) regions.add(region)
+        entry = if (iterator.hasNext()) iterator.next() else null
+      }
+      if (regions.size > 1) regions.sortWith(REGION_COMPARATOR)
+      for (region in regions) {
+        if (!processor.process(region)) return false
+      }
+      regions.clear()
     }
     return true
   }
 
+  /** Marks regions whose text changes and records the pre-edit sizes of collapsed regions for duplicate removal. */
   override fun beforeDocumentChange(event: DocumentEvent) {
     val changeStart = event.offset
     val changeEnd = changeStart + event.oldLength
-    val sizes = if (event.oldLength > 0) HashMap<Long, Int>() else null
+    val sizes = if (event.oldLength > 0) HashMap<SnapshotMarkerReference<*>, Int>() else null
     processRegionsOverlappingWith(changeStart, changeEnd) { region ->
       region as SnapshotFoldRegion
       if (changeStart < region.endOffset && changeEnd > region.startOffset) {
@@ -143,7 +230,7 @@ internal class SnapshotFoldingRegionStorage(
       }
       if (sizes != null) {
         val size = if (region.isExpanded) 0 else region.endOffset - region.startOffset
-        sizes[region.id] = size
+        sizes[region.markerHandle] = size
       }
       true
     }
@@ -152,37 +239,41 @@ internal class SnapshotFoldingRegionStorage(
 
   fun currentSnapshot(): DocumentSnapshot = document.core.snapshot()
 
-  private fun <T : SnapshotFoldRegion> register(
-    region: T,
+  private fun register(
+    region: SnapshotFoldRegion,
     startOffset: Int,
     endOffset: Int,
-    spec: MarkerSpec,
-  ): T {
-    check(regionsById.putIfAbsent(region.id, region) == null) { "Fold region ${region.id} is already registered" }
-    val markerReference = SnapshotMarkerEngineImpl.createMarkerReference(region, retainStrong = true)
+    specMask: Byte,
+    policy: MarkerPolicy,
+  ) {
+    check(registeredRegions.add(region.markerHandle)) { "Fold region ${region.id} is already registered" }
     rootStore.updateRoot(currentSnapshot()) {
-      it.insert(region.id, startOffset, endOffset, spec, region.flavorFlags, markerReference)
+      it.insert(region.markerHandle, startOffset, endOffset, specMask, region.flavorFlags, policy = policy)
     }
-    return region
   }
 
-  private fun processAffectedRegions(markerIds: LongList) {
-    val regions = ArrayList<SnapshotFoldRegion>(markerIds.size)
+  /** Removes duplicate regions after the edit. Reports the surviving affected custom regions to the folding model. */
+  private fun processAffectedRegions(handles: List<SnapshotMarkerReference<SnapshotFoldRegion>>) {
+    val regions = ArrayList<SnapshotFoldRegion>(handles.size)
     @Suppress("ReplaceManualRangeWithIndicesCalls")
-    for (index in 0 until markerIds.size) {
-      val region = regionsById.get(markerIds.getLong(index)) ?: continue
-      regions.add(region)
+    for (index in 0 until handles.size) {
+      val handle = handles[index]
+      if (handle in registeredRegions) regions.add(checkNotNull(handle.get()))
     }
     regions.sortWith(REGION_COMPARATOR)
     removeDuplicateRegions(regions)
     for (region in regions) {
-      if (region is SnapshotCustomFoldRegion && regionsById.get(region.id) === region) {
+      if (region is SnapshotCustomFoldRegion && region.markerHandle in registeredRegions) {
         model.addAffectedCustomRegions(region)
       }
     }
     sizesBeforeUpdate = emptyMap()
   }
 
+  /**
+   * Keeps one region from each group with the same range and kind.
+   * The largest pre-edit collapsed length wins. The smallest marker ID breaks ties.
+   */
   private fun removeDuplicateRegions(regions: List<SnapshotFoldRegion>) {
     var index = 0
     while (index < regions.size) {
@@ -206,41 +297,32 @@ internal class SnapshotFoldingRegionStorage(
     }
   }
 
+  /** Removes a duplicate [region] from the root and notifies the folding model. The region keeps its range after the edit. */
   private fun invalidateDuplicate(region: SnapshotFoldRegion) {
-    rootStore.updateRoot(currentSnapshot()) { it.remove(region.id) }
-    if (regionsById.remove(region.id, region)) {
+    val registered = registeredRegions.remove(region.markerHandle)
+    if (registered) {
+      region.markDisposed()
+    }
+    rootStore.updateRoot(currentSnapshot()) { it.remove(region.markerHandle) }
+    if (registered) {
       model.snapshotFoldRegionInvalidated(region)
     }
   }
 
-  private fun sizeBeforeUpdate(region: SnapshotFoldRegion): Int = sizesBeforeUpdate[region.id] ?: 0
+  private fun sizeBeforeUpdate(region: SnapshotFoldRegion): Int = sizesBeforeUpdate[region.markerHandle] ?: 0
 
-  private fun processInvalidatedRegions(markerIds: LongList) {
-    val size = markerIds.size
+  /** Unregisters each invalidated region once and reports its removal to the folding model. */
+  private fun processInvalidatedRegions(handles: List<SnapshotMarkerReference<SnapshotFoldRegion>>) {
+    val size = handles.size
     for (index in 0 until size) {
-      val markerId = markerIds.getLong(index)
-      val region = regionsById.get(markerId) ?: continue
-      if (regionsById.remove(markerId, region)) {
+      val handle = handles[index]
+      if (registeredRegions.remove(handle)) {
+        val region = checkNotNull(handle.get())
+        region.markRejectedByMarkerPolicy()
+        region.markDisposed()
         model.snapshotFoldRegionInvalidated(region)
       }
     }
-  }
-
-  private fun collectRegions(
-    startOffset: Int,
-    endOffset: Int,
-    tastePreference: Int = 0,
-  ): List<SnapshotFoldRegion> {
-    val snapshot = currentSnapshot()
-    val root = rootStore.root(snapshot) ?: return emptyList()
-    val regions = ArrayList<SnapshotFoldRegion>()
-    root.processRangeMarkersOverlappingWith(startOffset, endOffset, tastePreference) { entry ->
-      val region = entry.markerReference?.get() as? SnapshotFoldRegion
-      if (region != null) regions.add(region)
-      true
-    }
-    regions.sortWith(REGION_COMPARATOR)
-    return regions
   }
 
   companion object {
@@ -261,29 +343,37 @@ internal class SnapshotFoldingRegionStorage(
 
 internal open class SnapshotFoldRegion(
   internal val storage: SnapshotFoldingRegionStorage,
-  markerId: Long,
-  spec: MarkerSpec,
-  initialRange: TextRange,
+  specMask: Byte,
+  initialRange: Long,
   private var placeholder: String,
   private val group: FoldingGroup?,
   private val neverExpands: Boolean,
-) : SnapshotRangeMarkerImpl(storage.document, storage.rootStore, markerId, spec, initialRange), FoldRegionMarker {
+) : SnapshotRangeMarkerImpl(
+  storage.document, storage.rootStore, specMask, initialRange,
+), FoldRegionMarker {
   protected val editorImpl: EditorImpl
     get() = storage.editor
 
   private var expanded: Boolean = true
   private var documentRegionChanged: Boolean = false
 
+  /**
+   * Says that the marker policy of this region invalidated it in an edit.
+   * The region then keeps the input range of the policy, see [MarkerPolicy].
+   */
+  var isRejectedByMarkerPolicy: Boolean = false
+    private set
+
   override fun getFlavorFlags(): Byte = FOLD_REGION_FLAVOR.toByte()
 
   override fun isExpanded(): Boolean = expanded
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun setExpanded(expanded: Boolean) {
     setExpanded(expanded, true)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun setExpanded(expanded: Boolean, notify: Boolean) {
     val foldingModel = storage.model
     val group = group
@@ -307,7 +397,14 @@ internal open class SnapshotFoldRegion(
     this.expanded = expanded
   }
 
-  override fun isValid(): Boolean = super.isValid() && startOffset < endOffset
+  internal fun markRejectedByMarkerPolicy() {
+    isRejectedByMarkerPolicy = true
+  }
+
+  override fun isValidInRoot(root: PMarkerRoot): Boolean {
+    val resolution = root.resolve(markerHandle)
+    return PMarkerResolution.isValid(resolution) && PMarkerResolution.startOffset(resolution) != PMarkerResolution.endOffset(resolution)
+  }
 
   override fun getPlaceholderText(): String = placeholder
 
@@ -386,11 +483,10 @@ internal open class SnapshotFoldRegion(
 
 internal class SnapshotCustomFoldRegion(
   storage: SnapshotFoldingRegionStorage,
-  markerId: Long,
-  spec: MarkerSpec,
-  initialRange: TextRange,
+  specMask: Byte,
+  initialRange: Long,
   private val renderer: CustomFoldRegionRenderer,
-) : SnapshotFoldRegion(storage, markerId, spec, initialRange, "", null, true), CustomFoldRegionMarker {
+) : SnapshotFoldRegion(storage, specMask, initialRange, "", null, true), CustomFoldRegionMarker {
   private var width: Int = 0
   private var height: Int = 0
   private var gutterIconRenderer: GutterIconRenderer? = null
@@ -412,7 +508,7 @@ internal class SnapshotCustomFoldRegion(
   override fun update() {
     ThreadingAssertions.assertEventDispatchThread()
     if (editorImpl.isDisposed || !isValid) return
-    if (editorImpl.myDocumentChangeInProgress) {
+    if (editorImpl.isDocumentChangeInProgress) {
       throw IllegalStateException("A custom fold region cannot update during a document change")
     }
     val oldWidth = width
@@ -447,7 +543,7 @@ internal class SnapshotCustomFoldRegion(
     val startOffset = startOffset
     val visibleRegion = storage.model.getCollapsedRegionAtOffset(startOffset)
     return if (visibleRegion === this) {
-      Point(editorImpl.contentComponent.insets.left, editorImpl.visualLineToY(editorImpl.offsetToVisualLine(startOffset)))
+      Point(editorImpl.contentInsets.left, editorImpl.visualLineToY(editorImpl.offsetToVisualLine(startOffset)))
     }
     else {
       null
@@ -472,89 +568,82 @@ private class FoldRegionMarkerPolicy(
   private val onRangeAligned: () -> Unit,
 ) : MarkerPolicy {
   override fun transform(
-      entry: PMarkerRoot.MarkerEntry,
-      patch: DocumentPatch,
-      beforeText: DocumentText,
-      afterText: DocumentText,
+    entry: PMarkerRoot.MarkerEntry,
+    patch: DocumentPatch,
+    beforeText: DocumentText,
+    afterText: DocumentText,
   ): MarkerTransformResult {
     val transformed = DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
-    return if (transformed.errorReason != null) {
+    return if (!transformed.isValid) {
       transformed
     }
     else {
-      alignAndValidate(transformed.entry, afterText)
+      alignAndValidate(transformed, afterText)
     }
   }
 
   override fun afterRetarget(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    return alignAndValidate(entry, text)
+    return alignAndValidate(MarkerTransformResult(entry), text)
   }
 
-  private fun alignAndValidate(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    val alignedEntry = alignToCharacterBoundaries(entry, text)
-    if (alignedEntry != entry) onRangeAligned()
-    return validateRange(alignedEntry)
-  }
-
-  private fun validateRange(entry: PMarkerRoot.MarkerEntry): MarkerTransformResult {
-    return if (entry.nodeStart < entry.nodeEnd) {
-      MarkerTransformResult(entry)
+  /** Moves endpoints out of character pairs and reports the alignment. Rejects the resulting range if it is empty. */
+  private fun alignAndValidate(range: MarkerTransformResult, text: DocumentText): MarkerTransformResult {
+    val alignedRange = alignToCharacterBoundaries(range, text)
+    if (alignedRange != range) onRangeAligned()
+    return if (alignedRange.startOffset < alignedRange.endOffset) {
+      alignedRange
     }
     else {
-      MarkerTransformResult(entry, "The fold region became empty")
+      MarkerTransformResult(MarkerTransformError.EMPTY_FOLD_REGION)
     }
   }
 }
 
 private object CustomFoldRegionMarkerPolicy : MarkerPolicy {
   override fun transform(
-      entry: PMarkerRoot.MarkerEntry,
-      patch: DocumentPatch,
-      beforeText: DocumentText,
-      afterText: DocumentText,
+    entry: PMarkerRoot.MarkerEntry,
+    patch: DocumentPatch,
+    beforeText: DocumentText,
+    afterText: DocumentText,
   ): MarkerTransformResult {
     val transformed = DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
-    return if (transformed.errorReason != null) {
+    return if (!transformed.isValid) {
       transformed
     }
     else {
-      validateLineBoundaries(transformed.entry, afterText)
+      validateLineBoundaries(transformed, afterText)
     }
   }
 
   override fun afterRetarget(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    return validateLineBoundaries(entry, text)
+    return validateLineBoundaries(MarkerTransformResult(entry), text)
   }
 
-  private fun validateLineBoundaries(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    if (entry.nodeStart >= entry.nodeEnd) {
-      return MarkerTransformResult(entry, "The custom fold region became empty")
+  /** Requires a nonempty range that starts at a line start and ends at a line end. */
+  private fun validateLineBoundaries(range: MarkerTransformResult, text: DocumentText): MarkerTransformResult {
+    if (range.startOffset >= range.endOffset) {
+      return MarkerTransformResult(MarkerTransformError.EMPTY_CUSTOM_FOLD_REGION)
     }
-    val startLine = text.lineNumber(entry.nodeStart)
-    val endLine = text.lineNumber(entry.nodeEnd)
-    return if (entry.nodeStart == text.lineStartOffset(startLine) && entry.nodeEnd == text.lineEndOffset(endLine)) {
-      MarkerTransformResult(entry)
+    val startLine = text.lineNumber(range.startOffset)
+    val endLine = text.lineNumber(range.endOffset)
+    return if (range.startOffset == text.lineStartOffset(startLine) && range.endOffset == text.lineEndOffset(endLine)) {
+      range
     }
     else {
-      MarkerTransformResult(entry, "The custom fold region left its line boundaries")
+      MarkerTransformResult(MarkerTransformError.CUSTOM_FOLD_REGION_OUTSIDE_LINE_BOUNDARIES)
     }
   }
 }
 
-private fun alignToCharacterBoundaries(entry: PMarkerRoot.MarkerEntry, text: DocumentText): PMarkerRoot.MarkerEntry {
-  val startOffset = if (isInsideCharacterPair(entry.nodeStart, text)) entry.nodeStart - 1 else entry.nodeStart
-  val endOffset = if (isInsideCharacterPair(entry.nodeEnd, text)) entry.nodeEnd - 1 else entry.nodeEnd
-  return if (startOffset == entry.nodeStart && endOffset == entry.nodeEnd) {
-    entry
-  }
-  else {
-    entry.copy(nodeStart = startOffset, nodeEnd = endOffset)
-  }
+private fun alignToCharacterBoundaries(range: MarkerTransformResult, text: DocumentText): MarkerTransformResult {
+  val startOffset = if (isInsideCharacterPair(range.startOffset, text)) range.startOffset - 1 else range.startOffset
+  val endOffset = if (isInsideCharacterPair(range.endOffset, text)) range.endOffset - 1 else range.endOffset
+  return MarkerTransformResult(startOffset, endOffset)
 }
 
 private fun isInsideCharacterPair(offset: Int, text: DocumentText): Boolean {
   if (offset <= 0 || offset >= text.length()) return false
-  val chars = text.cachedChars()
+  val chars = text.luckyChars()
   val previous = chars[offset - 1]
   return previous == '\r' && chars[offset] == '\n' || Character.isHighSurrogate(previous) && Character.isLowSurrogate(chars[offset])
 }

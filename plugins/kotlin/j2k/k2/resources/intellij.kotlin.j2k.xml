@@ -15,15 +15,17 @@
     <module name="intellij.kotlin.base.util"/>
     <module name="intellij.kotlin.codeInsight.api"/>
     <module name="intellij.kotlin.codeInsight.fixes"/>
+    <module name="intellij.kotlin.codeInsight.shared"/>
     <module name="intellij.kotlin.codeInsight.utils"/>
     <module name="intellij.kotlin.projectConfiguration"/>
     <module name="intellij.kotlin.refactorings"/>
     <module name="intellij.kotlin.refactorings.base"/>
     <module name="intellij.kotlin.references"/>
-    <module name="intellij.libraries.kotlinc.analysis.api"/>
-    <module name="intellij.libraries.kotlinc.analysis.api.k2"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
-    <module name="intellij.libraries.kotlinc.symbol.light.classes"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation.light.classes"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.fir.diagnostics"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.backend.observation"/>
     <module name="intellij.platform.codeStyle"/>
@@ -52,10 +54,6 @@
 
   <extensionPoints>
     <extensionPoint
-            qualifiedName="org.jetbrains.kotlin.j2kNullabilityInferenceExtension"
-            interface="org.jetbrains.kotlin.j2k.J2KNullabilityInferenceExtension"
-            dynamic="true"/>
-    <extensionPoint
             qualifiedName="org.jetbrains.kotlin.j2kPostprocessorExtension"
             interface="org.jetbrains.kotlin.j2k.J2kPostprocessorExtension"
             dynamic="true"/>
@@ -64,9 +62,6 @@
             interface="org.jetbrains.kotlin.j2k.J2kPreprocessorExtension"
             dynamic="true"/>
   </extensionPoints>
-  <extensions defaultExtensionNs="org.jetbrains.kotlin">
-    <j2kPreprocessorExtension implementation="org.jetbrains.kotlin.j2k.preProcessings.K2TypeArgumentsExpander"/>
-  </extensions>
   <extensions defaultExtensionNs="com.intellij">
     <refactoring.inlineHandler
             language="kotlin"

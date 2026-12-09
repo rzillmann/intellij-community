@@ -44,6 +44,7 @@ import org.jetbrains.intellij.build.productLayout.discovery.PluginXmlOverride
 import org.jetbrains.intellij.build.productLayout.discovery.computePluginContentFromDslSpec
 import org.jetbrains.intellij.build.productLayout.graph.PluginGraphBuilder
 import org.jetbrains.intellij.build.productLayout.model.ErrorSink
+import org.jetbrains.intellij.build.productLayout.model.error.SyntheticTestPluginRunnerError
 import org.jetbrains.intellij.build.productLayout.model.error.DuplicateDslTestPluginIdError
 import org.jetbrains.intellij.build.productLayout.stats.SuppressionUsage
 import org.jetbrains.intellij.build.productLayout.traversal.collectPluginContentModules
@@ -164,6 +165,12 @@ internal object ModelBuildingStage {
         val plugins = spec.testPlugins.takeIf { it.isNotEmpty() } ?: continue
         put(name, plugins)
       }
+      for ((productName, specs) in config.syntheticTestPlugins.specsByProduct) {
+        put(productName, get(productName).orEmpty() + specs)
+      }
+    }
+    for (problem in config.syntheticTestPlugins.problems) {
+      errorSink.emit(SyntheticTestPluginRunnerError(context = problem.runner, runnerName = problem.runner, message = problem.message))
     }
     val dslTestPluginIdOwners = LinkedHashMap<PluginId, MutableList<String>>()
     for ((productName, testPlugins) in dslTestPluginsByProduct) {
@@ -183,7 +190,10 @@ internal object ModelBuildingStage {
     }
     val dslTestPlugins = dslTestPluginsByProduct.values.flatten()
     val dslTestPluginIds: Set<PluginId> = dslTestPlugins.mapTo(HashSet()) { it.pluginId }
+    // A synthetic dev-build plugin counts the whole bundled list of its product as bundled, so that list seeds no plugin:
+    // a seeded plugin is a declared one, and that changes the graph for every product.
     val dslTestPluginAdditionalBundles: Set<TargetName> = dslTestPlugins.asSequence()
+      .filterNot { it.devBuildSynthetic }
       .flatMap { it.additionalBundledPluginTargetNames.asSequence() }
       .toSet()
 
@@ -204,6 +214,7 @@ internal object ModelBuildingStage {
         discoverPluginDescriptorsFromSources(
           outputProvider = outputProvider,
           testFrameworkContentModules = config.testFrameworkContentModules,
+          productionPluginsThatIncludeTestFrameworkModules = config.productionPluginsThatIncludeTestFrameworkModules,
           dslOwnedPluginXmlPaths = dslOwnedPluginXmlPaths,
           contentPluginPopulation = config.contentPluginPopulation,
         )
@@ -240,6 +251,7 @@ internal object ModelBuildingStage {
         declaredPluginModules = declaredPluginModules,
         testPluginModuleNames = testPluginModuleNames,
         testFrameworkContentModules = config.testFrameworkContentModules,
+        productionPluginsThatIncludeTestFrameworkModules = config.productionPluginsThatIncludeTestFrameworkModules,
       )
     }
 
@@ -339,6 +351,7 @@ internal object ModelBuildingStage {
     declaredPluginModules: Set<TargetName>,
     testPluginModuleNames: Set<TargetName>,
     testFrameworkContentModules: Set<ContentModuleName>,
+    productionPluginsThatIncludeTestFrameworkModules: Set<TargetName>,
   ) {
     // ═══════════════════════════════════════════════════════════════════════════════
     // Phase 1: Plugin Extraction
@@ -368,7 +381,12 @@ internal object ModelBuildingStage {
       info?.let { plugin to it }
     }.filterNotNull()
     for ((pluginModule, info) in extractedPlugins) {
-      builder.addPluginWithContent(pluginModule = pluginModule, content = info, testFrameworkContentModules = testFrameworkContentModules)
+      builder.addPluginWithContent(
+        pluginModule = pluginModule,
+        content = info,
+        testFrameworkContentModules = testFrameworkContentModules,
+        productionPlugins = productionPluginsThatIncludeTestFrameworkModules,
+      )
       pluginInfos[pluginModule] = info
     }
   }
@@ -1156,12 +1174,13 @@ internal object ModelBuildingStage {
   /**
    * The plugin main modules to seed into the graph, read off the module sources.
    *
-   * @param contentPluginPopulation the plugin main modules the dev distribution states content for; see
+   * @param contentPluginPopulation the plugin main modules the distribution states content for; see
    * [org.jetbrains.intellij.build.productLayout.discovery.ModuleSetGenerationConfig.contentPluginPopulation].
    */
   internal fun discoverPluginDescriptorsFromSources(
     outputProvider: ModuleOutputProvider,
     testFrameworkContentModules: Set<ContentModuleName> = emptySet(),
+    productionPluginsThatIncludeTestFrameworkModules: Set<TargetName> = emptySet(),
     dslOwnedPluginXmlPaths: Set<Path> = emptySet(),
     contentPluginPopulation: Set<String> = emptySet(),
   ): DiscoveredPluginDescriptors {
@@ -1188,7 +1207,9 @@ internal object ModelBuildingStage {
       if (testPluginXml != null) {
         testPluginModules.add(TargetName(module.name))
       }
-      else if (prodPluginXml != null && declaresTestFrameworkContent(prodPluginXml, testFrameworkContentModules)) {
+      else if (prodPluginXml != null &&
+               TargetName(module.name) !in productionPluginsThatIncludeTestFrameworkModules &&
+               declaresTestFrameworkContent(prodPluginXml, testFrameworkContentModules)) {
         // Test plugins that keep plugin.xml in production resources (the rdct and ReSharper ones, for instance) are
         // invisible to every list the generator is configured with, so without this they get neither auto-add nor
         // validation and a content module conversion breaks them silently (IJPL-252475).

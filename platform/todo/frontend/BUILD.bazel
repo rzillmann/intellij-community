@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,46 +23,26 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/platform-frontend:frontend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/platform-frontend:frontend",
+        "//platform/todo",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//platform/todo",
         "//platform/core-api:core",
         "//platform/ide-core",
         "//platform/platform-impl:ide-impl",
         "//platform/editor-ui-api:editor-ui",
     ],
 )
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.todo.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//platform/todo:todo_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.todo.frontend` end
 
 ### auto-generated section `iml intellij.platform.todo.frontend` start
-exports_files(
-    [
-        "intellij.platform.todo.frontend.iml",
-        "resources/intellij.platform.todo.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.todo.frontend",
+    descriptors = ["resources/intellij.platform.todo.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.platform.todo.frontend` end

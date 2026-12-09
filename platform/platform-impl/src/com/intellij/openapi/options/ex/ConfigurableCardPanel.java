@@ -11,6 +11,7 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.extensions.BaseExtensionPointName;
 import com.intellij.openapi.extensions.ExtensionPointName;
 import com.intellij.openapi.extensions.ProjectExtensionPointName;
+import com.intellij.openapi.extensions.TechnologyFilter;
 import com.intellij.openapi.options.Configurable;
 import com.intellij.openapi.options.MasterDetails;
 import com.intellij.openapi.project.Project;
@@ -22,10 +23,11 @@ import com.intellij.ui.JBColor;
 import com.intellij.ui.ScrollPaneFactory;
 import com.intellij.ui.components.GradientViewport;
 import com.intellij.ui.dsl.gridLayout.GridLayout;
-import com.intellij.uiDesigner.core.GridLayoutManager;
 import com.intellij.util.concurrency.ThreadingAssertions;
+import com.intellij.util.messages.MessageBusConnection;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -50,6 +52,10 @@ public class ConfigurableCardPanel extends CardLayoutPanel<Configurable, Configu
     long time = System.currentTimeMillis();
     try {
       ConfigurableWrapper.cast(Configurable.class, key); // create wrapped configurable on a pooled thread
+      if (!ApplicationManager.getApplication().isDispatchThread()) {
+        BackgroundPreparableConfigurable configurable = ConfigurableWrapper.cast(BackgroundPreparableConfigurable.class, key);
+        if (configurable != null) configurable.prepareInBackground();
+      }
     }
     catch (Exception unexpected) {
       LOG.error("cannot prepare configurable", unexpected);
@@ -101,6 +107,18 @@ public class ConfigurableCardPanel extends CardLayoutPanel<Configurable, Configu
         }
       }
 
+      // A tech change of the project resets the component the same way.
+      // An application configurable has no project, so a tech change does not reset it.
+      Project project = wrapper.getProject();
+      if (project != null) {
+        MessageBusConnection appConnection = ApplicationManager.getApplication().getMessageBus().connect(disposable);
+        appConnection.subscribe(TechnologyFilter.TOPIC, changedProject -> {
+          if (changedProject == project) {
+            listener.run();
+          }
+        });
+      }
+
       myListeners.put(wrapper, disposable);
     }
   }
@@ -118,6 +136,21 @@ public class ConfigurableCardPanel extends CardLayoutPanel<Configurable, Configu
    * this method adds a scroll bars for created component.
    */
   public static JComponent createConfigurableComponent(@Nullable Configurable configurable) {
+    JComponent decorated = createDecoratedComponent(configurable);
+    if (decorated == null) return null;
+
+    // reset() may show a modal progress, which is forbidden under the read lock of the creation,
+    // here we may have WIL acquired, it still allows us to start modal progress
+    reset(configurable);
+    return decorated;
+  }
+
+  /**
+   * Creates the UI component for {@code configurable} as {@link #createConfigurableComponent} does, but does not reset the configurable.
+   * The caller must reset it outside the read action of this call.
+   */
+  @ApiStatus.Internal
+  public static @Nullable JComponent createDecoratedComponent(@Nullable Configurable configurable) {
     if (configurable == null) return null;
 
     ThreadingAssertions.softAssertAwtOperationsThread();
@@ -137,25 +170,11 @@ public class ConfigurableCardPanel extends CardLayoutPanel<Configurable, Configu
     });
     if (component == null) return null;
 
-    JComponent decorated = decorate(configurable, component);
-    // reset() may show a modal progress, which is forbidden under the read lock above,
-    // here we may have WIL acquired, it still allows us to start modal progress
-    reset(configurable);
-    return decorated;
+    return decorate(configurable, component);
   }
 
   private static @NotNull JComponent decorate(@NotNull Configurable configurable, @NotNull JComponent component) {
     if (ConfigurableWrapper.cast(MasterDetails.class, configurable) != null) return component;
-
-    if (UIUtil.getDeprecatedBackground() != null) {
-      UIUtil.uiTraverser(component)
-        .filter(JComponent.class)
-        .forEach(c -> {
-          if (c.getLayout() instanceof GridLayoutManager) {
-            UIUtil.applyDeprecatedBackground(c);
-          }
-        });
-    }
 
     if (ConfigurableWrapper.cast(Configurable.NoMargin.class, configurable) == null) {
       if (!component.getClass().equals(JPanel.class) && !component.getClass().equals(DialogPanel.class)) {

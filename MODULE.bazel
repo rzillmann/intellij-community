@@ -6,21 +6,21 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_kotlin", version = "2.2.2")
 archive_override(
     module_name = "rules_kotlin",
-    sha256 = "f9e4ad312589048535bf9bdbbc9b0c8df22727d3d2b0bd224f9aba10f3069230",
-    strip_prefix = "rules_kotlin-f67028ddfa868b004432036d712bc8a79c9a1f30",
-    url = "https://github.com/JetBrains/rules_kotlin/archive/f67028ddfa868b004432036d712bc8a79c9a1f30.zip",
+    sha256 = "a7c5292eb40ac4d6b769c3faf4adca81302b7fd306b6fa01b71eaf720e2a0c5d",
+    strip_prefix = "rules_kotlin-24e5c7b9baa6fea1e20a018a601077c39a344562",
+    url = "https://github.com/JetBrains/rules_kotlin/archive/24e5c7b9baa6fea1e20a018a601077c39a344562.zip",
 )
 
 bazel_dep(name = "rules_java", version = "9.6.1")
 bazel_dep(name = "rules_jvm", version = "0.0.1")
 bazel_dep(name = "rules_pkg", version = "1.2.0")
+bazel_dep(name = "tar.bzl", version = "0.10.4")
 bazel_dep(name = "protobuf", version = "33.4")
 single_version_override(
     module_name = "protobuf",
     patch_strip = 1,
     patches = [
         "//:build/jvm-rules/protobuf-33.4-reuse-win64-for-arm.patch",
-        "//:build/jvm-rules/protobuf-33.4-fail-on-java-core-source-build.patch",
     ],
     version = "33.4",
 )
@@ -30,10 +30,22 @@ single_version_override(
 # Do not remove: without it @protobuf//java/core compiles from source.
 register_toolchains("@rules_jvm//:protoc_java_toolchain_toolchain")
 
-register_toolchains("@rules_jvm//:kotlin_multiplex_toolchain")
+# The Kotlin toolchain of every target, the Build Tools API toolchain of rules_jvm. A root registration
+# outranks the default toolchain of rules_kotlin.
+register_toolchains("@rules_jvm//:kotlin_toolchain")
 
-bazel_dep(name = "buildifier_prebuilt", version = "8.5.1.4")
+bazel_dep(name = "buildifier_prebuilt", version = "10.1.0")
+single_version_override(
+    module_name = "buildifier_prebuilt",
+    patch_strip = 1,
+    patches = [
+        "//:build/buildifier-prebuilt-exclude-patterns-prune.patch",  # TODO: remove once https://github.com/keith/buildifier-prebuilt/commit/c08c9afd96151d3794590beb986d037d10b847a3 is released
+        "//:build/buildifier-prebuilt-windows-exclude-patterns.patch",  # TODO: remove once an equivalent of https://github.com/bazel-contrib/buildtools/pull/1490 is merged
+        "//:build/buildifier-prebuilt-parallel-find.patch",  # TODO: remove once an equivalent of https://github.com/bazel-contrib/buildtools/pull/1490 is merged
+    ],
+)
 
+bazel_dep(name = "rules_jvm_external", version = "6.10")
 single_version_override(
     module_name = "rules_jvm_external",
     patches = [
@@ -45,6 +57,20 @@ single_version_override(
     version = "6.10",
 )
 
+# The Maven install of bazel_worker_java, pinned from this root module: its graph holds two modules that pin
+# the install, rules_jvm and jps_to_bazel, and rules_jvm_external accepts one lock file per install, the
+# root module's first. An unpinned install does not load on Windows (its generated BUILD file names the
+# jars by absolute path), and this build downloads every Maven artifact from a lock file. Regenerate on
+# Linux or macOS with `bazel run @@rules_jvm_external++maven+unpinned_bazel_worker_maven//:pin`.
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "bazel_worker_maven",
+    fail_if_repin_required = True,
+    known_contributing_modules = ["bazel_worker_java"],
+    lock_file = "//:build/jvm-rules/bazel_worker_maven_install.json",
+    use_credentials_from_home_netrc_file = True,
+)
+
 single_version_override(
     module_name = "rules_android",
     patches = [
@@ -53,15 +79,6 @@ single_version_override(
     version = "0.7.1",
 )
 
-single_version_override(
-    module_name = "bazel_worker_java",
-    patches = [
-        "//:build/jvm-rules/worker-java-0.0.9-pin-bazel-worker-maven.patch",
-    ],
-    version = "0.0.10",
-)
-
-bazel_dep(name = "xml.bzl", version = "0.2.3")
 bazel_dep(name = "lib")
 local_path_override(
     module_name = "lib",
@@ -92,19 +109,29 @@ single_version_override(
 )
 
 bazel_dep(name = "windows_support", version = "0.4.1")
-bazel_dep(name = "llvm", version = "0.8.24")
+bazel_dep(name = "llvm", version = "0.8.27")
 single_version_override(
     module_name = "llvm",
     patch_strip = 1,
     patches = [
-        "//:build/llvm-0.8.24-clang-cl-warning-order.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/808
-        "//:build/llvm-0.8.24-merged-resource-directory-headers.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/812
-        "//:build/llvm-0.8.24-windows-exec-case-overlays.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/809
-        "//:build/llvm-0.8.24-clang-cl-quote-includes.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/807
-        "//:build/llvm-0.8.24-module-map-generator-long-paths.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/810
-        "//:build/llvm-0.8.24-msvc-legacy-stdio-definitions.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/811
-        "//:build/llvm-0.8.24-msvc-windows-subsystem.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/817
+        "//:build/llvm-0.8.27-clang-cl-warning-order.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/808
+        "//:build/llvm-0.8.27-clang-cl-quote-includes.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/807
+        "//:build/llvm-0.8.27-msvc-windows-subsystem.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/hermetic-llvm/issues/817
+        "//:build/llvm-0.8.27-msvc-setargv.patch",  # TODO: report to upstream https://github.com/hermeticbuild/hermetic-llvm/issues
+        "//:build/llvm-0.8.27-pkgutil-windows-directory-symlinks.patch",  # TODO: remove that once https://github.com/hermeticbuild/pkgutil/pull/8 is in the prebuilt extras of hermetic-llvm
     ],
+)
+
+# The test toolchains of the rules_rs Linux triples and of the gnu and gnullvm Windows triples. Not a dev dependency: the
+# tests of the ultimate root need them too.
+register_toolchains(
+    "//build/native/platforms:linux_aarch64_glibc_test_toolchain",
+    "//build/native/platforms:linux_aarch64_musl_test_toolchain",
+    "//build/native/platforms:linux_x86_64_glibc_test_toolchain",
+    "//build/native/platforms:linux_x86_64_musl_test_toolchain",
+    "//build/native/platforms:windows_aarch64_gnullvm_test_toolchain",
+    "//build/native/platforms:windows_x86_64_gnu_test_toolchain",
+    "//build/native/platforms:windows_x86_64_gnullvm_test_toolchain",
 )
 
 register_toolchains(
@@ -143,9 +170,34 @@ use_repo(osx, "macos_sdk")
 
 bazel_dep(name = "rules_python", version = "1.8.0")
 
+# The groups of the JPS modules of the community half, read from `.idea/modules.xml`. The record of each module is in its
+# package. `packages` and `imls` mirror `DEFAULT_CUSTOM_MODULES` and the skipped modules of the JPS-to-Bazel converter.
+jps_modules = use_repo_rule("//build:jps_modules.bzl", "jps_modules")
+
+jps_modules(
+    name = "jps_modules_community",
+    generated_file_lists = {
+        "//build:bazel-generated-file-list.txt": "",
+    },
+    imls = {
+        "intellij.platform.buildScripts.bazel": "@jps_to_bazel//:intellij.platform.buildScripts.bazel.iml",
+    },
+    modules_xml = "//:.idea/modules.xml",
+    packages = {
+        "intellij.idea.community.build.zip": "build",
+        "intellij.platform.jps.build.dependencyGraph": "build",
+        "intellij.platform.jps.build.javac.rt": "build",
+    },
+    repository = "@community//",
+)
+
 kotlin_test_deps = use_repo_rule("//plugins/kotlin:kotlin_test_dependencies.bzl", "kotlin_test_deps")
 
 kotlin_test_deps(name = "kotlin_test_deps")
+
+stream_debugger_test_deps = use_repo_rule("//plugins/stream-debugger:stream_debugger_test_dependencies.bzl", "stream_debugger_test_deps_repository")
+
+stream_debugger_test_deps(name = "stream_debugger_test_deps")
 
 include("//platform/jewel:jewel_deps.MODULE.bazel")
 
@@ -162,50 +214,25 @@ REMOTE_JBR25_REPOS = ["remotejbr25_" + platform for platform in [
 
 [use_repo(
     jbr_toolchains,
+    repo,
     repo + "_toolchain_config_repo",
 ) for repo in REMOTE_JBR25_REPOS]
 
 [register_toolchains("@" + repo + "_toolchain_config_repo//:all") for repo in REMOTE_JBR25_REPOS]
 
-# The build dependencies a dev-mode assembly - and IDE Starter - downloads at launch time are Bazel
-# inputs, so a sandboxed or read-only-checkout run never downloads. The extension derives their URLs
-# from the pinned versions the checkout already owns; one repository per version key, and per platform
-# only where the artifact is, so a bump refetches only what it changed. MODULE files cannot load(), so
-# the platform list is repeated here - Bazel reports any drift from HOST_PLATFORMS.
-DEV_LAUNCH_HOST_PLATFORMS = [
-    "darwin_aarch64",
-    "darwin_x64",
-    "linux_aarch64",
-    "linux_x64",
-    "windows_aarch64",
-    "windows_x64",
-]
-
-dev_launch_deps_community = use_extension("@community//build:dev_launch_dependencies.bzl", "dev_launch_deps_community")
-use_repo(
-    dev_launch_deps_community,
-    "dev_launch_jserialcomm",
-    "dev_launch_libghostty",
-    "dev_launch_libwebp",
-    "dev_launch_maven",
-    "dev_launch_maven3_libraries",
-    "dev_launch_maven_telemetry_libraries",
-    "dev_launch_pyrefly_license_extracted",
-    "dev_launch_restarter",
-    "dev_launch_restarter_extracted",
-)
+# The build dependencies that a dev-mode assembly, IDE Starter and a plugin layout read are Bazel inputs, so a
+# sandboxed or read-only-checkout run never downloads. The extension of each owner derives the URLs from the versions
+# the checkout pins, with one repository per version key, and per platform only where the artifact is. The ultimate
+# `private.MODULE.bazel` includes the same segments.
+include("//build:platform_downloads.MODULE.bazel")
+include("//plugins/jcef/plugin:downloads.MODULE.bazel")
+include("//plugins/maven:downloads.MODULE.bazel")
+include("//plugins/terminal:downloads.MODULE.bazel")
+include("//plugins/webp:downloads.MODULE.bazel")
+include("//python/pluginCore:downloads.MODULE.bazel")
 
 dev_launch_paths = use_extension("@community//build:dev_launch_paths.bzl", "dev_launch_paths")
 use_repo(dev_launch_paths, "dev_launch_paths")
-
-[use_repo(
-    dev_launch_deps_community,
-    "dev_launch_%s_%s" % (platform, group),
-) for platform in DEV_LAUNCH_HOST_PLATFORMS for group in [
-    "jbr",
-    "jcef",
-    "pyrefly_extracted",
-]]
 
 # Use custom remote_java_tools_windows with vc_redist .dll files due to https://github.com/bazelbuild/rules_java/issues/316
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
@@ -213,19 +240,12 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 http_archive(
     name = "remote_java_tools_windows_with_vc_redist",
     sha256 = "a9df22ddf20fcd0407ae0782845b58787e4a126eb81aa8d16dfa5be542c443d0",
-    url = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/rules-java/java_tools_windows-v19.0-with-vc_redist-v2.zip",
+    url = "https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies/rules-java/java_tools_windows-v19.0-with-vc_redist-v2.zip",
 )
 
 override_repo(
     use_extension("@rules_java//java:extensions.bzl", "toolchains"),
     remote_java_tools_windows = "remote_java_tools_windows_with_vc_redist",
-)
-
-# Register the extension that runs jps-to-bazel converter and provides target lists for dev-build.
-# This creates the @jps_dynamic_deps_community repository.
-use_repo(
-    use_extension("//build:jps_dynamic_deps_community.bzl", "jps_dynamic_deps_community_extension"),
-    "jps_dynamic_deps_community",
 )
 
 # OpenedPackages.txt as Starlark. This creates the @intellij_add_opens repository.
@@ -249,29 +269,19 @@ use_repo(
     "nodejs_windows_arm64",
 )
 
-# Go, for //build/treehouse - the treehouse wrapper. The SDK version tracks the `go` directive of its `go.mod`.
+# No Go target lives here. `common.bazelrc` sets the `@rules_go//go/config:pure` flag, so the label must resolve in a
+# community checkout too.
 bazel_dep(name = "rules_go", version = "0.63.0")
-bazel_dep(name = "gazelle", version = "0.53.0")
 
-# No `name` on the download: `rules_go` rejects one from a non-root module, and this module is not the root when the
-# ultimate repository builds it. Nothing here names the SDK repo, so it does not need one.
-go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
-go_sdk.download(version = "1.27.0")
-
-# Every version comes from the treehouse `go.mod`, which is also what the IDE and a plain `go build` read.
-go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_mod = "//build/treehouse:go.mod")
-use_repo(go_deps, "com_github_kunchenguid_treehouse")
-
-# Rust, for the dev-distribution tools in //build/dev-dist-tools. rules_rs supplies the Rust toolchains and the
+# Rust, for the distribution tools in //build/dist-tools. rules_rs supplies the Rust toolchains and the
 # `@rules_rust` facade. The ultimate root declares the same `bazel_dep`, override and toolchain tag.
 # `BazelProjectStructureTest` requires identical dependencies, overrides and patch files in both roots.
-bazel_dep(name = "rules_rs", version = "0.0.112")
+bazel_dep(name = "rules_rs", version = "0.2.2")
 single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
     patches = [
-        "//:build/rules_rs-0.0.112-github-crate-tarball.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/rules_rs/pull/247
+        "//:build/rules_rs-0.2.2-bootstrap-toolchain-type.patch",  # TODO: remove that once merged to upstream, with rules_rust-bootstrap-toolchain-type.patch
     ],
 )
 
@@ -282,11 +292,13 @@ rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
 rules_rust.patch(
     patches = [
         "//:build/rules_rust-msvc-rustc-link-through-lld-link.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/rules_rust/issues/80
-        "//:build/rules_rust-process-wrapper-skip-static-lib-symlinks.patch",  # TODO: remove that once merged to upstream https://github.com/hermeticbuild/rules_rust/pull/82 and rules_rs is updated to point to that rules_rust commit
         # we do not see a reality where one would want a transitive dependency to revert
         # their asked statically linked MSVC runtime, implemented as a patch to avoid setting
         # transitions manually everywhere or with a wrapper or child rule
         "//:build/rules_rust-msvc-crt-transition.patch",
+        # A toolchain type selects the bootstrap Rust toolchain, so the process wrapper keeps the configuration of the
+        # cc toolchain and compiler-rt. It needs rules_rs-0.2.2-bootstrap-toolchain-type.patch.
+        "//:build/rules_rust-bootstrap-toolchain-type.patch",  # TODO: remove that once merged to upstream
     ],
     strip = 1,
 )
@@ -296,8 +308,8 @@ use_repo(rules_rust, "rules_rust")
 # it fails when the tags differ. Each crate of this module sets its own edition.
 rust_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
 rust_toolchains.toolchain(
-    edition = "2021",
-    version = "1.93.1",
+    edition = "2024",
+    version = "1.99.1",
 )
 use_repo(rust_toolchains, "default_rust_toolchains")
 
@@ -308,17 +320,17 @@ register_toolchains(
     dev_dependency = True,
 )
 
-# The crates of //build/dev-dist-tools, resolved from its `Cargo.lock`. The name is short on purpose. It becomes part
+# The crates of //build/dist-tools, resolved from its `Cargo.lock`. The name is short on purpose. It becomes part
 # of every dependency path, and a long name breaks the build on Windows. The tools run only on the host, so the
 # triples are the hosts that run Bazel here, plus the two Linux musl triples of the guest agent. A host without a
 # triple fails to resolve the crates.
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
-    name = "ddt",
-    cargo_config = "//build/dev-dist-tools:.cargo/config.toml",
-    cargo_lock = "//build/dev-dist-tools:Cargo.lock",
-    cargo_toml = "//build/dev-dist-tools:Cargo.toml",
-    # Renders `[workspace.lints]` as `@ddt//:workspace_cargo_lints`, the lint policy of every crate.
+    name = "dt",
+    cargo_config = "//build/dist-tools:.cargo/config.toml",
+    cargo_lock = "//build/dist-tools:Cargo.lock",
+    cargo_toml = "//build/dist-tools:Cargo.toml",
+    # Renders `[workspace.lints]` as `@dt//:workspace_cargo_lints`, the lint policy of every crate.
     generate_lint_config = True,
     platform_triples = [
         "aarch64-apple-darwin",
@@ -327,14 +339,14 @@ crate.from_cargo(
         "x86_64-pc-windows-msvc",
         "aarch64-unknown-linux-gnu",
         "x86_64-unknown-linux-gnu",
-        # No dev-dist tool runs on the two Linux musl triples. The guest agent links `dev-launch` and its crates, and
+        # No distribution tool runs on the two Linux musl triples. The guest agent links `fscopy` and its crates, and
         # `:vm-guest-agent-linux-*` builds them for both. The closure checks of `vm` and `air-trace` analyze bt-core for
         # x86_64 Linux musl, and through bt-core `distpath` and its `anyhow`.
         "aarch64-unknown-linux-musl",
         "x86_64-unknown-linux-musl",
     ],
 )
-use_repo(crate, "ddt")
+use_repo(crate, "dt")
 
 # The crates of //tools/bt, resolved from its `Cargo.lock`. The name is short for the same reason. BT runs on every
 # host. The Air UI-lane workspace links BT's crates into `vm` and `air-trace`, and their closure checks configure the
@@ -363,10 +375,12 @@ crate.from_cargo(
 )
 use_repo(crate, "bt")
 
-# The Air UI-lane controller, `tools/vm`: the pinned Docker CLI, Lima and Tart, and the crate hub `@avl`.
+# The Air UI-lane controller, `tools/vm`: the pinned Apple container, Docker CLI and Tart, and the crate hub `@avl`.
 include("//tools/vm:container.MODULE.bazel")
 include("//tools/vm:docker.MODULE.bazel")
-include("//tools/vm:lima.MODULE.bazel")
 include("//tools/vm:tart.MODULE.bazel")
 include("//tools/vm:avl.MODULE.bazel")
 include("//:fleet/kmp.MODULE.bazel")
+
+# jscpd, the copy-paste detector of `tools/jscpd.cmd`.
+include("//tools:jscpd.MODULE.bazel")

@@ -34,17 +34,21 @@ import com.intellij.platform.eel.impl.base.fs.WalkDirectoryEntryResultImpl
 import com.intellij.platform.eel.impl.base.fs.WalkDirectoryEntryWindowsImpl
 import com.intellij.platform.eel.impl.base.fs.readFileImpl
 import com.intellij.platform.eel.isPosix
+import com.intellij.platform.eel.isWindows
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.utils.EelPathTransfer
 import com.intellij.platform.eel.provider.utils.EelPathTransfer.convertPosixPermissionsToMask
+import com.intellij.platform.util.annotations.VisibleToClasses
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -56,7 +60,6 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystem
 import java.nio.file.FileSystemException
 import java.nio.file.FileSystemLoopException
-import java.nio.file.FileSystems
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -87,8 +90,12 @@ import kotlin.io.path.pathString
 import kotlin.streams.asSequence
 import kotlin.use
 
+@VisibleToClasses(
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestFileSystemPosixApi",
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestFileSystemWindowsApi",
+)
 abstract class NioBasedEelFileSystemApi(@VisibleForTesting val fs: FileSystem) : EelFileSystemApi {
-  protected fun EelPath.toNioPath(): Path =
+  internal fun EelPath.toNioPath(): Path =
     fs.getPath(toString())
 
   override suspend fun getDiskInfo(path: EelPath): EelResult<EelFileSystemApi.DiskInfo, EelFileSystemApi.DiskInfoError> {
@@ -102,7 +109,8 @@ abstract class NioBasedEelFileSystemApi(@VisibleForTesting val fs: FileSystem) :
   inline fun <T, reified E : EelFsError> wrapIntoEelResult(body: () -> T): EelResult<T, E> =
     wrapIntoEelResult(null, body)
 
-  inline fun <T, reified E : EelFsError> wrapIntoEelResult(isClosed: AtomicReference<Boolean?>?, body: () -> T): EelResult<T, E> =
+  @PublishedApi
+  internal inline fun <T, reified E : EelFsError> wrapIntoEelResult(isClosed: AtomicReference<Boolean?>?, body: () -> T): EelResult<T, E> =
     try {
       val result = EelFsResultImpl.Ok(body())
       isClosed?.updateAndGet { it ?: false }
@@ -319,7 +327,7 @@ abstract class NioBasedEelFileSystemApi(@VisibleForTesting val fs: FileSystem) :
       }
     }
 
-  protected fun createSymbolicLinkImpl(
+  internal fun createSymbolicLinkImpl(
     target: EelFileSystemPosixApi.SymbolicLinkTarget,
     linkPath: EelPath,
   ): EelResult<Unit, EelFileSystemPosixApi.CreateSymbolicLinkError> =
@@ -490,6 +498,10 @@ private fun doClose(
     byteChannel.close()
   }
 
+@VisibleToClasses(
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestFileSystemPosixApi",
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestPosixApi",
+)
 abstract class PosixNioBasedEelFileSystemApi(
   fs: FileSystem,
   override val user: EelUserPosixInfo,
@@ -558,14 +570,18 @@ abstract class PosixNioBasedEelFileSystemApi(
     doWalkDirectory(options, descriptor)
 }
 
+@VisibleToClasses(
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestFileSystemWindowsApi",
+  "com.intellij.platform.testFramework.junit5.eel.impl.EelTestWindowsApi",
+)
 abstract class WindowsNioBasedEelFileSystemApi(
   fs: FileSystem,
   override val user: EelUserWindowsInfo,
 ) : NioBasedEelFileSystemApi(fs), LocalEelFileSystemWindowsApi {
 
   override suspend fun getRootDirectories(): Collection<EelPath> =
-    FileSystems.getDefault().rootDirectories.map { path ->
-      EelPath.parse(path.toString(), LocalEelDescriptor)
+    withContext(Dispatchers.IO) {
+      listWindowsLocalDriveRoots().map { it.asEelPath() }
     }
 
   override suspend fun createDirectory(
@@ -614,6 +630,23 @@ abstract class WindowsNioBasedEelFileSystemApi(
     target: EelFileSystemPosixApi.SymbolicLinkTarget,
     linkPath: EelPath,
   ): EelResult<Unit, EelFileSystemPosixApi.CreateSymbolicLinkError> = createSymbolicLinkImpl(target, linkPath)
+}
+
+/**
+ * Returns the roots of the fixed drives of the local Windows, for example `C:\`.
+ * The list does not include network, removable, or optical drives.
+ *
+ * Do not use this function in new code. Use [com.intellij.platform.eel.fs.getRoots] instead.
+ * Some WSL modules still use this function. When they stop, it becomes `internal`.
+ *
+ * Call it only on Windows, because it loads `kernel32.dll`.
+ */
+@ApiStatus.Internal
+fun listWindowsLocalDriveRoots(): List<Path> = if (LocalEelDescriptor.osFamily.isWindows){
+  WindowsDrives.fixedDriveRoots().map { Path.of(it) }
+} else {
+  // TODO: This workaround is here because old WSL code might call it on other OSes. Drop as soon as we get rid of it.
+  emptyList()
 }
 
 private fun copyTimes(
@@ -834,7 +867,7 @@ private fun getFileContentsHash(path: Path): Long {
   return hasher.asLong
 }
 
-fun doWalkDirectory(options: EelFileSystemApi.WalkDirectoryOptions, descriptor: EelDescriptor): Flow<WalkDirectoryEntryResult> = flow {
+private fun doWalkDirectory(options: EelFileSystemApi.WalkDirectoryOptions, descriptor: EelDescriptor): Flow<WalkDirectoryEntryResult> = flow {
   val rootDir = options.path.asNioPath()
 
   // the target path has to be a directory and needs to exist

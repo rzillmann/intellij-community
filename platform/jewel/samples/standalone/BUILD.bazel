@@ -1,5 +1,7 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_java//java:defs.bzl", "java_binary")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@rules_kotlin//kotlin:core.bzl", "kt_plugin_cfg")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
 java_binary(
@@ -17,9 +19,16 @@ create_kotlinc_options(
         "org.jetbrains.jewel.foundation.ExperimentalJewelApi",
         "org.jetbrains.jewel.foundation.InternalJewelApi",
     ],
-    plugin_options = ["plugin:androidx.compose.compiler.plugins.kotlin:generateFunctionKeyMetaAnnotations=true"],
     x_context_parameters = True,
     x_explicit_api_mode = "strict",
+)
+
+kt_plugin_cfg(
+    name = "compose_plugin_standalone",
+    options = {
+        "generateFunctionKeyMetaAnnotations": ["true"],
+    },
+    plugin = "@lib//:compose-plugin",
 )
 
 jvm_library(
@@ -34,6 +43,7 @@ jvm_library(
     ),
     kotlinc_opts = ":custom_standalone",
     module_name = "intellij.platform.jewel.samples.standalone",
+    plugins = [":compose_plugin_standalone"],
     resource_strip_prefix = "src/main/resources",
     resources = glob(
         ["src/main/resources/**/*"],
@@ -42,9 +52,11 @@ jvm_library(
     runtime_deps = [
         # do not sort,
         "@lib//:slf4j-api",
+        "//platform/jewel/int-ui/int-ui-decorated-window:jewel-intUi-decoratedWindow",
         "@lib//:platform-jewel-samples-standalone-org-lwjgl-lwjgl-tinyfd",
         "@lib//:platform-jewel-samples-standalone-org-nibor-autolink-autolink",
-        "//libraries/jna",
+        "//platform/icons",
+        "//libraries/jbr",
     ],
     deps = [
         # do not sort,
@@ -54,7 +66,6 @@ jvm_library(
         "//platform/jewel/markdown/extensions/autolink",
         "//platform/jewel/ui",
         "//platform/jewel/foundation",
-        "//platform/jewel/int-ui/int-ui-decorated-window:jewel-intUi-decoratedWindow",
         "//libraries/skiko",
         "//platform/jewel/decorated-window",
         "//platform/jewel/markdown/int-ui-standalone-styling",
@@ -68,56 +79,14 @@ jvm_library(
         "//platform/jewel/int-ui/int-ui-standalone:jewel-intUi-standalone",
         "//libraries/compose-foundation-desktop",
         "//platform/jewel/samples/showcase",
-        "//platform/icons",
-        "//libraries/jbr",
-    ],
-)
-
-jvm_library(
-    name = "standalone_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_standalone",
-    module_name = "intellij.platform.jewel.samples.standalone",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":standalone",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/jewel/markdown/extensions/autolink:autolink_test_lib",
-        "//platform/jewel/ui:ui_test_lib",
-        "//platform/jewel/foundation:foundation_test_lib",
-        "//platform/jewel/int-ui/int-ui-decorated-window:jewel-intUi-decoratedWindow_test_lib",
-        "//libraries/skiko:skiko_test_lib",
-        "//platform/jewel/decorated-window:decorated-window_test_lib",
-        "//platform/jewel/markdown/int-ui-standalone-styling:int-ui-standalone-styling_test_lib",
-        "//platform/jewel/markdown/core:core_test_lib",
-        "//platform/jewel/markdown/extensions/gfm-alerts:gfm-alerts_test_lib",
-        "//platform/jewel/markdown/extensions/gfm-tables:gfm-tables_test_lib",
-        "//platform/jewel/markdown/extensions/gfm-strikethrough:gfm-strikethrough_test_lib",
-        "//platform/jewel/markdown/extensions/front-matter:front-matter_test_lib",
-        "//libraries/coil:coil_test_lib",
-        "//platform/jewel/markdown/extensions/images:images_test_lib",
-        "//platform/jewel/int-ui/int-ui-standalone:jewel-intUi-standalone_test_lib",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//platform/jewel/samples/showcase:showcase_test_lib",
-        "//libraries/jna:jna_test_lib",
-        "//platform/icons:icons_test_lib",
-        "//libraries/jbr:jbr_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.jewel.samples.standalone` end
 
 ### auto-generated section `iml intellij.platform.jewel.samples.standalone` start
-exports_files(
-    [
-        "intellij.platform.jewel.samples.standalone.iml",
-        "src/main/resources/intellij.platform.jewel.samples.standalone.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jewel.samples.standalone",
+    descriptors = ["src/main/resources/intellij.platform.jewel.samples.standalone.xml"],
+    target = "standalone",
 )
 ### auto-generated section `iml intellij.platform.jewel.samples.standalone` end

@@ -228,10 +228,12 @@ fun loadPluginSubDescriptors(
   pluginDir: Path,
   pool: ZipEntryResolverPool,
 ) {
-  val moduleDir = pluginDir.resolve("lib/modules").takeIf { Files.isDirectory(it) }
+  val libDir = pluginDir.resolve("lib").takeIf { Files.isDirectory(it) }
+  val modulesDir = libDir?.resolve("modules")?.takeIf { Files.isDirectory(it) }
   for (module in descriptor.content.modules) {
     val subDescriptorFile = module.configFile ?: "${module.moduleId.name}.xml"
     if (module.descriptorContent == null) {
+      val moduleDir = if (module.defaultLoadingRule == ModuleLoadingRule.EMBEDDED) libDir else modulesDir
       val jarFile = moduleDir?.resolve("${module.moduleId.name}.jar")
       if (jarFile != null && Files.exists(jarFile)) {
         val subRaw = loadModuleFromSeparateJar(pool = pool, jarFile = jarFile, subDescriptorFile = subDescriptorFile,pathResolver = pathResolver,
@@ -567,13 +569,7 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
   }
 
   val effectiveBundledPluginDir = bundledPluginDir ?: PathManager.getBundledPluginsDir()
-  val bundledPluginClasspathBytes = try {
-    // use only if the format is supported (first byte it is a version)
-    Files.readAllBytes(effectiveBundledPluginDir.resolve("plugin-classpath.txt")).takeIf { it[0] == 3.toByte() }
-  }
-  catch (_: NoSuchFileException) {
-    null
-  }
+  val bundledPluginClasspathBytes = readBundledPluginClasspath(effectiveBundledPluginDir)
 
   if (bundledPluginClasspathBytes == null) {
     return deprecatedLoadPluginDescriptorsWithoutDistIndex(
@@ -631,6 +627,30 @@ internal fun CoroutineScope.loadPluginDescriptorsForPathBasedLoader(
   }
 }
 
+private fun readBundledPluginClasspath(bundledPluginDir: Path): ByteArray? {
+  return try {
+    // use only if the format is supported (first byte it is a version)
+    Files.readAllBytes(bundledPluginDir.resolve("plugin-classpath.txt")).takeIf { it[0] == 3.toByte() }
+  }
+  catch (_: NoSuchFileException) {
+    null
+  }
+}
+
+/** Loads the bundled plugins the way the path-based loader does: from `plugin-classpath.txt`, or from a directory scan without it. */
+@Internal
+fun CoroutineScope.loadBundledPluginDescriptorsForPathBasedLoader(
+  loadingContext: PluginDescriptorLoadingContext,
+  zipPool: ZipEntryResolverPool,
+  bundledPluginDir: Path,
+): Deferred<DiscoveredPluginsList> {
+  val bundledPluginClasspathBytes = readBundledPluginClasspath(bundledPluginDir)
+                                    ?: return loadDescriptorsFromDir(dir = bundledPluginDir, loadingContext = loadingContext, isBundled = true, pool = zipPool)
+  val input = DataInputStream(ByteArrayInputStream(bundledPluginClasspathBytes, 1, bundledPluginClasspathBytes.size))
+  input.skipBytes(input.readInt())
+  return loadFromPluginClasspathDescriptor(input = input, loadingContext = loadingContext, zipPool = zipPool, bundledPluginDir = bundledPluginDir)
+}
+
 private fun createPathBasedProductModuleJarResolver(mainClassLoader: ClassLoader): (PluginModuleId, Path) -> Path? {
   if (PlatformUtils.isGateway()) {
     val gatewayModuleJars = collectGatewayProductContentModuleJars()
@@ -646,7 +666,7 @@ private fun createPathBasedProductModuleJarResolver(mainClassLoader: ClassLoader
 
 /**
  * 'isDeprecatedLoader' does not handle the case when the 'Core' plugin references a module that is located outside the 'lib' directory.
- * These modules are located in the 'plugins/gateway-plugin/lib' directory and need to be specified explicitly.
+ * These modules are located in the 'plugins/gateway/lib' directory and need to be specified explicitly.
  *
  * If not used, the default of 'Core' plugin will be used, that may cause the same class being loaded twice.
  */

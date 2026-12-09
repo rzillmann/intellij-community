@@ -2,11 +2,11 @@
 package com.intellij.codeInsight.hints.declarative.impl
 
 import com.intellij.codeHighlighting.EditorBoundHighlightingPass
+import com.intellij.codeInsight.hints.DeclarativeInlayHintSettingsKey
 import com.intellij.codeInsight.hints.InlayHintsUtils
+import com.intellij.codeInsight.hints.InlayHintSettingsOverrider
 import com.intellij.codeInsight.hints.declarative.AboveLineIndentedPosition
 import com.intellij.codeInsight.hints.declarative.EndOfLinePosition
-import com.intellij.codeInsight.hints.declarative.InlayHintsCollector
-import com.intellij.codeInsight.hints.declarative.InlayHintsProvider
 import com.intellij.codeInsight.hints.declarative.InlayProviderPassInfo
 import com.intellij.codeInsight.hints.declarative.InlineInlayPosition
 import com.intellij.codeInsight.hints.declarative.OwnBypassCollector
@@ -15,6 +15,9 @@ import com.intellij.codeInsight.hints.declarative.impl.inlayRenderer.Declarative
 import com.intellij.codeInsight.hints.declarative.impl.inlayRenderer.DeclarativeInlayRenderer
 import com.intellij.codeInsight.hints.declarative.impl.inlayRenderer.DeclarativeInlayRendererBase
 import com.intellij.codeInsight.hints.presentation.InlayTextMetricsStorage
+import com.intellij.diagnostic.PluginException
+import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.Inlay
@@ -24,6 +27,7 @@ import com.intellij.openapi.editor.ex.util.EditorScrollingPositionKeeper
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbService
+import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.psi.PsiElement
@@ -52,6 +56,8 @@ class DeclarativeInlayHintsPass(
     val sharedCollectors = ArrayList<CollectionInfo<SharedBypassCollector>>()
     val sinks = ArrayList<InlayTreeSinkImpl>()
     val ignoredProviderIds = mutableSetOf<String>()
+    val overridersActive = InlayHintSettingsOverrider.isActive()
+
     for (providerInfo in providerInfos) {
       val provider = providerInfo.provider
       if (DumbService.isDumb(myProject) && !DumbService.isDumbAware(provider)) {
@@ -59,22 +65,46 @@ class DeclarativeInlayHintsPass(
         continue
       }
 
-      val sink = InlayTreeSinkImpl(providerInfo.providerId, providerInfo.optionToEnabled, isPreview, isProviderDisabled,
-                                   provider.javaClass, passSourceId)
+      val optionToEnabled =
+        if (!overridersActive) providerInfo.optionToEnabled
+        else providerInfo.optionToEnabled.mapValues { (optionId, enabled) ->
+          InlayHintSettingsOverrider.isEnabledByOverriders(DeclarativeInlayHintSettingsKey(providerInfo.providerId, optionId))
+          ?: enabled
+        }
+
+      val providerClass = provider.javaClass
+      val collector = runProviderOrLogError(providerClass) {
+        provider.createCollector(myFile, editor)
+      }.getOrElse {
+        // provider threw: skip it
+        continue
+      }
+
+      val sink = InlayTreeSinkImpl(providerInfo.providerId, optionToEnabled, isPreview,
+                                   isProviderDisabled, providerClass, passSourceId)
       sinks.add(sink)
-      when (val collector = createCollector(provider)) {
-        is OwnBypassCollector -> ownCollectors.add(CollectionInfo(sink, collector))
-        is SharedBypassCollector -> sharedCollectors.add(CollectionInfo(sink, collector))
+      when (val collector = collector) {
+        is OwnBypassCollector -> ownCollectors.add(CollectionInfo(sink, collector, providerClass))
+        is SharedBypassCollector -> sharedCollectors.add(CollectionInfo(sink, collector, providerClass))
         null -> {}
       }
     }
-    for ((sink, collector) in ownCollectors) {
-      collector.collectHintsForFile(myFile, sink)
+    for ((sink, collector, providerClass) in ownCollectors) {
+      runProviderOrLogError(providerClass) {
+        collector.collectHintsForFile(myFile, sink)
+      }
     }
     val traverser = SyntaxTraverser.psiTraverser(rootElement)
     for (element in traverser) {
-      for ((sink, collector) in sharedCollectors) {
-        collector.collectFromElement(element, sink)
+      val iterator = sharedCollectors.iterator()
+      while (iterator.hasNext()) {
+        val (sink, collector, providerClass) = iterator.next()
+        runProviderOrLogError(providerClass) {
+          collector.collectFromElement(element, sink)
+        }.onFailure {
+          // provider threw: don't call it again in this pass
+          iterator.remove()
+        }
       }
     }
 
@@ -84,7 +114,8 @@ class DeclarativeInlayHintsPass(
 
   private data class CollectionInfo<T>(
     val sink: InlayTreeSinkImpl,
-    val collector: T
+    val collector: T,
+    val providerClass: Class<*>,
   )
 
   @ApiStatus.Internal
@@ -107,10 +138,12 @@ class DeclarativeInlayHintsPass(
 
   @ApiStatus.Internal
   companion object {
+    private val LOG = logger<DeclarativeInlayHintsPass>()
+
     @ApiStatus.Internal
     val passSourceId: String = DeclarativeInlayHintsPass::class.java.name
 
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     @ApiStatus.Internal
     fun applyInlayData(
       editor: Editor,
@@ -233,8 +266,17 @@ class DeclarativeInlayHintsPass(
     }
   }
 
-  private fun createCollector(provider: InlayHintsProvider): InlayHintsCollector? {
-    return provider.createCollector(myFile, editor)
+  private fun <T> runProviderOrLogError(providerClass: Class<*>, action: () -> T): Result<T> {
+    try {
+      return Result.success(action())
+    }
+    catch (e: Throwable) {
+      rethrowControlFlowException(e)
+      if (e !is IndexNotReadyException) {
+        LOG.error(PluginException.createByClass(e, providerClass))
+      }
+      return Result.failure(e)
+    }
   }
 }
 

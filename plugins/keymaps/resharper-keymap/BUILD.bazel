@@ -1,16 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.keymap.resharper` start
-dev_dist_plugin(
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/keymap-resharper.jar": ["intellij.keymap.resharper"],
-    },
-    main_module = "intellij.keymap.resharper",
-)
-### auto-generated section `dev intellij.keymap.resharper` end
 
 ### auto-generated section `build intellij.keymap.resharper` start
 jvm_library(
@@ -27,38 +17,25 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//platform/platform-impl:ide-impl"],
 )
+### auto-generated section `build intellij.keymap.resharper` end
 
-jvm_library(
-    name = "keymap-resharper_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.keymap.resharper",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":keymap-resharper",
-        "//platform/platform-impl:ide-impl_test_lib",
-    ],
-)
-
+### auto-generated section `plugin intellij.keymap.resharper` start
 ij_plugin(
     name = "keymap-resharper_plugin",
     descriptor_module = ":keymap-resharper",
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.keymap.resharper` end
+### auto-generated section `plugin intellij.keymap.resharper` end
 
 ### auto-generated section `iml intellij.keymap.resharper` start
-exports_files(
-    [
-        "intellij.keymap.resharper.iml",
-        "resources/META-INF/plugin.xml",
-        "resources/keymaps/ReSharper OSX.xml",
+jps_module(
+    name = "intellij.keymap.resharper",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "keymap-resharper",
+    exports = [
         "resources/keymaps/ReSharper.xml",
+        "resources/keymaps/ReSharper OSX.xml",
     ],
-    visibility = ["//visibility:public"],
 )
 ### auto-generated section `iml intellij.keymap.resharper` end

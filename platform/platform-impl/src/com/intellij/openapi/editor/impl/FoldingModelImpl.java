@@ -31,6 +31,7 @@ import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.ModificationTracker;
+import com.intellij.openapi.util.TextRange;
 import com.intellij.util.DocumentEventUtil;
 import com.intellij.util.DocumentUtil;
 import com.intellij.util.IntPair;
@@ -110,6 +111,15 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     updateTextAttributes();
   }
 
+  /**
+   * Runs document edits with eligible fold marker updates buffered until the action exits.
+   * Marker queries and document callbacks remain available during the action.
+   * Completes pending updates even when the action throws.
+   */
+  void runBatchMarkerOperation(@NotNull Runnable runnable) {
+    myRegionStorage.runInBatch(runnable);
+  }
+
   @Override
   @RequiresEdt
   public FoldRegion addFoldRegion(int startOffset, int endOffset, @NotNull String placeholderText) {
@@ -134,7 +144,8 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
         neverExpands && group != null ||
         DocumentUtil.isInsideCharacterPair(myDocument, startOffset) ||
         DocumentUtil.isInsideCharacterPair(myDocument, endOffset) ||
-        !myFoldsCache.checkIfValidToCreate(startOffset, endOffset, false, null)) {
+        neverExpands && isCollapseBlockedByCaret(startOffset, endOffset) ||
+        !removeConflictingZombies(startOffset, endOffset, false)) {
       return null;
     }
 
@@ -171,7 +182,10 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     int startOffset = document.getLineStartOffset(startLine);
     int endOffset = document.getLineEndOffset(endLine);
 
-    if (!isFoldingEnabled() || startOffset >= endOffset || !myFoldsCache.checkIfValidToCreate(startOffset, endOffset, true, null)) {
+    if (!isFoldingEnabled() ||
+        startOffset >= endOffset ||
+        isCollapseBlockedByCaret(startOffset, endOffset) ||
+        !removeConflictingZombies(startOffset, endOffset, true)) {
       return null;
     }
 
@@ -428,6 +442,10 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     return myFoldsCache.getCustomRegionsYAdjustment(offset, prevFoldRegionIndex);
   }
 
+  /**
+   * Returns the regions that no collapsed region hides, the region with the greatest end offset first.
+   * Returns null when the folding is disabled or when the regions are not available now.
+   */
   @ApiStatus.Internal
   public @NotNull FoldRegion @Nullable [] fetchVisible() {
     return myFoldsCache.fetchVisible();
@@ -445,7 +463,7 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     return endOffset;
   }
 
-  void refreshSettings() {
+  void refreshSettings(boolean fontOnly) {
     updateTextAttributes();
 
     runBatchFoldingOperation(() ->
@@ -455,6 +473,14 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
         }
         return true;
       }));
+    if (!myDocument.isInBulkUpdate()) {
+      if (fontOnly) {
+        myFoldsCache.updateCachedHeights();
+      }
+      else {
+        myFoldsCache.rebuild();
+      }
+    }
   }
 
   void onPlaceholderTextChanged(@NotNull FoldRegionMarker region) {
@@ -486,7 +512,12 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
 
     myIsBatchFoldingProcessing = true;
     try {
-      operation.run();
+      if (oldBatchFlag) {
+        operation.run();
+      }
+      else {
+        myRegionStorage.runInFoldingBatch(operation);
+      }
     }
     finally {
       if (!oldBatchFlag) {
@@ -515,7 +546,7 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     }
     FoldRegion region = location.getCollapsedRegion();
     return !ignoreCustomRegionWidth && region instanceof CustomFoldRegion custom &&
-           p.x >= myEditor.getContentComponent().getInsets().left + custom.getWidthInPixels() ? null : region;
+           p.x >= myEditor.getContentInsets().left + custom.getWidthInPixels() ? null : region;
   }
 
   @RequiresEdt
@@ -575,13 +606,10 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
       LOG.error("Fold regions must be collapsed or expanded inside batchFoldProcessing() only.");
     }
 
-    List<Caret> carets = myEditor.getCaretModel().getAllCarets();
-    if (myDoNotCollapseCaret) {
-      for (Caret caret : carets) {
-        if (FoldRegionsCache.containsStrict(region, caret.getOffset())) return;
-      }
+    if (isCollapseBlockedByCaret(region.getStartOffset(), region.getEndOffset())) {
+      return;
     }
-    for (Caret caret : carets) {
+    for (Caret caret : myEditor.getCaretModel().getAllCarets()) {
       if (FoldRegionsCache.containsStrict(region, caret.getOffset())) {
         SavedCaretPosition savedPosition = caret.getUserData(SAVED_CARET_POSITION);
         if (savedPosition == null || !savedPosition.isUpToDate(myEditor)) {
@@ -679,8 +707,8 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
                        r1s == r2s && r1e != r2e ||
                        r1s > r2s && r1s < r2e && r1e <= r2e ||
                        r1s >= r2e)
-                       || r1c && !r2c && (r1s > r2e || r1e < r2s || r1s > r2s && r1e < r2e || r1s <= r2s && r1e >= r2e)
-                       || !r1c && r2c && (r1s > r2e || r1e < r2s || r2s > r1s && r2e < r1e || r2s <= r1s && r2e >= r1e),
+                       || r1c && !r2c && (r1s > r2e || r1e < r2s || r1s >= r2s && r1e < r2e || r1s <= r2s && r1e >= r2e)
+                       || !r1c && r2c && (r1s > r2e || r1e < r2s || r2s >= r1s && r2e < r1e || r2s <= r1s && r2e >= r1e),
                        "Disallowed relative position of regions");
         if (!r1.isExpanded() && r1s <= r2s && r1e >= r2e && (r1s != r2s || r1e != r2e || r1c)) invisibleRegions[j] = true;
         if (!r2.isExpanded() && r2s <= r1s && r2e >= r1e && (r1s != r2s || r1e != r2e || r2c)) invisibleRegions[i] = true;
@@ -717,13 +745,23 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     }
   }
 
+  /**
+   * Says whether {@code region} can report a range from before the current document change.
+   * Call it from {@link FoldingListener#beforeFoldRegionDisposed} during the change.
+   * Only a region that the change itself invalidated in the snapshot storage can report such a range.
+   */
+  @ApiStatus.Internal
+  public boolean canReportRangeBeforeDocumentChange(@NotNull FoldRegion region) {
+    return region instanceof SnapshotFoldRegion snapshotRegion && snapshotRegion.isRejectedByMarkerPolicy();
+  }
+
   @TestOnly
   boolean isUsingSnapshotFoldingStorage() {
     return myRegionStorage instanceof SnapshotFoldingRegionStorage;
   }
 
   @TestOnly
-  @NotNull SnapshotMarkerRootStore rootStore() {
+  @NotNull SnapshotMarkerRootStore<?> rootStore() {
     return ((SnapshotFoldingRegionStorage)myRegionStorage).getRootStore();
   }
 
@@ -739,7 +777,7 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
 
   private void update(boolean widthChanged, boolean heightChanged, boolean gutterMarkChanged, boolean repaintRequested) {
     if (heightChanged) {
-      updateCachedOffsets();
+      myFoldsCache.updateCachedHeights();
       myEditor.getCaretModel().updateVisualPosition();
     }
     if (widthChanged || heightChanged) {
@@ -751,6 +789,63 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
     if (gutterMarkChanged) {
       ((EditorGutterComponentImpl)myEditor.getGutterComponentEx()).updateSize();
     }
+  }
+
+  /**
+   * Returns whether a caret strictly inside the range keeps a region of the range expanded in this batch.
+   */
+  private boolean isCollapseBlockedByCaret(int startOffset, int endOffset) {
+    if (!myDoNotCollapseCaret) {
+      return false;
+    }
+    for (Caret caret : myEditor.getCaretModel().getAllCarets()) {
+      int offset = caret.getOffset();
+      if (startOffset < offset && offset < endOffset) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Removes the zombie regions that conflict with a new region of the range, together with the other regions of their groups.
+   * Removes nothing when a region that is not a zombie conflicts with the range or is in the group of a conflicting zombie.
+   *
+   * @return false when a region that is not a zombie blocks the range
+   */
+  private boolean removeConflictingZombies(int startOffset, int endOffset, boolean custom) {
+    List<FoldRegion> zombies = new ArrayList<>();
+    if (!myFoldsCache.processConflictingRegions(startOffset, endOffset, custom, region -> collectZombieGroup(region, zombies))) {
+      return false;
+    }
+    if (!zombies.isEmpty()) {
+      for (FoldRegion zombie : zombies) {
+        removeFoldRegion(zombie);
+      }
+      clearCachedValues();
+    }
+    return true;
+  }
+
+  /**
+   * Adds the region and the other regions of its group to the list when all of them are zombies.
+   *
+   * @return false when the region or another region of its group is not a zombie
+   */
+  private boolean collectZombieGroup(FoldRegion region, List<FoldRegion> zombies) {
+    FoldingGroup group = region.getGroup();
+    List<FoldRegion> regions = group == null ? List.of(region) : getGroupedRegions(group);
+    for (FoldRegion member : regions) {
+      if (!FoldingKeys.ZOMBIE_REGION_KEY.isIn(member)) {
+        return false;
+      }
+    }
+    for (FoldRegion member : regions) {
+      if (!zombies.contains(member)) {
+        zombies.add(member);
+      }
+    }
+    return true;
   }
 
   private void removeRegionFromGroup(@NotNull FoldRegion region) {
@@ -1136,7 +1231,7 @@ public final class FoldingModelImpl extends InlayModel.SimpleAdapter
 
     @Override
     public boolean equals(@Nullable FoldRegion o1, @Nullable FoldRegion o2) {
-      return o1 == o2 || (o1 != null && o2 != null && o1.getStartOffset() == o2.getStartOffset() && o1.getEndOffset() == o2.getEndOffset());
+      return o1 == o2 || (o1 != null && o2 != null && TextRange.areSegmentsEqual(o1, o2));
     }
   }
 }

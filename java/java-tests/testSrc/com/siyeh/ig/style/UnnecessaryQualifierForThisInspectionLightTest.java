@@ -15,15 +15,25 @@
  */
 package com.siyeh.ig.style;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
+
+@AnalysisHostTest
 @SuppressWarnings("UnnecessaryQualifierForThis")
-public class UnnecessaryQualifierForThisInspectionLightTest extends LightJavaInspectionTestCase {
+public class UnnecessaryQualifierForThisInspectionLightTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new UnnecessaryQualifierForThisInspection());
 
+  @Test
   public void testFinalWithoutInnerClass() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class Base {
                  void foo() {
                  }
@@ -33,11 +43,5 @@ public class UnnecessaryQualifierForThisInspectionLightTest extends LightJavaIns
                      /*Qualifier 'Impl' on 'super' is unnecessary in this context*/Impl/**/.super.foo();
                  }
              }""");
-  }
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new UnnecessaryQualifierForThisInspection();
   }
 }

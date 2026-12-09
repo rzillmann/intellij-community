@@ -16,6 +16,8 @@ import com.intellij.openapi.editor.InlayModel;
 import com.intellij.openapi.editor.ScrollingModel;
 import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.ex.DocumentEx;
+import com.intellij.openapi.editor.ex.DocumentText;
+import com.intellij.openapi.editor.ex.DocumentTextUtil;
 import com.intellij.openapi.editor.ex.FoldingListener;
 import com.intellij.openapi.editor.ex.InlayModelEx;
 import com.intellij.openapi.editor.ex.PrioritizedDocumentListener;
@@ -31,9 +33,7 @@ import com.intellij.openapi.editor.impl.softwrap.SoftWrapEx;
 import com.intellij.openapi.editor.impl.softwrap.mapping.IncrementalCacheUpdateEvent;
 import com.intellij.openapi.editor.impl.softwrap.mapping.SoftWrapParsingListener;
 import com.intellij.openapi.util.Ref;
-import com.intellij.openapi.util.TextRange;
 import com.intellij.util.DocumentEventUtil;
-import com.intellij.util.DocumentUtil;
 import com.intellij.util.IntPair;
 import com.intellij.util.ui.JBUI;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -55,7 +55,13 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
   private static final Logger LOG = Logger.getInstance(EditorSizeManager.class);
 
   private static final int UNKNOWN_WIDTH = Integer.MAX_VALUE;
-  private static final int SPECIFIC_LINES_RECALC_THRESHOLD = 2;
+
+  /**
+   * The maximum number of measurement passes in one size query, see {@link #getTextPreferredWidth()}.
+   * The last pass marks the width as valid also after a change of the lines. So each size query ends with a valid width.
+   * A line that changes during the last pass can then keep an unknown width.
+   */
+  private static final int MAX_WIDTH_PASSES = 3;
 
   private final EditorView myView;
   private final EditorImpl myEditor;
@@ -69,8 +75,19 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
   private final IntList myLineWidths = new IntArrayList(); // cached widths of visual lines (in pixels)
                                                                   // negative value means an estimated (not precise) width
                                                                   // UNKNOWN_WIDTH(Integer.MAX_VALUE) means no value
+  /**
+   * The number of estimated widths in {@link #myLineWidths}. When it is 0, a text layout changes no cached width.
+   * {@link #setLineWidth} and {@link #removeLineWidths} keep the number. A new line gets the width 0, which is not an estimated width.
+   */
+  private int myEstimatedWidthCount;
   private boolean myWidthIsValid = true;
+  /**
+   * The number of calls of {@link #invalidateWidth}. A measurement pass compares the number before and after the measurement.
+   * A difference shows that some lines changed during the measurement.
+   */
+  private int myWidthInvalidationCount;
   private int myWidthInPixels;
+  private @Nullable Dimension myCachedSizeForInlayBatch;
   private int myWidthDefiningLineNumber;
   private int myStartInvalidLine = Integer.MAX_VALUE;
   private int myEndInvalidLine;
@@ -91,7 +108,7 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
                            // is kept until soft wraps will be recalculated and size calculations will become possible
   private boolean myAfterLineEndInlayUpdated;
 
-  private final List<TextRange> myDeferredRanges = new ArrayList<>();
+  private final List<DeferredLayout> myDeferredLayouts = new ArrayList<>();
 
   private boolean myWidestBlockInlayValid;
   private Inlay<?> myWidestBlockInlay;
@@ -154,7 +171,8 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     }
     doInvalidateRange(myDocumentChangeStartOffset, myDocumentChangeEndOffset);
     if (myAfterLineEndInlayUpdated) {
-      int lineEndOffset = DocumentUtil.getLineEndOffset(myDocumentChangeEndOffset, myDocument);
+      DocumentText document = myDocument.getDocumentText();
+      int lineEndOffset = DocumentTextUtil.getLineEndOffsetAt(document, myDocumentChangeEndOffset);
       doInvalidateRange(lineEndOffset, lineEndOffset);
     }
     assertValidState();
@@ -192,8 +210,8 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     int startOffset = region.getStartOffset();
     if (myFoldingModel.getCollapsedRegionAtOffset(startOffset) != region) return;
     int visualLine = myView.offsetToVisualLine(startOffset, false);
-    myLineWidths.set(visualLine, region.getWidthInPixels());
-    invalidateWidth(true, visualLine);
+    setLineWidth(visualLine, region.getWidthInPixels());
+    invalidateWidth(visualLine, visualLine);
   }
 
   @Override
@@ -207,10 +225,10 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     myFoldingChangeStartOffset = Integer.MAX_VALUE;
     myFoldingChangeEndOffset = Integer.MIN_VALUE;
 
-    for (TextRange range : myDeferredRanges) {
-      onTextLayoutPerformed(range.getStartOffset(), range.getEndOffset());
+    for (DeferredLayout layout : myDeferredLayouts) {
+      onTextLayoutPerformed(layout.logicalLine(), layout.startOffset(), layout.endOffset());
     }
-    myDeferredRanges.clear();
+    myDeferredLayouts.clear();
     invalidateCachedBlockInlayWidth();
     assertValidState();
   }
@@ -268,7 +286,7 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
 
   @Override
   public void onBatchModeStart(@NotNull Editor editor) {
-    if (myDocument.isInBulkUpdate()) {
+    if (myDocument.isInBulkUpdate() || myCachedSizeForInlayBatch != null) {
       return;
     }
     getPreferredSize(); // make sure size is calculated (in case it will be required while batch mode is active)
@@ -291,7 +309,8 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     }
     int offset = inlay.getOffset();
     if (inlay.getPlacement() == Inlay.Placement.AFTER_LINE_END) {
-      offset = DocumentUtil.getLineEndOffset(offset, myDocument);
+      DocumentText document = myDocument.getDocumentText();
+      offset = DocumentTextUtil.getLineEndOffsetAt(document, offset);
     }
     doInvalidateRange(offset, offset);
   }
@@ -318,6 +337,9 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
 
   @NotNull
   Dimension getPreferredSize() {
+    if (myInlayModel.isInBatchMode() && myCachedSizeForInlayBatch != null) {
+      return new Dimension(myCachedSizeForInlayBatch);
+    }
     Insets insets = myView.getInsets();
     int widthWithoutCaret = getTextPreferredWidth() + insets.left;
     int width = widthWithoutCaret;
@@ -337,6 +359,20 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
       width += myEditor.getSettings().getAdditionalColumnsCount() * myView.getPlainSpaceWidth();
     }
     return new Dimension(width + insets.right, getPreferredHeight());
+  }
+
+  void runWithCachedSizeDuringInlayBatch(@NotNull Runnable operation) {
+    if (myDocument.isInBulkUpdate() || myInlayModel.isInBatchMode() || myCachedSizeForInlayBatch != null) {
+      operation.run();
+      return;
+    }
+    myCachedSizeForInlayBatch = getPreferredSize();
+    try {
+      operation.run();
+    }
+    finally {
+      myCachedSizeForInlayBatch = null;
+    }
   }
 
   // Returns preferred width of the lines in range.
@@ -391,10 +427,16 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
            || widthWithoutCaret > myScrollingModel.getVisibleArea().getWidth();
   }
 
+  /**
+   * Measures the changed lines in passes until the stored maximum width is valid.
+   * A text layout or a soft wrap recalculation during a pass can change more lines.
+   * Then the pass keeps the width invalid, and the next pass measures the changed lines again.
+   */
   private int getTextPreferredWidth() {
-    if (!myWidthIsValid) {
+    for (int pass = 1; !myWidthIsValid && pass <= MAX_WIDTH_PASSES; pass++) {
       assert !myDocument.isInBulkUpdate();
       assert !myInlayModel.isInBatchMode();
+      int invalidationCount = myWidthInvalidationCount;
       var grid = myEditor.getCharacterGrid();
       var columns = grid == null ? 0 : grid.getColumns();
       if (columns > 0 && mySoftWrapModel.isSoftWrappingEnabled()) {
@@ -403,7 +445,7 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
       }
       else {
         boolean needFullScan = true;
-        if (myStartInvalidLine <= myEndInvalidLine && (myEndInvalidLine - myStartInvalidLine) < SPECIFIC_LINES_RECALC_THRESHOLD) {
+        if (myStartInvalidLine <= myEndInvalidLine && (myStartInvalidLine > 0 || myEndInvalidLine < myView.getVisibleLineCount() - 1)) {
           IntPair pair = calculateTextPreferredWidth(myStartInvalidLine, myEndInvalidLine);
           needFullScan = pair.first < myWidthInPixels &&
                          myStartInvalidLine <= myWidthDefiningLineNumber &&
@@ -419,9 +461,11 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
           myWidthDefiningLineNumber = pair.second;
         }
       }
-      myWidthIsValid = true;
-      myStartInvalidLine = Integer.MAX_VALUE;
-      myEndInvalidLine = 0;
+      if (myWidthInvalidationCount == invalidationCount || pass == MAX_WIDTH_PASSES) {
+        myWidthIsValid = true;
+        myStartInvalidLine = Integer.MAX_VALUE;
+        myEndInvalidLine = 0;
+      }
     }
     validateMaxLineWithExtension();
     return Math.max(myWidthInPixels, myMaxLineWithExtensionWidth);
@@ -458,10 +502,28 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
       return new IntPair(1, 0);
     }
     assertValidState();
-    VisualLinesIterator iterator = new VisualLinesIterator(myView, startVisualLine);
+    DocumentText document = myDocument.getDocumentText();
     int maxWidth = 0;
     int largestLineNumber = 0;
     int caretVisualLine = myCaretModel.getVisualPosition().line;
+    // The cached widths up to the first line to measure need no iterator. The iterator starts at that line.
+    int firstLineToMeasure = startVisualLine;
+    if (shouldUseLineWidthCache()) {
+      for (; firstLineToMeasure < myLineWidths.size(); firstLineToMeasure++) {
+        int width = getCachedLineWidth(firstLineToMeasure, firstLineToMeasure != caretVisualLine);
+        if (width == UNKNOWN_WIDTH) {
+          break;
+        }
+        if (width > maxWidth) {
+          maxWidth = width;
+          largestLineNumber = firstLineToMeasure;
+        }
+        if (firstLineToMeasure >= endVisualLine) {
+          return new IntPair(maxWidth, largestLineNumber);
+        }
+      }
+    }
+    VisualLinesIterator iterator = new VisualLinesIterator(document, myView, firstLineToMeasure);
     while (!iterator.atEnd()) {
       int visualLine = iterator.getVisualLine();
       int width = getVisualLineWidth(iterator, visualLine != caretVisualLine);
@@ -479,19 +541,61 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     assert !visualLinesIterator.atEnd();
     int visualLine = visualLinesIterator.getVisualLine();
     boolean useCache = shouldUseLineWidthCache();
-    int cached = useCache ? myLineWidths.getInt(visualLine) : UNKNOWN_WIDTH;
-    if (cached != UNKNOWN_WIDTH && (cached >= 0 || allowQuickCalculation)) {
-      return Math.abs(cached);
+    int cached = useCache ? getCachedLineWidth(visualLine, allowQuickCalculation) : UNKNOWN_WIDTH;
+    if (cached != UNKNOWN_WIDTH) {
+      return cached;
     }
     Ref<Boolean> evaluatedQuick = Ref.create(Boolean.FALSE);
-    int width = calculateLineWidth(visualLinesIterator, allowQuickCalculation ? () -> evaluatedQuick.set(Boolean.TRUE) : null);
+    DocumentText document = myDocument.getDocumentText();
+    int width = calculateLineWidth(
+      document,
+      visualLinesIterator,
+      allowQuickCalculation ? () -> evaluatedQuick.set(Boolean.TRUE) : null
+    );
     if (useCache) {
-      myLineWidths.set(visualLine, evaluatedQuick.get() ? -width : width);
+      setLineWidth(visualLine, evaluatedQuick.get() ? -width : width);
     }
     return width;
   }
 
-  private int calculateLineWidth(@NotNull VisualLinesIterator iterator, @Nullable Runnable quickEvaluationListener) {
+  /**
+   * Gives the cached width of the visual line {@code visualLine}, or {@link #UNKNOWN_WIDTH} when the cache has no width to use.
+   * The cache gives an estimated width only when {@code allowQuickCalculation} is true.
+   */
+  private int getCachedLineWidth(int visualLine, boolean allowQuickCalculation) {
+    int cached = myLineWidths.getInt(visualLine);
+    if (cached == UNKNOWN_WIDTH || cached < 0 && !allowQuickCalculation) {
+      return UNKNOWN_WIDTH;
+    }
+    return Math.abs(cached);
+  }
+
+  /**
+   * Stores {@code width} as the cached width of the visual line {@code visualLine}. A negative width is an estimated width.
+   */
+  private void setLineWidth(int visualLine, int width) {
+    int oldWidth = myLineWidths.set(visualLine, width);
+    if (oldWidth < 0) {
+      myEstimatedWidthCount--;
+    }
+    if (width < 0) {
+      myEstimatedWidthCount++;
+    }
+  }
+
+  /**
+   * Removes the cached widths of the visual lines from {@code fromVisualLine}, inclusive, to {@code toVisualLine}, exclusive.
+   */
+  private void removeLineWidths(int fromVisualLine, int toVisualLine) {
+    for (int i = fromVisualLine; i < toVisualLine; i++) {
+      if (myLineWidths.getInt(i) < 0) {
+        myEstimatedWidthCount--;
+      }
+    }
+    myLineWidths.removeElements(fromVisualLine, toVisualLine);
+  }
+
+  private int calculateLineWidth(@NotNull DocumentText document, @NotNull VisualLinesIterator iterator, @Nullable Runnable quickEvaluationListener) {
     CustomFoldRegion customFoldRegion = iterator.getCustomFoldRegion();
     if (customFoldRegion != null) {
       return customFoldRegion.getWidthInPixels();
@@ -501,7 +605,7 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     if (quickEvaluationListener != null &&
         (topLevelRegions == null || topLevelRegions.length == 0) &&
         mySoftWrapModel.getRegisteredSoftWraps().isEmpty() &&
-        (myDocument.getLineCount() == 0 || !myView.getTextLayoutCache().hasCachedLayoutFor(visualLine)) &&
+        (document.lineCount() == 0 || !myView.getTextLayoutCache().hasCachedLayoutFor(visualLine)) &&
         !myInlayModel.hasInlineElements() &&
         !myInlayModel.hasAfterLineEndElements() &&
         (visualLine > 0 || myView.getPrefixTextWidthInPixels() == 0)) {
@@ -509,14 +613,14 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
       quickEvaluationListener.run();
       int logicalColumn = myView.offsetToLogicalColumn(
         visualLine,
-        myDocument.getLineEndOffset(visualLine) - myDocument.getLineStartOffset(visualLine)
+        document.lineEndOffset(visualLine) - document.lineStartOffset(visualLine)
       );
       return (int)(logicalColumn * myView.getMaxCharWidth());
     }
     float x = visualLine == 0 ? myView.getPrefixTextWidthInPixels() : 0;
     int maxOffset = iterator.getVisualLineStartOffset();
     int leftInset = myView.getInsets().left;
-    for (var fragment : VisualLineFragmentsIterator.create(myView, iterator, quickEvaluationListener, false)) {
+    for (var fragment : VisualLineFragmentsIterator.create(myView, document, iterator, quickEvaluationListener)) {
       x = fragment.getEndX() - leftInset;
       maxOffset = Math.max(maxOffset, fragment.getMaxOffset());
     }
@@ -578,7 +682,9 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
   }
 
   private void doInvalidateRange(int startOffset, int endOffset) {
-    if (checkDirty()) return;
+    if (checkDirty()) {
+      return;
+    }
     int startVisualLine = myView.offsetToVisualLine(startOffset, false);
     int endVisualLine = myView.offsetToVisualLine(endOffset, true);
     if (startVisualLine > endVisualLine) {
@@ -589,16 +695,23 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
       endVisualLine = swap;
     }
     int lineDiff = myView.getVisibleLineCount() - myLineWidths.size();
-    invalidateWidth(lineDiff == 0 && startVisualLine == endVisualLine, startVisualLine);
+    int oldEndVisualLine = endVisualLine - lineDiff;
+    if (oldEndVisualLine >= startVisualLine) {
+      shiftLineNumbers(startVisualLine, oldEndVisualLine, lineDiff);
+      invalidateWidth(startVisualLine, endVisualLine);
+    }
+    else {
+      invalidateWidth(0, Integer.MAX_VALUE);
+    }
     if (lineDiff > 0) {
       int[] newEntries = new int[lineDiff];
       myLineWidths.addAll(startVisualLine, IntArrayList.wrap(newEntries));
     }
     else if (lineDiff < 0) {
-      myLineWidths.removeElements(startVisualLine, startVisualLine - lineDiff);
+      removeLineWidths(startVisualLine, startVisualLine - lineDiff);
     }
     for (int i = startVisualLine; i <= endVisualLine && i < myLineWidths.size(); i++) {
-      myLineWidths.set(i, UNKNOWN_WIDTH);
+      setLineWidth(i, UNKNOWN_WIDTH);
     }
   }
 
@@ -628,38 +741,51 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     myWidestBlockInlay = null;
   }
 
-  void textLayoutPerformed(int startOffset, int endOffset) {
+  /**
+   * Takes the new layout of the text from {@code startOffset} to {@code endOffset} on the logical line {@code logicalLine}.
+   */
+  void textLayoutPerformed(int logicalLine, int startOffset, int endOffset) {
     assert 0 <= startOffset && startOffset < endOffset && endOffset <= myDocument.getTextLength()
       : "startOffset=" + startOffset + ", endOffset=" + endOffset;
     if (myDocument.isInBulkUpdate() || myInlayModel.isInBatchMode()) {
       return;
     }
     if (myFoldingModel.isInBatchFoldingOperation()) {
-      myDeferredRanges.add(new TextRange(startOffset, endOffset));
+      myDeferredLayouts.add(new DeferredLayout(logicalLine, startOffset, endOffset));
     }
     else {
-      onTextLayoutPerformed(startOffset, endOffset);
+      onTextLayoutPerformed(logicalLine, startOffset, endOffset);
     }
   }
 
-  private void onTextLayoutPerformed(int startOffset, int endOffset) {
-    if (checkDirty()) return;
+  private void onTextLayoutPerformed(int logicalLine, int startOffset, int endOffset) {
+    if (checkDirty() || myEstimatedWidthCount == 0) {
+      return;
+    }
     boolean purePaintingMode = myEditor.isPurePaintingMode();
     boolean foldingEnabled = myFoldingModel.isFoldingEnabled();
     myEditor.setPurePaintingMode(false);
     myFoldingModel.setFoldingEnabled(true);
     try {
-      int startVisualLine = myView.offsetToVisualLine(startOffset, false);
-      int endVisualLine = myView.offsetToVisualLine(endOffset, true);
+      int startVisualLine;
+      int endVisualLine;
+      if (isOnLine(logicalLine, startOffset, endOffset)) {
+        startVisualLine = myView.offsetToVisualLine(startOffset, logicalLine, false);
+        endVisualLine = myView.offsetToVisualLine(endOffset, logicalLine, true);
+      }
+      else {
+        startVisualLine = myView.offsetToVisualLine(startOffset, false);
+        endVisualLine = myView.offsetToVisualLine(endOffset, true);
+      }
       boolean sizeInvalidated = false;
       for (int i = startVisualLine; i <= endVisualLine; i++) {
         if (myLineWidths.getInt(i) < 0) {
-          myLineWidths.set(i, UNKNOWN_WIDTH);
+          setLineWidth(i, UNKNOWN_WIDTH);
           sizeInvalidated = true;
         }
       }
       if (sizeInvalidated) {
-        invalidateWidth(startVisualLine == endVisualLine, startVisualLine);
+        invalidateWidth(startVisualLine, endVisualLine);
         myEditor.getContentComponent().revalidate();
       }
     }
@@ -669,16 +795,53 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     }
   }
 
-  private void invalidateWidth(boolean invalidateOneLine, int invalidVisualLine) {
+  /**
+   * Says whether the text from {@code startOffset} to {@code endOffset} is on the logical line {@code logicalLine}
+   * of the current document text.
+   */
+  private boolean isOnLine(int logicalLine, int startOffset, int endOffset) {
+    DocumentText document = myDocument.getDocumentText();
+    return logicalLine >= 0 &&
+           logicalLine < document.lineCount() &&
+           document.lineStartOffset(logicalLine) <= startOffset &&
+           endOffset <= document.lineEndOffset(logicalLine);
+  }
+
+  /**
+   * Marks the visual lines from {@code startVisualLine} to {@code endVisualLine}, both inclusive, as changed.
+   * Give the numbers of the lines after the change.
+   */
+  private void invalidateWidth(int startVisualLine, int endVisualLine) {
     myWidthIsValid = false;
-    if (invalidateOneLine) {
-      myStartInvalidLine = Math.min(myStartInvalidLine, invalidVisualLine);
-      myEndInvalidLine = Math.max(myEndInvalidLine, invalidVisualLine);
+    myWidthInvalidationCount++;
+    myStartInvalidLine = Math.min(myStartInvalidLine, startVisualLine);
+    myEndInvalidLine = Math.max(myEndInvalidLine, endVisualLine);
+  }
+
+  /**
+   * Moves the stored line numbers to the numbering after a change that replaces the visual lines
+   * from {@code startVisualLine} to {@code oldEndVisualLine}, both inclusive, and adds {@code lineDiff} lines.
+   * A line after the replaced lines moves by {@code lineDiff}.
+   * A replaced line moves to {@code startVisualLine}, so it stays in the changed range.
+   */
+  private void shiftLineNumbers(int startVisualLine, int oldEndVisualLine, int lineDiff) {
+    if (lineDiff == 0) {
+      return;
     }
-    else {
-      myStartInvalidLine = 0;
-      myEndInvalidLine = Integer.MAX_VALUE;
+    myWidthDefiningLineNumber = shiftLineNumber(myWidthDefiningLineNumber, startVisualLine, oldEndVisualLine, lineDiff);
+    if (myStartInvalidLine <= myEndInvalidLine) {
+      myStartInvalidLine = shiftLineNumber(myStartInvalidLine, startVisualLine, oldEndVisualLine, lineDiff);
+      if (myEndInvalidLine != Integer.MAX_VALUE) {
+        myEndInvalidLine = shiftLineNumber(myEndInvalidLine, startVisualLine, oldEndVisualLine, lineDiff);
+      }
     }
+  }
+
+  private static int shiftLineNumber(int visualLine, int startVisualLine, int oldEndVisualLine, int lineDiff) {
+    if (visualLine > oldEndVisualLine) {
+      return visualLine + lineDiff;
+    }
+    return Math.min(visualLine, startVisualLine);
   }
 
   private boolean checkDirty() {
@@ -693,11 +856,12 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
         myLineWidths.addAll(IntArrayList.wrap(new int[lineDiff]));
       }
       else if (lineDiff < 0) {
-        myLineWidths.removeElements(visibleLineCount, visibleLineCount - lineDiff);
+        removeLineWidths(visibleLineCount, visibleLineCount - lineDiff);
       }
       for (int i = 0; i < visibleLineCount; i++) {
-        myLineWidths.set(i, UNKNOWN_WIDTH);
+        setLineWidth(i, UNKNOWN_WIDTH);
       }
+      invalidateWidth(0, Integer.MAX_VALUE);
       myDirty = false;
     }
     return false;
@@ -712,6 +876,7 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
            ", widest block inlay is valid: " + myWidestBlockInlayValid +
            ", invalid visual lines: [" + myStartInvalidLine + ", " + myEndInvalidLine + "]" +
            ", max line with extension width: " + myMaxLineWithExtensionWidth +
+           ", estimated widths: " + myEstimatedWidthCount +
            ", line widths: " + myLineWidths + "]";
   }
 
@@ -719,11 +884,12 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     if (myDocument.isInBulkUpdate() || myInlayModel.isInBatchMode() || myDirty) {
       return;
     }
+    DocumentText document = myDocument.getDocumentText();
     // 'getVisibleLineCount' should be called before accessing 'myLineWidths', as it can trigger soft wrap calculations
-    if (myView.getVisibleLineCount() != myLineWidths.size()) {
+    if (myView.getVisibleLineCount(document) != myLineWidths.size()) {
       LOG.error("Inconsistent state", new Attachment("editor.txt", myEditor.dumpState()));
       reset();
-      assert myView.getVisibleLineCount() == myLineWidths.size();
+      assert myView.getVisibleLineCount(document) == myLineWidths.size();
     }
   }
 
@@ -737,7 +903,12 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
         continue;
       }
       Ref<Boolean> quickEvaluation = new Ref<>();
-      int actualWidth = calculateLineWidth(new VisualLinesIterator(myView, visualLine), () -> quickEvaluation.set(Boolean.TRUE));
+      DocumentText document = myDocument.getDocumentText();
+      int actualWidth = calculateLineWidth(
+        document,
+        new VisualLinesIterator(document, myView, visualLine),
+        () -> quickEvaluation.set(Boolean.TRUE)
+      );
       assert !quickEvaluation.isNull() || actualWidth == cachedWidth :
         "Wrong cached width for visual line " + visualLine + ", cached: " + cachedWidth + ", actual: " + actualWidth;
     }
@@ -747,9 +918,65 @@ final class EditorSizeManager implements PrioritizedDocumentListener, Disposable
     return (myCaretModel instanceof CaretModelImpl impl) && impl.isIteratingOverCarets();
   }
 
+  private void assertCorrectEstimatedWidthCount() {
+    int count = 0;
+    for (int visualLine = 0; visualLine < myLineWidths.size(); visualLine++) {
+      if (myLineWidths.getInt(visualLine) < 0) {
+        count++;
+      }
+    }
+    assert count == myEstimatedWidthCount : "Wrong count of estimated widths, kept: " + myEstimatedWidthCount + ", actual: " + count;
+  }
+
+  /**
+   * Checks the stored maximum width while it is valid. Then no cached width is unknown,
+   * the stored maximum is the maximum of the cached widths, and the longest visual line has that width.
+   * <p>
+   * The check skips an editor with a character grid, because such an editor can take its width from the grid.
+   * The check expects that each size query used the line width cache. A query without the cache, for example with disabled folding
+   * and some fold regions, leaves unknown widths while the width is valid. The check then fails.
+   */
+  private void assertCorrectStoredMaximum() {
+    if (!myWidthIsValid ||
+        myDocument.isInBulkUpdate() ||
+        myInlayModel.isInBatchMode() ||
+        myDirty ||
+        mySoftWrapModel.isDirty() ||
+        myEditor.getCharacterGrid() != null ||
+        !shouldUseLineWidthCache()) {
+      return;
+    }
+    int maxWidth = 0;
+    for (int visualLine = 0; visualLine < myLineWidths.size(); visualLine++) {
+      int cachedWidth = myLineWidths.getInt(visualLine);
+      assert cachedWidth != UNKNOWN_WIDTH :
+        "Unknown width of visual line " + visualLine + " while the stored maximum width is valid, state: " + dumpState();
+      maxWidth = Math.max(maxWidth, Math.abs(cachedWidth));
+    }
+    assert maxWidth == myWidthInPixels :
+      "Wrong stored maximum width, stored: " + myWidthInPixels + ", maximum of the cached widths: " + maxWidth + ", state: " + dumpState();
+    assert 0 <= myWidthDefiningLineNumber &&
+           myWidthDefiningLineNumber < myLineWidths.size() &&
+           Math.abs(myLineWidths.getInt(myWidthDefiningLineNumber)) == myWidthInPixels :
+      "Wrong longest visual line " + myWidthDefiningLineNumber + " for the stored maximum width " + myWidthInPixels +
+      ", state: " + dumpState();
+  }
+
   @TestOnly
   void validateState() {
     assertValidState();
     assertCorrectCachedWidths();
+    assertCorrectEstimatedWidthCount();
+    assertCorrectStoredMaximum();
+  }
+
+  /**
+   * A text layout that the size manager takes at the end of the batch folding operation.
+   *
+   * @param logicalLine the logical line of the laid out text
+   * @param startOffset the start of the laid out text
+   * @param endOffset the end of the laid out text
+   */
+  private record DeferredLayout(int logicalLine, int startOffset, int endOffset) {
   }
 }

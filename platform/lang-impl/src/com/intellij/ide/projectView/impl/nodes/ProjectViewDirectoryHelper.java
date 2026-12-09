@@ -14,6 +14,7 @@ import com.intellij.openapi.project.BaseProjectDirectories;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectBundle;
 import com.intellij.openapi.project.ProjectUtil;
+import com.intellij.openapi.project.impl.ProjectRootPersistentStateComponent;
 import com.intellij.openapi.roots.ModuleFileIndex;
 import com.intellij.openapi.roots.ModuleRootManager;
 import com.intellij.openapi.roots.ProjectFileIndex;
@@ -24,6 +25,7 @@ import com.intellij.openapi.util.Comparing;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.vfs.pointers.VirtualFilePointer;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiElement;
@@ -35,6 +37,7 @@ import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.FontUtil;
 import com.intellij.util.Processor;
 import com.intellij.util.containers.ContainerUtil;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -249,8 +252,7 @@ public class ProjectViewDirectoryHelper {
     ProjectRootManager prm = ProjectRootManager.getInstance(myProject);
 
     for (VirtualFile root : prm.getContentRoots()) {
-      VirtualFile parent = root.getParent();
-      if (isFileNotUnderContentRoot(parent)) {
+      if (isTopLevelRoot(root)) {
         topLevelContentRoots.add(root);
       }
     }
@@ -258,11 +260,8 @@ public class ProjectViewDirectoryHelper {
     for (UnloadedModuleDescription description : descriptions) {
       for (VirtualFilePointer pointer : description.getContentRoots()) {
         VirtualFile root = pointer.getFile();
-        if (root != null) {
-          VirtualFile parent = root.getParent();
-          if (isFileNotUnderContentRoot(parent)) {
-            topLevelContentRoots.add(root);
-          }
+        if (isTopLevelRoot(root)) {
+          topLevelContentRoots.add(root);
         }
       }
     }
@@ -271,11 +270,11 @@ public class ProjectViewDirectoryHelper {
 
   @NotNull Set<VirtualFile> topLevelBaseDirectories() {
     // A root's parent may still be recognized as a content root by the file index even after its module is
-    // unloaded (see ProjectRootsUtil#findUnloadedModuleByContentRoot), so isFileUnderContentRoot() - and not just
+    // unloaded (see ProjectRootsUtil#findUnloadedModuleByContentRoot), so isTopLevelRoot() - and not just
     // membership in the (loaded-only) BaseProjectDirectories set - is needed to correctly detect nested roots.
     Set<VirtualFile> result = new LinkedHashSet<>();
     for (VirtualFile root : BaseProjectDirectories.getBaseDirectories(myProject)) {
-      if (isFileNotUnderContentRoot(root.getParent())) {
+      if (isTopLevelRoot(root)) {
         result.add(root);
       }
     }
@@ -285,12 +284,42 @@ public class ProjectViewDirectoryHelper {
     for (UnloadedModuleDescription description : ModuleManager.getInstance(myProject).getUnloadedModuleDescriptions()) {
       for (VirtualFilePointer pointer : description.getContentRoots()) {
         VirtualFile root = pointer.getFile();
-        if (root != null && isFileNotUnderContentRoot(root.getParent())) {
+        if (isTopLevelRoot(root)) {
           result.add(root);
         }
       }
     }
+    if (result.isEmpty()) {
+      result.addAll(expectedProjectRoots());
+    }
     return result;
+  }
+
+  /**
+   * Returns the project roots that the project open registers later.
+   * The open registers the project directory as a project root after the first update of the view, see {@code ProjectRootsSynchronizer}.
+   * The view shows these roots until then, so the root node does not disappear and come back when the entity arrives.
+   * The roots are the roots of the previous session, or the project directory when the project has no stored roots.
+   */
+  private @NotNull List<VirtualFile> expectedProjectRoots() {
+    if (!Registry.is("ide.create.project.root.entity")) {
+      return List.of();
+    }
+    var roots = new ArrayList<VirtualFile>();
+    var fileManager = VirtualFileManager.getInstance();
+    for (String url : myProject.getService(ProjectRootPersistentStateComponent.class).getProjectRootUrls()) {
+      var root = fileManager.findFileByUrl(url);
+      if (root != null && root.isDirectory() && isTopLevelRoot(root)) {
+        roots.add(root);
+      }
+    }
+    if (roots.isEmpty()) {
+      var projectDir = ProjectUtil.guessProjectDir(myProject);
+      if (projectDir != null && isTopLevelRoot(projectDir)) {
+        roots.add(projectDir);
+      }
+    }
+    return roots;
   }
 
   @NotNull
@@ -314,8 +343,11 @@ public class ProjectViewDirectoryHelper {
       .collect(Collectors.toList());
   }
 
-  private boolean isFileNotUnderContentRoot(@Nullable VirtualFile file) {
-    return file != null && file.isValid() && myFileIndex.getContentRootForFile(file, false) == null;
+  @Contract("null -> false")
+  private boolean isTopLevelRoot(@Nullable VirtualFile root) {
+    if (root == null || !root.isValid()) return false;
+    var parent = root.getParent();
+    return parent == null || parent.isValid() && myFileIndex.getContentRootForFile(parent, false) == null;
   }
 
   private PsiElement @NotNull [] directoryChildrenInProject(PsiDirectory psiDirectory, final ViewSettings settings) {

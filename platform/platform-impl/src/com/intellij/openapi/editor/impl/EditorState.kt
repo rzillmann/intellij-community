@@ -1,17 +1,18 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.impl
 
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.editor.state.ObservableState
+import com.intellij.openapi.editor.state.StateLayout
 import org.jetbrains.annotations.ApiStatus
 import java.awt.Color
 import javax.swing.border.Border
 
 @ApiStatus.Experimental
 @ApiStatus.Internal
-class EditorState : ObservableState() {
+class EditorState internal constructor() : ObservableState() {
   @Suppress("ConstPropertyName")
   companion object {
     // for compatibility with Java
@@ -21,14 +22,11 @@ class EditorState : ObservableState() {
     const val isEmbeddedIntoDialogWrapperPropertyName: String = "isEmbeddedIntoDialogWrapper"
     const val verticalScrollBarOrientationPropertyName: String = "verticalScrollBarOrientation"
     const val isStickySelectionPropertyName: String = "isStickySelection"
-    const val myForcedBackgroundPropertyName: String = "myForcedBackground"
     const val myBorderPropertyName: String = "myBorder"
     const val myPlaceholderTextPropertyName: String = "myPlaceholderText"
     const val myPlaceholderAttributesPropertyName: String = "myPlaceholderAttributes"
     const val myShowPlaceholderWhenFocusedPropertyName: String = "myShowPlaceholderWhenFocused"
-    const val disableDefaultSoftWrapsCalculationPropertyName: String = "disableDefaultSoftWrapsCalculation"
   }
-
 
   // modes
   var isViewer: Boolean by property(false)
@@ -65,4 +63,15 @@ class EditorState : ObservableState() {
 
   // leading spaces
   var disableDefaultSoftWrapsCalculation: Boolean by property(false)
+
+  /**
+   * The current values, with the accessors of [EditorStateSnapshot].
+   */
+  override fun getSnapshot(): EditorStateSnapshot {
+    return super.getSnapshot() as EditorStateSnapshot
+  }
+
+  override fun createSnapshot(layout: StateLayout, values: Array<Any?>, overrides: Array<Any?>): EditorStateSnapshot {
+    return EditorStateSnapshot(layout, values, overrides)
+  }
 }

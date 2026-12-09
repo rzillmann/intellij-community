@@ -8,6 +8,7 @@ import com.intellij.diagnostic.StartUpMeasurer.startActivity
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.highlighter.ModuleFileType
 import com.intellij.ide.highlighter.ProjectFileType
+import com.intellij.ide.lightEdit.LightEdit
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
@@ -29,9 +30,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectBundle
 import com.intellij.openapi.project.getExternalConfigurationDir
 import com.intellij.openapi.util.io.FileUtilRt
+import com.intellij.openapi.vfs.ProjectBulkFileListener
+import com.intellij.openapi.vfs.ProjectBulkFileListenerRegistry
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
@@ -317,9 +318,8 @@ class JpsProjectModelSynchronizer(private val project: Project) : Disposable {
       return parent != null && isParentOfStorageFiles(parent)
     }
 
-    val connection = project.messageBus.connect(this)
-    connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
-      override fun after(events: List<VFileEvent>) {
+    ProjectBulkFileListenerRegistry.getInstance(project).addListener(object : ProjectBulkFileListener {
+      override fun afterVfsChange(events: List<VFileEvent>, project: Project) {
         //todo support move/rename
         //todo optimize: filter events before creating lists
         var addedUrls: MutableList<UrlAndChangeRequestor>? = null
@@ -367,7 +367,8 @@ class JpsProjectModelSynchronizer(private val project: Project) : Disposable {
           project.serviceIfCreated<StoreReloadManager>()?.scheduleProcessingChangedFiles()
         }
       }
-    })
+    }, this)
+    val connection = project.messageBus.connect(this)
     val listener = object : WorkspaceModelChangeListener {
       override fun changed(event: VersionedStorageChange) {
         LOG.debug("Marking changed entities for save")
@@ -424,12 +425,14 @@ class JpsProjectModelSynchronizer(private val project: Project) : Disposable {
     else {
       childActivity = childActivity?.endAndStart("loading untrusted project")
 
-      serviceAsync<NotificationGroupManager>()
-        .getNotificationGroup("Project Loading Error")
-        .createNotification(ProjectBundle.message("notification.title.error.loading.project"),
-                            IdeBundle.message("untrusted.jps.project.not.loaded.notification"),
-                            NotificationType.WARNING)
-        .notify(project)
+      if (!LightEdit.owns(project)) {
+        serviceAsync<NotificationGroupManager>()
+          .getNotificationGroup("Project Loading Error")
+          .createNotification(ProjectBundle.message("notification.title.error.loading.project"),
+                              IdeBundle.message("untrusted.jps.project.not.loaded.notification"),
+                              NotificationType.WARNING)
+          .notify(project)
+      }
 
       // this should be not a "base path", but a folder that the user selected in the file chooser.
       // this works (at the moment) because: if the user selected a folder with .idea or .ipr inside, then basePath is pointing

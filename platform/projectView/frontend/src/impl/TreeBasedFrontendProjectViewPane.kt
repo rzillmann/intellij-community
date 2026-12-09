@@ -3,9 +3,13 @@ package com.intellij.platform.projectView.frontend.impl
 
 import com.intellij.ide.DefaultTreeExpander
 import com.intellij.ide.IdeBundle
-import com.intellij.ide.SelectInTarget
 import com.intellij.ide.actions.OpenInRightSplitActionProvider
+import com.intellij.ide.projectView.impl.ProjectViewInitNotifier
+import com.intellij.ide.projectView.impl.ProjectViewPreloadMode
+import com.intellij.ide.util.treeView.CachedTreePresentationData
+import com.intellij.ide.util.treeView.DefaultTreeModelWithCachedPresentation
 import com.intellij.ide.util.treeView.TreeState
+import com.intellij.ide.util.treeView.isChildrenPreloadingEnabled
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataSink
@@ -24,11 +28,14 @@ import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.platform.projectView.actions.ProjectViewActionSupport
+import com.intellij.platform.projectView.frontend.actions.SelectInSplitProjectViewImpl
 import com.intellij.platform.projectView.frontend.pane.FrontendProjectViewPane
+import com.intellij.platform.projectView.frontend.pane.RestorePaneStateOptions
 import com.intellij.platform.projectView.frontend.pane.id
 import com.intellij.platform.projectView.frontend.window.ProjectViewToolWindowServiceImpl
 import com.intellij.platform.projectView.pane.PROJECT_VIEW_SELECTED_NODE_IDS_KEY
 import com.intellij.platform.projectView.pane.ProjectViewChildrenLoaded
+import com.intellij.platform.projectView.pane.ProjectViewNodeAdded
 import com.intellij.platform.projectView.pane.ProjectViewNodeModelImpl
 import com.intellij.platform.projectView.pane.ProjectViewNodePath
 import com.intellij.platform.projectView.pane.ProjectViewPaneDescriptorImpl
@@ -48,9 +55,11 @@ import com.intellij.ui.stripe.TreeUpdater
 import com.intellij.ui.tree.RestoreSelectionListener
 import com.intellij.ui.treeStructure.CachingTreePath
 import com.intellij.ui.treeStructure.Tree
+import com.intellij.ui.treeStructure.TreeStateListener
 import com.intellij.util.EditSourceOnDoubleClickHandler
 import com.intellij.util.EditSourceOnEnterKeyHandler
 import com.intellij.util.asDisposable
+import com.intellij.util.containers.nullize
 import com.intellij.util.ui.initOnShow
 import com.intellij.util.ui.launchOnShow
 import com.intellij.util.ui.tree.TreeUtil
@@ -72,6 +81,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jdom.Element
+import java.util.function.BiFunction
 import javax.swing.JComponent
 import javax.swing.JScrollPane
 import javax.swing.JTree
@@ -101,6 +111,7 @@ internal class TreeBasedFrontendProjectViewPane(
   private val treeExpander = ProjectViewTreeExpander(tree, expandRequests)
   private val autoscrollToSourceHandler = MyAutoscrollToSourceHandler(project)
   private val cutCopyPasteDeleteProvider = FrontendProjectViewCutCopyPasteDeleteProvider(paneTreeModel)
+  private val lateTopLevelCachedPresentation = LateTopLevelCachedPresentation(tree, paneTreeModel.treeModel)
   private val singleRootExpandRequest = MutableStateFlow(SingleRootExpand.MAYBE_NEEDED)
   private enum class SingleRootExpand {
     MAYBE_NEEDED,
@@ -125,9 +136,6 @@ internal class TreeBasedFrontendProjectViewPane(
 
   val displayName: @NlsSafe String
     get() = paneTreeModel.descriptor.presentableName
-
-  override val selectInTargets: Collection<SelectInTarget>
-    get() = paneTreeModel.selectInTargets
 
   override val component: JComponent
     field = ContentPanel(scrollPane)
@@ -155,9 +163,11 @@ internal class TreeBasedFrontendProjectViewPane(
 
       override fun treeCollapsed(event: TreeExpansionEvent) { }
     })
+    tree.addTreeExpansionListener(TreeStateInitListener(project, tree))
     EditSourceOnDoubleClickHandler.install(tree)
     EditSourceOnEnterKeyHandler.install(tree)
     autoscrollToSourceHandler.install(tree)
+    tree.isChildrenPreloadingEnabled = ProjectViewPreloadMode.isEnabled()
     tree.launchOnShow("expand requests") {
       expandRequests.collectLatest { expandRequest ->
         expand(expandRequest)
@@ -201,12 +211,21 @@ internal class TreeBasedFrontendProjectViewPane(
       else {
         LOG.debug { "The pane $id doesn't need to expand the first top node (already expanded something)" }
       }
-      if (tree.selectionPath == null && tree.rowCount > 0) {
-        LOG.debug { "The pane $id has no initial selection, selecting the first row" }
-        tree.selectionPath = tree.getPathForRow(0)
-      }
     }
-    tree.addTreeSelectionListener(RestoreSelectionListener())
+    val restoreSelectionListener = RestoreSelectionListener()
+    ClientProperty.put(tree, RestoreSelectionListener.MATCHER, BiFunction { pathComponent, thisComponent ->
+      if (pathComponent == thisComponent) {
+        true
+      }
+      else {
+        val pathId = TreeState.calcId(pathComponent)
+        val pathType = TreeState.calcType(pathComponent)
+        val thisId = TreeState.calcId(thisComponent)
+        val thisType = TreeState.calcType(thisComponent)
+        pathId == thisId && pathType == thisType
+      }
+    })
+    tree.addTreeSelectionListener(restoreSelectionListener)
     enableDnD(tree, paneTreeModel)
     if (!descriptor.isDefault) {
       tree.emptyText
@@ -234,14 +253,10 @@ internal class TreeBasedFrontendProjectViewPane(
             tree.toggleClickCount = if (singleClick) 1 else 2
           }
       }
-      launch(CoroutineName("select node requests for the pane $id") + Dispatchers.UI) {
-        paneTreeModel.selectionRequests.consumeAsFlow().collectLatest { request ->
-          runSafelyCancellable(LOG, taskDescription = { "select node requests for the pane $id" }) {
-            selectNode(request.nodePath)
-            if (request.requestFocus) {
-              IdeFocusManager.getGlobalInstance().requestFocusInProject(tree, project)
-            }
-          }
+      launch(CoroutineName("select node requests for the pane $id")) {
+        val selectInService = SelectInSplitProjectViewImpl.getInstance(project)
+        paneTreeModel.selectionRequests.consumeAsFlow().collect { (nodePath, requestFocus) ->
+          selectInService.selectNode(this@TreeBasedFrontendProjectViewPane, nodePath, requestFocus)
         }
       }
       if (Registry.`is`("error.stripe.enabled", defaultValue = true)) {
@@ -265,6 +280,9 @@ internal class TreeBasedFrontendProjectViewPane(
       if (event is ProjectViewChildrenLoaded) {
         loadVisibleGrandchildren(event.parentId)
       }
+      if (event is ProjectViewChildrenLoaded || event is ProjectViewNodeAdded) {
+        lateTopLevelCachedPresentation.topLevelNodesMayHaveChanged()
+      }
     }
   }
 
@@ -286,6 +304,18 @@ internal class TreeBasedFrontendProjectViewPane(
       LOG.debug { "Resolved $nodePath => $treePath" }
       TreeUtil.selectPath(tree, treePath)
       LOG.debug { "Selected $treePath" }
+    }
+  }
+
+  /**
+   * Selects the node, and then focuses the tree if [requestFocus] is `true`.
+   */
+  suspend fun selectNode(nodePath: ProjectViewNodePath, requestFocus: Boolean) {
+    selectNode(nodePath)
+    if (requestFocus) {
+      withContext(Dispatchers.UI) {
+        IdeFocusManager.getGlobalInstance().requestFocusInProject(tree, project)
+      }
     }
   }
 
@@ -450,10 +480,11 @@ internal class TreeBasedFrontendProjectViewPane(
       node.projectViewNode.let { paneTreeModel.createNavigatable(it) }
     }.toTypedArray()
     sink.lazy(CommonDataKeys.VIRTUAL_FILE) {
-      selectedNodes.firstOrNull()?.projectViewNode?.userObject?.getVirtualFile() 
+      selectedNodes.firstOrNull()?.projectViewNode?.userObject?.getVirtualFile()
+      ?: selectedNodes.flatMap { it.projectViewNode.userObject.getVirtualFiles() }.distinct().singleOrNull()
     }
     sink.lazy(CommonDataKeys.VIRTUAL_FILE_ARRAY) {
-      selectedNodes.mapNotNull { it.projectViewNode.userObject.getVirtualFile() }.toTypedArray()
+      selectedNodes.flatMap { it.projectViewNode.userObject.getVirtualFiles() }.distinct().nullize()?.toTypedArray()
     }
     val selectedFileNodes = selectedNodes.map { it.projectViewNode }.filter { !it.isDirectory() && it.canNavigateToSource() }
     if (selectedFileNodes.isNotEmpty()) {
@@ -468,18 +499,26 @@ internal class TreeBasedFrontendProjectViewPane(
     }
   }
 
-  override fun saveStateTo(element: Element) {
-    TreeState.createOn(tree, true, false, true).writeExternal(element)
+  override fun saveStateTo(element: Element): Boolean {
+    if (paneTreeModel.isEffectivelyEmpty) return false
+    TreeState.createOn(tree, true, true, true).writeExternal(element)
+    return true
   }
 
-  override fun restoreStateFrom(element: Element?) {
+  override fun restoreStateFrom(element: Element?, options: RestorePaneStateOptions) {
     val treeState = TreeState.createFrom(element)
     if (!treeState.isEmpty) {
       singleRootExpandRequest.value = SingleRootExpand.NOT_NEEDED
-      treeState.applyTo(tree)
+      treeState.applyTo(tree, options.restoreSelection)
+      lateTopLevelCachedPresentation.stateRestored(treeState.cachedPresentationData)
     }
     else {
       singleRootExpandRequest.value = SingleRootExpand.DEFINITELY_NEEDED
+      lateTopLevelCachedPresentation.stateRestored(null)
+    }
+    if (tree.selectionPath == null && tree.rowCount > 0) {
+      LOG.debug { "The pane $id has no initial selection, selecting the first row" }
+      tree.selectionPath = tree.getPathForRow(0)
     }
   }
 }
@@ -541,6 +580,81 @@ private class MyTreeUpdater(
     val textAttributes = EditorColorsManager.getInstance().schemeForCurrentUITheme.getAttributes(textAttributesKey) ?: return null
     val errorStripeColor = textAttributes.errorStripeColor ?: return null
     return ErrorStripe.create(errorStripeColor, 1)
+  }
+}
+
+private class TreeStateInitListener(
+  private val project: Project,
+  private val tree: Tree,
+) : TreeStateListener {
+  override fun treeStateRestoreStarted(event: TreeExpansionEvent) {
+    // reported earlier, when the TW only begins to load
+  }
+
+  override fun treeStateCachedStateRestored(event: TreeExpansionEvent) {
+    ProjectViewInitNotifier.getInstance(project).initCachedNodesLoaded()
+  }
+
+  override fun treeStateRestoreFinished(event: TreeExpansionEvent) {
+    ProjectViewInitNotifier.getInstance(project).initCompleted()
+    tree.removeTreeExpansionListener(this)
+  }
+
+  override fun treeExpanded(event: TreeExpansionEvent?) { }
+
+  override fun treeCollapsed(event: TreeExpansionEvent?) { }
+}
+
+/**
+ * Applies the restored cached presentation to the top-level nodes that are loaded late.
+ *
+ * The children of the root can load in batches.
+ * While the restored presentation is pending, the model applies it to a late node itself.
+ * After the presentation is done, this class applies the entries for the late nodes once more.
+ * Each top-level entry applies at most once.
+ */
+private class LateTopLevelCachedPresentation(
+  private val tree: Tree,
+  private val treeModel: DefaultTreeModelWithCachedPresentation,
+) {
+  private var cachedRoot: CachedTreePresentationData? = null
+  private var unmatchedEntries: List<CachedTreePresentationData> = emptyList()
+
+  fun stateRestored(cachedRoot: CachedTreePresentationData?) {
+    this.cachedRoot = cachedRoot
+    unmatchedEntries = cachedRoot?.children.orEmpty()
+    // The restored presentation has already applied to the loaded top-level nodes.
+    matchEntries()
+  }
+
+  fun topLevelNodesMayHaveChanged() {
+    val cachedRoot = cachedRoot ?: return
+    val entries = unmatchedEntries
+    if (!matchEntries()) return
+    if (tree.cachedPresentation != null) {
+      LOG.debug("The restored cached presentation is pending, so it applies to the late top-level nodes itself")
+      return
+    }
+    LOG.debug("Applying the cached presentation to the late top-level nodes")
+    // The entries that are still unmatched stay in the presentation, so they apply to the nodes that come while it's pending.
+    val presentation = CachedTreePresentationData(cachedRoot.pathElement, cachedRoot.presentation, cachedRoot.extraAttributes, entries, cachedRoot.isExpanded)
+    tree.cachedPresentation = presentation.createTree()
+    treeModel.promiseRealNodes().onProcessed {
+      tree.cachedPresentation = null
+    }
+  }
+
+  /**
+   * Forgets the entries that match a real top-level node.
+   *
+   * @return `true` if any entry matched
+   */
+  private fun matchEntries(): Boolean {
+    val topLevelNodes = treeModel.root?.children()?.toList()?.filterIsInstance<Node>().orEmpty()
+    val stillUnmatched = unmatchedEntries.filter { entry -> topLevelNodes.none { entry.pathElement.matches(it) } }
+    val anyMatched = stillUnmatched.size < unmatchedEntries.size
+    unmatchedEntries = stillUnmatched
+    return anyMatched
   }
 }
 

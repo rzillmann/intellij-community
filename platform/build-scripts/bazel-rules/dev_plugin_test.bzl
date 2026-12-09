@@ -4,22 +4,25 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_java//java:defs.bzl", "JavaInfo", "java_common")
 load("@rules_kotlin//kotlin/internal:defs.bzl", _KtJvmInfo = "KtJvmInfo")
 load(":content_module_jar.bzl", "ContentModuleJarInfo", "content_module_jar", "content_module_jar_target_name")
-load(":dev_dist_content.bzl", "DevDistContentInfo")
-load(":dev_dist_plugin.bzl", "dev_dist_plugin", "dev_dist_plugin_component_target_name")
-load(":dev_dist_plugin_descriptor.bzl", "dev_dist_plugin_descriptor", "dev_dist_plugin_descriptor_target_name", "dev_dist_product_info")
-load(":dev_plugin.bzl", "DevDistRuntimeLayoutInfo", "dev_plugin")
-load(":intellij_dev_dist.bzl", "IntellijDevFragmentInfo")
+load(":dev_plugin.bzl", "DistRuntimeLayoutInfo", "dev_plugin")
+load(":dist_content.bzl", "DistContentInfo")
+load(":dist_plugin.bzl", "dist_plugin", "dist_plugin_component_target_name")
+load(
+    ":dist_plugin_descriptor.bzl",
+    "DistPluginClasspathDescriptorInfo",
+    "DistPluginDescriptorInfo",
+    "dist_plugin_descriptor",
+    "dist_plugin_descriptor_group",
+    "dist_plugin_descriptor_target_name",
+)
+load(":intellij_dist.bzl", "DistPlacementInfo", "IntellijDevComponentInfo")
 
 # The application info of the fixture product, an EAP product without a release date.
-_FIXTURE_APPLICATION_INFO = Label("//platform/build-scripts/bazel-rules:testdata/ApplicationInfo.xml")
 
 # The suite's package and name are fixed: a test rule's configuration names the product info target by label.
 _PACKAGE = "//platform/build-scripts/bazel-rules/dev-plugin-tests"
 _SUITE = "dev_plugin_tests"
-_PRODUCT_INFO = str(Label(_PACKAGE + ":" + _SUITE + "_product_info"))
-_NO_PREFIX_PRODUCT_INFO = str(Label(_PACKAGE + ":" + _SUITE + "_no_prefix_product_info"))
-_FRONTEND_PRODUCT_INFO = str(Label(_PACKAGE + ":" + _SUITE + "_frontend_product_info"))
-_PRODUCT_INFO_FLAG = str(Label("//build:dev_dist_product_info"))
+_STAMP_CLASS_FLAG = str(Label("//build:dist_stamp_class"))
 _TRACE_SPANS = str(Label("//platform/build-scripts/bazel-rules:trace_spans"))
 _EMPTY_JAR = "PK\005\006" + ("\000" * 18)
 _MAIN_MODULE = "test.dev.plugin"
@@ -134,22 +137,24 @@ def _pack_action(actions, basename):
 def _dev_plugin_test_impl(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
-    fragment = target[IntellijDevFragmentInfo]
+    component = target[IntellijDevComponentInfo]
     groups = target[OutputGroupInfo]
     actions = analysistest.target_actions(env)
-    packs = [action for action in actions if action.mnemonic == "PackDevPluginJar"]
+
+    # The component packs no jar. The descriptor jars target packs the jar of the main module, see
+    # `_dev_plugin_descriptor_jars_test`, and the inputs target packs the two other jars, see `_dev_plugin_inputs_test`.
+    asserts.equals(env, [], [action for action in actions if action.mnemonic == "PackDevPluginJar"])
     collects = [action for action in actions if action.mnemonic == "CollectDevPluginComponent"]
-    asserts.equals(env, 3, len(packs))
     asserts.equals(env, 1, len(collects))
 
-    # The component is neutral and states the product's platform prefix.
+    # The component is neutral and states no product.
     collect = collects[0]
     asserts.true(env, "--platform-neutral" in collect.argv)
-    asserts.true(env, "--platform-prefix=idea" in collect.argv)
+    asserts.false(env, [argument for argument in collect.argv if argument.startswith("--platform-prefix")])
     asserts.true(env, "--kind=" + _MAIN_MODULE in collect.argv)
     asserts.equals(env, [], [argument for argument in collect.argv if argument.startswith("--os=") or argument.startswith("--arch=")])
-    asserts.equals(env, _MAIN_MODULE, fragment.name)
-    asserts.equals(env, [fragment.plugin_classpath_part], groups.dev_dist_plugin_classpath.to_list())
+    asserts.equals(env, _MAIN_MODULE, component.name)
+    asserts.equals(env, [component.plugin_classpath_part], groups.dist_plugin_classpath.to_list())
     asserts.equals(env, 4, len(groups.file_metadata.to_list()))
     asserts.equals(env, 4 if ctx.attr.spans else 0, len(groups.trace_spans.to_list()))
 
@@ -157,7 +162,7 @@ def _dev_plugin_test_impl(ctx):
     # copied directory. The file outside the prefix is not copied.
     # Files are compared by short path: the test's own attributes are configured with the test, and the component's
     # inputs with the reset, so the same jar arrives as two `File` objects.
-    payload = fragment.payload.to_list()
+    payload = component.payload.to_list()
     payload_paths = [file.short_path for file in payload]
     content = ctx.attr.content_jar[ContentModuleJarInfo]
     asserts.equals(env, 7, len(payload))
@@ -171,55 +176,29 @@ def _dev_plugin_test_impl(ctx):
     for file in payload:
         asserts.true(env, file in collect.inputs.to_list(), file.path)
 
-    # The main jar's flag file: the distribution name, the patch, the modules in order, then the library, as
-    # `JarPackager` orders the jar.
-    main = _pack_action(packs, "dev-plugin.jar")
     module_jars = [module[_KtJvmInfo].all_output_jars[0] for module in ctx.attr.modules]
     library_jars = ctx.attr.library[JavaInfo].transitive_runtime_jars.to_list()
-    main_argv = [_with_short_path(argument, main.inputs.to_list()) for argument in main.argv[1:]]
-    asserts.true(env, main_argv[0].startswith("output=") and main_argv[0].endswith("/lib/dev-plugin.jar"), main_argv[0])
-    asserts.true(env, main_argv[1].startswith("metadata-file=") and main_argv[1].endswith("/lib/dev-plugin.jar.json"), main_argv[1])
-    rest = main_argv[2:]
-    if ctx.attr.spans:
-        asserts.true(env, rest[0].startswith("trace-file=") and rest[0].endswith("/lib/dev-plugin.spans.json"), rest[0])
-        rest = rest[1:]
-    asserts.equals(env, "merge-entities=true", rest[0])
-    asserts.true(env, rest[1].startswith("patch=META-INF/plugin.xml=") and rest[1].endswith(_MAIN_MODULE + ".plugin.xml"), rest[1])
-    rest = rest[2:]
-    expected = ["module=" + jar.short_path for jar in module_jars] + ["library=" + jar.short_path for jar in library_jars]
-    asserts.equals(env, expected, rest)
 
-    # A jar that merges a test-only module takes its test jar and the writer flags of every other jar. Its one source
-    # is a module output, whose manifest survives without a flag. It has no directory entries.
-    tests_pack = _pack_action(packs, "tests.jar")
-    tests_argv = [_with_short_path(argument, tests_pack.inputs.to_list()) for argument in tests_pack.argv[1:]]
-    tests_flags = [argument for argument in tests_argv if not argument.startswith(("output=", "metadata-file=", "trace-file=", "module="))]
-    asserts.equals(env, ["merge-entities=true"], tests_flags)
-    asserts.equals(env, ["module=" + ctx.file.test_jar.short_path], [argument for argument in tests_argv if argument.startswith("module=")])
+    # The three jars are payload of the component, at the path the component would give them.
+    for basename in ["dev-plugin.jar", "tests.jar", "foo.jar"]:
+        placed = [file for file in payload if file.basename == basename]
+        asserts.equals(env, 1, len(placed), basename)
+        asserts.true(env, placed[0].short_path.endswith("/" + target.label.name + "/lib/" + basename), placed[0].short_path)
 
-    # A jar file token is one archive: the jar takes that file and nothing else.
-    single = _pack_action(packs, "foo.jar")
-    single_libraries = [argument for argument in single.argv if argument.startswith("library=")]
-    asserts.equals(env, 1, len(single_libraries))
-    asserts.true(env, single_libraries[0].endswith("/foo-1.2.3.jar"), single_libraries[0])
-    asserts.equals(env, [], [argument for argument in single.argv if argument.startswith("module=") or argument.startswith("patch=")])
-
-    # Every compiled input comes from the neutral configuration, not from the component's product configuration. Only
-    # the descriptor is product specific. The roots are compared, and not tested for `-ST-`: under an analysis test the
-    # neutral configuration still carries the analysis-test marker and therefore a hash of its own.
-    component_root = fragment.manifest.root.path
-    for action in packs:
-        for file in action.inputs.to_list():
-            if file.basename.endswith(".plugin.xml"):
-                asserts.equals(env, component_root, file.root.path, file.path)
-            elif not file.is_source:
-                asserts.false(env, component_root == file.root.path, file.path)
+    # The component has no stamp class, so its incoming transition drops the product that the test sets. Its compiled
+    # inputs, its descriptor and the component itself then share the neutral configuration, and no product packs it
+    # again. The roots are compared, and not tested for `-ST-`: under an analysis test the neutral configuration still
+    # carries the analysis-test marker and therefore a hash of its own.
+    component_root = component.manifest.root.path
+    for file in payload:
+        if not file.is_source:
+            asserts.equals(env, component_root, file.root.path, file.path)
     reused = [jar for jar in payload if jar.short_path == content.jar.short_path]
     asserts.equals(env, 1, len(reused))
-    asserts.false(env, component_root == reused[0].root.path, reused[0].path)
+    asserts.equals(env, component_root, reused[0].root.path, reused[0].path)
     copied_helper = [file for file in payload if file.short_path == helper.short_path]
     asserts.equals(env, 1, len(copied_helper))
-    asserts.false(env, component_root == copied_helper[0].root.path, copied_helper[0].path)
+    asserts.equals(env, component_root, copied_helper[0].root.path, copied_helper[0].path)
 
     # The collector spec names every jar with its destination and the ready classpath descriptor. The jars come in
     # `classpath_jars` order, which puts the reused jar first here.
@@ -237,10 +216,17 @@ def _dev_plugin_test_impl(ctx):
     metadata_tail = content.metadata.short_path.removeprefix("../")
     asserts.true(env, spec["jars"][0]["metadata"].endswith("/" + metadata_tail), spec["jars"][0]["metadata"])
 
-    # The copies come sorted by destination. The directory copy expands to one record per file below the prefix, and
-    # only the single file `executable_files` names is executable. No action copies a byte: the source is the file itself.
+    # The copies come sorted by destination. The directory copy expands to one record per file below the prefix. A copy
+    # states no mode: the spec states `executables`, and the placement marks the placed files that a pattern matches,
+    # in every copy kind. No action copies a byte: the source is the file itself.
     asserts.equals(env, ["bin/helper.sh", "helpers/first.txt", "helpers/nested/second.txt"], [copy["destination"] for copy in spec["files"]])
-    asserts.equals(env, [True, False, False], [copy["executable"] for copy in spec["files"]])
+    asserts.equals(env, [["destination", "source"]] * 3, [sorted(copy.keys()) for copy in spec["files"]])
+    asserts.equals(env, ["bin/*.sh", "helpers/{nested/**,none}"], spec["executables"])
+    asserts.equals(
+        env,
+        ["plugins/dev-plugin/bin/helper.sh", "plugins/dev-plugin/helpers/nested/second.txt"],
+        target[DistPlacementInfo].executables,
+    )
     asserts.equals(env, copied_helper[0].path, spec["files"][0]["source"])
     asserts.true(env, spec["files"][1]["source"].endswith("/" + resources["first.txt"].short_path.removeprefix("../")), spec["files"][1]["source"])
     asserts.true(env, spec["files"][2]["source"].endswith("/" + resources["second.txt"].short_path.removeprefix("../")), spec["files"][2]["source"])
@@ -248,12 +234,13 @@ def _dev_plugin_test_impl(ctx):
 
     # The layout part states the jars in `classpath_jars` order and keeps the merge order of their members. So the reused
     # jar comes first here, marked, with the members its own target merged.
-    layout = target[DevDistRuntimeLayoutInfo]
+    layout = target[DistRuntimeLayoutInfo]
     asserts.equals(env, spec["descriptor"], layout.descriptor.path)
     parts = [action for action in actions if layout.part in action.outputs.to_list()]
     asserts.equals(env, 1, len(parts))
     part = json.decode(parts[0].content)
-    asserts.equals(env, [1, _MAIN_MODULE, "plugins/dev-plugin", "plugin", layout.descriptor.path], [part[key] for key in ["version", "descriptorModule", "directory", "order", "descriptor"]])
+    asserts.equals(env, [_MAIN_MODULE, "plugins/dev-plugin", "plugin", layout.descriptor.path], [part[key] for key in ["descriptorModule", "directory", "order", "descriptor"]])
+    asserts.false(env, "version" in part)
     asserts.equals(env, ["lib/member.jar", "lib/dev-plugin.jar", "lib/foo.jar", "lib/tests.jar"], [jar["destination"] for jar in part["jars"]])
     asserts.equals(env, [True, False, False, False], [jar.get("reused", False) for jar in part["jars"]])
     main_members = part["jars"][1]["members"]
@@ -269,8 +256,8 @@ def _dev_plugin_test_impl(ctx):
     asserts.equals(env, [{"module": module} for module in content.member_modules], part["jars"][0]["members"])
 
     # The raw content: every merged module jar, the members of the reused content module jar, and every library the
-    # plugin names, the jar file token included. Neutral, like the packed inputs, so compared by short path.
-    raw_content = target[DevDistContentInfo]
+    # plugin names, the jar file token included. Neutral, like the packed inputs and the component itself.
+    raw_content = target[DistContentInfo]
     asserts.equals(
         env,
         sorted([jar.short_path for jar in module_jars] + [ctx.file.test_jar.short_path] + [jar.short_path for jar in content.member_jars]),
@@ -281,8 +268,91 @@ def _dev_plugin_test_impl(ctx):
     asserts.equals(env, [jar.short_path for jar in library_jars], raw_libraries[str(ctx.attr.library.label)])
     asserts.equals(env, [ctx.file.single_jar.short_path], raw_libraries[str(ctx.attr.single_jar.label)])
     for file in raw_content.module_jars.to_list():
-        asserts.false(env, component_root == file.root.path, file.path)
+        asserts.equals(env, component_root, file.root.path, file.path)
     return analysistest.end(env)
+
+def _dev_plugin_descriptor_jars_test_impl(ctx):
+    """The descriptor jars target packs the jar of the main module with the patched descriptor.
+
+    The flag file names the distribution name, the patch, the modules in order, then the library, as `JarPackager`
+    orders the jar.
+    """
+    env = analysistest.begin(ctx)
+    packs = [action for action in analysistest.target_actions(env) if action.mnemonic == "PackDevPluginJar"]
+    asserts.equals(env, ["dev-plugin.jar"], [file.basename for action in packs for file in action.outputs.to_list() if file.extension == "jar"])
+    main = _pack_action(packs, "dev-plugin.jar")
+    module_jars = [module[_KtJvmInfo].all_output_jars[0] for module in ctx.attr.modules]
+    library_jars = ctx.attr.library[JavaInfo].transitive_runtime_jars.to_list()
+    main_argv = [_with_short_path(argument, main.inputs.to_list()) for argument in main.argv[1:]]
+    asserts.true(env, main_argv[0].startswith("output=") and main_argv[0].endswith("/lib/dev-plugin.jar"), main_argv[0])
+    asserts.true(env, main_argv[1].startswith("metadata-file=") and main_argv[1].endswith("/lib/dev-plugin.jar.json"), main_argv[1])
+    rest = main_argv[2:]
+    if ctx.attr.spans:
+        asserts.true(env, rest[0].startswith("trace-file=") and rest[0].endswith("/lib/dev-plugin.spans.json"), rest[0])
+        rest = rest[1:]
+    asserts.equals(env, "merge-entities=true", rest[0])
+    asserts.true(env, rest[1].startswith("patch=META-INF/plugin.xml=") and rest[1].endswith(_MAIN_MODULE + ".plugin.xml"), rest[1])
+    rest = rest[2:]
+    expected = ["module=" + jar.short_path for jar in module_jars] + ["library=" + jar.short_path for jar in library_jars]
+    asserts.equals(env, expected, rest)
+
+    return analysistest.end(env)
+
+_DESCRIPTOR_JARS_ATTRS = {
+    "library": attr.label(mandatory = True, providers = [JavaInfo]),
+    "modules": attr.label_list(mandatory = True, providers = [_KtJvmInfo]),
+    "spans": attr.bool(),
+}
+
+_dev_plugin_descriptor_jars_test = analysistest.make(
+    _dev_plugin_descriptor_jars_test_impl,
+    attrs = _DESCRIPTOR_JARS_ATTRS,
+    config_settings = {_STAMP_CLASS_FLAG: "monolith"},
+)
+
+_dev_plugin_descriptor_jars_spans_test = analysistest.make(
+    _dev_plugin_descriptor_jars_test_impl,
+    attrs = _DESCRIPTOR_JARS_ATTRS,
+    config_settings = {_STAMP_CLASS_FLAG: "monolith", _TRACE_SPANS: True},
+)
+
+def _dev_plugin_inputs_test_impl(ctx):
+    """The inputs target packs every jar without the main module, in the neutral configuration.
+
+    It declares each jar below the name of the component, so a jar keeps the path the component gave it before.
+    """
+    env = analysistest.begin(ctx)
+    packs = [action for action in analysistest.target_actions(env) if action.mnemonic == "PackDevPluginJar"]
+    asserts.equals(env, ["foo.jar", "tests.jar"], sorted([file.basename for action in packs for file in action.outputs.to_list() if file.extension == "jar"]))
+    for action in packs:
+        jar = [file for file in action.outputs.to_list() if file.extension == "jar"][0]
+        asserts.true(env, jar.short_path.endswith("/" + ctx.attr.component_name + "/lib/" + jar.basename), jar.short_path)
+
+    # A jar that merges a test-only module takes its test jar and the writer flags of every other jar. Its one source
+    # is a module output, whose manifest survives without a flag. It has no directory entries.
+    tests_pack = _pack_action(packs, "tests.jar")
+    tests_argv = [_with_short_path(argument, tests_pack.inputs.to_list()) for argument in tests_pack.argv[1:]]
+    tests_flags = [argument for argument in tests_argv if not argument.startswith(("output=", "metadata-file=", "trace-file=", "module="))]
+    asserts.equals(env, ["merge-entities=true"], tests_flags)
+    asserts.equals(env, ["module=" + ctx.file.test_jar.short_path], [argument for argument in tests_argv if argument.startswith("module=")])
+
+    # A jar file token is one archive: the jar takes that file and nothing else.
+    single = _pack_action(packs, "foo.jar")
+    single_libraries = [argument for argument in single.argv if argument.startswith("library=")]
+    asserts.equals(env, 1, len(single_libraries))
+    asserts.true(env, single_libraries[0].endswith("/foo-1.2.3.jar"), single_libraries[0])
+    asserts.equals(env, [], [argument for argument in single.argv if argument.startswith("module=") or argument.startswith("patch=")])
+
+    return analysistest.end(env)
+
+_dev_plugin_inputs_test = analysistest.make(
+    _dev_plugin_inputs_test_impl,
+    attrs = {
+        "component_name": attr.string(mandatory = True),
+        "test_jar": attr.label(mandatory = True, allow_single_file = [".jar"]),
+    },
+    config_settings = {_STAMP_CLASS_FLAG: "monolith"},
+)
 
 _DEV_PLUGIN_ATTRS = {
     "content_jar": attr.label(mandatory = True, providers = [ContentModuleJarInfo]),
@@ -300,13 +370,13 @@ _DEV_PLUGIN_ATTRS = {
 _dev_plugin_test = analysistest.make(
     _dev_plugin_test_impl,
     attrs = _DEV_PLUGIN_ATTRS,
-    config_settings = {_PRODUCT_INFO_FLAG: _PRODUCT_INFO},
+    config_settings = {_STAMP_CLASS_FLAG: "monolith"},
 )
 
 _dev_plugin_spans_test = analysistest.make(
     _dev_plugin_test_impl,
     attrs = _DEV_PLUGIN_ATTRS,
-    config_settings = {_PRODUCT_INFO_FLAG: _PRODUCT_INFO, _TRACE_SPANS: True},
+    config_settings = {_STAMP_CLASS_FLAG: "monolith", _TRACE_SPANS: True},
 )
 
 def _tree_test_impl(ctx):
@@ -325,19 +395,19 @@ def _tree_test_impl(ctx):
     asserts.equals(env, ["bin/helper.sh", "web"], [copy["destination"] for copy in copies])
     asserts.equals(env, {"destination": "web", "source": copies[1]["source"], "tree": True}, copies[1])
     asserts.true(env, copies[1]["source"].endswith("/" + tree.short_path.removeprefix("../")), copies[1]["source"])
-    asserts.equals(env, True, copies[0]["executable"])
+    asserts.equals(env, ["destination", "source"], sorted(copies[0].keys()))
     collects = [action for action in actions if action.mnemonic == "CollectDevPluginComponent"]
     asserts.equals(env, 1, len(collects))
     directories = [file for file in collects[0].inputs.to_list() if file.is_directory]
     asserts.equals(env, [copies[1]["source"]], [file.path for file in directories])
-    payload = target[IntellijDevFragmentInfo].payload.to_list()
+    payload = target[IntellijDevComponentInfo].payload.to_list()
     asserts.equals(env, [copies[1]["source"]], [file.path for file in payload if file.is_directory])
     return analysistest.end(env)
 
 _tree_test = analysistest.make(
     _tree_test_impl,
     attrs = {"tree": attr.label(mandatory = True)},
-    config_settings = {_PRODUCT_INFO_FLAG: _PRODUCT_INFO},
+    config_settings = {_STAMP_CLASS_FLAG: "monolith"},
 )
 
 def _mode_test_impl(ctx):
@@ -347,25 +417,81 @@ def _mode_test_impl(ctx):
     merges a refused module with a kept one is packed whole.
     """
     env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
     actions = analysistest.target_actions(env)
-    packed = sorted([file.basename for action in actions if action.mnemonic == "PackDevPluginJar" for file in action.outputs.to_list() if file.basename.endswith(".jar")])
     specs = [action for action in actions if [file for file in action.outputs.to_list() if file.basename.endswith(".packed.json")]]
     asserts.equals(env, 1, len(specs))
     destinations = sorted([jar["destination"] for jar in json.decode(specs[0].content)["jars"]])
-    asserts.equals(env, sorted(ctx.attr.expected_packed), packed)
     asserts.equals(env, sorted(ctx.attr.expected_destinations), destinations)
-    merged = [action for action in actions if action.mnemonic == "PackDevPluginJar" and [file for file in action.outputs.to_list() if file.basename == "mode.jar"]]
-    asserts.equals(env, 1, len(merged))
-    asserts.true(env, [input for input in merged[0].inputs.to_list() if input.basename.endswith("split.jar")] != [], "the mixed jar keeps the refused module")
+
+    # The leaf embeds every content module, so its bytes read no mode. The jar of the main module then packs without
+    # the mode, in another configuration than the component of the frontend.
+    payload = target[IntellijDevComponentInfo].payload.to_list()
+    asserts.equals(env, sorted([destination.split("/")[-1] for destination in ctx.attr.expected_destinations]), sorted([file.basename for file in payload]))
+    component_root = target[IntellijDevComponentInfo].manifest.root.path
+    for file in payload:
+        asserts.false(env, component_root == file.root.path, file.path)
     return analysistest.end(env)
 
 _mode_test = analysistest.make(
     _mode_test_impl,
     attrs = {
-        "expected_packed": attr.string_list(mandatory = True),
         "expected_destinations": attr.string_list(mandatory = True),
     },
-    config_settings = {_PRODUCT_INFO_FLAG: _FRONTEND_PRODUCT_INFO},
+    config_settings = {_STAMP_CLASS_FLAG: "frontend"},
+)
+
+_FORCE_EXACT_BUILD_COMPATIBILITY = str(Label("//platform/build-scripts/bazel-rules/ij-ide-build-settings:ij_plugin_force_exact_build_compatibility"))
+
+def _build_range_test_impl(ctx):
+    """The leaf states the range of the build number, and `EXACT` with `ij_plugin_force_exact_build_compatibility`."""
+    env = analysistest.begin(ctx)
+    declaration = analysistest.target_under_test(env)[DistPluginDescriptorInfo]._declaration
+    ranges = [value for flag, value in declaration.actions[0].parameters if flag == "--compatible-build-range"]
+    asserts.equals(env, [ctx.attr.expected_range], ranges)
+    return analysistest.end(env)
+
+_build_range_test = analysistest.make(
+    _build_range_test_impl,
+    attrs = {"expected_range": attr.string(mandatory = True)},
+)
+
+_exact_build_range_test = analysistest.make(
+    _build_range_test_impl,
+    attrs = {"expected_range": attr.string(mandatory = True)},
+    config_settings = {_FORCE_EXACT_BUILD_COMPATIBILITY: True},
+)
+
+def _classpath_descriptor_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    classpath = analysistest.target_under_test(env)[DistPluginClasspathDescriptorInfo]
+    leaf = ctx.attr.leaf[DistPluginDescriptorInfo]
+    group = ctx.attr.descriptor_group
+    actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "DistPluginClasspathDescriptor"]
+    asserts.equals(env, "", classpath.stamp_class)
+    asserts.equals(env, classpath.descriptor.owner, leaf.classpath_descriptor.owner)
+    asserts.equals(env, classpath.descriptor.basename, leaf.classpath_descriptor.basename)
+    asserts.equals(env, 1, len(actions))
+    asserts.equals(env, [classpath.descriptor], actions[0].outputs.to_list())
+    asserts.equals(env, 2, len(group[OutputGroupInfo]._dist_descriptor_metadata.to_list()))
+    asserts.equals(env, [leaf.descriptor.basename], [file.basename for file in group[DefaultInfo].files.to_list()])
+    return analysistest.end(env)
+
+_CLASSPATH_DESCRIPTOR_TEST_ATTRS = {
+    "descriptor_group": attr.label(mandatory = True),
+    "leaf": attr.label(mandatory = True, providers = [DistPluginDescriptorInfo]),
+}
+
+_classpath_descriptor_frontend_test = analysistest.make(
+    _classpath_descriptor_test_impl,
+    attrs = _CLASSPATH_DESCRIPTOR_TEST_ATTRS,
+    config_settings = {_STAMP_CLASS_FLAG: "frontend"},
+)
+
+_classpath_descriptor_monolith_test = analysistest.make(
+    _classpath_descriptor_test_impl,
+    attrs = _CLASSPATH_DESCRIPTOR_TEST_ATTRS,
+    config_settings = {_STAMP_CLASS_FLAG: "monolith"},
 )
 
 def _expected_failure_test_impl(ctx):
@@ -379,14 +505,7 @@ _failure_test = analysistest.make(
     _expected_failure_test_impl,
     expect_failure = True,
     attrs = _FAILURE_ATTRS,
-    config_settings = {_PRODUCT_INFO_FLAG: _PRODUCT_INFO},
-)
-
-_no_prefix_failure_test = analysistest.make(
-    _expected_failure_test_impl,
-    expect_failure = True,
-    attrs = _FAILURE_ATTRS,
-    config_settings = {_PRODUCT_INFO_FLAG: _NO_PREFIX_PRODUCT_INFO},
+    config_settings = {_STAMP_CLASS_FLAG: "monolith"},
 )
 
 def _declaration_test_impl(ctx):
@@ -405,16 +524,16 @@ _declaration_test = unittest.make(
 def _stale_macro_test(name):
     """A stale module name in `jars` warns and declares no component. The descriptor is still declared.
 
-    The case lives in this package, and not beside the other macro tests in `dev_dist_content_test.bzl`, because the
+    The case lives in this package, and not beside the other macro tests in `dist_content_test.bzl`, because the
     warning must not print in a dist analysis. Every dist loads the `bazel-rules` package for `:trace_spans`.
     """
     stale_owner = name + "_stale_owner"
     stale_source = name + "_stale_descriptor"
     _fixture_module(name = stale_owner, module_name = "intellij.test.stale")
     _fixture_xml(name = stale_source)
-    dev_dist_plugin(
+    dist_plugin(
         main_module = "intellij.test.stale",
-        module_targets = {"intellij.test.stale": [":" + stale_owner + ".jar"]},
+        module_labels = {"intellij.test.stale": ":" + stale_owner},
         descriptor = stale_source,
         jars = {"lib/test-stale.jar": ["intellij.test.stale", "intellij.test.gone"]},
     )
@@ -423,14 +542,14 @@ def _stale_macro_test(name):
         name = test,
         actual = json.encode([
             native.existing_rule("intellij.test.stale_dev_plugin") == None,
-            native.existing_rule(dev_dist_plugin_descriptor_target_name("intellij.test.stale")) != None,
+            native.existing_rule(dist_plugin_descriptor_target_name("intellij.test.stale")) != None,
         ]),
         expected = json.encode([True, True]),
     )
     return test
 
 def _copies_macro_test(name, helper_token, resources_token, resources_prefix, tree_token):
-    """`dev_dist_plugin` forwards `files`, `file_prefixes`, `executable_files` and `tree_files` to the component it declares."""
+    """`dist_plugin` forwards `files`, `file_prefixes`, `executables` and `tree_files` to the component it declares."""
     main_module = "intellij.test.copied"
     copied_owner = name + "_copied_owner"
     copied_source = name + "_copied_descriptor"
@@ -438,24 +557,24 @@ def _copies_macro_test(name, helper_token, resources_token, resources_prefix, tr
     _fixture_xml(name = copied_source)
     files = {"bin/helper.sh": helper_token, "helpers": resources_token, "web": tree_token}
     file_prefixes = {"helpers": resources_prefix}
-    executable_files = ["bin/helper.sh"]
+    executables = ["bin/helper.sh"]
     tree_files = ["web"]
-    dev_dist_plugin(
+    dist_plugin(
         main_module = main_module,
-        module_targets = {main_module: [":" + copied_owner + ".jar"]},
+        module_labels = {main_module: ":" + copied_owner},
         descriptor = copied_source,
         jars = {"lib/test-copied.jar": [main_module]},
         files = files,
         file_prefixes = file_prefixes,
-        executable_files = executable_files,
+        executables = executables,
         tree_files = tree_files,
     )
-    component = native.existing_rule(dev_dist_plugin_component_target_name(main_module))
+    component = native.existing_rule(dist_plugin_component_target_name(main_module))
     test = name + "_copies_macro_test"
     _declaration_test(
         name = test,
-        actual = json.encode([component["files"], component["file_prefixes"], component["executable_files"], component["tree_files"]]),
-        expected = json.encode([files, file_prefixes, executable_files, tree_files]),
+        actual = json.encode([component["files"], component["file_prefixes"], component["executables"], component["tree_files"]]),
+        expected = json.encode([files, file_prefixes, executables, tree_files]),
     )
     return test
 
@@ -463,25 +582,10 @@ def dev_plugin_test_suite(name):
     """Declares the packed plugin component tests.
 
     Args:
-        name: the suite's name. It must be `dev_plugin_tests`, because the test configurations name its product info.
+        name: the suite's name. It must be `dev_plugin_tests`, because the tests name targets of its package.
     """
     if name != _SUITE or native.package_name() != _PACKAGE.lstrip("/"):
         fail("dev_plugin_test_suite must be declared as '%s' in package '%s'" % (_SUITE, _PACKAGE))
-    dev_dist_product_info(
-        name = name + "_product_info",
-        application_info = _FIXTURE_APPLICATION_INFO,
-        platform_prefix = "idea",
-    )
-    dev_dist_product_info(
-        name = name + "_no_prefix_product_info",
-        application_info = _FIXTURE_APPLICATION_INFO,
-    )
-    dev_dist_product_info(
-        name = name + "_frontend_product_info",
-        application_info = _FIXTURE_APPLICATION_INFO,
-        platform_prefix = "client",
-        mode = "frontend",
-    )
 
     owner = name + "_owner"
     split = name + "_split"
@@ -508,14 +612,36 @@ def dev_plugin_test_suite(name):
 
     source = name + "_descriptor_source"
     _fixture_xml(name = source)
-    dev_dist_plugin_descriptor(
+    dist_plugin_descriptor(
         main_module = _MAIN_MODULE,
         descriptor = ":" + source,
     )
-    descriptor = ":" + dev_dist_plugin_descriptor_target_name(_MAIN_MODULE)
+    descriptor = ":" + dist_plugin_descriptor_target_name(_MAIN_MODULE)
     modules = {":" + owner: _MAIN_MODULE, ":" + split: _SPLIT_MODULE}
 
-    # A single file copy and a directory copy. The filegroup stands for the package's `:dev_dist_resources`, and the
+    classpath_main_module = "test.dev.plugin.classpath"
+    dist_plugin_descriptor(
+        main_module = classpath_main_module,
+        descriptor = ":" + source,
+        embed_content_modules = False,
+        mode_refused_content_modules = {"frontend": [_MAIN_MODULE]},
+    )
+    classpath_leaf = ":" + dist_plugin_descriptor_target_name(classpath_main_module)
+    classpath_target = classpath_leaf + "_classpath"
+    classpath_groups = {}
+
+    # These groups are only for analysis tests, because a frontend build embeds a module absent from this fixture XML.
+    for mode in ["frontend", "monolith"]:
+        group_name = name + "_classpath_" + mode + "_group"
+        classpath_groups[mode] = ":" + group_name
+        dist_plugin_descriptor_group(
+            name = group_name,
+            descriptors = [classpath_leaf],
+            stamp_class = mode,
+            tags = ["manual"],
+        )
+
+    # A single file copy and a directory copy. The filegroup stands for the package's `:dist_resources`, and the
     # prefix is the repository-relative directory the copy takes, as `source_tree_prefixes` of the chain states it.
     helper = name + "_helper"
     _fixture_script(name = helper)
@@ -558,9 +684,25 @@ def dev_plugin_test_suite(name):
             "helpers": resources_token,
         },
         file_prefixes = {"helpers": resources_prefix},
-        executable_files = ["bin/helper.sh"],
+        executables = ["bin/*.sh", "helpers/{nested/**,none}"],
     )
     tests = []
+    tests.append(name + "_build_range_test")
+    _build_range_test(name = tests[-1], target_under_test = descriptor, expected_range = "NEWER_WITH_SAME_BASELINE")
+    tests.append(name + "_exact_build_range_test")
+    _exact_build_range_test(name = tests[-1], target_under_test = descriptor, expected_range = "EXACT")
+    for mode, test_rule in [
+        ("frontend", _classpath_descriptor_frontend_test),
+        ("monolith", _classpath_descriptor_monolith_test),
+    ]:
+        test = name + "_classpath_" + mode + "_test"
+        tests.append(test)
+        test_rule(
+            name = test,
+            target_under_test = classpath_target,
+            descriptor_group = classpath_groups[mode],
+            leaf = classpath_leaf,
+        )
     for suffix, test_rule, spans in [("_test", _dev_plugin_test, False), ("_spans_test", _dev_plugin_spans_test, True)]:
         tests.append(component + suffix)
         test_rule(
@@ -575,6 +717,22 @@ def dev_plugin_test_suite(name):
             spans = spans,
             test_jar = ":" + tests_lib + ".jar",
         )
+    for suffix, test_rule, spans in [("_test", _dev_plugin_descriptor_jars_test, False), ("_spans_test", _dev_plugin_descriptor_jars_spans_test, True)]:
+        tests.append(component + "_descriptor_jars" + suffix)
+        test_rule(
+            name = tests[-1],
+            target_under_test = ":" + component + "_descriptor_jars",
+            library = ":" + library,
+            modules = [":" + owner, ":" + split],
+            spans = spans,
+        )
+    tests.append(component + "_inputs_test")
+    _dev_plugin_inputs_test(
+        name = tests[-1],
+        target_under_test = ":" + component + "_inputs",
+        component_name = component,
+        test_jar = ":" + tests_lib + ".jar",
+    )
 
     for case, jars, classpath_jars, message, test_rule in [
         ("no_main", {"lib/x.jar": [_SPLIT_MODULE]}, [], "is merged into no jar", _failure_test),
@@ -582,7 +740,6 @@ def dev_plugin_test_suite(name):
         ("unknown_library", {"lib/x.jar": [_MAIN_MODULE, "//nowhere:lib"]}, [], "which `libraries` does not declare", _failure_test),
         ("twice", {"lib/x.jar": [_MAIN_MODULE, _MAIN_MODULE]}, [], "names module 'test.dev.plugin' twice", _failure_test),
         ("classpath", {"lib/x.jar": [_MAIN_MODULE], "lib/y.jar": [_SPLIT_MODULE]}, ["lib/y.jar"], "must name every jar once", _failure_test),
-        ("no_prefix", {"lib/x.jar": [_MAIN_MODULE]}, [], "requires a product configuration", _no_prefix_failure_test),
     ]:
         failing = name + "_failing_" + case
         dev_plugin(
@@ -616,13 +773,13 @@ def dev_plugin_test_suite(name):
         tests.append(failing + "_test")
         _failure_test(name = tests[-1], target_under_test = ":" + failing, expected_message = message)
 
-    # A copy is refused when it meets a jar or another copy, when a single-file destination has two sources, when a
-    # directory copy is empty, and when `executable_files` names anything but a copied single file.
-    for case, files, file_prefixes, executable_files, message in [
+    # A copy is refused when it meets a jar or another copy, when a single-file destination has two sources, and when a
+    # directory copy is empty. An executable pattern is refused outside the glob subset of the collector.
+    for case, files, file_prefixes, executables, message in [
         ("many_files", {"bin/helper": resources_token}, {}, [], "copies one file"),
         ("jar_collision", {"lib/x.jar": helper_token}, {}, [], "is both stated in `jars` and copied by `files`"),
-        ("unknown_executable", {"bin/helper.sh": helper_token}, {}, ["bin/none"], "executable_files names 'bin/none', which `files` does not copy"),
-        ("directory_executable", {"helpers": resources_token}, {"helpers": resources_prefix}, ["helpers"], "which is a directory copy"),
+        ("executable_outside_the_subset", {"bin/helper.sh": helper_token}, {}, ["bin/helper.s?"], "glob \"bin/helper.s?\": the distribution plan supports only *, ** and {a,b}, but the pattern has '?' at 12"),
+        ("executable_nested_group", {"bin/helper.sh": helper_token}, {}, ["bin/{a,{b}}"], "the pattern has a nested '{' at 7"),
         ("empty_directory", {"helpers": resources_token}, {"helpers": "nowhere/at/all"}, [], "has no declared File below nowhere/at/all"),
         ("file_under_directory", {"helpers": resources_token, "helpers/extra.txt": helper_token}, {"helpers": resources_prefix}, [], "is below 'helpers', which `file_prefixes` copies as a whole"),
         ("directory_over_jar", {"lib": resources_token}, {"lib": resources_prefix}, [], "'lib' is a directory of another destination"),
@@ -638,13 +795,13 @@ def dev_plugin_test_suite(name):
             jars = {"lib/x.jar": [_MAIN_MODULE]},
             files = files,
             file_prefixes = file_prefixes,
-            executable_files = executable_files,
+            executables = executables,
         )
         tests.append(failing + "_test")
         _failure_test(name = tests[-1], target_under_test = ":" + failing, expected_message = message)
 
-    # A directory artifact is a copy only in `tree_files`. It is refused as a source tree, beside another file or
-    # directory, and with a stated mode. `tree_files` refuses a destination whose label is a regular file.
+    # A directory artifact is a copy only in `tree_files`. It is refused as a source tree, and beside another file or
+    # directory. `tree_files` refuses a destination whose label is a regular file.
     tree_component = name + "_tree_component"
     dev_plugin(
         name = tree_component,
@@ -654,12 +811,12 @@ def dev_plugin_test_suite(name):
         modules = modules,
         jars = {"lib/x.jar": [_MAIN_MODULE]},
         files = {"bin/helper.sh": helper_token, "web": tree_token},
-        executable_files = ["bin/helper.sh"],
+        executables = ["bin/helper.sh"],
         tree_files = ["web"],
     )
     tests.append(tree_component + "_test")
     _tree_test(name = tests[-1], target_under_test = ":" + tree_component, tree = ":" + tree)
-    for case, files, file_prefixes, executable_files, tree_files, message in [
+    for case, files, file_prefixes, executables, tree_files, message in [
         ("tree_without_tree_files", {"web": tree_token}, {}, [], [], "state the destination in `tree_files`"),
         ("tree_as_source_tree", {"web": tree_token}, {"web": "nowhere"}, [], [], "state the destination in `tree_files`"),
         ("tree_files_and_prefix", {"web": tree_token}, {"web": "nowhere"}, [], ["web"], "which `file_prefixes` also names"),
@@ -667,7 +824,6 @@ def dev_plugin_test_suite(name):
         ("mixed_tree", {"web": _PACKAGE + ":" + mixed_tree}, {}, [], ["web"], "and a copy takes regular files only, or one directory alone"),
         ("tree_of_a_file", {"bin/helper.sh": helper_token}, {}, [], ["bin/helper.sh"], "produces no single directory"),
         ("unknown_tree", {"bin/helper.sh": helper_token}, {}, [], ["web"], "tree_files names 'web', which `files` does not copy"),
-        ("executable_tree", {"web": tree_token}, {}, ["web"], ["web"], "which is a directory copy"),
         ("file_under_tree", {"web": tree_token, "web/extra.txt": helper_token}, {}, [], ["web"], "is below 'web', which `tree_files` copies as a whole"),
     ]:
         failing = name + "_failing_" + case
@@ -680,7 +836,7 @@ def dev_plugin_test_suite(name):
             jars = {"lib/x.jar": [_MAIN_MODULE]},
             files = files,
             file_prefixes = file_prefixes,
-            executable_files = executable_files,
+            executables = executables,
             tree_files = tree_files,
         )
         tests.append(failing + "_test")
@@ -690,10 +846,10 @@ def dev_plugin_test_suite(name):
     tests.append(_copies_macro_test(name, helper_token, resources_token, resources_prefix, tree_token))
 
     # One leaf serves a frontend product: it names the split module and the member as refused there. The distribution
-    # packs the mixed `lib/mode.jar` whole, packs no `lib/split.jar`, and places no reused member jar.
+    # places the mixed `lib/mode.jar` whole, places no `lib/split.jar`, and places no reused member jar.
     mode_owner = name + "_mode_owner"
     _fixture_module(name = mode_owner, module_name = _MODE_MODULE)
-    dev_dist_plugin_descriptor(
+    dist_plugin_descriptor(
         main_module = _MODE_MODULE,
         descriptor = ":" + source,
         mode_refused_content_modules = {"frontend": [_SPLIT_MODULE, _MEMBER_MODULE]},
@@ -702,7 +858,7 @@ def dev_plugin_test_suite(name):
     dev_plugin(
         name = mode_component,
         main_module = _MODE_MODULE,
-        descriptor = ":" + dev_dist_plugin_descriptor_target_name(_MODE_MODULE),
+        descriptor = ":" + dist_plugin_descriptor_target_name(_MODE_MODULE),
         plugin_directory = "plugins/mode",
         modules = {":" + mode_owner: _MODE_MODULE, ":" + split: _SPLIT_MODULE},
         libraries = [library_token],
@@ -711,13 +867,31 @@ def dev_plugin_test_suite(name):
             "lib/mode.jar": [_MODE_MODULE, _SPLIT_MODULE],
             "lib/split.jar": [_SPLIT_MODULE, library_token],
         },
+        stamp_class_modes = ["frontend"],
     )
     tests.append(mode_component + "_test")
     _mode_test(
         name = tests[-1],
         target_under_test = ":" + mode_component,
-        expected_packed = ["mode.jar"],
         expected_destinations = ["lib/mode.jar"],
     )
+
+    # A component must state the stamp class of its descriptor. Without the mode, the component would build under no
+    # mode, and its descriptor would embed no refused module.
+    for case, modes, message in [
+        ("no_modes", [], "states the stamp class modes [], and its descriptor states [\"frontend\"]"),
+    ]:
+        mismatch = name + "_stamp_class_" + case
+        dev_plugin(
+            name = mismatch,
+            main_module = _MODE_MODULE,
+            descriptor = ":" + dist_plugin_descriptor_target_name(_MODE_MODULE),
+            plugin_directory = "plugins/mode",
+            modules = {":" + mode_owner: _MODE_MODULE},
+            jars = {"lib/mode.jar": [_MODE_MODULE]},
+            stamp_class_modes = modes,
+        )
+        tests.append(mismatch + "_test")
+        _failure_test(name = tests[-1], target_under_test = ":" + mismatch, expected_message = message)
 
     native.test_suite(name = name, tests = tests)

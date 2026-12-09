@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.python.tools` start
@@ -19,61 +20,29 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        "//python:pycharm-community",
-        "//python/pluginCore:community-plugin",
-        "//platform/build-scripts/downloader",
-    ],
-    deps = [
-        # do not sort,
-        "@lib//:kotlin-stdlib",
         "//platform/analysis-api:analysis",
         "//platform/core-api:core",
         "//platform/projectModel-api:projectModel",
         "//platform/testFramework",
         "//python/python-psi-api:psi",
-        "//python:python-community-impl",
         "//libraries/guava",
+        "//python:pycharm-community",
         "//python/python-sdk/backend",
-        "@lib//:kotlin-script-runtime",
-        "@lib//ant/lib:ant-provided",
+        "//python/pluginCore:community-plugin",
         "//python/testFramework",
+        "//platform/build-scripts/downloader",
     ],
-)
-
-jvm_library(
-    name = "tools_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.python.tools",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
+    deps = [
         # do not sort,
-        ":tools",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/testFramework:testFramework_test_lib",
-        "//python/python-psi-api:psi_test_lib",
-        "//python:python-community-impl_test_lib",
-        "//libraries/guava:guava_test_lib",
-        "//python:pycharm-community_test_lib",
-        "//python/python-sdk/backend:backend_test_lib",
-        "@lib//ant/lib:ant-provided",
-        "//python/pluginCore:community-plugin_test_lib",
-        "//python/testFramework:testFramework_test_lib",
-        "//platform/build-scripts/downloader:downloader_test_lib",
+        "@lib//:kotlin-stdlib",
+        "//python:python-community-impl",
     ],
 )
 ### auto-generated section `build intellij.python.tools` end
 
 ### auto-generated section `iml intellij.python.tools` start
-exports_files(
-    [
-        "intellij.python.tools.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.tools",
+    target = "tools",
 )
 ### auto-generated section `iml intellij.python.tools` end

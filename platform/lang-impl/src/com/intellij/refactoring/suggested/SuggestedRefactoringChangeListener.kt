@@ -321,7 +321,7 @@ class SuggestedRefactoringChangeListener(
       return SignatureUpdate.NextSignature(anchor, refactoringSupport)
     }
 
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     private fun applySignatureUpdate(editingState: SignatureEditingState, update: SignatureUpdate) {
       if (this@SuggestedRefactoringChangeListener.editingState !== editingState) return
 
@@ -334,7 +334,10 @@ class SuggestedRefactoringChangeListener(
           }
         }
         is SignatureUpdate.NextSignature -> {
-          if (!editingState.isRefactoringSuppressed) {
+          if (!update.anchor.isValid) {
+            reset()
+          }
+          else if (!editingState.isRefactoringSuppressed) {
             SlowOperations.knownIssue("IDEA-322957, EA-765399").use {
               watcher.nextSignature(update.anchor, update.refactoringSupport)
             }

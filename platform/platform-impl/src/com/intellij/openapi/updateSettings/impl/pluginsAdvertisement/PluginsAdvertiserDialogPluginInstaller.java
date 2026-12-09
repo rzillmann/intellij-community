@@ -92,10 +92,22 @@ public class PluginsAdvertiserDialogPluginInstaller {
       }
       catch (IOException e) {
         LOG.error(e);
+        if (myFinishFunction != null) {
+          myFinishFunction.accept(false);
+        }
       }
     }
     else if (!pluginsToEnable.isEmpty()) {
-      notifyRunnable.run();
+      boolean enabled = PluginEnabler.getInstance().enable(pluginsToEnable);
+      if (!enabled) {
+        PluginManagerMain.notifyPluginsUpdated(myProject);
+      }
+      if (myFinishFunction != null) {
+        myFinishFunction.accept(enabled);
+      }
+    }
+    else if (myFinishFunction != null) {
+      myFinishFunction.accept(false);
     }
     return true;
   }

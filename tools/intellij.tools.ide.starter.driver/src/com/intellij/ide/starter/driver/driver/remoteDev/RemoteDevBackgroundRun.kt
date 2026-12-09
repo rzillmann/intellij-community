@@ -5,11 +5,12 @@ import com.intellij.driver.client.Remote
 import com.intellij.driver.sdk.hasVisibleWindow
 import com.intellij.driver.sdk.waitFor
 import com.intellij.ide.starter.driver.engine.BackgroundRun
+import com.intellij.ide.starter.driver.engine.syncVfsAfterProjectFilesRestore
 import com.intellij.ide.starter.models.IDEStartResult
 import com.intellij.ide.starter.runner.IDEHandle
 import com.intellij.ide.starter.runner.IDERunContext
 import com.intellij.ide.starter.utils.catchAll
-import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.tools.ide.util.common.timeoutRunBlocking
 import kotlinx.coroutines.Deferred
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -25,9 +26,13 @@ open class RemoteDevBackgroundRun(
                   driverWithoutAwaitedConnection = frontendDriver,
                   process = frontendProcess,
                   runContext = frontendRunContext) {
+  override val ownedProcesses: List<IDEHandle> get() = backendRun.ownedProcesses + process
+
   override fun <R> useDriverAndCloseIde(closeIdeTimeout: Duration, takeScreenshot: Boolean, shutdownHook: Driver.() -> Unit, block: Driver.() -> R): IDEStartResult {
     val testError = runCatching {
       waitAndPrepareForTest()
+      syncVfsAfterProjectFilesRestore()
+
       driver.withContext { block(this) }
     }.exceptionOrNull()
     catchAll { shutdownHook(driver) }
@@ -37,7 +42,6 @@ open class RemoteDevBackgroundRun(
       throw testError
     }
     closeError?.let { throw it }
-    @Suppress("TestOnlyProblems")
     return timeoutRunBlocking(5.minutes) {
       backendRun.startResult.await()
         .also {
@@ -69,16 +73,8 @@ open class RemoteDevBackgroundRun(
     fun getMaybeInstance(): LuxClientService?
   }
 
-  /**
-   * Needed for compatibility of 262 driver with older version of IDE.
-   * e.g. for update tests.
-   */
-  @Remote("com.jetbrains.thinclient.lux.LuxClientService", plugin = "com.intellij.jetbrains.client.performanceTesting")
-  private interface LuxClientServiceFallback: LuxClientService
-
   fun Driver.awaitLuxInitialized() {
-    val luxClientServiceUtility = runCatching { utility(LuxClientService::class).also { it.getMaybeInstance() } }
-      .getOrElse { utility(LuxClientServiceFallback::class).also { it.getMaybeInstance() } }
+    val luxClientServiceUtility = utility(LuxClientService::class)
     waitFor("Lux is initialized", timeout = 30.seconds) { luxClientServiceUtility.getMaybeInstance() != null }
   }
 

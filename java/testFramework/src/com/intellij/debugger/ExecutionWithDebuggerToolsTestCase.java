@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.debugger;
 
+import com.intellij.debugger.engine.ContextUtil;
 import com.intellij.debugger.engine.DebugProcessAdapterImpl;
 import com.intellij.debugger.engine.DebugProcessImpl;
 import com.intellij.debugger.engine.DebuggerManagerThreadImpl;
@@ -14,8 +15,8 @@ import com.intellij.debugger.engine.evaluation.EvaluateException;
 import com.intellij.debugger.engine.evaluation.TextWithImportsImpl;
 import com.intellij.debugger.engine.events.DebuggerCommandImpl;
 import com.intellij.debugger.engine.events.SuspendContextCommandImpl;
+import com.intellij.debugger.impl.DebuggerContextImpl;
 import com.intellij.debugger.impl.DebuggerSession;
-import com.intellij.debugger.impl.PositionUtil;
 import com.intellij.debugger.impl.PrioritizedTask;
 import com.intellij.debugger.jdi.StackFrameProxyImpl;
 import com.intellij.debugger.ui.breakpoints.Breakpoint;
@@ -37,6 +38,8 @@ import com.intellij.testFramework.ThreadTracker;
 import com.intellij.ui.classFilter.ClassFilter;
 import com.intellij.util.SmartList;
 import com.intellij.util.TimeoutUtil;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
+import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence;
 import com.intellij.util.lang.CompoundRuntimeException;
 import com.intellij.util.ui.EDT;
 import com.intellij.util.ui.EdtInvocationManager;
@@ -61,6 +64,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static com.intellij.debugger.DebuggerBreakpointTestUtilsKt.USE_XSESSION_PAUSE_LISTENER_KEY;
 
@@ -70,7 +74,10 @@ import static com.intellij.debugger.DebuggerBreakpointTestUtilsKt.USE_XSESSION_P
  * To set a breakpoint in the source code,
  * place a 'Breakpoint!' comment in the line directly above,
  * see {@link #createBreakpoints} for details.
+ *
+ * @deprecated Use {@link DebuggerTestFixtureKt#debuggerTestFixture} in a JUnit 6 test.
  */
+@Deprecated
 public abstract class ExecutionWithDebuggerToolsTestCase extends ExecutionTestCase {
   private @Nullable BreakpointProvider myBreakpointProvider;
   protected static final int RATHER_LATER_INVOKES_N = 10;
@@ -272,6 +279,7 @@ public abstract class ExecutionWithDebuggerToolsTestCase extends ExecutionTestCa
     systemPrintln("frameProxy(" + frameIndex + ") = " + method);
   }
 
+  @RequiresReadLock
   protected static String toDisplayableString(SourcePosition sourcePosition) {
     if (sourcePosition == null) return "unknown source position";
     int line = sourcePosition.getLine();
@@ -281,26 +289,43 @@ public abstract class ExecutionWithDebuggerToolsTestCase extends ExecutionTestCa
     return sourcePosition.getFile().getVirtualFile().getName() + ":" + line;
   }
 
-  protected void printContext(StackFrameContext context) {
+  protected void printContext(DebuggerContextImpl context) {
     printContext("", context);
   }
 
-  /** Prints the location of the given context, in the format "file.ext:12345". */
-  protected void printContext(@NotNull String prefix, StackFrameContext context) {
-    ReadAction.runBlocking(() -> {
-      if (context.getFrameProxy() != null) {
-        systemPrintln(prefix + toDisplayableString(PositionUtil.getSourcePosition(context)));
-      }
-      else {
-        systemPrintln("Context thread is null");
-      }
-    });
+  /** Prints the cached location of an initialized debugger context without querying the JVM. */
+  protected void printContext(@NotNull String prefix, DebuggerContextImpl context) {
+    printContext(prefix, context, context::getSourcePosition);
   }
 
-  protected void printContextWithText(StackFrameContext context) {
-    ReadAction.runBlocking(() -> {
-      if (context.getFrameProxy() != null) {
-        SourcePosition sourcePosition = PositionUtil.getSourcePosition(context);
+  @RequiresReadLockAbsence
+  protected void printContext(SuspendContextImpl context) {
+    printContext("", context);
+  }
+
+  /** Prints the frame location. Queries the JVM on the debugger manager thread without a read lock. */
+  @RequiresReadLockAbsence
+  protected void printContext(@NotNull String prefix, SuspendContextImpl context) {
+    DebuggerManagerThreadImpl.assertIsManagerThread();
+    printContext(prefix, context, () -> ContextUtil.getSourcePosition(context));
+  }
+
+  private void printContext(@NotNull String prefix, StackFrameContext context, Supplier<SourcePosition> sourcePosition) {
+    if (context.getFrameProxy() != null) {
+      var position = sourcePosition.get();
+      systemPrintln(prefix + ReadAction.computeBlocking(() -> toDisplayableString(position)));
+    }
+    else {
+      systemPrintln("Context thread is null");
+    }
+  }
+
+  @RequiresReadLockAbsence
+  protected void printContextWithText(SuspendContextImpl context) {
+    DebuggerManagerThreadImpl.assertIsManagerThread();
+    if (context.getFrameProxy() != null) {
+      SourcePosition sourcePosition = Objects.requireNonNull(ContextUtil.getSourcePosition(context));
+      ReadAction.runBlocking(() -> {
         int offset = sourcePosition.getOffset();
         Document document = PsiDocumentManager.getInstance(myProject).getDocument(sourcePosition.getFile());
         CharSequence text = Objects.requireNonNull(document).getImmutableCharSequence();
@@ -312,19 +337,26 @@ public abstract class ExecutionWithDebuggerToolsTestCase extends ExecutionTestCa
         }
 
         systemPrintln(toDisplayableString(sourcePosition) + positionText);
-        printHighlightingRange((SuspendContextImpl)context);
-      }
-      else {
-        systemPrintln("Context thread is null");
-      }
-    });
+      });
+      printHighlightingRange(context);
+    }
+    else {
+      systemPrintln("Context thread is null");
+    }
   }
 
+  @RequiresReadLockAbsence
   protected void printHighlightingRange(SuspendContextImpl context) {
+    DebuggerManagerThreadImpl.assertIsManagerThread();
     SourcePosition position = context.getDebugProcess().getPositionManager().getSourcePosition(context.getLocation());
-    JavaSourcePositionHighlighter highlighter = new JavaSourcePositionHighlighter();
-    TextRange range = ReadAction.compute(() -> highlighter.getHighlightRange(position));
-    String actualText = range == null ? null : range.substring(position.getFile().getText());
+    String actualText = ReadAction.computeBlocking(() -> {
+      if (position == null) {
+        return null;
+      }
+      var highlighter = new JavaSourcePositionHighlighter();
+      TextRange range = highlighter.getHighlightRange(position);
+      return range == null ? null : range.substring(position.getFile().getText());
+    });
     if (actualText != null) {
       systemPrintln("Highlight code range: '" + StringUtil.escapeLineBreak(actualText) + "'");
     } else {

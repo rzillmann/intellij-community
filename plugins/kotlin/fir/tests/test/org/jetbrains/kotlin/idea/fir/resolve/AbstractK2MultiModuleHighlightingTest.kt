@@ -5,6 +5,7 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.psi.PsiClassOwner
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiNamedElement
@@ -15,22 +16,21 @@ import org.jetbrains.kotlin.asJava.unwrapped
 import org.jetbrains.kotlin.idea.artifacts.TestKotlinArtifacts
 import org.jetbrains.kotlin.idea.base.fir.analysisApiPlatform.K2IdeKotlinAnchorModuleProvider
 import org.jetbrains.kotlin.idea.base.test.InTextDirectivesUtils.findStringWithPrefixes
-import org.jetbrains.kotlin.idea.base.test.KotlinRoot
 import org.jetbrains.kotlin.idea.test.AbstractMultiModuleTest
+import org.jetbrains.kotlin.idea.test.TestMetadataUtil
 import org.jetbrains.kotlin.idea.util.sourceRoots
 import java.io.File
 
 abstract class AbstractK2MultiModuleHighlightingTest : AbstractMultiModuleTest() {
 
     override fun getTestDataDirectory(): File {
-        return KotlinRoot.DIR.resolve("fir/tests/testData/resolve/anchors")
+        return TestMetadataUtil.getTestData(javaClass)!!
     }
 
     override fun setUpModule() {
         //do not create top level module
     }
 
-    @OptIn(KaPlatformInterface::class)
     override fun setUp() {
         super.setUp()
 
@@ -63,7 +63,8 @@ abstract class AbstractK2MultiModuleHighlightingTest : AbstractMultiModuleTest()
         assertNotNull(target)
         target as PsiNamedElement
 
-        val testFile = StandardFileSystems.local().refreshAndFindFileByPath("$filePath/sourceModule/test.txt")!!
+        val sourceModule = ModuleManager.getInstance(project).findModuleByName("sourceModule")!!
+        val testFile = sourceModule.sourceRoots[0].findChild("test.txt")!!
         val text = VfsUtilCore.loadText(testFile)
 
         assertEquals(findStringWithPrefixes(text, "// expected class:"), target.name)

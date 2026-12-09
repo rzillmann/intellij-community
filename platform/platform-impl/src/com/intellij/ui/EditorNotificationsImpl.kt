@@ -21,6 +21,8 @@ import com.intellij.openapi.application.impl.NonBlockingReadActionImpl
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.extensions.TechnologyAwareProjectExtensionPointName
+import com.intellij.openapi.extensions.TechnologyFilter
 import com.intellij.openapi.extensions.impl.ExtensionPointImpl
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -79,6 +81,9 @@ private val EDITOR_NOTIFICATION_PROVIDER: Key<MutableMap<Class<EditorNotificatio
 private val PENDING_UPDATE: Key<Boolean> = Key.create("pending.notification.update")
 private val FILE_LEVEL_INTENTIONS: Key<List<IntentionActionWithOptions>> = Key.create("file.level.intentions")
 
+/** The notification providers applicable to a project: the ones whose techs the project has enabled. */
+private val TECH_AWARE_PROVIDERS = TechnologyAwareProjectExtensionPointName(EditorNotificationProvider.EP_NAME)
+
 @ApiStatus.Internal
 class EditorNotificationsImpl(private val project: Project, coroutineScope: CoroutineScope) : EditorNotifications(), Disposable {
   /**
@@ -129,6 +134,9 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
         updateAllNotifications()
       }
     })
+    // the applicable providers follow the techs of the project and the loaded plugins alike: the providers of a tech the project
+    // enabled are asked, the notifications of a disabled one are removed
+    TECH_AWARE_PROVIDERS.addChangeListener(project, this.coroutineScope) { updateAllNotifications() }
 
     updateAllRequestFlowJob = coroutineScope.launch {
       updateAllRequests
@@ -152,6 +160,40 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
   @TestOnly
   fun getNotificationPanels(fileEditor: FileEditor): Map<Class<EditorNotificationProvider>, JComponent> {
     return fileEditor.getUserData(EDITOR_NOTIFICATION_PROVIDER) ?: emptyMap()
+  }
+
+  /**
+   * Waits for the update jobs of the open files.
+   * It also waits for the update-all job that [updateAllNotifications] starts from a background thread in unit-test mode.
+   * A job needs the EDT, so call it from a background thread or from a coroutine that can suspend.
+   */
+  @TestOnly
+  suspend fun awaitUpdateJobs() {
+    val parentJob = coroutineScope.coroutineContext[Job]!!
+    while (true) {
+      val jobs = parentJob.children.filter { it != updateAllRequestFlowJob }.toList()
+      if (jobs.isEmpty()) {
+        return
+      }
+      jobs.joinAll()
+    }
+  }
+
+  /**
+   * Cancels the update jobs of the open files, and waits until they end.
+   * Call it only when the notifications of the open files are no longer needed, for example before the project closes.
+   */
+  @TestOnly
+  suspend fun cancelUpdateJobs() {
+    val parentJob = coroutineScope.coroutineContext[Job]!!
+    while (true) {
+      val jobs = parentJob.children.filter { it != updateAllRequestFlowJob }.toList()
+      if (jobs.isEmpty()) {
+        return
+      }
+      jobs.forEach { it.cancel() }
+      jobs.joinAll()
+    }
   }
 
   @TestOnly
@@ -221,7 +263,7 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun doUpdateNotifications(file: VirtualFile, fileEditorManager: FileEditorManager) {
     var editors = getEditors(file, fileEditorManager)
     if (!ApplicationManager.getApplication().isHeadlessEnvironment) {
@@ -269,6 +311,10 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
           return@launch
         }
 
+        if (!TechnologyFilter.getInstance().isApplicable(adapter.pluginDescriptor, project) && !adapter.isInstanceCreated) {
+          continue
+        }
+
         try {
           val provider = try {
             adapter.createInstance<EditorNotificationProvider>(project) ?: continue
@@ -284,6 +330,18 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
             }
           }
           coroutineContext.ensureActive()
+
+          if (!TechnologyFilter.getInstance().isApplicable(adapter.pluginDescriptor, project)) {
+            withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+              if (!file.isValid || project.isDisposed) {
+                return@withContext
+              }
+              for (fileEditor in fileEditors) {
+                updateNotification(fileEditor = fileEditor, provider = provider, component = null)
+              }
+            }
+            continue
+          }
 
           val result = readAction {
             if (file.isValid && !project.isDisposed &&
@@ -333,7 +391,7 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
     job.start()
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun updateNotification(fileEditor: FileEditor, provider: EditorNotificationProvider, component: JComponent?) {
     val panels = fileEditor.getUserData(EDITOR_NOTIFICATION_PROVIDER)
     val providerClass = provider.javaClass
@@ -373,21 +431,36 @@ class EditorNotificationsImpl(private val project: Project, coroutineScope: Coro
     return fileEditor.getUserData(FILE_LEVEL_INTENTIONS) ?: emptyList()
   }
 
+  /**
+   * In unit-test mode, a call on the EDT starts the update jobs of the open files at once.
+   * A call from another thread starts a job on the EDT.
+   * [awaitUpdateJobs] and [completeAsyncTasks] wait for this job.
+   */
   override fun updateAllNotifications() {
     if (project.isDefault) {
       throw UnsupportedOperationException("Editor notifications aren't supported for default project")
     }
 
-    if (ApplicationManager.getApplication().isUnitTestMode) {
+    val application = ApplicationManager.getApplication()
+    if (application.isUnitTestMode) {
       val fileEditorManager = FileEditorManager.getInstance(project) ?: throw IllegalStateException("No FileEditorManager for $project")
-      doUpdateAllNotifications(fileEditorManager)
+      if (application.isDispatchThread) {
+        doUpdateAllNotifications(fileEditorManager)
+      }
+      else {
+        coroutineScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+          if (!project.isDisposed) {
+            doUpdateAllNotifications(fileEditorManager)
+          }
+        }
+      }
     }
     else {
       check(updateAllRequests.tryEmit(Unit))
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun doUpdateAllNotifications(fileEditorManager: FileEditorManager) {
     for (file in fileEditorManager.openFilesWithRemotes) {
       doUpdateNotifications(file, fileEditorManager)

@@ -2,25 +2,28 @@
 package com.intellij.ide.browsers
 
 import com.intellij.CommonBundle
+import com.intellij.ide.CommandLineProcessor
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.TrustedFiles
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.JBProtocolCommand
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.util.NlsContexts.NotificationContent
-import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.util.Urls
+import com.intellij.util.io.URLUtil
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
 import org.jetbrains.ide.BuiltInServerManager
+import java.net.URI
 import java.nio.file.Path
 
 @ApiStatus.Internal
@@ -51,9 +54,18 @@ open class BrowserLauncherImpl : BrowserLauncherAppless() {
     }
   }
 
-  override fun getDefaultBrowser(): WebBrowser? {
-    val browserManager = WebBrowserManager.getInstance()
-    return if (browserManager.getDefaultBrowserPolicy() == DefaultBrowserPolicy.FIRST) browserManager.firstActiveBrowser else null
+  override fun getDefaultBrowser(): WebBrowser = WebBrowserManager.getInstance().defaultBrowser
+
+  /**
+   * Runs a `jetbrains://` [uri] in this IDE when it [has the command][JBProtocolCommand.hasCommand].
+   * Otherwise the link goes to a browser, so the operating system passes it to the JetBrains daemon or Toolbox,
+   * which picks the IDE.
+   */
+  override fun processWithProtocolCommand(uri: URI, project: Project?): Boolean {
+    if (!JBProtocolCommand.SCHEME.equals(uri.scheme, ignoreCase = true)) return false
+    if (!JBProtocolCommand.hasCommand(uri.toString().substringAfter(URLUtil.SCHEME_SEPARATOR))) return false
+    runInBackground(project = null) { CommandLineProcessor.processProtocolCommand(uri.toString()) }
+    return true
   }
 
   override fun canBrowse(project: Project?, uri: String): Boolean {
@@ -120,16 +132,6 @@ open class BrowserLauncherImpl : BrowserLauncherAppless() {
     return url
   }
 
-  override fun substituteBrowser(browserPath: String): WebBrowser? {
-    val browserManager = WebBrowserManager.getInstance()
-    if (browserManager.getDefaultBrowserPolicy() == DefaultBrowserPolicy.FIRST || SystemInfo.isMac && "open" == browserPath) {
-      val firstActiveBrowser = browserManager.firstActiveBrowser
-      if (firstActiveBrowser != null) return firstActiveBrowser
-    }
-
-    return null
-  }
-
   override fun showError(message: @NotificationContent String?, project: Project?, browser: WebBrowser?, retry: (() -> Unit)?) {
     val title = IdeBundle.message(if (retry != null) "notification.title.browser.config.problem" else "notification.title.cannot.open")
     val content = message ?: IdeBundle.message("unknown.error")
@@ -137,10 +139,8 @@ open class BrowserLauncherImpl : BrowserLauncherAppless() {
       .apply {
         if (retry != null) {
           addAction(NotificationAction.createSimpleExpiring(IdeBundle.message("button.fix")) {
-            val browserSettings = BrowserSettings()
-            val initializer = browser?.let { Runnable { browserSettings.selectBrowser(it) } }
-            if (ShowSettingsUtil.getInstance().editConfigurable(project, browserSettings, initializer)) {
-              retry.invoke()
+            ShowSettingsUtil.getInstance().showSettingsDialog(project, BrowserSettings::class.java) { settings ->
+              browser?.let { settings.selectBrowser(it) }
             }
           })
         }

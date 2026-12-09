@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.tracing.rt` start
@@ -16,30 +17,12 @@ jvm_library(
     visibility = ["//visibility:public"],
     deps = ["//libraries/jetbrains/annotations"],
 )
-
-jvm_library(
-    name = "tracing-rt_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.tracing.rt",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":tracing-rt",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.tracing.rt` end
 
 ### auto-generated section `iml intellij.platform.tracing.rt` start
-exports_files(
-    [
-        "intellij.platform.tracing.rt.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.tracing.rt",
+    resources = False,
+    target = "tracing-rt",
 )
 ### auto-generated section `iml intellij.platform.tracing.rt` end

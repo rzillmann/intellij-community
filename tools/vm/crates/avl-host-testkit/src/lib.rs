@@ -17,8 +17,8 @@ use std::fmt::Debug;
 use std::path::Path;
 use std::sync::Arc;
 
-use avl_base::config::{HostOs, MacosHost, WORKSPACE_DIR};
-use avl_base::report::{Buffer, Mode, Terminal};
+use avl_base::config::{HostFacts, HostOs, MacosHost, WORKSPACE_DIR};
+use avl_base::report::Buffer;
 use avl_base::{Backend, Config, Environment, GuestOs, Outcome, Refusal, Reporter, Selection};
 use avl_host_sys::{Interrupts, Runner};
 
@@ -60,12 +60,9 @@ pub fn quiet() -> Reporter {
     Reporter::in_memory("vm-test").0
 }
 
-/// A reporter in human mode over a buffer, so a test can read what was said. Human mode and not `--stream`,
-/// because prose is the rendering a person reads.
+/// [`Reporter::in_memory_prose`] of `vm`, so a test can read what was said.
 pub fn prose() -> (Reporter, Buffer) {
-    let (reporter, _, stderr) = Reporter::in_memory("vm");
-    reporter.set_mode(Mode::Human(Terminal::default()));
-    (reporter, stderr)
+    Reporter::in_memory_prose("vm")
 }
 
 /// Settings over an environment, with the skill directory under `root`.
@@ -80,12 +77,16 @@ pub fn load_config(backend: Backend, guest_os: GuestOs, environment: &[(String, 
 
 /// The macOS release every fixture loads on: macOS 26 on Apple silicon, the first release that runs Apple `container`
 /// by default. Pinned and not read from the host, so a suite resolves the same engine on every macOS release. A suite
-/// that needs one engine still chooses it ([`crate::pool::HostPoolBuilder::with_lima_engine`],
-/// [`crate::pool::HostPoolBuilder::with_container_engine`]).
+/// that needs one engine still chooses it: [`crate::pool::HostPoolBuilder::with_container_engine`] runs Apple
+/// `container`, and `DOCKER_BIN` or `DOCKER_HOST` names the host engine.
 pub const FIXTURE_MACOS: MacosHost = MacosHost {
     major: 26,
     apple_silicon: true,
 };
+
+/// The host memory every fixture loads on: 64 GiB, so the Apple `container` pool keeps its floor of two slots
+/// (`avl_base::config::default_docker_slots`) and no suite depends on the memory of the test host.
+pub const FIXTURE_HOST_MEMORY_MIB: u64 = 64 * 1024;
 
 /// [`load_config`] as a controller on `host` resolves it, for a fixture of a macOS host on every host.
 pub fn load_config_on(host: HostOs, backend: Backend, guest_os: GuestOs, environment: &[(String, String)], root: &Path) -> Config {
@@ -104,7 +105,10 @@ pub fn load_config_on_release(
     let environment = Environment::from_pairs(environment.iter().cloned());
     Config::load_on(
         host,
-        Some(macos),
+        HostFacts {
+            macos: Some(macos),
+            memory_mib: Some(FIXTURE_HOST_MEMORY_MIB),
+        },
         Selection { backend, guest_os },
         &environment,
         &root.join(WORKSPACE_DIR),

@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.credentialStore.keePass
 
 import com.intellij.credentialStore.CredentialAttributes
@@ -17,7 +17,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
@@ -73,7 +73,7 @@ internal class KeePassCredentialStore(
   }
 
   init {
-    messageBusConnection?.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+    messageBusConnection?.subscribe(VirtualFileManager.VFS_CHANGES_BG, object : BulkFileListenerBackgroundable {
       override fun after(events: List<VFileEvent>) {
         if (events.any { (it is VFileContentChangeEvent || it is VFileCreateEvent) && it.path.toNioPathOrNull() == dbFile }) {
           val currentTimestamp = Files.getLastModifiedTime(dbFile).toMillis()
@@ -165,7 +165,7 @@ internal class KeePassCredentialStore(
 }
 
 class InMemoryCredentialStore : BaseKeePassCredentialStore() {
-  override val db = KeePassDatabase()
+  override val db: KeePassDatabase = KeePassDatabase()
 
   override fun markDirty() {}
 }
@@ -185,6 +185,6 @@ internal fun saveDatabase(dbFile: Path, db: KeePassDatabase, mainKey: MainKey, m
 
 internal fun copyTo(from: Map<CredentialAttributes, Credentials>, store: CredentialStore) {
   for ((k, v) in from) {
-    store.set(k, v)
+    store[k] = v
   }
 }

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -23,51 +24,28 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
+        "//java/java-syntax:syntax",
+    ],
+    deps = [
+        # do not sort,
         "//java/java-psi-api:psi",
         "//java/java-psi-impl:psi-impl",
         "//platform/core-api:core",
         "//libraries/fastutil",
-        "//java/java-syntax:syntax",
         "//java/java-frontback-psi-api:frontback-psi",
         "//platform/core-impl",
         "//platform/util",
     ],
 )
-
-jvm_library(
-    name = "indexing-serializers_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.java.indexing.serializers",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":indexing-serializers",
-        "//java/java-psi-api:psi_test_lib",
-        "//java/java-psi-impl:psi-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//java/java-syntax:syntax_test_lib",
-        "//java/java-frontback-psi-api:frontback-psi_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/util:util_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.indexing.serializers` end
 
 ### auto-generated section `iml intellij.java.indexing.serializers` start
-exports_files(
-    [
-        "intellij.java.indexing.serializers.iml",
-        "resources/intellij.java.indexing.serializers.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.indexing.serializers",
+    descriptors = ["resources/intellij.java.indexing.serializers.xml"],
+    target = "indexing-serializers",
 )
 ### auto-generated section `iml intellij.java.indexing.serializers` end

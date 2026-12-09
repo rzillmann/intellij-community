@@ -6,6 +6,7 @@ import com.intellij.debugger.JavaDebuggerBundle;
 import com.intellij.debugger.codeinsight.RuntimeTypeEvaluator;
 import com.intellij.debugger.engine.DebuggerUtils;
 import com.intellij.debugger.engine.evaluation.EvaluateException;
+import com.intellij.lang.Language;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.psi.JavaPsiFacade;
@@ -22,11 +23,14 @@ import com.intellij.psi.PsiType;
 import com.intellij.psi.PsiTypeCastExpression;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.util.PsiTreeUtil;
+import com.intellij.psi.util.PsiTypesUtil;
 import com.intellij.psi.util.PsiUtil;
 import com.intellij.util.IncorrectOperationException;
 import com.sun.jdi.ObjectReference;
 import com.sun.jdi.ReferenceType;
 import com.sun.jdi.Value;
+import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashSet;
@@ -60,7 +64,12 @@ public final class DebuggerTreeNodeExpression {
 
     boolean castNeeded = true;
 
-    if (thisClass != null) {
+    if (howToEvaluateThisValue instanceof ObjectReference reference &&
+        reference.referenceType().name().equals(howToEvaluateThisDeclaredType)) {
+      // The declared type is the runtime type, no cast is needed.
+      castNeeded = false;
+    }
+    else if (thisClass != null) {
       PsiType type = howToEvaluateThis.getType();
       if (type == null && howToEvaluateThisDeclaredType != null) {
         // If Java resolver cannot get the type of the expression,
@@ -70,7 +79,7 @@ public final class DebuggerTreeNodeExpression {
       if (type != null) {
         if (type instanceof PsiClassType classType) {
           PsiClass psiClass = classType.resolve();
-          if (psiClass != null && (psiClass == thisClass || psiClass.isInheritor(thisClass, true))) {
+          if (psiClass != null && (psiClass.isEquivalentTo(thisClass) || psiClass.isInheritor(thisClass, true))) {
             castNeeded = false;
           }
         }
@@ -81,7 +90,14 @@ public final class DebuggerTreeNodeExpression {
     }
 
     if (castNeeded) {
-      howToEvaluateThis = castToRuntimeType(howToEvaluateThis, howToEvaluateThisValue);
+      if (thisClass != null && isObjectWithoutPsiClass(howToEvaluateThisValue, howToEvaluateThis.getProject())) {
+        // If the object does not have a PSI class, we cannot cast it to the runtime type.
+        // Instead, we cast to `thisClass`.
+        howToEvaluateThis = castToType(howToEvaluateThis, PsiTypesUtil.getClassType(thisClass));
+      }
+      else {
+        howToEvaluateThis = castToRuntimeType(howToEvaluateThis, howToEvaluateThisValue);
+      }
     }
 
     ChangeContextUtil.encodeContextInfo(result, false);
@@ -98,6 +114,7 @@ public final class DebuggerTreeNodeExpression {
       PsiExpression res = JavaPsiFacade.getElementFactory(howToEvaluateThis.getProject())
         .createExpressionFromText(psiExpression.getText(), howToEvaluateThis.getContext());
       res.putUserData(ADDITIONAL_IMPORTS_KEY, howToEvaluateThis.getUserData(ADDITIONAL_IMPORTS_KEY));
+      res.putUserData(WATCH_ROOT_KEY, howToEvaluateThis.getUserData(WATCH_ROOT_KEY));
       return res;
     }
     catch (IncorrectOperationException e) {
@@ -105,7 +122,34 @@ public final class DebuggerTreeNodeExpression {
     }
   }
 
+  /**
+   * Returns {@code true} if {@code value} is an object whose runtime class has no PSI class.
+   * An example is a Kotlin anonymous object.
+   */
+  private static boolean isObjectWithoutPsiClass(Value value, Project project) {
+    return value instanceof ObjectReference reference &&
+           DebuggerUtils.findClass(reference.referenceType().name(), project, GlobalSearchScope.allScope(project)) == null;
+  }
+
   public static final Key<Set<String>> ADDITIONAL_IMPORTS_KEY = Key.create("ADDITIONAL_IMPORTS");
+
+  /**
+   * The Java name of the value of a watch written in another language, the root of its children's tree evaluation.
+   * Not a valid name in such a language, so it cannot clash with the watch text.
+   */
+  @ApiStatus.Internal
+  public static final String WATCH_ROOT_NAME = "$debuggerWatch$";
+
+  /**
+   * The watch whose value {@link #WATCH_ROOT_NAME} stands for, kept on a tree evaluation built on it.
+   * The language's {@link com.intellij.debugger.engine.evaluation.DebuggerEvaluationExpressionConverter} puts {@code text} in its place.
+   */
+  @ApiStatus.Internal
+  public static final Key<WatchRoot> WATCH_ROOT_KEY = Key.create("DEBUGGER_WATCH_ROOT");
+
+  @ApiStatus.Internal
+  public record WatchRoot(@NotNull String text, @NotNull Language language) {
+  }
 
   public static PsiExpression castToRuntimeType(PsiExpression expression, Value value) throws EvaluateException {
     if (!(value instanceof ObjectReference reference)) {
@@ -124,7 +168,11 @@ public final class DebuggerTreeNodeExpression {
       return expression;
     }
 
-    PsiElementFactory elementFactory = JavaPsiFacade.getElementFactory(project);
+    return castToType(expression, type);
+  }
+
+  private static PsiExpression castToType(PsiExpression expression, PsiType type) throws EvaluateException {
+    PsiElementFactory elementFactory = JavaPsiFacade.getElementFactory(expression.getProject());
     String typeName = type.getCanonicalText();
     try {
       PsiParenthesizedExpression parenthExpression = (PsiParenthesizedExpression)elementFactory.createExpressionFromText(
@@ -137,6 +185,7 @@ public final class DebuggerTreeNodeExpression {
       }
       imports.add(typeName);
       parenthExpression.putUserData(ADDITIONAL_IMPORTS_KEY, imports);
+      parenthExpression.putUserData(WATCH_ROOT_KEY, expression.getUserData(WATCH_ROOT_KEY));
       return parenthExpression;
     }
     catch (IncorrectOperationException e) {

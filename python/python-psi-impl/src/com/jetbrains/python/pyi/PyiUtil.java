@@ -1,7 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.pyi;
 
-import com.intellij.openapi.projectRoots.Sdk;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
@@ -21,8 +22,10 @@ import com.jetbrains.python.psi.PyFile;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyKnownDecorator;
 import com.jetbrains.python.psi.PyKnownDecoratorUtil;
+import com.jetbrains.python.psi.PyQualifiedNameOwner;
 import com.jetbrains.python.psi.PyTypedElement;
 import com.jetbrains.python.psi.PyUtil;
+import com.jetbrains.python.psi.resolve.MainPythonSdkKt;
 import com.jetbrains.python.psi.resolve.PyQualifiedNameResolveContext;
 import com.jetbrains.python.psi.resolve.PyResolveContext;
 import com.jetbrains.python.psi.resolve.PyResolveImportUtil;
@@ -31,7 +34,6 @@ import com.jetbrains.python.psi.resolve.RatedResolveResult;
 import com.jetbrains.python.psi.types.PyClassLikeType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
-import com.jetbrains.python.sdk.PythonSdkUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -63,18 +65,13 @@ public final class PyiUtil {
     if (!(file instanceof PyiFile)) return null;
 
     // PY-38169 special case definitions in typing.pyi as stubs for definitions in `_collections_abc`/`_collections`
-    final var pyClass = (element instanceof PyClass elementClass ? elementClass : PsiTreeUtil.getParentOfType(element, PyClass.class));
-    if (pyClass != null) {
-      final var typingRedirection = PyTypeShed.INSTANCE.getTypingRedirections().get(pyClass.getQualifiedName());
-
-      if (typingRedirection != null) {
-        final var result = PyResolveImportUtil.resolveQualifiedName(
-          QualifiedName.fromDottedString(typingRedirection),
-          PyResolveImportUtil.fromFoothold(element).copyWithoutStubs().copyWithMembers()
-        );
-        if (result.isEmpty()) return null;
-        return result.get(0);
-      }
+    final String typingRedirection = findTypingRedirection(element);
+    if (typingRedirection != null) {
+      final PsiElement redirected = ContainerUtil.getFirstItem(PyResolveImportUtil.resolveQualifiedName(
+        QualifiedName.fromDottedString(typingRedirection),
+        PyResolveImportUtil.fromFoothold(element).copyWithoutStubs().copyWithMembers()
+      ));
+      if (redirected != null && !isInSkeleton(redirected)) return redirected;
     }
 
     final PyFile originalFile = getOriginalFile((PyiFile)file);
@@ -105,6 +102,21 @@ public final class PyiUtil {
   }
 
   /**
+   * Returns the qualified name of the real definition of a {@code typing.pyi} declaration that {@code element} is in.
+   * A member of a class gives the redirection of its class. A top-level declaration, such as {@code typing.Callable}, gives its own.
+   */
+  private static @Nullable String findTypingRedirection(@NotNull PyElement element) {
+    // Not getParentOfType: it walks the PSI parents and loads the AST of the .pyi file
+    final PyClass pyClass = element instanceof PyClass elementClass
+                            ? elementClass
+                            : PsiTreeUtil.getStubOrPsiParentOfType(element, PyClass.class);
+    final PyQualifiedNameOwner owner = pyClass != null ? pyClass : ObjectUtils.tryCast(element, PyQualifiedNameOwner.class);
+    if (owner == null) return null;
+    final String qualifiedName = owner.getQualifiedName();
+    return qualifiedName != null ? PyTypeShed.INSTANCE.getTypingRedirections().get(qualifiedName) : null;
+  }
+
+  /**
    * Finds the element that navigation from {@code source} to {@code target} must open.
    * <p>
    * A stub target maps to its implementation when {@code source} is outside of a stub.
@@ -116,13 +128,16 @@ public final class PyiUtil {
     return original == null || isInSkeleton(original) ? target : original;
   }
 
-  private static boolean isInSkeleton(@NotNull PsiElement element) {
+  /**
+   * Checks if {@code element} is in a skeleton that the IDE generated for a binary module of the interpreter.
+   */
+  public static boolean isInSkeleton(@NotNull PsiElement element) {
     if (!(element.getContainingFile() instanceof PyFile file) || file instanceof PyiFile) return false;
     final VirtualFile virtualFile = file.getVirtualFile();
     if (virtualFile == null) return false;
-    final Sdk sdk = PythonSdkUtil.findPythonSdk(file);
-    if (sdk == null) return false;
-    final VirtualFile skeletonsDir = PythonSdkUtil.findSkeletonsDir(sdk);
+    final PythonInterpreter interpreter = MainPythonSdkKt.pythonInterpreterIfReady(file);
+    if (interpreter == null) return false;
+    final VirtualFile skeletonsDir = PythonInterpreterExtKt.skeletonsDirectory(interpreter);
     return skeletonsDir != null && VfsUtilCore.isAncestor(skeletonsDir, virtualFile, false);
   }
 
@@ -148,10 +163,8 @@ public final class PyiUtil {
   }
 
   public static boolean isOverload(@NotNull PsiElement element, @NotNull TypeEvalContext context) {
-    final PyKnownDecorator overload = PyKnownDecorator.TYPING_OVERLOAD;
-
-    return element instanceof PyFunction &&
-           PyKnownDecoratorUtil.getKnownDecorators((PyFunction)element, context).contains(overload);
+    return element instanceof PyFunction function &&
+           PyKnownDecoratorUtil.knownDecoratorsOf(function, context).contains(PyKnownDecorator.TYPING_OVERLOAD);
   }
 
   /**

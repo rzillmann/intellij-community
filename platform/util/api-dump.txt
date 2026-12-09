@@ -1036,6 +1036,7 @@ f:com.intellij.util.EmptyConsumer
 f:com.intellij.util.EnvironmentUtil
 - s:getEnvironmentMap():java.util.Map
 - s:getValue(java.lang.String):java.lang.String
+- s:getValueForLogging(java.lang.String,java.lang.String):java.lang.String
 - s:inlineParentOccurrences(java.util.Map):V
 - s:inlineParentOccurrences(java.util.Map,java.util.Map):V
 - s:inlineParentOccurrences(java.util.Map,java.util.Map,Z):V
@@ -1340,6 +1341,36 @@ com.intellij.util.containers.ConcurrentLongIntMap$LongIntConsumer
 - a:accept(J,I):V
 com.intellij.util.containers.ConcurrentLongIntMap$LongIntToIntFunction
 - a:apply(J,I):I
+com.intellij.util.containers.ConcurrentLongLongMap
+- a:clear():V
+- a:compute(J,com.intellij.util.containers.ConcurrentLongLongMap$LongLongToLongFunction):J
+- a:computeIfAbsent(J,java.util.function.LongUnaryOperator):J
+- a:computeIfPresent(J,com.intellij.util.containers.ConcurrentLongLongMap$LongLongToLongFunction):J
+- a:containsKey(J):Z
+- a:containsValue(J):Z
+- a:entrySet():java.util.Set
+- a:forEach(com.intellij.util.containers.ConcurrentLongLongMap$LongLongConsumer):V
+- a:get(J):J
+- a:getOrDefault(J,J):J
+- a:isEmpty():Z
+- a:keys():J[]
+- a:mappingCount():J
+- a:merge(J,J,com.intellij.util.containers.ConcurrentLongLongMap$LongLongToLongFunction):J
+- a:put(J,J):J
+- a:putIfAbsent(J,J):J
+- a:remove(J):J
+- a:remove(J,J):Z
+- a:replace(J,J):J
+- a:replace(J,J,J):Z
+- a:replaceAll(com.intellij.util.containers.ConcurrentLongLongMap$LongLongToLongFunction):V
+- a:size():I
+com.intellij.util.containers.ConcurrentLongLongMap$Entry
+- a:getKey():J
+- a:getValue():J
+com.intellij.util.containers.ConcurrentLongLongMap$LongLongConsumer
+- a:accept(J,J):V
+com.intellij.util.containers.ConcurrentLongLongMap$LongLongToLongFunction
+- a:apply(J,J):J
 com.intellij.util.containers.ConcurrentLongObjectMap
 - a:cacheOrGet(J,java.lang.Object):java.lang.Object
 - a:clear():V
@@ -1779,6 +1810,7 @@ com.intellij.util.diff.FlyweightCapableTreeStructure
 - a:getParent(java.lang.Object):java.lang.Object
 - a:getRoot():java.lang.Object
 - a:getStartOffset(java.lang.Object):I
+- getTextLength(java.lang.Object):I
 - a:toString(java.lang.Object):java.lang.CharSequence
 f:com.intellij.util.execution.ParametersListUtil
 - s:escape(java.lang.CharSequence):java.lang.String
@@ -1897,6 +1929,9 @@ com.intellij.util.indexing.impl.IndexStorage
 - a:updateValue(java.lang.Object,I,java.lang.Object):V
 com.intellij.util.io.AppendablePersistentMap$ValueDataAppender
 - a:append(java.io.DataOutput):V
+com.intellij.util.io.AppendableWithRead
+- java.lang.Appendable
+- a:getString():java.lang.String
 a:com.intellij.util.io.BaseDataReader
 - <init>(com.intellij.util.io.BaseDataReader$SleepingPolicy):V
 - p:start(java.lang.String):V
@@ -2006,6 +2041,7 @@ f:com.intellij.util.io.IOUtil
 - s:readStringList(java.io.DataInput):java.util.List
 - s:readUTF(java.io.DataInput):java.lang.String
 a:com.intellij.util.io.InlineKeyDescriptor
+- com.intellij.util.containers.hash.EqualityPolicy
 - com.intellij.util.io.KeyDescriptor
 - <init>():V
 c:com.intellij.util.io.IntInlineKeyDescriptor
@@ -2016,6 +2052,46 @@ com.intellij.util.io.KeyDescriptor
 - com.intellij.util.io.DataExternalizer
 - a:getHashCode(java.lang.Object):I
 - a:save(java.io.DataOutput,java.lang.Object):V
+com.intellij.util.io.Out
+- a:append(B[]):com.intellij.util.io.Out
+- a:appendText(java.lang.CharSequence):com.intellij.util.io.Out
+- close():V
+- a:length():J
+- a:sizeInBytes():J
+- a:toAppendable():java.lang.Appendable
+- a:toOutputStream():java.io.OutputStream
+a:com.intellij.util.io.Out$BaseOut
+- com.intellij.util.io.Out
+- <init>():V
+- append(B[]):com.intellij.util.io.Out
+- p:append(B[],Z):com.intellij.util.io.Out
+- p:appendImpl(B[]):com.intellij.util.io.Out
+- appendText(java.lang.CharSequence):com.intellij.util.io.Out
+- getString():java.lang.String
+- length():J
+- toAppendable():java.lang.Appendable
+- toOutputStream():java.io.OutputStream
+f:com.intellij.util.io.Out$FromStream
+- com.intellij.util.io.Out$BaseOut
+- <init>(java.io.OutputStream):V
+- close():V
+- sizeInBytes():J
+f:com.intellij.util.io.Out$Readable
+- com.intellij.util.io.Out$BaseOut
+- <init>():V
+- <init>(I):V
+- getString():java.lang.String
+- sizeInBytes():J
+- toBytes():B[]
+a:com.intellij.util.io.Out$Wrapper
+- com.intellij.util.io.Out$BaseOut
+- <init>(com.intellij.util.io.Out):V
+- append(B[]):com.intellij.util.io.Out
+- appendText(java.lang.CharSequence):com.intellij.util.io.Out
+- close():V
+- getDelegate():com.intellij.util.io.Out
+- length():J
+- sizeInBytes():J
 f:com.intellij.util.io.PersistentHashMap
 - com.intellij.util.io.AppendablePersistentMap
 - close():V
@@ -2156,8 +2232,6 @@ f:com.intellij.util.system.OS$LinuxInfo
 - isUnderWsl():Z
 f:com.intellij.util.system.OS$MacOsInfo
 - com.intellij.util.system.OS$OsInfo
-f:com.intellij.util.system.OS$OHOSInfo
-- com.intellij.util.system.OS$UnixInfo
 com.intellij.util.system.OS$OsInfo
 c:com.intellij.util.system.OS$UnixInfo
 - com.intellij.util.system.OS$OsInfo

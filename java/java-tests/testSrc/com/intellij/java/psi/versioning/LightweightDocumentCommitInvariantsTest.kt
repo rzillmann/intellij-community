@@ -2,34 +2,46 @@
 package com.intellij.java.psi.versioning
 
 import com.intellij.ide.IdeEventQueue
+import com.intellij.ide.highlighter.JavaFileType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.application.readAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.command.undo.UndoUtil
 import com.intellij.openapi.command.writeCommandAction
+import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.TextRange
+import com.intellij.platform.util.coroutines.childScope
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiTreeChangeAdapter
 import com.intellij.psi.PsiTreeChangeEvent
 import com.intellij.psi.SmartPointerManager
 import com.intellij.psi.impl.DocumentCommitProcessor
+import com.intellij.psi.impl.IsolatedTimelineWatcher
 import com.intellij.psi.impl.PsiDocumentManagerBase
 import com.intellij.psi.impl.PsiDocumentManagerEx
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning
+import com.intellij.psi.impl.source.tree.mvcc.PsiVersioningGarbageCollector
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.PsiVersioningService
 import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.PsiTestUtil
+import com.intellij.testFramework.common.DEFAULT_TEST_TIMEOUT
 import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.common.waitUntil
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.TestDisposable
 import com.intellij.testFramework.junit5.fixture.editorFixture
@@ -38,8 +50,11 @@ import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.psiFileFixture
 import com.intellij.testFramework.junit5.fixture.sourceRootFixture
 import com.intellij.util.IncorrectOperationException
+import com.intellij.util.LocalTimeCounter
 import com.intellij.util.concurrency.ThreadingAssertions
+import com.intellij.util.ref.GCWatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
@@ -47,6 +62,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 @TestApplication
 internal class LightweightDocumentCommitInvariantsTest {
@@ -121,8 +138,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * `doCommitLightweight` must set the commit flag before it calls the document commit processor.
    *
    * ```
@@ -172,9 +187,6 @@ internal class LightweightDocumentCommitInvariantsTest {
     }
   }
 
-  /**
-   * AI-generated test.
-   */
   @Test
   fun `lightweight commit does not publish document commit side effects`(@TestDisposable disposable: Disposable) = runVersionedTest {
     val document = editor.document
@@ -232,8 +244,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * Smart pointers are not versioned, so a lightweight commit must leave every pointer of the main timeline alone. The
    * commit must not run `updatePointers`, which shifts a range by the pending events, and must not run
    * `updatePointerTargetsAfterReparse`, which re-anchors a pointer that has a cached element.
@@ -300,8 +310,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * The scenario that the separate state holder exists for. A forked timeline keeps its own last committed text, so a
    * later computation in the same timeline reparses from that text and not from the published one.
    *
@@ -374,8 +382,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * The main version counter advances in every write action, but the pending state of a document must not. It ends only
    * when the document is published.
    *
@@ -414,8 +420,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * A publish retires the event log that a forked watermark points into, so a publish must drop the baseline of every
    * forked timeline of that document.
    *
@@ -467,8 +471,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * A forked baseline belongs to one exclusive version, so a commit in one timeline must not commit another one.
    *
    * Note that `doForkTimeline` derives the forked version from the current main version. Two forks taken with no write
@@ -522,8 +524,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * The answer to "does this document wait for a commit?" belongs to one document, not to the whole timeline. A single
    * flag for every document reported one answer for all of them.
    *
@@ -564,8 +564,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * Both `performWhenAllCommitted` methods need the main timeline queue of uncommitted documents, and they schedule a
    * commit that publishes to the main timeline. A versioned computation must not use either.
    *
@@ -601,8 +599,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test
-   *
    * A publish must end the isolated timeline of the document.
    *
    * The forked version stays frozen as long as the timeline lives, and a frozen version holds the cleanup barrier of
@@ -646,8 +642,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test
-   *
    * A block that commits nothing must end the isolated timeline of the document.
    *
    * The document has no pending change here, so no lightweight commit records a forked baseline. A later call reads the
@@ -680,8 +674,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test
-   *
    * A second call for the same document must reuse the timeline of the first one, so it reparses from its own last
    * commit instead of the published text.
    *
@@ -759,8 +751,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test
-   *
    * Each document has its own isolated timeline, so a nested call for another document would run that document on a
    * timeline that does not belong to it.
    *
@@ -796,8 +786,6 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
-   * AI-generated test.
-   *
    * The central invariant of a lightweight commit: the baseline that the fork records is the text that its committed PSI matches.
    *
    * ```
@@ -911,17 +899,144 @@ internal class LightweightDocumentCommitInvariantsTest {
   }
 
   /**
+   * The isolated timeline of a document must end when the document becomes weakly reachable.
+   *
+   * ```
+   * allowIsolatedCommits(lightDocument) { commitDocument(lightDocument) }
+   * assert one more forked version is frozen      // the timeline outlives the block
+   * run the version cleanup                       // the document is alive, so the timeline stays
+   * collect lightDocument
+   * wait until the frozen forked versions are back to the initial set
+   * ```
+   */
+  @Test
+  fun `the isolated timeline of a collected document releases its forked version`() = runVersionedTest(timeout = 90.seconds) {
+    val collector = ApplicationManager.getApplication().service<PsiVersioningGarbageCollector>()
+    val before = frozenForkedVersions()
+
+    val documentRef = withContext(Dispatchers.UiWithModelAccess) {
+      commitLightDocumentInIsolatedTimeline()
+    }
+    Assertions.assertEquals(before.size + 1, frozenForkedVersions().size,
+                            "The isolated timeline must outlive the block, so the next call reuses it")
+
+    collector.cleanupNow()
+    Assertions.assertEquals(before.size + 1, frozenForkedVersions().size,
+                            "The cleanup must keep the isolated timeline of a live document")
+
+    GCWatcher.fromClearedRef(documentRef).ensureCollected()
+
+    waitUntil({ "The isolated timeline of a collected document must release its forked version: ${frozenForkedVersions()} != $before" },
+              timeout = 60.seconds) {
+      frozenForkedVersions() == before
+    }
+  }
+
+  /**
+   * A publish ends the isolated timeline, so it must also stop the liveness check of the timeline.
+   *
+   * ```
+   * allowIsolatedCommits(document) { commitDocument(document) }
+   * assert one more watch is active
+   * writeAction { commitDocument(document) }       // the publish retires the timeline
+   * assert the watch count is back to the start value
+   * ```
+   */
+  @Test
+  fun `a publish stops the liveness check of the isolated timeline`() = runVersionedTest {
+    val watcher = IsolatedTimelineWatcher.getInstance(project) ?: error("The project must have the isolated timeline watcher")
+    val documentManager = PsiDocumentManager.getInstance(project)
+    val document = editor.document
+    resetToBaseText(document)
+    val before = watcher.activeWatchCount()
+
+    withContext(Dispatchers.UiWithModelAccess) {
+      WriteCommandAction.runWriteCommandAction(project) {
+        document.setText(UPDATED_TEXT)
+      }
+      documentManager.allowIsolatedCommits(document) {
+        documentManager.commitDocument(document)
+      }
+    }
+    Assertions.assertEquals(before + 1, watcher.activeWatchCount(), "A new isolated timeline must start a liveness check")
+
+    writeCommandAction(project, "") {
+      documentManager.commitDocument(document)
+    }
+    Assertions.assertEquals(before, watcher.activeWatchCount(), "A publish must stop the liveness check of the isolated timeline")
+  }
+
+  /**
+   * The cancellation of the project scope must end each watched timeline exactly once, also for a live document.
+   * A watch that starts after the cancellation must end at once.
+   * The test uses its own scope, so it does not close the shared project of the fixture.
+   */
+  @Test
+  fun `the cancellation of the watcher scope ends each watched timeline`() = timeoutRunBlocking(context = Dispatchers.Default) {
+    val scope = childScope("isolated timeline watcher")
+    val watcher = IsolatedTimelineWatcher(scope)
+    val firstDocument = DocumentImpl("first")
+    val secondDocument = DocumentImpl("second")
+    val firstEnds = AtomicInteger()
+    val secondEnds = AtomicInteger()
+    watcher.watch(firstDocument) { firstEnds.incrementAndGet() }
+    watcher.watch(secondDocument) { secondEnds.incrementAndGet() }
+    Assertions.assertEquals(2, watcher.activeWatchCount())
+
+    scope.cancel()
+    waitUntil({ "Each watch must end after the cancellation: ${firstEnds.get()}, ${secondEnds.get()}, ${watcher.activeWatchCount()}" }) {
+      firstEnds.get() == 1 && secondEnds.get() == 1 && watcher.activeWatchCount() == 0
+    }
+
+    val lateEnds = AtomicInteger()
+    watcher.watch(DocumentImpl("late")) { lateEnds.incrementAndGet() }
+    Assertions.assertEquals(1, lateEnds.get(), "A watch after the cancellation must end at once")
+    Assertions.assertEquals(0, watcher.activeWatchCount())
+
+    Assertions.assertEquals(1, firstEnds.get(), "A watch must end only once")
+    Assertions.assertEquals(1, secondEnds.get(), "A watch must end only once")
+    // The documents stay strongly reachable until here, so only the cancellation can end their watches.
+    Assertions.assertEquals("first", firstDocument.text)
+    Assertions.assertEquals("second", secondDocument.text)
+  }
+
+  /**
+   * Creates a document that only the returned reference holds, and leaves an isolated timeline with a forked commit for it.
+   *
+   * This function does not suspend, so no coroutine frame keeps the document after it returns.
+   */
+  private fun commitLightDocumentInIsolatedTimeline(): Ref<Document> {
+    val documentManager = PsiDocumentManager.getInstance(project)
+    val document = runReadActionBlocking {
+      val psiFile = PsiFileFactory.getInstance(project)
+        .createFileFromText("Light.java", JavaFileType.INSTANCE, BASE_TEXT, LocalTimeCounter.currentTime(), true)
+      documentManager.getDocument(psiFile) ?: error("A light PSI file with the event system enabled must have a document")
+    }
+    // The undo stack would hold the document strongly.
+    UndoUtil.disableUndoFor(document)
+    ApplicationManager.getApplication().runWriteAction {
+      document.setText(UPDATED_TEXT)
+    }
+    documentManager.allowIsolatedCommits(document) {
+      documentManager.commitDocument(document)
+      Assertions.assertEquals(UPDATED_TEXT, currentPsiFile(document).text)
+    }
+    Assertions.assertFalse(documentManager.isCommitted(document), "An isolated commit must not publish the document")
+    return Ref(document)
+  }
+
+  /**
    * Returns each frozen version that belongs to a forked timeline. A forked version is an odd one.
    */
   private fun frozenForkedVersions(): Set<Long> {
     return InternalPsiVersioning.PsiVersionRegistry.instance.getFrozenKeys().filterTo(mutableSetOf()) { it % 2 != 0L }
   }
 
-  private fun runVersionedTest(action: suspend () -> Unit) {
+  private fun runVersionedTest(timeout: Duration = DEFAULT_TEST_TIMEOUT, action: suspend () -> Unit) {
     val disposable = Disposer.newDisposable()
     (PsiDocumentManagerBase.getInstance(project) as PsiDocumentManagerBase).disableBackgroundCommit(disposable)
     try {
-      timeoutRunBlocking(context = Dispatchers.Default) {
+      timeoutRunBlocking(timeout = timeout, context = Dispatchers.Default) {
         action()
       }
     } finally {

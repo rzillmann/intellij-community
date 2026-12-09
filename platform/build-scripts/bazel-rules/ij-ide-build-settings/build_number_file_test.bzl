@@ -1,0 +1,101 @@
+"""Analysis tests of `ide_build_number_file` and `ide_build_marker`: the checked-in file or no file without the flag,
+a written file with it. The tests of `installer_stamps_execution_requirements`: `no-remote-cache` with each flag of an
+installer build, and the given requirements without one."""
+
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load(":defs.bzl", "INSTALLER_STAMPS_ATTRS", "installer_stamps_execution_requirements")
+
+_IDE_BUILD_NUMBER = str(Label(":ide_build_number"))
+
+_RequirementsInfo = provider(doc = "The execution requirements that the probe computes.", fields = ["requirements"])
+
+def _requirements_probe_impl(ctx):
+    return [_RequirementsInfo(requirements = installer_stamps_execution_requirements(ctx, {"block-network": "1"}))]
+
+_requirements_probe = rule(implementation = _requirements_probe_impl, attrs = INSTALLER_STAMPS_ATTRS)
+
+def _requirements_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.equals(env, ctx.attr.expected, analysistest.target_under_test(env)[_RequirementsInfo].requirements)
+    return analysistest.end(env)
+
+_STAMPED = {"block-network": "1", "no-remote-cache": "1"}
+
+def _requirements_test(flag):
+    settings = {str(Label(":" + flag)): "1796374740" if flag == "ide_build_date_in_seconds" else "271.4478"} if flag else {}
+    return analysistest.make(_requirements_test_impl, attrs = {"expected": attr.string_dict()}, config_settings = settings)
+
+_requirements_without_flag_test = _requirements_test(None)
+_requirements_build_number_test = _requirements_test("ide_build_number")
+_requirements_build_date_test = _requirements_test("ide_build_date_in_seconds")
+_requirements_git_revision_test = _requirements_test("ide_git_revision")
+_requirements_artifacts_url_test = _requirements_test("ide_plugin_repository_artifacts_url")
+
+def _single_file(env):
+    files = analysistest.target_under_test(env)[DefaultInfo].files.to_list()
+    asserts.equals(env, 1, len(files))
+    return files[0]
+
+def _without_flag_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    file = _single_file(env)
+    asserts.true(env, file.is_source, "without the flag, the file is the checked-in build.txt, not a copy")
+    asserts.equals(env, "build.txt", file.basename)
+    asserts.equals(env, [], analysistest.target_actions(env))
+    return analysistest.end(env)
+
+_without_flag_test = analysistest.make(_without_flag_test_impl)
+
+def _with_flag_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    file = _single_file(env)
+    asserts.false(env, file.is_source)
+    asserts.equals(env, "build.txt", file.basename)
+    actions = analysistest.target_actions(env)
+    asserts.equals(env, 1, len(actions))
+    asserts.equals(env, "FileWrite", actions[0].mnemonic)
+    asserts.equals(env, "263.1", actions[0].content)
+    return analysistest.end(env)
+
+_with_flag_test = analysistest.make(_with_flag_test_impl, config_settings = {_IDE_BUILD_NUMBER: "263.1"})
+
+def _marker_without_flag_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.equals(env, [], analysistest.target_under_test(env)[DefaultInfo].files.to_list())
+    asserts.equals(env, [], analysistest.target_actions(env))
+    return analysistest.end(env)
+
+_marker_without_flag_test = analysistest.make(_marker_without_flag_test_impl)
+
+def _marker_with_flag_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    file = _single_file(env)
+    asserts.equals(env, "build-marker-JB-263.1", file.basename)
+    actions = analysistest.target_actions(env)
+    asserts.equals(env, 1, len(actions))
+    asserts.equals(env, "JB-263.1", actions[0].content)
+    return analysistest.end(env)
+
+_marker_with_flag_test = analysistest.make(_marker_with_flag_test_impl, config_settings = {_IDE_BUILD_NUMBER: "263.1"})
+
+def build_number_file_test_suite(name):
+    _without_flag_test(name = name + "_without_flag", target_under_test = ":ide_build_number_file")
+    _with_flag_test(name = name + "_with_flag", target_under_test = ":ide_build_number_file")
+    _marker_without_flag_test(name = name + "_marker_without_flag", target_under_test = ":test_build_marker")
+    _marker_with_flag_test(name = name + "_marker_with_flag", target_under_test = ":test_build_marker")
+    probe = name + "_requirements_probe"
+    _requirements_probe(name = probe, tags = ["manual"])
+    requirement_tests = {
+        "_requirements_without_flag": (_requirements_without_flag_test, {"block-network": "1"}),
+        "_requirements_build_number": (_requirements_build_number_test, _STAMPED),
+        "_requirements_build_date": (_requirements_build_date_test, _STAMPED),
+        "_requirements_git_revision": (_requirements_git_revision_test, _STAMPED),
+        "_requirements_artifacts_url": (_requirements_artifacts_url_test, _STAMPED),
+    }
+    for suffix, (test, expected) in requirement_tests.items():
+        test(name = name + suffix, target_under_test = ":" + probe, expected = expected)
+    native.test_suite(
+        name = name,
+        tests = [name + "_without_flag", name + "_with_flag", name + "_marker_without_flag", name + "_marker_with_flag"] +
+                [name + suffix for suffix in requirement_tests],
+    )

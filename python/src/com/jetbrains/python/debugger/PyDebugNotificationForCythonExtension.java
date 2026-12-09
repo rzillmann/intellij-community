@@ -1,6 +1,9 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.debugger;
 
+import com.intellij.python.sdk.backend.PythonInterpreter;
+import com.intellij.python.sdk.backend.PythonInterpreterDetails;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
 import com.intellij.execution.ExecutionException;
 import com.intellij.execution.RunManager;
 import com.intellij.execution.RunnerAndConfigurationSettings;
@@ -26,7 +29,6 @@ import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectUtil;
-import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.NlsContexts.DialogMessage;
@@ -39,7 +41,7 @@ import com.jetbrains.python.PyBundle;
 import com.jetbrains.python.run.AbstractPythonRunConfiguration;
 import com.jetbrains.python.run.PythonRunConfiguration;
 import com.jetbrains.python.sdk.PythonEnvUtil;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
@@ -52,6 +54,7 @@ import java.util.Map;
 
 import static com.jetbrains.python.statistics.CythonWarningIdsHolder.CYTHON_EXTENSION_SPEEDS_UP_PYTHON_DEBUGGING;
 
+@ApiStatus.Internal
 public final class PyDebugNotificationForCythonExtension {
   private static final Logger LOG = Logger.getInstance(PyDebugNotificationForCythonExtension.class);
 
@@ -106,7 +109,8 @@ public final class PyDebugNotificationForCythonExtension {
       return true;
     }
     // Temporarily disable notification for Remote interpreters
-    return PythonSdkUtil.isRemote(runConfiguration.getSdk());
+    final PythonInterpreter interpreter = runConfiguration.getPythonInterpreter();
+    return interpreter != null && PythonInterpreterExtKt.isOnTarget(interpreter);
   }
 
   private static void showErrorDialog(Project project, @DialogMessage String message) {
@@ -215,9 +219,9 @@ public final class PyDebugNotificationForCythonExtension {
       if (selectedConfiguration != null) {
         RunConfiguration runConfiguration = selectedConfiguration.getConfiguration();
         if (runConfiguration instanceof PythonRunConfiguration) {
-          Sdk pythonSdk = ((PythonRunConfiguration)runConfiguration ).getSdk();
-          if (pythonSdk != null) {
-            String versionString = pythonSdk.getVersionString();
+          PythonInterpreter interpreter = ((PythonRunConfiguration)runConfiguration).getPythonInterpreter();
+          if (interpreter != null) {
+            String versionString = PythonInterpreterDetails.getInstance(project).version(interpreter);
             if (versionString != null && versionString.length() > pythonStringLength) {
               version = versionString.substring(pythonStringLength, versionString.lastIndexOf('.'));
             }

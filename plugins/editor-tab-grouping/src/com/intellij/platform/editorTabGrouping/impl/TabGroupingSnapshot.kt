@@ -10,9 +10,18 @@ internal class TabGroupingSnapshot(
   val tabs: List<TabInfo>,
   resolve: (VirtualFile) -> TabGroup?,
 ) {
-  val groups: Map<TabInfo, TabGroup?> = tabs.associateWith { (it.`object` as? VirtualFile)?.let(resolve) }
+  val groups: Map<TabInfo, TabGroup?> = tabs.associateWith { tabFile(it)?.let(resolve) }
   val sizes: Map<Pair<Boolean, String>, Int> = tabs.mapNotNull { info -> groups[info]?.let { info.isPinned to it.key } }
     .groupingBy { it }.eachCount()
+  /** The tabs of each group by (isPinned, groupKey), in tab order. */
+  val members: Map<Pair<Boolean, String>, List<TabInfo>> by lazy(LazyThreadSafetyMode.NONE) {
+    val result = LinkedHashMap<Pair<Boolean, String>, MutableList<TabInfo>>()
+    for (info in tabs) {
+      val group = groups[info] ?: continue
+      result.getOrPut(info.isPinned to group.key) { ArrayList() }.add(info)
+    }
+    result
+  }
   val visibleGroupCount: Int = sizes.values.count { it > 1 }
   val largestGroupSize: Int = sizes.values.maxOrNull() ?: 0
   val tabGroups: List<Pair<Boolean, String?>> = tabs.map { it.isPinned to groups[it]?.key }
@@ -21,7 +30,7 @@ internal class TabGroupingSnapshot(
     visibleTabs.forEachIndexed { index, info -> put(info, index) }
   }
   private val excludedSizes = tabs.associateWith { sizes[it.isPinned to groups[it]?.key] ?: 0 }
-  private val byFile = tabs.associateBy { it.`object` }
+  private val byObject = tabs.associateBy { it.`object` }
   private var lastSource: TabInfo? = null
   private var lastPinned = false
   private var lastGroupKey: String? = null
@@ -37,8 +46,7 @@ internal class TabGroupingSnapshot(
 
   fun sourceIndex(source: TabInfo): Int {
     visibleIndices[source]?.let { return it }
-    val file = source.`object` as? VirtualFile ?: return -1
-    return visibleIndices[byFile[file]] ?: -1
+    return visibleIndices[byObject[source.`object` ?: return -1]] ?: -1
   }
 
   fun dropRange(source: TabInfo, groupKey: String?): IntRange {

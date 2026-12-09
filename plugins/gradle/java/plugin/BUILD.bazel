@@ -1,24 +1,26 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.gradle.java.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.gradle.java",
-        "intellij.gradle.java.maven",
-        "intellij.gradle.analysis",
-        "intellij.gradle.dependencyUpdater",
-        "intellij.gradle.java.performance",
-        "intellij.gradle.java.toml",
-        "intellij.gradle.java.groovy",
-        "intellij.gradle.java.groovy.toml",
-        "intellij.gradle.java.groovy.ml",
-        "intellij.gradle.java.coverage",
-        "intellij.gradle.java.properties",
-        "intellij.gradle.jps",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.gradle.java": "//plugins/gradle/java",
+        "intellij.gradle.jps": "//plugins/gradle/jps-plugin:jps",
+        "intellij.gradle.java.maven": "//plugins/gradle-maven:gradle-java-maven",
+        "intellij.gradle.analysis": "//plugins/gradle/intellij.gradle.analysis:analysis",
+        "intellij.gradle.dependencyUpdater": "//plugins/gradle/gradle-dependency-updater:dependencyUpdater",
+        "intellij.gradle.java.performance": "//plugins/gradle/java/performance",
+        "intellij.gradle.java.toml": "//plugins/gradle/java/toml",
+        "intellij.gradle.java.groovy": "//plugins/gradle/java/groovy",
+        "intellij.gradle.java.groovy.toml": "//plugins/gradle/java/groovy/toml",
+        "intellij.gradle.java.groovy.ml": "//plugins/gradle/java/groovy/ml",
+        "intellij.gradle.java.coverage": "//plugins/gradle/java/coverage",
+        "intellij.gradle.java.properties": "//plugins/gradle/java/properties",
+    },
     main_module = "intellij.gradle.java.plugin",
+    module_labels = {"intellij.gradle.java.plugin": "//plugins/gradle/java/plugin"},
 )
 ### auto-generated section `dev intellij.gradle.java.plugin` end
 
@@ -36,26 +38,41 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.gradle.java.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.gradle.java.plugin` end
 
-### auto-generated section `iml intellij.gradle.java.plugin` start
-exports_files(
-    [
-        "intellij.gradle.java.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.gradle.java.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/gradle/java",
+        "//plugins/gradle/jps-plugin:jps_plugin_module",
+        "//plugins/gradle-maven:gradle-java-maven",
+        "//plugins/gradle/intellij.gradle.analysis:analysis",
+        "//plugins/gradle/gradle-dependency-updater:dependencyUpdater",
+        "//plugins/gradle/java/performance",
+        "//plugins/gradle/java/toml",
+        "//plugins/gradle/java/groovy",
+        "//plugins/gradle/java/groovy/toml",
+        "//plugins/gradle/java/groovy/ml",
+        "//plugins/gradle/java/coverage",
+        "//plugins/gradle/java/properties",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//plugins/gradle/profiler",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.gradle.java.plugin` end
+
+### auto-generated section `iml intellij.gradle.java.plugin` start
+jps_module(
+    name = "intellij.gradle.java.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.gradle.java.plugin` end

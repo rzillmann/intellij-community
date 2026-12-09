@@ -86,16 +86,6 @@
 //!   `tart` ones too.
 //! - `volume`, `logs` and anything else exit from [`Answer::Exit`].
 //!
-//! The `limactl` verbs, which only the fake `limactl` answers. One fake holds one instance, the Docker engine, under
-//! the `LIMA_HOME` its caller sets; without one it exits 2:
-//!
-//! - `list --format {{.Status}} <name>` prints [`Answer::LimaState`]. No such file is no instance: exit 1 with the
-//!   "No instance matching" warning, as `limactl` answers.
-//! - `start` copies a template argument (`*.yaml`) to [`LIMA_TEMPLATE_COPY`], then exits from
-//!   [`Answer::LimaStartExit`]. A start that succeeds writes `Running` over [`Answer::LimaState`] and creates the
-//!   forwarded socket `$LIMA_HOME/<name>/sock/docker.sock` as a plain file.
-//! - `stop` writes `Stopped` and removes the socket. `delete` removes the state and `$LIMA_HOME/<name>`.
-//!
 //! The `container` verbs, which only the fake Apple `container` answers. It holds one container in the state file of
 //! the fake `docker`, [`Answer::ContainerState`], and prints it as the Apple CLI does:
 //!
@@ -187,8 +177,6 @@ pub enum Binary {
     Parallels,
     /// The fake `docker`, which `DOCKER_BIN` points at.
     Docker,
-    /// The fake `limactl`, which a suite's Bazel resolves as the pinned one.
-    Limactl,
     /// The fake Apple `container`, which `CONTAINER_BIN` points at.
     Container,
     /// The fake host `curl`, which `AIR_VM_HOST_CURL` points at.
@@ -206,7 +194,6 @@ impl Binary {
             Self::Tart => "tart",
             Self::Parallels => "prlctl",
             Self::Docker => "docker",
-            Self::Limactl => "limactl",
             Self::Container => "container",
             Self::Curl => "curl",
             Self::ContainerLinux => "container.cmd",
@@ -272,6 +259,14 @@ pub enum Answer {
     StateStopped,
     /// `prlctl start` copies this over [`Answer::ListJson`] when it exists.
     StateRunning,
+    /// How many `prlctl exec` calls in a row fail in the channel of `prlctl` before the guest answers: each one prints
+    /// `PrlJob_GetResult: Invalid argument` on stderr, exits 255 and counts the file down.
+    ExecChannelFailures,
+    /// `prlctl start` of a VM that [`Answer::ListJson`] lists as suspended fails as when Apple Virtualization cannot
+    /// restore its saved state: it appends this content, the log lines of the failure, to `parallels.log` beside the
+    /// executable, says "Operation canceled" on stderr, exits 255 and keeps the state. Empty content is a failure that
+    /// logs nothing. A start of a stopped VM boots.
+    StartRestoreFails,
     /// `prlctl suspend` copies this over [`Answer::ListJson`] when it exists.
     StateSuspended,
     /// Exit code of `prlctl suspend`, default 0.
@@ -303,10 +298,6 @@ pub enum Answer {
     /// What `docker image inspect --format {{index .Config.Labels …}}` prints: the revision label of the image.
     /// Unseeded, it prints nothing, as an image without the label does.
     ImageRevision,
-    /// The instance of the fake `limactl`, as `limactl list --format {{.Status}}` prints it. Absent is no instance.
-    LimaState,
-    /// Exit code of `limactl start`, default 0. A nonzero exit starts nothing.
-    LimaStartExit,
     /// What `container system status --format json` prints. Absent is a server that is down.
     ContainerSystem,
     /// What `container system start` copies over [`Answer::ContainerSystem`] when seeded.
@@ -361,6 +352,8 @@ impl Answer {
             Self::StateStopped => "state-stopped.txt",
             Self::StateRunning => "state-running.txt",
             Self::StateSuspended => "state-suspended.txt",
+            Self::StartRestoreFails => "start-restore-fails.txt",
+            Self::ExecChannelFailures => "exec-channel-failures.txt",
             Self::SuspendExit => "suspend-exit.txt",
             Self::Who => "who.txt",
             Self::Autologin => "autologin.txt",
@@ -374,8 +367,6 @@ impl Answer {
             Self::PullExit => "pull-exit.txt",
             Self::PushExit => "push-exit.txt",
             Self::ImageRevision => "image-revision.txt",
-            Self::LimaState => "lima-state.txt",
-            Self::LimaStartExit => "lima-start-exit.txt",
             Self::ContainerSystem => "container-system.json",
             Self::ContainerSystemStarted => "container-system-started.json",
             Self::ContainerStartExit => "container-start-exit.txt",
@@ -394,9 +385,6 @@ impl Answer {
 
 /// The call log beside the executable.
 pub(crate) const CALLS: &str = "calls.txt";
-
-/// The copy of the template the last `limactl start` of a template was given, beside the executable.
-pub const LIMA_TEMPLATE_COPY: &str = "lima-template.yaml";
 
 /// The copy of the file the last upload of the fake `curl` sent, beside the executable.
 pub const MIRROR_UPLOAD: &str = "mirror-upload.txt";
@@ -439,6 +427,18 @@ exit 0'
   cat "$dir/.call-$$" >> "$dir/calls.txt"; } || { echo "fake $self: cannot record the call in $dir/calls.txt" >&2; exit 125; }
 [ -f "$dir/killed-verb.txt" ] && [ "$1" = "$(cat "$dir/killed-verb.txt")" ] && kill -KILL $$
 [ -f "$dir/silent-verb.txt" ] && [ "$1" = "$(cat "$dir/silent-verb.txt")" ] && exit 0
+# The container and docker verbs share these steps. Each reads $dir and $state when it runs.
+started() {
+  if [ -f "$dir/started-state.txt" ]; then cp "$dir/started-state.txt" "$state"; else echo running/0 > "$state"; fi
+}
+has_image() {
+  [ -f "$dir/image-present.txt" ] ||
+    { [ -f "$dir/images.txt" ] && awk -v r="$1" '$0 == r { found = 1 } END { exit !found }' "$dir/images.txt"; }
+}
+drop_image() {
+  [ -f "$dir/images.txt" ] || return 0
+  awk -v r="$1" '$0 != r' "$dir/images.txt" > "$dir/images.txt.new" && mv "$dir/images.txt.new" "$dir/images.txt"
+}
 if [ "$self" = curl ]; then
   out=; upload=; header=; prev=
   for word in "$@"; do
@@ -462,33 +462,6 @@ if [ "$self" = curl ]; then
   if [ -f "$dir/mirror-archive.txt" ]; then cp "$dir/mirror-archive.txt" "$out"; exit 0; fi
   echo "curl: (22) The requested URL returned error: 404" >&2
   exit 22
-fi
-if [ "$self" = limactl ]; then
-  [ -n "$LIMA_HOME" ] || { echo "fake limactl: LIMA_HOME is not set" >&2; exit 2; }
-  lstate="$dir/lima-state.txt"
-  name=; prev=
-  for word in "$@"; do
-    [ "$prev" = --name ] && name=$word
-    prev=$word
-  done
-  [ -n "$name" ] || name=$prev
-  case "$1" in
-    list)
-      if [ -f "$lstate" ]; then cat "$lstate"; exit 0; fi
-      echo "level=warning msg=\"No instance matching $name found.\"" >&2
-      exit 1 ;;
-    start)
-      case "$prev" in *.yaml) cp "$prev" "$dir/lima-template.yaml" ;; esac
-      echo "fake limactl: starting $name"
-      lcode=$(cat "$dir/lima-start-exit.txt" 2>/dev/null || echo 0)
-      [ "$lcode" = 0 ] || { echo "fake limactl: the start failed" >&2; exit "$lcode"; }
-      mkdir -p "$LIMA_HOME/$name/sock" && : > "$LIMA_HOME/$name/sock/docker.sock"
-      echo Running > "$lstate"
-      exit 0 ;;
-    stop) rm -f "$LIMA_HOME/$name/sock/docker.sock"; echo Stopped > "$lstate"; exit 0 ;;
-    delete) rm -rf "${LIMA_HOME:?}/$name"; rm -f "$lstate"; exit 0 ;;
-  esac
-  exit 0
 fi
 if [ "$self" = container.cmd ] || [ "$self" = container.sh ]; then
   [ -f "$dir/container-linux-failed-verb.txt" ] && [ "$1" = "$(cat "$dir/container-linux-failed-verb.txt")" ] && {
@@ -530,12 +503,23 @@ if [ "$self" = prlctl ]; then
       [ -f "$dir/state-stopped.txt" ] && cp "$dir/state-stopped.txt" "$dir/list-json.txt"
       exit 0 ;;
     start)
+      if [ -f "$dir/start-restore-fails.txt" ] && grep -q '"State":"suspended"' "$dir/list-json.txt" 2>/dev/null; then
+        cat "$dir/start-restore-fails.txt" >> "$dir/parallels.log"
+        echo 'Failed to start the VM: Operation canceled. The operation has been canceled.' >&2
+        exit 255
+      fi
       [ -f "$dir/state-running.txt" ] && cp "$dir/state-running.txt" "$dir/list-json.txt"
       exit 0 ;;
     suspend)
       [ -f "$dir/state-suspended.txt" ] && cp "$dir/state-suspended.txt" "$dir/list-json.txt"
       exit "$(cat "$dir/suspend-exit.txt" 2>/dev/null || echo 0)" ;;
     exec)
+      failures=$(cat "$dir/exec-channel-failures.txt" 2>/dev/null || echo 0)
+      if [ "$failures" -gt 0 ]; then
+        echo $((failures - 1)) > "$dir/exec-channel-failures.txt"
+        echo 'PrlJob_GetResult: Invalid argument. An invalid argument was passed.' >&2
+        exit 255
+      fi
       case "$3" in
         *relay*)
           words=$(printf '%s' "$3" | tr -d "'")
@@ -595,7 +579,7 @@ else
         exit "$code" ;;
       start)
         if [ "$code" = 0 ]; then
-          if [ -f "$dir/started-state.txt" ]; then cp "$dir/started-state.txt" "$state"; else echo running/0 > "$state"; fi
+          started
           echo "$2"
         fi
         exit "$code" ;;
@@ -619,9 +603,7 @@ else
       image)
         case "$2" in
           inspect)
-            if [ -f "$dir/image-present.txt" ]; then :
-            elif [ -f "$dir/images.txt" ] && awk -v r="$ref" '$0 == r { found = 1 } END { exit !found }' "$dir/images.txt"; then :
-            else echo "Error: image not found: $ref" >&2; exit 1; fi
+            has_image "$ref" || { echo "Error: image not found: $ref" >&2; exit 1; }
             revision=$(cat "$dir/image-revision.txt" 2>/dev/null)
             printf '[{"variants":[{"config":{"config":{"Labels":{"org.opencontainers.image.revision":"%s"}}}}]}]\n' "$revision"
             exit 0 ;;
@@ -639,9 +621,7 @@ else
           pull|push) echo "fake container: the controller uses the file mirror, not image $2" >&2; exit 3 ;;
           tag) [ "$code" = 0 ] && printf '%s\n' "$4" >> "$dir/images.txt"; exit "$code" ;;
           delete)
-            if [ "$code" = 0 ] && [ -f "$dir/images.txt" ]; then
-              awk -v r="$ref" '$0 != r' "$dir/images.txt" > "$dir/images.txt.new" && mv "$dir/images.txt.new" "$dir/images.txt"
-            fi
+            [ "$code" = 0 ] && drop_image "$ref"
             exit "$code" ;;
         esac
         exit "$code" ;;
@@ -682,13 +662,7 @@ else
         fi
         exit "$code" ;;
       start)
-        if [ "$code" = 0 ]; then
-          if [ -f "$dir/started-state.txt" ]; then
-            cp "$dir/started-state.txt" "$state"
-          else
-            echo running/0 > "$state"
-          fi
-        fi
+        [ "$code" = 0 ] && started
         exit "$code" ;;
       stop) [ "$code" = 0 ] && [ -f "$state" ] && echo exited/0 > "$state"; exit "$code" ;;
       rm)
@@ -710,15 +684,11 @@ else
         for ref in "$@"; do :; done
         case "$2" in
           inspect)
-            if [ -f "$dir/image-present.txt" ]; then :
-            elif [ -f "$dir/images.txt" ] && awk -v r="$ref" '$0 == r { found = 1 } END { exit !found }' "$dir/images.txt"; then :
-            else exit 1; fi
+            has_image "$ref" || exit 1
             case "$*" in *Labels*) cat "$dir/image-revision.txt" 2>/dev/null ;; esac
             exit 0 ;;
           rm)
-            if [ "$code" = 0 ] && [ -f "$dir/images.txt" ]; then
-              awk -v r="$ref" '$0 != r' "$dir/images.txt" > "$dir/images.txt.new" && mv "$dir/images.txt.new" "$dir/images.txt"
-            fi
+            [ "$code" = 0 ] && drop_image "$ref"
             exit "$code" ;;
         esac ;;
     esac
@@ -874,21 +844,13 @@ impl Fake {
 
     /// Removes one answer file, so the verb answers its default again.
     pub fn forget(&self, answer: Answer) {
-        let path = self.directory().join(answer.file_name());
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => panic!("remove {}: {error}", path.display()),
-        }
+        remove_if_present(&self.directory().join(answer.file_name()));
     }
 
     /// Every argv the fakes of this directory were spawned with, in order, without the program name.
     pub fn argvs(&self) -> Vec<Vec<String>> {
-        let path = self.directory().join(CALLS);
-        let log = match fs::read_to_string(&path) {
-            Ok(log) => log,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-            Err(error) => panic!("read {}: {error}", path.display()),
+        let Some(log) = read_if_present(&self.directory().join(CALLS)) else {
+            return Vec::new();
         };
         log.split_terminator(CALL_END)
             .map(|record| record.split_terminator(ARG_END).map(str::to_owned).collect())
@@ -898,11 +860,8 @@ impl Fake {
     /// The environment the last `container.cmd start` ran with, as `NAME=value` pairs in the order the real script
     /// reads them. Empty before the first start.
     pub fn container_linux_start_environment(&self) -> Vec<(String, String)> {
-        let path = self.directory().join(CONTAINER_LINUX_START_ENVIRONMENT);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-            Err(error) => panic!("read {}: {error}", path.display()),
+        let Some(text) = read_if_present(&self.directory().join(CONTAINER_LINUX_START_ENVIRONMENT)) else {
+            return Vec::new();
         };
         text.lines()
             .filter_map(|line| line.split_once('='))
@@ -922,12 +881,7 @@ impl Fake {
 
     /// Forgets every recorded call, so the next case of a test that shares this fake reads only its own calls.
     pub fn forget_calls(&self) {
-        let path = self.directory().join(CALLS);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => panic!("remove {}: {error}", path.display()),
-        }
+        remove_if_present(&self.directory().join(CALLS));
     }
 
     /// Runs the fake once with `--version`, waits for it, and forgets the call. A suite calls it before it runs
@@ -953,6 +907,24 @@ impl Fake {
 /// The file that answers a `tart exec` or `docker exec` whose first word without a `/` is `verb`.
 pub(crate) fn exec_verb_file(verb: &str) -> String {
     format!("exec-verb-{verb}.txt")
+}
+
+/// The text of a file the fake writes, or `None` before the fake wrote it.
+fn read_if_present(path: &Path) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("read {}: {error}", path.display()),
+    }
+}
+
+/// Removes a file of the fake directory. A file that is not there is not an error.
+fn remove_if_present(path: &Path) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("remove {}: {error}", path.display()),
+    }
 }
 
 /// A temporary directory removed when the last fake sharing it goes.

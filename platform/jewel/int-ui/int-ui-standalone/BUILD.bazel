@@ -1,5 +1,12 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
+
+filegroup(
+    name = "generated_themes",
+    srcs = glob(["generated/theme/org/jetbrains/jewel/intui/core/theme/*"]),
+    visibility = ["//visibility:public"],
+)
 
 ### auto-generated section `build intellij.platform.jewel.intUi.standalone` start
 create_kotlinc_options(
@@ -31,10 +38,10 @@ jvm_library(
     resource_strip_prefix = "src/main/resources",
     resources = glob(
         ["src/main/resources/**/*"],
+        allow_empty = True,
         exclude = ["src/main/resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
-    exports = ["@lib//:platform-jewel-int_ui-standalone-jna"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -46,46 +53,16 @@ jvm_library(
         "//libraries/compose-runtime-desktop",
         "//platform/jewel/foundation",
         "//libraries/jbr",
-        "@lib//:platform-jewel-int_ui-standalone-jna",
         "//platform/icons-api",
         "//platform/icons-impl",
-    ],
-)
-
-jvm_library(
-    name = "jewel-intUi-standalone_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_jewel-intUi-standalone",
-    module_name = "intellij.platform.jewel.intUi.standalone",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:platform-jewel-int_ui-standalone-jna"],
-    runtime_deps = [
-        # do not sort,
-        ":jewel-intUi-standalone",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/skiko:skiko_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/jewel/ui:ui_test_lib",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/compose-runtime-desktop:compose-runtime-desktop_test_lib",
-        "//platform/jewel/foundation:foundation_test_lib",
-        "//libraries/jbr:jbr_test_lib",
-        "//platform/icons-api:icons-api_test_lib",
-        "//platform/icons-impl:icons-impl_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.jewel.intUi.standalone` end
 
 ### auto-generated section `iml intellij.platform.jewel.intUi.standalone` start
-exports_files(
-    [
-        "intellij.platform.jewel.intUi.standalone.iml",
-        "src/main/resources/intellij.platform.jewel.intUi.standalone.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jewel.intUi.standalone",
+    descriptors = ["src/main/resources/intellij.platform.jewel.intUi.standalone.xml"],
+    target = "jewel-intUi-standalone",
 )
 ### auto-generated section `iml intellij.platform.jewel.intUi.standalone` end

@@ -14,6 +14,7 @@ import com.sun.jdi.ObjectReference
 import com.sun.jdi.Value
 import org.jetbrains.kotlin.codegen.AsmUtil
 import org.jetbrains.kotlin.codegen.coroutines.CONTINUATION_VARIABLE_NAME
+import org.jetbrains.kotlin.codegen.coroutines.SUSPEND_CALL_RESULT_NAME
 import org.jetbrains.kotlin.codegen.coroutines.SUSPEND_FUNCTION_COMPLETION_PARAMETER_NAME
 import org.jetbrains.kotlin.codegen.inline.dropInlineScopeInfo
 import org.jetbrains.kotlin.idea.debugger.base.util.CONTINUATION_TYPE
@@ -90,10 +91,14 @@ open class KotlinStackFrame(
         }
 
         thisVariables.forEach(::addItem)
+        val localNames = otherVariables.map { it.nameWithoutScopeNumber() }.filterNot { it.startsWith(AsmUtil.CAPTURED_PREFIX) }.toSet()
         otherVariables.forEach {
             val nameWithoutScope = it.nameWithoutScopeNumber()
             if (nameWithoutScope.startsWith(AsmUtil.CAPTURED_PREFIX)) {
-                val valueData = CapturedAsLocalVariableValueData(nameWithoutScope.drop(1), it)
+                val sourceName = nameWithoutScope.drop(1)
+                // A local with the same name shadows the captured variable in the source.
+                if (sourceName in localNames) return@forEach
+                val valueData = CapturedAsLocalVariableValueData(sourceName, it)
                 val variableDescriptor = nodeManager.getDescriptor(null, valueData)
                 add(JavaValue.create(null, variableDescriptor, evaluationContext, nodeManager, false))
             } else if (it.name().contains(INLINE_SCOPE_NUMBER_SEPARATOR)) {
@@ -125,9 +130,11 @@ open class KotlinStackFrame(
             return true
         }
 
-        if (thisObject.type().isSubtype(CONTINUATION_TYPE)) {
+        // Only real suspend/coroutine frames carry a KotlinStackFrameProxyImpl; a plain Continuation method keeps `this`.
+        val kotlinFrameProxy = evaluationContext.frameProxy as? KotlinStackFrameProxyImpl
+        if (kotlinFrameProxy != null && thisObject.type().isSubtype(CONTINUATION_TYPE)) {
             ExistingInstanceThisRemapper.find(children)?.remove()
-            val dispatchReceiver = (evaluationContext.frameProxy as? KotlinStackFrameProxyImpl)?.dispatchReceiver() ?: return true
+            val dispatchReceiver = kotlinFrameProxy.dispatchReceiver() ?: return true
             val dispatchReceiverType = dispatchReceiver.type()
             if (dispatchReceiverType.instanceOf(Function::class.java.name) && '$' in dispatchReceiverType.signature()) {
                 attachCapturedValues(evaluationContext, children, dispatchReceiver, existingVariables)
@@ -208,13 +215,15 @@ open class KotlinStackFrame(
                     !name.startsWith(DESTRUCTURED_LAMBDA_ARGUMENT_VARIABLE_PREFIX) &&
                     !name.startsWith(AsmUtil.LOCAL_FUNCTION_VARIABLE_PREFIX) &&
                     name != CONTINUATION_VARIABLE_NAME &&
-                    name != SUSPEND_FUNCTION_COMPLETION_PARAMETER_NAME
+                    name != SUSPEND_FUNCTION_COMPLETION_PARAMETER_NAME &&
+                    name != SUSPEND_CALL_RESULT_NAME
             }.partition { variable ->
             val name = variable.nameWithoutScopeNumber()
             name == AsmUtil.THIS ||
                     name == AsmUtil.THIS_IN_DEFAULT_IMPLS ||
                     name.startsWith(AsmUtil.LABELED_THIS_PARAMETER) ||
-                    name == AsmUtil.INLINE_DECLARATION_SITE_THIS
+                    // An inlined `this_` has a scope number or an inline suffix. It keeps its label, as `this (@A)`.
+                    variable.name() == AsmUtil.INLINE_DECLARATION_SITE_THIS
             }
 
         // The variables are already sorted, so the mainThis is the last one in the list.

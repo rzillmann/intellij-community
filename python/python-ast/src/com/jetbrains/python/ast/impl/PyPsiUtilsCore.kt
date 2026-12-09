@@ -2,6 +2,7 @@
 package com.jetbrains.python.ast.impl
 
 import com.intellij.lang.ASTNode
+import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.util.Condition
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
@@ -13,10 +14,13 @@ import com.intellij.psi.util.QualifiedName
 import com.intellij.util.ArrayUtil
 import com.jetbrains.python.ast.PyAstElement
 import com.jetbrains.python.ast.PyAstExpression
+import com.jetbrains.python.ast.PyAstExpressionStatement
+import com.jetbrains.python.ast.PyAstFromImportStatement
 import com.jetbrains.python.ast.PyAstParenthesizedExpression
 import com.jetbrains.python.ast.PyAstQualifiedExpression
 import com.jetbrains.python.ast.PyAstReferenceExpression
 import com.jetbrains.python.ast.PyAstStringLiteralExpression
+import com.jetbrains.python.psi.FutureFeature
 import com.jetbrains.python.psi.PyElementType
 import org.jetbrains.annotations.ApiStatus
 import java.util.LinkedList
@@ -44,6 +48,19 @@ object PyPsiUtilsCore {
       return start
     }
     return PsiTreeUtil.skipWhitespacesAndCommentsForward(start)
+  }
+
+  /**
+   * Finds first sibling that is neither comment, nor whitespace before given element.
+   *
+   * @param strict prohibit returning element itself
+   */
+  @JvmStatic
+  fun getPrevNonCommentSibling(start: PsiElement?, strict: Boolean): PsiElement? {
+    if (!strict && !(start is PsiWhiteSpace || start is PsiComment)) {
+      return start
+    }
+    return PsiTreeUtil.skipWhitespacesAndCommentsBackward(start)
   }
 
   /**
@@ -92,6 +109,24 @@ object PyPsiUtilsCore {
         break
       }
       cur = cur.nextSibling
+    }
+    return null
+  }
+
+  /**
+   * Returns the first non-whitespace sibling preceding the given element but within its line boundaries.
+   */
+  @JvmStatic
+  fun getPrevNonWhitespaceSiblingOnSameLine(element: PsiElement): PsiElement? {
+    var cur = element.prevSibling
+    while (cur != null) {
+      if (cur !is PsiWhiteSpace) {
+        return cur
+      }
+      else if (cur.textContains('\n')) {
+        break
+      }
+      cur = cur.prevSibling
     }
     return null
   }
@@ -151,6 +186,31 @@ object PyPsiUtilsCore {
   }
 
   /**
+   * Returns `true` if [fileNode] imports [feature] from `__future__` before its first statement that is not a docstring,
+   * a comment or a future import. It reads only the child nodes of [fileNode] and never asks the PSI file for its stub or AST.
+   */
+  @ApiStatus.Internal
+  @JvmStatic
+  fun hasImportFromFuture(fileNode: ASTNode, feature: FutureFeature): Boolean {
+    for (child in generateSequence(fileNode.firstChildNode) { it.treeNext }) {
+      val statement = child.psi
+      if (statement is PsiWhiteSpace || statement is PsiComment || isDocString(statement)) {
+        continue
+      }
+      if (statement !is PyAstFromImportStatement || !statement.isFromFuture) {
+        return false
+      }
+      if (statement.importElements.any { it.importedQName?.matches(feature.toString()) == true }) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private fun isDocString(statement: PsiElement): Boolean =
+    statement is PyAstExpressionStatement && (statement.expression as? PyAstStringLiteralExpression)?.isDocString == true
+
+  /**
    * Returns ancestor of the element that is also direct child of the given super parent.
    *
    * @param element     element to start search from
@@ -160,5 +220,12 @@ object PyPsiUtilsCore {
   @JvmStatic
   fun getParentRightBefore(element: PsiElement, superParent: PsiElement): PsiElement? {
     return PsiTreeUtil.findFirstParent(element, false, Condition { element1: PsiElement? -> element1!!.parent === superParent })
+  }
+
+  /** The text of [element]: the unescaped text when the element sits in an injected fragment, else its own text. */
+  @JvmStatic
+  fun getElementTextWithoutHostEscaping(element: PsiElement): String {
+    val manager = InjectedLanguageManager.getInstance(element.project)
+    return if (manager.isInjectedFragment(element.containingFile)) manager.getUnescapedText(element) else element.text
   }
 }

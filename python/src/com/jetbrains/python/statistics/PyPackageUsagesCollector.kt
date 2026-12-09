@@ -20,7 +20,7 @@ internal class PyPackageVersionUsagesCollector : ProjectUsagesCollector() {
     // creation path carries no PythonSdkAdditionalData, which `forSdk` is keyed by, and reporting statistics must not
     // fail over one (PY-90784).
     for (interpreter in project.pythonInterpreters()) {
-      val manager = PythonPackageManager.forPythonInterpreter(project, interpreter)
+      val manager = PythonPackageManager.forPythonInterpreter(interpreter)
       addAll(manager.getDeclaredPackages())
       addAll(manager.getInstalledPackages())
     }
@@ -28,7 +28,7 @@ internal class PyPackageVersionUsagesCollector : ProjectUsagesCollector() {
 
   override fun getGroup(): EventLogGroup = GROUP
 
-  private val GROUP = EventLogGroup("python.packages", 9)
+  private val GROUP = EventLogGroup("python.packages", 10)
 
   //full list is stored in metadata, see FUS-1218 for more details
   private val PYTHON_PACKAGE_INSTALLED = registerPythonSpecificEvent(GROUP,

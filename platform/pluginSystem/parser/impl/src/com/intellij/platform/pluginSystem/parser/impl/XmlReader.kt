@@ -24,6 +24,7 @@ import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleVisibilityV
 import com.intellij.platform.pluginSystem.parser.impl.elements.OSValue
 import com.intellij.platform.pluginSystem.parser.impl.elements.PreloadModeValue
 import com.intellij.platform.pluginSystem.parser.impl.elements.ServiceElement
+import com.intellij.platform.pluginSystem.parser.impl.elements.TechnologyElement
 import com.intellij.util.containers.Java11Shim
 import com.intellij.util.xml.dom.XmlInterner
 import com.intellij.util.xml.dom.createNonCoalescingXmlStreamReader
@@ -40,6 +41,7 @@ import javax.xml.stream.XMLStreamConstants
 import javax.xml.stream.XMLStreamException
 import javax.xml.stream.XMLStreamReader
 import javax.xml.stream.events.XMLEvent
+import com.intellij.platform.pluginSystem.parser.impl.elements.moduleLoadingRuleValueFromXml
 import com.intellij.platform.pluginSystem.parser.impl.elements.ModuleLoadingRuleValue as LoadingRule
 
 internal fun readModuleDescriptor(
@@ -214,10 +216,16 @@ private fun readRootElementChild(
         builder.addIncompatibleWith(id)
       }
     }
+    PluginXmlConst.TECHNOLOGY_ELEM -> readTechnology(reader, builder)
+    PluginXmlConst.TECHNOLOGY_NEUTRAL_ELEM -> {
+      builder.isTechnologyNeutral = true
+      reader.skipElement()
+    }
     PluginXmlConst.APPLICATION_COMPONENTS_ELEM -> readComponents(reader, builder.appContainerBuilder)
     PluginXmlConst.PROJECT_COMPONENTS_ELEM -> readComponents(reader, builder.projectContainerBuilder)
     PluginXmlConst.MODULE_COMPONENTS_ELEM -> readComponents(reader, builder.moduleContainerBuilder)
     PluginXmlConst.APPLICATION_LISTENERS_ELEM -> readListeners(reader, builder.appContainerBuilder)
+    PluginXmlConst.WORKSPACE_LISTENERS_ELEM -> readListeners(reader, builder.workspaceContainerBuilder)
     PluginXmlConst.PROJECT_LISTENERS_ELEM -> readListeners(reader, builder.projectContainerBuilder)
     PluginXmlConst.EXTENSIONS_ELEM -> readExtensions(reader, builder, readContext.interner)
     PluginXmlConst.EXTENSION_POINTS_ELEM -> readExtensionPoints(
@@ -251,6 +259,30 @@ private fun readRootElementChild(
     throw XMLStreamException("Unexpected state (expected=END_ELEMENT, actual=${getEventTypeString(reader.eventType)}, lastProcessedElement=$localName)",
                              reader.location)
   }
+}
+
+private fun readTechnology(reader: XMLStreamReader2, builder: PluginDescriptorBuilder) {
+  var id: String? = null
+  var name: String? = null
+  var description: String? = null
+  var icon: String? = null
+  var installPluginIds = emptyList<String>()
+  for (i in 0 until reader.attributeCount) {
+    when (reader.getAttributeLocalName(i)) {
+      PluginXmlConst.TECHNOLOGY_ID_ATTR -> id = getNullifiedAttributeValue(reader, i)
+      PluginXmlConst.TECHNOLOGY_NAME_ATTR -> name = getNullifiedAttributeValue(reader, i)
+      PluginXmlConst.TECHNOLOGY_DESCRIPTION_ATTR -> description = getNullifiedAttributeValue(reader, i)
+      PluginXmlConst.TECHNOLOGY_ICON_ATTR -> icon = getNullifiedAttributeValue(reader, i)
+      PluginXmlConst.TECHNOLOGY_INSTALL_PLUGIN_IDS_ATTR -> {
+        installPluginIds = getNullifiedAttributeValue(reader, i)
+          ?.split(';')
+          ?.mapNotNull { it.trim().ifEmpty { null } }
+          .orEmpty()
+      }
+    }
+  }
+  builder.addTechnology(TechnologyElement(id = id, name = name, description = description, icon = icon, installPluginIds = installPluginIds))
+  reader.skipElement()
 }
 
 private fun readIdeaVersion(reader: XMLStreamReader2, builder: PluginDescriptorBuilder) {
@@ -362,6 +394,7 @@ private fun readExtensions(reader: XMLStreamReader2, builder: PluginDescriptorBu
     val containerBuilder: ScopedElementsContainerBuilder
     when (qualifiedExtensionPointName) {
       PluginXmlConst.FQN_APPLICATION_SERVICE -> containerBuilder = builder.appContainerBuilder
+      PluginXmlConst.FQN_WORKSPACE_SERVICE -> containerBuilder = builder.workspaceContainerBuilder
       PluginXmlConst.FQN_PROJECT_SERVICE -> containerBuilder = builder.projectContainerBuilder
       PluginXmlConst.FQN_MODULE_SERVICE -> containerBuilder = builder.moduleContainerBuilder
       else -> {
@@ -679,13 +712,9 @@ private fun readContentModuleAttributes(
     when (reader.getAttributeLocalName(i)) {
       PluginXmlConst.CONTENT_MODULE_NAME_ATTR -> name = internName(reader.getAttributeValue(i))
       PluginXmlConst.CONTENT_MODULE_LOADING_ATTR -> {
-        loadingRule = when (val loading = reader.getAttributeValue(i)) {
-          PluginXmlConst.CONTENT_MODULE_LOADING_OPTIONAL_VALUE -> LoadingRule.OPTIONAL
-          PluginXmlConst.CONTENT_MODULE_LOADING_REQUIRED_VALUE -> LoadingRule.REQUIRED
-          PluginXmlConst.CONTENT_MODULE_LOADING_EMBEDDED_VALUE -> LoadingRule.EMBEDDED
-          PluginXmlConst.CONTENT_MODULE_LOADING_ON_DEMAND_VALUE -> LoadingRule.ON_DEMAND
-          else -> error("Unexpected value '$loading' of 'loading' attribute at ${reader.location}")
-        }
+        val loading = reader.getAttributeValue(i)
+        loadingRule = moduleLoadingRuleValueFromXml(loading)
+                      ?: error("Unexpected value '$loading' of 'loading' attribute at ${reader.location}")
       }
       PluginXmlConst.CONTENT_MODULE_REQUIRED_IF_AVAILABLE_ATTR -> {
         requiredIfAvailable = getNullifiedAttributeValue(reader, i)
@@ -1268,6 +1297,7 @@ private fun readRegisteredServiceKeys(
 
     when (qualifiedExtensionPointName) {
       PluginXmlConst.FQN_APPLICATION_SERVICE,
+      PluginXmlConst.FQN_WORKSPACE_SERVICE,
       PluginXmlConst.FQN_PROJECT_SERVICE,
       PluginXmlConst.FQN_MODULE_SERVICE,
         -> {

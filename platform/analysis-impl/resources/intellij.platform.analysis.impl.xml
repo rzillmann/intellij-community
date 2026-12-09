@@ -191,6 +191,7 @@
     <inspectionsReportConverter implementation="com.intellij.codeInspection.ex.JsonInspectionsReportConverter"/>
     <inspectionsReportConverter implementation="com.intellij.codeInspection.ex.JsonSingleFileInspectionsReportConverter"/>
     <optionController implementation="com.intellij.codeInspection.ex.CurrentProfileOptionControllerProvider"/>
+    <optionController implementation="com.intellij.codeInspection.options.PropertiesComponentOptionControllerProvider"/>
     <highlightingPassFactory implementation="com.intellij.codeInsight.daemon.impl.GeneralHighlightingPassFactory"/>
     <globalInspection language="" shortName="Annotator" groupKey="inspection.general.tools.group.name" groupBundle="messages.InspectionsBundle"
                       enabledByDefault="true" level="ERROR"
@@ -217,8 +218,4 @@
     <projectSettings service="com.intellij.packageDependencies.DependencyValidationManagerImpl"/>
     <projectSettings service="com.intellij.profile.codeInspection.ProjectInspectionProfileManager"/>
   </extensions>
-  <applicationListeners>
-    <listener class="com.intellij.find.ngrams.TrigramIndexRegistryValueListener"
-              topic="com.intellij.openapi.util.registry.RegistryValueListener"/>
-  </applicationListeners>
 </idea-plugin>

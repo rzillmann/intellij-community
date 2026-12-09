@@ -4,6 +4,7 @@
 @file:OptIn(LowLevelLocalMachineAccess::class)
 package com.intellij.platform.ide.bootstrap
 
+import com.intellij.diagnostic.StartUpMeasurer
 import com.intellij.diagnostic.COROUTINE_DUMP_HEADER
 import com.intellij.diagnostic.LoadingState
 import com.intellij.diagnostic.LocksActionsDumper
@@ -31,6 +32,8 @@ import com.intellij.ide.plugins.ThirdPartyPluginsPrivacyConsentState
 import com.intellij.ide.plugins.marketplace.statistics.PluginManagerUsageCollector
 import com.intellij.ide.plugins.marketplace.statistics.enums.DialogAcceptanceResultEnum
 import com.intellij.ide.plugins.saveBundledPluginsState
+import com.intellij.ide.startup.impl.isStartupUiGateEnabled
+import com.intellij.ide.startup.impl.preloadStartupUiClasses
 import com.intellij.ide.ui.IconMapLoader
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.NotRoamableUiSettings
@@ -69,6 +72,7 @@ import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.updateSettings.impl.UpdateSettings
 import com.intellij.openapi.util.SystemPropertyBean
 import com.intellij.openapi.util.io.OSAgnosticPathUtil
+import com.intellij.openapi.wm.impl.initializeFrameClasses
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager
 import com.intellij.platform.diagnostic.telemetry.impl.TelemetryManagerImpl
 import com.intellij.platform.diagnostic.telemetry.impl.span
@@ -79,6 +83,7 @@ import com.intellij.ui.AppIcon
 import com.intellij.ui.ExperimentalUI
 import com.intellij.ui.tabs.impl.UIThemeCustomization
 import com.intellij.util.PlatformUtils
+import com.intellij.util.StartupUiGate
 import com.intellij.util.io.URLUtil
 import com.intellij.util.io.createDirectories
 import com.intellij.util.system.LowLevelLocalMachineAccess
@@ -131,6 +136,14 @@ internal suspend fun loadApp(
   initAwtToolkitAndEventQueueJob: Job,
 ): ApplicationStarter {
   return span("app initialization") {
+    // JetBrains Light sets the property; the other products keep the old order of the frame initialization
+    if (isStartupUiGateEnabled()) {
+      StartupUiGate.arm()
+      StartUpMeasurer.addInstantEvent("startup UI gate armed")
+      asyncScope.launch(CoroutineName("startup UI class preloading")) {
+        preloadStartupUiClasses { pluginSetDeferred.await().await() }
+      }
+    }
     val initServiceContainerJob = launch {
       val pluginSet = span("plugin descriptor init waiting") {
         pluginSetDeferred.await().await()
@@ -138,6 +151,9 @@ internal suspend fun loadApp(
 
       span("app component registration") {
         app.registerComponents(pluginSet.sequenceResolvedSortedDescriptorsForRegistration(), app)
+      }
+      span("event queue initialization waiting") {
+        initAwtToolkitAndEventQueueJob.join()
       }
       // ApplicationManager.getApplication may be used in ApplicationInitializedListener constructor
       ApplicationManager.setApplication(app)
@@ -434,6 +450,10 @@ private suspend fun initLafManagerAndCss(app: ApplicationImpl, asyncScope: Corou
       null
     }
     else {
+      // the static initializers of the frame classes read the look and feel and the UI scale
+      asyncScope.launch(CoroutineName("frame classes initializing")) {
+        initializeFrameClasses()
+      }
       asyncScope.launch {
         // preload EditorColorsManager only when LafManager is ready - that's why out of coroutineScope
         initGlobalStyleSheet()

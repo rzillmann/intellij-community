@@ -33,6 +33,9 @@ public interface LineStatusTrackerManagerI {
    * This method can be used to explicitly request a tracker to be created.
    * <p>
    * Callers MUST call {@link #releaseTrackerFor} when the tracker is no longer needed.
+   * <p>
+   * The tracker exists when the method returns, if the file can have one.
+   * The tracker becomes {@link LineStatusTracker#isOperational() operational} later.
    *
    * @param requester Marker-object to blame those who did not call {@link #releaseTrackerFor}.
    * @see LineStatusTrackerManager#addTrackerListener(LineStatusTrackerManager.Listener, Disposable)

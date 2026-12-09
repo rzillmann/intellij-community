@@ -46,6 +46,7 @@ import com.intellij.usageView.UsageInfo;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.containers.MultiMap;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -378,12 +379,20 @@ public class RenameJavaClassProcessor extends RenamePsiElementProcessor {
   }
 
   /**
-   * Renames a Java class for a caller that has no user.
-   * <p>
-   * The outer class asks the user nothing, but it does not state the headless rename itself, because
-   * it has a subclass. A subclass must not inherit that statement.
+   * The rename on the ModPlan engine of the elements that this processor renames. A class is renamed with its constructors, and its file,
+   * if it has the name of the class; the references get the form that the write gives them, see {@link ModPlanJavaRenameProvider}.
+   * <pre>{@code
+   * // p/Old.java
+   * package p; public class Old { public Old() {} }
+   * // q/User.java
+   * package q; import p.Old; public class User { Old o = new Old(); }
+   * // rename p.Old to New: p/New.java has class New with the constructor New(), and User has import p.New; New o = new New();
+   * }</pre>
    */
-  public static final class HeadlessRenameJavaClassProcessor extends RenameJavaClassProcessor
-    implements DelegatingHeadlessRenamePsiElementProcessor {
+  @ApiStatus.Internal
+  public static final class ModPlanJavaClassRenameProvider extends ModPlanJavaRenameProvider {
+    public ModPlanJavaClassRenameProvider() {
+      super(new RenameJavaClassProcessor());
+    }
   }
 }

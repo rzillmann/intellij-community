@@ -14,7 +14,6 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 
 @GeneratedCodeApiVersion(3)
 interface SampleWithSymbolicIdEntityBuilder : WorkspaceEntityBuilder<SampleWithSymbolicIdEntity> {
-  override var entitySource: EntitySource
   var booleanProperty: Boolean
   var stringProperty: String
   var stringListProperty: MutableList<String>
@@ -22,6 +21,8 @@ interface SampleWithSymbolicIdEntityBuilder : WorkspaceEntityBuilder<SampleWithS
   var fileProperty: VirtualFileUrl
   var children: List<ChildWpidSampleEntityBuilder>
   var nullableData: String?
+  val symbolicId: SampleSymbolicId
+    get() = SampleSymbolicId(stringProperty)
 }
 
 internal object SampleWithSymbolicIdEntityType : EntityType<SampleWithSymbolicIdEntity, SampleWithSymbolicIdEntityBuilder>() {

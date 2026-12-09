@@ -68,7 +68,6 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Key;
-import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.ProperTextRange;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.registry.Registry;
@@ -117,14 +116,13 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -150,6 +148,7 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
   private PsiDocumentManager psiDocumentManager;
   private FileEditorManager fileEditorManager;
   private final Map<FileEditor, DaemonProgressIndicator> myUpdateProgress = new HashMap<>(); // guarded by `this` lock
+  private final Map<MainDocumentPassKey, ProgressableTextEditorHighlightingPass> myActiveDocumentPasses = new HashMap<>();
 
   private final UpdateRunnable myUpdateRunnable = new UpdateRunnable(this);
   private volatile @NotNull Future<?> myUpdateRunnableFuture = CompletableFuture.completedFuture(null);
@@ -171,13 +170,20 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
    * When it happens that the future has started sooner than this stamp, it will re-schedule itself for later.
    */
   private long myScheduledUpdateTimestamp; // guarded by this
-  private volatile boolean myFirstPassFinished; // the only possible transition: false -> true; the first pass runs without the autoreparse delay
+  /**
+   * The only possible transition: false -> true.
+   * The first pass of the project runs without the autoreparse delay, because it has nothing to debounce.
+   * A pass that finished for an open file enables the delay. A stop that canceled a running pass of an open file enables it too,
+   * because otherwise a held key reruns the unfinished pass on every key repeat.
+   * A pass of an embedded editor never enables the delay. See {@link #isPassOfOpenFile}.
+   */
+  private volatile boolean myAutoReparseDelayEnabled;
   private volatile boolean completeEssentialHighlightingRequested;
   private final AtomicInteger daemonCancelEventCount = new AtomicInteger();
   private final DaemonListener myDaemonListenerPublisher;
 
   private final DaemonCodeAnalyzerRepaintIconHelper repaintIconHelper;
-  volatile Future<?> renewInBackgroundAndRestart = CompletableFuture.completedFuture(null); // accessed in EDT only
+  volatile CompletableFuture<Void> renewInBackgroundAndRestart = CompletableFuture.completedFuture(null); // accessed in EDT only
 
   public DaemonCodeAnalyzerImpl(@NotNull Project project, @NotNull CoroutineScope coroutineScope) {
     // DependencyValidationManagerImpl adds scope listener, so we need to force service creation
@@ -188,24 +194,33 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
 
     myFileStatusMap = new FileStatusMap(project);
     myPassExecutorService = new PassExecutorService(project);
-    Disposer.register(this, myPassExecutorService);
-    Disposer.register(this, myFileStatusMap);
-    //noinspection TestOnlyProblems
-    DaemonProgressIndicator.setDebug(LOG.isDebugEnabled());
+    boolean constructed = false;
+    try {
+      Disposer.register(this, myPassExecutorService);
+      Disposer.register(this, myFileStatusMap);
+      //noinspection TestOnlyProblems
+      DaemonProgressIndicator.setDebug(LOG.isDebugEnabled());
 
-    myFileStatusMap.markAllFilesDirty("DaemonCodeAnalyzer init");
-    Disposer.register(this, () -> {
-      assert !myDisposed : "Double dispose";
-      myUpdateRunnable.clearFieldsOnDispose();
+      myFileStatusMap.markAllFilesDirty("DaemonCodeAnalyzer init");
+      Disposer.register(this, () -> {
+        assert !myDisposed : "Double dispose";
+        myUpdateRunnable.clearFieldsOnDispose();
 
-      stopProcess(false, "Dispose "+project);
+        stopProcess(false, "Dispose "+project);
 
-      myDisposed = true;
-    });
-    myDaemonListenerPublisher = project.getMessageBus().syncPublisher(DAEMON_EVENT_TOPIC);
-    myListeners = new DaemonListeners(project, this, coroutineScope);
-    Disposer.register(this, myListeners);
-    repaintIconHelper = new DaemonCodeAnalyzerRepaintIconHelper(coroutineScope);
+        myDisposed = true;
+      });
+      myDaemonListenerPublisher = project.getMessageBus().syncPublisher(DAEMON_EVENT_TOPIC);
+      myListeners = new DaemonListeners(project, this, coroutineScope);
+      repaintIconHelper = new DaemonCodeAnalyzerRepaintIconHelper(coroutineScope);
+      constructed = true;
+    }
+    finally {
+      if (!constructed) {
+        // the container gets no instance from a failed constructor, so only this call disposes the children registered above
+        Disposer.dispose(this);
+      }
+    }
   }
 
   private @NotNull FileEditorManager getFileEditorManager() {
@@ -350,7 +365,7 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
         continue;
       }
       infos.removeIf(fileLevelInfo -> {
-        if (!info.attributesEqual(fileLevelInfo)) {
+        if (info != fileLevelInfo) {
           return false;
         }
         disposeFileLevelInfo(fileEditor, fileLevelInfo);
@@ -365,9 +380,15 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
   private void disposeFileLevelInfo(@NotNull FileEditor fileEditor, @NotNull HighlightInfo info) {
     ThreadingAssertions.assertEventDispatchThread();
     doRemoveFileLevelInfoComponent(info, fileEditor, getFileEditorManager());
-    RangeHighlighterEx highlighter = info.getHighlighter();
-    if (highlighter != null) {
-      highlighter.dispose();
+    disposeFileLevelHighlighter(info, null);
+  }
+
+  private void disposeFileLevelHighlighter(@NotNull HighlightInfo info, @Nullable RangeHighlighter toReuse) {
+    synchronized (HighlightInfoUpdater.getInstance(myProject)) {
+      RangeHighlighterEx highlighter = info.getHighlighter();
+      if (highlighter != null && highlighter != toReuse && HighlightInfo.fromRangeHighlighter(highlighter) == info) {
+        highlighter.dispose();
+      }
     }
   }
 
@@ -417,10 +438,7 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
             return false;
           }
           doRemoveFileLevelInfoComponent(oldFileLevelInfo, fileEditor, getFileEditorManager());
-          RangeHighlighterEx oldHighlighter = oldFileLevelInfo.getHighlighter();
-          if (oldHighlighter != null && oldHighlighter != toReuse) {
-            oldHighlighter.dispose();
-          }
+          disposeFileLevelHighlighter(oldFileLevelInfo, toReuse);
           return true;
         });
         Document document = textEditor.getEditor().getDocument();
@@ -682,7 +700,7 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     return document != null &&
            PsiDocumentManager.getInstance(myProject).isCommitted(document) &&
            document.getModificationStamp() == psiFile.getViewProvider().getModificationStamp() &&
-           myFileStatusMap.allDirtyScopesAreNullFor(document);
+           myFileStatusMap.allDirtyScopesAreNullFor(document, CodeInsightContextUtil.getCachedCodeInsightContext(psiFile));
   }
 
   @ApiStatus.Internal
@@ -693,21 +711,44 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     if (myDisposed) {
       return false;
     }
-    boolean updateCompleted;
-    synchronized (this) {
-      updateCompleted = myUpdateRunnableFuture.isDone();
+    if (!isUpdateRunnableDone()) {
+      return false;
     }
-    List<Document> documents = ContainerUtil.mapNotNull(getSelectedEditors(), fe -> {
-      Editor editor = fe instanceof TextEditor te ? te.getEditor() : null;
-      VirtualFile virtualFile = getVirtualFile(fe);
-      return editor == null
-             ? virtualFile == null ? null : FileDocumentManager.getInstance().getCachedDocument(virtualFile)
-             : editor.getDocument();
-    });
-    return
-      !PsiDocumentManager.getInstance(myProject).hasUncommitedDocuments() &&
-      ContainerUtil.all(documents, document -> myFileStatusMap.allDirtyScopesAreNullFor(document)) &&
-      updateCompleted;
+    if (PsiDocumentManager.getInstance(myProject).hasUncommitedDocuments()) {
+      return false;
+    }
+    return ContainerUtil.all(getSelectedEditors(), fileEditor -> isAnalysisFinishedFor(fileEditor));
+  }
+
+  private synchronized boolean isUpdateRunnableDone() {
+    return myUpdateRunnableFuture.isDone();
+  }
+
+  /**
+   * @return true if nothing is left to highlight in {@code fileEditor}, in the context this editor is shown in
+   */
+  private boolean isAnalysisFinishedFor(@NotNull FileEditor fileEditor) {
+    Editor editor = fileEditor instanceof TextEditor textEditor ? textEditor.getEditor() : null;
+    Document document = getCachedDocument(editor, getVirtualFile(fileEditor));
+    if (document == null) {
+      return true;
+    }
+    // a non-text editor has no editor context, so the daemon highlights it in any context, as in queuePassesCreation
+    CodeInsightContext context = editor == null
+                                 ? CodeInsightContexts.anyContext()
+                                 : EditorContextManager.getCachedEditorContext(editor, myProject);
+    return context != null && myFileStatusMap.allDirtyScopesAreNullFor(document, context);
+  }
+
+  /**
+   * @return the document the daemon would highlight: the one shown in {@code editor}, or, for a non-text editor, the already loaded
+   * document of {@code virtualFile} (never loading it from disk, since that must not happen in EDT)
+   */
+  private static @Nullable Document getCachedDocument(@Nullable Editor editor, @Nullable VirtualFile virtualFile) {
+    if (editor != null) {
+      return editor.getDocument();
+    }
+    return virtualFile == null ? null : FileDocumentManager.getInstance().getCachedDocument(virtualFile);
   }
 
   @Override
@@ -741,7 +782,9 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
   }
 
   synchronized void stopProcess(boolean toRestart, @NotNull @NonNls String reason) {
-    cancelAllUpdateProgresses(toRestart, reason);
+    if (cancelAllUpdateProgresses(toRestart, reason)) {
+      myAutoReparseDelayEnabled = true;
+    }
     boolean restart = toRestart && !myDisposed;
     if (LOG.isDebugEnabled()) {
       Map<FileEditor, DaemonProgressIndicator> progresses = Map.copyOf(myUpdateProgress);
@@ -753,6 +796,25 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     else {
       myUpdateRunnableFuture.cancel(false);
     }
+  }
+
+  /**
+   * Stops the daemon after a change of the active editors.
+   * In the IDE startup, the editor that gains focus is the first editor itself, while its first pass still runs.
+   * The stop keeps the passes iff the first pass runs with the zero autoreparse delay and every running pass belongs to an editor that stays active.
+   * A cancel of the unfinished first pass would enable the autoreparse delay and postpone the first highlighting (IJPL-258446).
+   */
+  synchronized void stopProcessOnActiveEditorsChange(@NotNull List<? extends Editor> activeEditors) {
+    boolean keepUnfinishedFirstPass = !myAutoReparseDelayEnabled && !myDisposed && !myUpdateProgress.isEmpty() &&
+      ContainerUtil.and(myUpdateProgress.keySet(), fileEditor -> fileEditor instanceof TextEditor textEditor && activeEditors.contains(textEditor.getEditor()));
+    if (!keepUnfinishedFirstPass) {
+      stopProcess(true, "Active editor change");
+      return;
+    }
+    if (LOG.isDebugEnabled()) {
+      LOG.debug("stopProcessOnActiveEditorsChange: keeping the unfinished first pass of the still-active editors");
+    }
+    scheduleIfNotRunning();
   }
 
   synchronized void stopAndRestartMyProcess(@NotNull DaemonProgressIndicator indicator,
@@ -803,14 +865,15 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
    * reset {@link #myScheduledUpdateTimestamp} always, but re-schedule {@link #myUpdateRunnable} only rarely because of thread scheduling overhead
    */
   private synchronized void scheduleIfNotRunning() {
-    long delayMs = myFirstPassFinished ? mySettings.getEffectiveAutoReparseDelay() : 0;
+    long delayMs = myAutoReparseDelayEnabled ? mySettings.getEffectiveAutoReparseDelay() : 0;
+    long previousTimestamp = myScheduledUpdateTimestamp;
     myScheduledUpdateTimestamp = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs);
     // optimization: this check is to avoid too many re-schedules in case of thousands of event spikes
     boolean isDone = myUpdateRunnableFuture.isDone();
     if (LOG.isDebugEnabled()) {
       LOG.debug("Rescheduling highlighting: isDone: ", isDone+"; delta="+Long.toHexString(getDelta())+"; delayMs="+delayMs);
     }
-    if (incrementQueuedRequests() || isDone) {
+    if (incrementQueuedRequests() || isDone || myScheduledUpdateTimestamp - previousTimestamp < 0) {
       scheduleUpdateRunnable();
     }
   }
@@ -852,37 +915,47 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     myUpdateRunnableFuture = EdtExecutorService.getScheduledExecutorInstance().schedule(myUpdateRunnable, delayNanos, TimeUnit.NANOSECONDS);
   }
 
-  // return true if the progress really was canceled
-  synchronized void cancelAllUpdateProgresses(boolean toRestart, @NotNull @NonNls String reason) {
+  // return true if at least one running progress of an open file was canceled, see isPassOfOpenFile
+  synchronized boolean cancelAllUpdateProgresses(boolean toRestart, @NotNull @NonNls String reason) {
     if (myDisposed || myProject.isDefault() || myProject.isDisposed() || myProject.getMessageBus().isDisposed()) {
-      return;
+      return false;
     }
-    processIndicators(indicator -> {
-      cancelIndicator(indicator, toRestart, null, reason);
-      return true;
-    });
+    boolean canceled = false;
+    for (var entry : new ArrayList<>(myUpdateProgress.entrySet())) {
+      boolean wasCancelledNow = cancelIndicator(entry.getValue(), toRestart, null, reason);
+      if (!canceled && wasCancelledNow && isPassOfOpenFile(entry.getKey())) {
+        canceled = true;
+      }
+    }
     myUpdateProgress.clear();
     myPassExecutorService.cancelAll(false, reason);
     daemonCancelEventCount.incrementAndGet();
+    return canceled;
   }
 
-  private static void cancelIndicator(@NotNull DaemonProgressIndicator indicator,
-                                      boolean toRestart,
-                                      @Nullable Throwable cause,
-                                      @NonNls @NotNull String reason) {
-    if (!indicator.isCanceled()) {
-      PassExecutorService.log(indicator, null, "Cancel (reason: '", reason, "'), restart:", toRestart);
-      if (cause == null) {
-        indicator.cancel(reason);
-      }
-      else {
-        indicator.cancel(cause, reason);
-      }
+  // return true if the indicator was running and is canceled now
+  private static boolean cancelIndicator(@NotNull DaemonProgressIndicator indicator,
+                                         boolean toRestart,
+                                         @Nullable Throwable cause,
+                                         @NonNls @NotNull String reason) {
+    if (indicator.isCanceled()) {
+      return false;
     }
+    PassExecutorService.log(indicator, null, "Cancel (reason: '", reason, "'), restart:", toRestart);
+    if (cause == null) {
+      indicator.cancel(reason);
+    }
+    else {
+      indicator.cancel(cause, reason);
+    }
+    return true;
   }
 
   private synchronized void removeIndicatorFromMap(@NotNull FileEditor fileEditor, @NotNull DaemonProgressIndicator indicator) {
     myUpdateProgress.remove(fileEditor, indicator);
+    synchronized (myActiveDocumentPasses) {
+      myActiveDocumentPasses.values().removeIf(pass -> pass.isOwnedBy(indicator));
+    }
   }
 
   /**
@@ -975,32 +1048,42 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
   public static void waitForLazyQuickFixesUnderCaret(@NotNull Project project, @NotNull Editor editor) {
     ThreadingAssertions.assertBackgroundThread();
     ThreadingAssertions.assertNoOwnReadAccess();
-    List<HighlightInfo> relevantInfos = new ArrayList<>();
     Document document = editor.getDocument();
-    ReadAction.runBlocking(() -> {
-      PsiUtilBase.assertEditorAndProjectConsistent(project, editor);
-      CaretModel caretModel = editor.getCaretModel();
-      int offset = caretModel.getOffset();
-      int logicalLine = caretModel.getLogicalPosition().line;
-      processHighlights(document, project, null, 0, document.getTextLength(), info -> {
-        if (!info.hasLazyQuickFixes()) {
-          return true;
-        }
-        if (info.containsOffset(offset, true)) {
-          relevantInfos.add(info);
-          return true;
-        }
-        // since we don't know fix ranges of potentially not-yet-added quick fixes, consider all HighlightInfos at the same line
-        boolean atTheSameLine = editor.offsetToLogicalPosition(info.getActualStartOffset()).line <= logicalLine && logicalLine <= editor.offsetToLogicalPosition(info.getActualEndOffset()).line;
-        if (atTheSameLine) {
-          relevantInfos.add(info);
-        }
-        return true;
-      });
-    });
+    List<HighlightInfo> relevantInfos = ReadAction.computeBlocking(() -> collectLazyQuickFixInfosUnderCaret(project, editor));
     for (HighlightInfo info : relevantInfos) {
       LazyQuickFixUpdater.getInstance(project).waitQuickFixesSynchronously(info, project, document);
     }
+  }
+
+  /**
+   * Returns the highlights with lazy quick fixes at the caret offset or on the caret line,
+   * for which {@link LazyQuickFixUpdater#waitQuickFixesSynchronously} must be called before the quick fixes are shown.
+   */
+  @ApiStatus.Internal
+  @RequiresReadLock
+  public static @NotNull List<HighlightInfo> collectLazyQuickFixInfosUnderCaret(@NotNull Project project, @NotNull Editor editor) {
+    List<HighlightInfo> relevantInfos = new ArrayList<>();
+    Document document = editor.getDocument();
+    PsiUtilBase.assertEditorAndProjectConsistent(project, editor);
+    CaretModel caretModel = editor.getCaretModel();
+    int offset = caretModel.getOffset();
+    int logicalLine = caretModel.getLogicalPosition().line;
+    processHighlights(document, project, null, 0, document.getTextLength(), info -> {
+      if (!info.hasLazyQuickFixes()) {
+        return true;
+      }
+      if (info.containsOffset(offset, true)) {
+        relevantInfos.add(info);
+        return true;
+      }
+      // since we don't know fix ranges of potentially not-yet-added quick fixes, consider all HighlightInfos at the same line
+      boolean atTheSameLine = editor.offsetToLogicalPosition(info.getActualStartOffset()).line <= logicalLine && logicalLine <= editor.offsetToLogicalPosition(info.getActualEndOffset()).line;
+      if (atTheSameLine) {
+        relevantInfos.add(info);
+      }
+      return true;
+    });
+    return relevantInfos;
   }
 
   @ApiStatus.Internal
@@ -1165,6 +1248,7 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
   @RequiresEdt
   private @NotNull @NonNls String runUpdate() {
     ThreadingAssertions.assertEventDispatchThread();
+    int updateCancelEventCount = daemonCancelEventCount.get();
     synchronized (this) {
       long actualDelay = myScheduledUpdateTimestamp - System.nanoTime();
       if (actualDelay > 0) {
@@ -1207,13 +1291,13 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     }
 
     boolean submitted = false;
-    int sessionCreationAttempts = 0;
+    boolean attemptedSessionCreation = false;
     boolean shouldRestart = true;
     ProcessCanceledException pce = null;
     // have to store created indicators because myUpdateProgress removes the canceled indicator immediately
     List<ProgressIndicator> createdIndicators = new ArrayList<>();
     List<String> result = new SmartList<>();
-    Map<Pair<Document, Class<? extends ProgressableTextEditorHighlightingPass>>, ProgressableTextEditorHighlightingPass> mainDocumentPasses = new ConcurrentHashMap<>();
+    Map<MainDocumentPassKey, ProgressableTextEditorHighlightingPass> updateDocumentPasses = new HashMap<>();
     //noinspection IncorrectCancellationExceptionHandling
     try {
       if (LOG.isDebugEnabled()) {
@@ -1254,9 +1338,9 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
               progressIndicator = null;
             }
             else {
-              sessionCreationAttempts++;
-              progressIndicator = queuePassesCreation(fileEditor, virtualFile, ArrayUtil.EMPTY_INT_ARRAY, mainDocumentPasses,
-                                                       backgroundHighlighter);
+              attemptedSessionCreation = true;
+              progressIndicator = queuePassesCreation(fileEditor, virtualFile, ArrayUtil.EMPTY_INT_ARRAY, updateDocumentPasses,
+                                                       backgroundHighlighter, updateCancelEventCount);
             }
           }
           submitted |= progressIndicator != null;
@@ -1276,10 +1360,9 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     }
     finally {
       boolean wasCanceledDuringSubmit = ContainerUtil.exists(createdIndicators, p -> p.isCanceled());
-      if (((!submitted && sessionCreationAttempts != 0) || wasCanceledDuringSubmit) && shouldRestart) {
-        // happens e.g., when we are trying to open a directory and there's a FileEditor supporting this
-        // invokeLater is required because we can't stop daemon from inside UpdateRunnable, since its future hasn't been scheduled yet
-        // or when PCE happened in queuePassesCreation
+      // A cache miss leaves the retry to the background check, which can confirm that PSI exists.
+      if (shouldRestart && (wasCanceledDuringSubmit || (pce != null && !submitted && attemptedSessionCreation))) {
+        // Wait until UpdateRunnable completes before checking for a pending update.
         String reason = "Couldn't create session for " + activeEditors
                         + (pce == null ? "" : "; PCE was thrown: " + pce)
                         + (wasCanceledDuringSubmit ? "; was canceled during queuePassesCreation(): "+createdIndicators : "");
@@ -1316,17 +1399,31 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     }
   }
 
+  @TestOnly
+  @RequiresEdt
+  @Nullable ProgressIndicator queuePassesCreation(@NotNull FileEditor fileEditor,
+                                                  @NotNull VirtualFile virtualFile,
+                                                  int @NotNull [] passesToIgnore,
+                                                  @Nullable BackgroundEditorHighlighter backgroundHighlighter) {
+    return queuePassesCreation(fileEditor, virtualFile, passesToIgnore, new HashMap<>(), backgroundHighlighter, daemonCancelEventCount.get());
+  }
+
   /**
-   * @return HighlightingSession when everything's OK or
-   * return null if the session wasn't created because highlighter/document/psiFile wasn't found or
-   * throw PCE if it really wasn't an appropriate moment to ask
+   * Queues highlighting passes if the document and PSI are available.
+   * Schedules a background check if either is missing from the cache.
+   *
+   * @return the progress indicator, or {@code null} if no passes were queued
+   * @throws ProcessCanceledException if the daemon cancels the update or if a write action is pending
    */
   @RequiresEdt
-  ProgressIndicator queuePassesCreation(@NotNull FileEditor fileEditor,
-                                        @NotNull VirtualFile virtualFile,
-                                        int @NotNull [] passesToIgnore,
-                                        @NotNull Map<? super Pair<Document, Class<? extends ProgressableTextEditorHighlightingPass>>, ProgressableTextEditorHighlightingPass> mainDocumentPasses,
-                                        @Nullable BackgroundEditorHighlighter backgroundHighlighter) {
+  private @Nullable ProgressIndicator queuePassesCreation(
+    @NotNull FileEditor fileEditor,
+    @NotNull VirtualFile virtualFile,
+    int @NotNull [] passesToIgnore,
+    @NotNull Map<MainDocumentPassKey, ProgressableTextEditorHighlightingPass> updateDocumentPasses,
+    @Nullable BackgroundEditorHighlighter backgroundHighlighter,
+    int updateCancelEventCount
+  ) {
     checkPassesCreationAllowed();
     TextEditor textEditor = fileEditor instanceof TextEditor t ? t : null;
     Editor editor = textEditor == null ? null : textEditor.getEditor();
@@ -1348,19 +1445,21 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     DaemonProgressIndicator progress;
     HighlightingSessionImpl session;
     try (AccessToken ignored = ClientId.withExplicitClientId(ClientFileEditorManager.getClientId(fileEditor))) {
-      Document document = editor == null ? FileDocumentManager.getInstance().getCachedDocument(virtualFile) : editor.getDocument();
+      Document document = getCachedDocument(editor, virtualFile);
       EditorColorsScheme scheme = editor == null ? null : editor.getColorsScheme();
       CodeInsightContext cachedContext = editor != null ? EditorContextManager.getCachedEditorContext(editor, myProject) : null;
       CodeInsightContext context = cachedContext != null ? cachedContext : CodeInsightContexts.anyContext();
       PsiFile psiFileToSubmit = TextEditorBackgroundHighlighter.getCachedFileToHighlight(myProject, virtualFile, context);
       if (psiFileToSubmit == null || document == null) {
-        String reason = document == null ? "queuePassesCreation: couldn't submit" +  virtualFile + " because document is null: fileEditor="+ fileEditor+" ("+ fileEditor.getClass()+")"
-                        : "queuePassesCreation: psiFile is null for "+virtualFile+"; context:"+context+"; cachedContext:"+cachedContext;
         if (PassExecutorService.LOG.isDebugEnabled()) {
+          String reason = document == null
+                          ? "queuePassesCreation: couldn't submit " + virtualFile + " because document is null: fileEditor="
+                            + fileEditor + " (" + fileEditor.getClass() + ")"
+                          : "queuePassesCreation: psiFile is null for " + virtualFile + "; context:" + context
+                            + "; cachedContext:" + cachedContext;
           PassExecutorService.log(null, null, reason);
         }
-        renewInBackgroundAndRestart.cancel(false);
-        renewInBackgroundAndRestart = ForkJoinPool.commonPool().submit(() -> {
+        CompletableFuture<Void> renewal = CompletableFuture.runAsync(() -> {
           ApplicationManagerEx.getApplicationEx().tryRunReadAction(() -> {
             if (!myProject.isDisposed()) {
               // refresh the current file and cache it (in background) so that FileDocumentManager.getCachedDocument above could retrieve it later
@@ -1368,23 +1467,29 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
               if (renewedDocument != null) {
                 CodeInsightContext renewedContext = editor == null ? CodeInsightContexts.anyContext() : EditorContextManager.getEditorContext(editor, myProject);
                 PsiFile psiFile = TextEditorBackgroundHighlighter.renewFile(myProject, renewedDocument, renewedContext);
-                if (psiFile != null && !isRunning()) {
-                  // if for some reason the TextEditorBackgroundHighlighter.getCachedFileToHighlight() returned null,
-                  // but the full refresh and get PSI returned not-null PSI, restart the daemon (if not already restarted)
-                  // (but only in this case; all other cases e.g., the file out of project roots should not lead to endless restarts)
-                  stopProcess(true, reason);
+                if (psiFile != null) {
+                  // Queue an update and let the passes for other editors finish.
+                  synchronized (this) {
+                    if (!myDisposed) {
+                      scheduleIfNotRunning();
+                    }
+                  }
                 }
               }
             }
           });
-        });
+        }, JobLauncher.getInstance());
+        // One update can start checks for several editors. The future completes when all pending checks finish.
+        CompletableFuture<Void> pendingRenewals = renewInBackgroundAndRestart;
+        renewInBackgroundAndRestart = pendingRenewals.isDone() ? renewal : CompletableFuture.allOf(pendingRenewals, renewal);
         return null;
       }
-      progress = createUpdateProgress(fileEditor);
+      progress = createUpdateProgress(fileEditor, updateCancelEventCount);
       // pre-create HighlightingSession in EDT to make visible range available in a background thread
       session = HighlightingSessionImpl.createHighlightingSession(psiFileToSubmit, editor, scheme, progress, daemonCancelEventCount);
       Runnable runnable = ThreadContext.captureThreadContext(Context.current().wrap(() ->
-        submitInBackground(fileEditor, document, virtualFile, psiFileToSubmit, backgroundHighlighter, passesToIgnore, progress, session, mainDocumentPasses)));
+        submitInBackground(fileEditor, document, virtualFile, psiFileToSubmit, backgroundHighlighter, passesToIgnore,
+                           progress, session, updateDocumentPasses)));
       ((JobLauncherImpl)JobLauncher.getInstance()).submitToJobThread(runnable,
                                                                     // manifest exceptions in EDT to avoid storing them in the Future and abandoning
         task -> ApplicationManager.getApplication().invokeLater(() -> ConcurrencyUtil.manifestExceptionsIn(task)));
@@ -1403,8 +1508,8 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
                                   @NotNull BackgroundEditorHighlighter backgroundEditorHighlighter,
                                   int @NotNull [] passesToIgnore,
                                   @NotNull DaemonProgressIndicator progress,
-                                  @NotNull HighlightingSessionImpl initialSession,
-                                  @NotNull Map<? super Pair<Document, Class<? extends ProgressableTextEditorHighlightingPass>>, ProgressableTextEditorHighlightingPass> mainDocumentPasses) {
+                                   @NotNull HighlightingSessionImpl initialSession,
+                                   @NotNull Map<MainDocumentPassKey, ProgressableTextEditorHighlightingPass> updateDocumentPasses) {
     ThreadingAssertions.assertBackgroundThread();
     if (LOG.isTraceEnabled()) {
       LOG.trace("submitInBackground: " + virtualFile + "; viewProvider.hashCode()={"+psiFile.getViewProvider().hashCode()+"}");
@@ -1447,20 +1552,6 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
             if (passesToIgnore.length != 0) {
               r = ContainerUtil.findAllAsArray(r, pass->!(pass instanceof TextEditorHighlightingPass te) || ArrayUtil.indexOf(passesToIgnore, te.getId()) == -1);
             }
-            for (int i = 0; i < r.length; i++) {
-              HighlightingPass pass = r[i];
-              if (pass instanceof ProgressableTextEditorHighlightingPass progr) {
-                ProgressableTextEditorHighlightingPass created = mainDocumentPasses.putIfAbsent(Pair.create(document, progr.getClass()), progr);
-                if (created != null) {
-                  // When the document-bound pass was already created for this document,
-                  // do not create additional instances of it but reuse the first created one for all other file editors.
-                  // Thus, we can distinguish whether we run the first copy of this pass (and should call collectInformation()), or
-                  // we are running a duplicate (in which case we should wait for the first copy to complete),
-                  // see ProgressableTextEditorHighlightingPass.waitMyJob()
-                  r[i] = created;
-                }
-              }
-            }
             // wait for heavy processing to stop, re-schedule daemon but not too soon
             if (heavyProcessIsRunning()) {
               boolean checkAwareness = Registry.is("ide.dumb.mode.check.awareness");
@@ -1469,6 +1560,7 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
                 LOG.debug("submitInBackground: heavyProcessIsRunning=true, so only these passes are created: " + Arrays.toString(r));
               }
             }
+            reuseDocumentPasses(document, context[0], progress, r, updateDocumentPasses);
             return r;
           }
         });
@@ -1496,6 +1588,34 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     // do not let gc to collect PsiFile causing TextEditorBackgroundHighlighter.renewFile to return new instance,
     // and thus HighlightingSessionImpl.getFromCurrentIndicator(psiFile) returning null
     Reference.reachabilityFence(psiFile);
+  }
+
+  private void reuseDocumentPasses(@NotNull Document document,
+                                   @NotNull CodeInsightContext context,
+                                   @NotNull DaemonProgressIndicator progress,
+                                   HighlightingPass @NotNull [] passes,
+                                   @NotNull Map<MainDocumentPassKey, ProgressableTextEditorHighlightingPass> updateDocumentPasses) {
+    synchronized (myActiveDocumentPasses) {
+      if (progress.isCanceled()) {
+        throw new ProcessCanceledException();
+      }
+      for (int i = 0; i < passes.length; i++) {
+        if (!(passes[i] instanceof ProgressableTextEditorHighlightingPass pass)) {
+          continue;
+        }
+        MainDocumentPassKey key = new MainDocumentPassKey(document, context, pass.getClass());
+        ProgressableTextEditorHighlightingPass sharedPass = updateDocumentPasses.get(key);
+        if (sharedPass == null) {
+          sharedPass = myActiveDocumentPasses.get(key);
+          if (sharedPass == null || sharedPass.getHighlightingSession().getProgressIndicator().isCanceled()) {
+            sharedPass = pass;
+            myActiveDocumentPasses.put(key, sharedPass);
+          }
+          updateDocumentPasses.put(key, sharedPass);
+        }
+        passes[i] = sharedPass;
+      }
+    }
   }
 
   @RequiresBackgroundThread
@@ -1530,7 +1650,10 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     return HeavyProcessLatch.INSTANCE.isRunningAnythingBut(HeavyProcessLatch.Type.Syncing);
   }
 
-  private synchronized @NotNull DaemonProgressIndicator createUpdateProgress(@NotNull FileEditor fileEditor) {
+  private synchronized @NotNull DaemonProgressIndicator createUpdateProgress(@NotNull FileEditor fileEditor, int updateCancelEventCount) {
+    if (daemonCancelEventCount.get() != updateCancelEventCount) {
+      throw new ProcessCanceledException();
+    }
     myUpdateProgress.entrySet().removeIf(entry -> !entry.getKey().isValid());
     DaemonProgressIndicator progress = new MyDaemonProgressIndicator(fileEditor);
     progress.setModalityProgress(null);
@@ -1549,6 +1672,16 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     return progress;
   }
 
+  /**
+   * Returns true when the pass belongs to a file that is open in the {@link FileEditorManager}, also by a remote client.
+   * A pass of an embedded editor, such as an {@code EditorTextField}, returns false.
+   * Only a pass of an open file enables {@link #myAutoReparseDelayEnabled}.
+   */
+  private boolean isPassOfOpenFile(@NotNull FileEditor fileEditor) {
+    VirtualFile file = fileEditor.getFile();
+    return file != null && getFileEditorManager().isFileOpenWithRemotes(file);
+  }
+
   private final class MyDaemonProgressIndicator extends DaemonProgressIndicator {
     private final FileEditor myFileEditor;
 
@@ -1564,9 +1697,8 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
 
     @Override
     public void onStop() {
-      VirtualFile file = myFileEditor.getFile();
-      if (file != null && getFileEditorManager().isFileOpenWithRemotes(file)) {
-        myFirstPassFinished = true;
+      if (isPassOfOpenFile(myFileEditor)) {
+        myAutoReparseDelayEnabled = true;
       }
       removeIndicatorFromMap(myFileEditor, this);
       myDaemonListenerPublisher.daemonFinished(List.of(myFileEditor));
@@ -1589,24 +1721,25 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     return Map.copyOf(myUpdateProgress);
   }
 
+  /**
+   * @return the file editors that the daemon highlights
+   */
+  @ApiStatus.Internal
+  @VisibleForTesting
   @RequiresEdt
-  private @NotNull Collection<? extends FileEditor> getSelectedEditors() {
+  public @NotNull Collection<? extends FileEditor> getSelectedEditors() {
     ThreadingAssertions.assertEventDispatchThread();
     // editors in modal context
     List<? extends Editor> editors = EditorTracker.Companion.getInstance(myProject).getActiveEditors();
-    Collection<FileEditor> activeTextEditors = new HashSet<>(editors.size());
-    Set<VirtualFile> files = new HashSet<>(editors.size());
-    if (!editors.isEmpty()) {
-      TextEditorProvider textEditorProvider = TextEditorProvider.getInstance();
-      for (Editor editor : editors) {
-        if (!editor.isDisposed()) {
-          TextEditor textEditor = textEditorProvider.getTextEditor(editor);
-          if (isValidEditor(textEditor)) {
-            VirtualFile virtualFile = textEditor.getFile();
-            activeTextEditors.add(textEditor);
-            files.add(virtualFile);
-          }
-        }
+    Collection<FileEditor> activeTextEditors = new LinkedHashSet<>(editors.size());
+    Set<FileInContext> scheduledPassesWithKnownContext = new HashSet<>(editors.size());
+    TextEditorProvider textEditorProvider = TextEditorProvider.getInstance();
+    for (Editor editor : editors) {
+      if (editor.isDisposed()) continue;
+      TextEditor textEditor = textEditorProvider.getTextEditor(editor);
+      if (isValidEditor(textEditor)) {
+        activeTextEditors.add(textEditor);
+        scheduledPassesWithKnownContext.add(FileInContext.of(textEditor, myProject));
       }
     }
 
@@ -1615,23 +1748,30 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
     }
 
     // tests usually care about just one explicitly configured editor
-    if (!ApplicationManager.getApplication().isUnitTestMode() || activeTextEditors.isEmpty()) {
-      Collection<FileEditor> selectedEditors = getFileEditorManager().getSelectedEditorWithRemotes();
-      for (FileEditor tabEditor : selectedEditors) {
-        if (!isValidEditor(tabEditor)) continue;
+    if (ApplicationManager.getApplication().isUnitTestMode() && !activeTextEditors.isEmpty()) {
+      return activeTextEditors;
+    }
+    Collection<FileEditor> selectedEditors = getFileEditorManager().getSelectedEditorWithRemotes();
+    for (FileEditor tabEditor : selectedEditors) {
+      if (!isValidEditor(tabEditor)) continue;
 
-        if (tabEditor instanceof FileEditorWithTextEditors delegate) {
-          TextEditorProvider textEditorProvider = TextEditorProvider.getInstance();
-
-          for (Editor embeddedEditor : delegate.getEmbeddedEditors()) {
-            TextEditor embeddedTextEditor = textEditorProvider.getTextEditor(embeddedEditor);
-            if (files.add(embeddedTextEditor.getFile()) && isValidEditor(embeddedTextEditor)) {
-              activeTextEditors.add(embeddedTextEditor);
-            }
-          }
-        }
-        else if (files.add(tabEditor.getFile())) {
+      List<? extends Editor> textEditors = switch (tabEditor) {
+        case FileEditorWithTextEditors delegate -> delegate.getEmbeddedEditors();
+        case TextEditor textEditor -> List.of(textEditor.getEditor());
+        default -> null;
+      };
+      if (textEditors == null) {
+        if (FileInContext.of(tabEditor, myProject).addIfNew(scheduledPassesWithKnownContext)) {
           activeTextEditors.add(tabEditor);
+        }
+        continue;
+      }
+      // Use the same TextEditor as for focused editors, so myUpdateProgress finds and reuses the running session.
+      // Otherwise, a preview wrapper and its inner text editor can start separate sessions when focus changes (IJPL-260606).
+      for (Editor editor : textEditors) {
+        TextEditor textEditor = textEditorProvider.getTextEditor(editor);
+        if (isValidEditor(textEditor) && FileInContext.of(textEditor, myProject).addIfNew(scheduledPassesWithKnownContext)) {
+          activeTextEditors.add(textEditor);
         }
       }
     }
@@ -1652,6 +1792,9 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
   private static boolean isInActiveProject(@NotNull FileEditor editor) {
     ThreadingAssertions.assertEventDispatchThread();
     if (ProjectManager.getInstance().getOpenProjects().length <= 1 || ApplicationManager.getApplication().isUnitTestMode()) {
+      return true;
+    }
+    if (!ClientId.isLocal(ClientFileEditorManager.getClientId(editor))) {
       return true;
     }
     // optimization: in the case of two or more projects, ignore projects which are not active at the moment, e.g., inside minimized windows
@@ -1718,4 +1861,50 @@ public final class DaemonCodeAnalyzerImpl extends DaemonCodeAnalyzerEx
       throws ExecutionException, InterruptedException, TimeoutException {
     ExternalAnnotatorManager.getInstance().waitForAllExecuted(timeout, unit);
   }
+
+  /**
+   * Identifies a {@link ProgressableTextEditorHighlightingPass} that all file editors of the same document and context share.
+   */
+  private record MainDocumentPassKey(
+    @NotNull Document document,
+    @NotNull CodeInsightContext context,
+    @NotNull Class<? extends ProgressableTextEditorHighlightingPass> passClass) {
+  }
+
+  private record FileInContext(
+    @Nullable VirtualFile file,
+    @NotNull CodeInsightContext context
+  ) {
+    /**
+     * The context of a text editor whose context is not cached yet.
+     * It never merges with another key, because the editor can resolve to a context that no other editor covers.
+     */
+    private static final CodeInsightContext UNKNOWN_EDITOR_CONTEXT = new CodeInsightContext() {
+      @Override
+      public String toString() {
+        return "UnknownEditorContext";
+      }
+    };
+
+    /**
+     * Two split editors can show one file in different contexts, and the daemon must highlight both.
+     * A non-text editor has no editor context, so its key uses the default context.
+     * Without multiverse, every text editor has the default context too, so the dedup is by file only.
+     */
+    static @NotNull FileInContext of(@NotNull FileEditor fileEditor, @NotNull Project project) {
+      if (!(fileEditor instanceof TextEditor textEditor)) {
+        return new FileInContext(fileEditor.getFile(), CodeInsightContexts.defaultContext());
+      }
+      CodeInsightContext context = EditorContextManager.getCachedEditorContext(textEditor.getEditor(), project);
+      return new FileInContext(fileEditor.getFile(), context != null ? context : UNKNOWN_EDITOR_CONTEXT);
+    }
+
+    /**
+     * @return true if no editor with this key is in {@code files} yet; always true for a key with an unknown context
+     */
+    boolean addIfNew(@NotNull Set<? super FileInContext> files) {
+      return context == UNKNOWN_EDITOR_CONTEXT || files.add(this);
+    }
+  }
+
 }

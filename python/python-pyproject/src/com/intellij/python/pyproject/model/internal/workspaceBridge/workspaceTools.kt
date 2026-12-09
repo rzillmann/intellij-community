@@ -1,17 +1,26 @@
 package com.intellij.python.pyproject.model.internal.workspaceBridge
 
+import com.intellij.python.sdk.backend.pyInterpreterDependency
 import com.intellij.configurationStore.saveSettings
 import com.intellij.java.workspace.entities.JavaSourceRootPropertiesEntity
+import com.intellij.java.workspace.entities.javaResourceRoots
 import com.intellij.java.workspace.entities.javaSourceRoots
+import com.intellij.java.workspace.entities.modifyJavaResourceRootPropertiesEntity
 import com.intellij.java.workspace.entities.modifyJavaSourceRootPropertiesEntity
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ExternalProjectSystemRegistry
+import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.roots.ProjectModelExternalSource
 import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.JpsImportedEntitySource
+import com.intellij.platform.workspace.jps.JpsProjectFileEntitySource
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
+import com.intellij.platform.workspace.jps.entities.customSourceRootProperties
+import com.intellij.platform.workspace.jps.entities.modifyCustomSourceRootPropertiesEntity
+import com.intellij.platform.workspace.jps.entities.modifyFacetEntity
 import com.intellij.platform.workspace.jps.entities.DependencyScope
 import com.intellij.platform.workspace.jps.entities.ExcludeUrlEntity
 import com.intellij.platform.workspace.jps.entities.ExcludeUrlEntityBuilder
@@ -20,7 +29,6 @@ import com.intellij.platform.workspace.jps.entities.ModuleDependency
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.platform.workspace.jps.entities.ModuleSourceDependency
-import com.intellij.platform.workspace.jps.entities.ModuleTypeId
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.platform.workspace.jps.entities.SourceRootEntityBuilder
 import com.intellij.platform.workspace.jps.entities.SourceRootTypeId
@@ -33,6 +41,7 @@ import com.intellij.platform.workspace.jps.entities.modifySourceRootEntity
 import com.intellij.platform.workspace.jps.entities.sdkId
 import com.intellij.platform.workspace.storage.EntitySource
 import com.intellij.platform.workspace.storage.MutableEntityStorage
+import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.entities
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
@@ -42,6 +51,9 @@ import com.intellij.python.community.common.tools.ToolId
 import com.intellij.python.pyproject.PyProjectToml
 import com.intellij.python.pyproject.model.internal.PY_PROJECT_SYSTEM_ID
 import com.intellij.python.pyproject.model.internal.PyProjectTomlBundle
+import com.intellij.python.pyproject.model.internal.modulesWithOtherTools
+import com.intellij.python.pyproject.model.internal.notifyModelRebuilt
+import com.intellij.python.pyproject.model.internal.toolsByModule
 import com.intellij.python.pyproject.model.internal.pyProjectToml.FSWalkInfoWithToml
 import com.intellij.python.pyproject.model.internal.pyProjectToml.getDependenciesFromToml
 import com.intellij.python.pyproject.model.spi.ProjectName
@@ -53,6 +65,9 @@ import com.intellij.python.pyproject.model.spi.resolveSrcRoots
 import com.intellij.python.pyproject.safeGet
 import com.intellij.workspaceModel.ide.legacyBridge.LegacyBridgeJpsEntitySourceFactory
 import com.intellij.workspaceModel.ide.toPath
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.PyProject.Companion.getPyProjects
+import com.jetbrains.python.project.project
 import com.jetbrains.python.sdk.internal.PYTHON_MODULE_ID
 import com.jetbrains.python.venvReader.Directory
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +122,157 @@ internal suspend fun rebuildProjectModel(project: Project, files: FSWalkInfoWith
 }
 
 /**
+ * Removes every pyproject-generated module, redistributes their source/excluded roots to the
+ * deepest surviving content root. Root module (covering project basePath) is demoted to plain
+ * `.iml`, never deleted — otherwise a toml-only project ends up module-less.
+ *
+ * Shares [changeWorkspaceMutex] with [rebuildProjectModel].
+ */
+internal suspend fun cleanupPyProjectBasedModulesImpl(project: Project) {
+  changeWorkspaceMutex.withLock {
+    // Probe .exists() on IO before the non-suspend `workspaceModel.update` callback (PY-93016).
+    val existingUrls = probeExistingUrlsForPyProjectModules(project)
+    val toolsBefore = toolsByModule(project)
+
+    project.workspaceModel.update(PyProjectTomlBundle.message("action.PyProjectTomlSyncAction.description")) { projectStorage ->
+      if (!modelOwnsModules()) {
+        detachAllKeptModules(projectStorage)
+        return@update
+      }
+      val ourModules = projectStorage.entities<ModuleEntity>().filter { it.entitySource.isPythonEntity }.toList()
+      if (ourModules.isEmpty()) return@update
+
+      val basePath = project.stateStore.projectBasePath
+
+      // Demote the root module instead of deleting it — target for orphan roots must survive.
+      // Match by "covers" (basePath under a content root), not equality.
+      val rootModule = ourModules.firstOrNull { m ->
+        m.contentRoots.any { cr -> basePath.startsWith(cr.url.toPath()) }
+      }
+      if (rootModule != null) {
+        demoteModuleToPlainIml(rootModule, createEntitySourceImpl(project, null), projectStorage)
+      }
+      val toDelete = ourModules.filter { it != rootModule }
+
+      // Index non-ours content roots — includes the just-demoted root.
+      val survivingIndex = ContentRootIndex(
+        projectStorage.entities<ModuleEntity>()
+          .filterNot { it.entitySource.isPythonEntity }
+          .flatMap { it.contentRoots }
+          .toList()
+      )
+
+      // Per-module: pick one target by location, then move all of this module's roots to it.
+      val buckets = RelocationBuckets()
+      for (module in toDelete) {
+        val target = module.contentRoots.firstNotNullOfOrNull { survivingIndex.deepestContaining(it.url.toPath()) } ?: continue
+
+        // Drop sources at the module's own content root path — degenerate artefact.
+        val moduleContentRootUrls = module.contentRoots.mapTo(HashSet()) { it.url.url }
+        for (cr in module.contentRoots) {
+          buckets.sources.collect(cr) { sr ->
+            target.takeIf { sr.url.url !in moduleContentRootUrls && sr.url.url in existingUrls }
+          }
+          // Excludes keep intent even if directory absent (`build`, `.venv`).
+          buckets.excludes.collect(cr) { target }
+        }
+      }
+
+      // Apply merges before deletion so target entities are still live and reachable.
+      projectStorage.addRelocatedRoots(buckets)
+
+      // `removeEntity` doesn't update referrers — strip stale ModuleDependency from survivors
+      // before deletions land, otherwise `saveSettings` writes bogus `<orderEntry>` to .iml.
+      val deletedNames = toDelete.mapTo(HashSet()) { it.name }
+      if (deletedNames.isNotEmpty()) {
+        for (module in projectStorage.entities<ModuleEntity>()) {
+          if (module in toDelete) continue
+          projectStorage.modifyModuleEntity(module) {
+            this.dependencies = this.dependencies.filterNot { it is ModuleDependency && it.module.name in deletedNames }.toMutableList()
+          }
+        }
+      }
+
+      for (module in toDelete) projectStorage.removeEntity(module)
+    }
+    saveSettings(project)
+    // Trigger SDK auto-configuration on survivors (uv pins interpreter on sub-module).
+    notifyModelRebuilt(project, modulesWithOtherTools(project, toolsBefore))
+  }
+}
+
+/**
+ * Urls of pyproject-module roots whose on-disk path exists. `.exists()` runs on [Dispatchers.IO]
+ * (non-suspend `workspaceModel.update` can't block). Snapshot-race → dropped orphan root; tolerated.
+ */
+private suspend fun probeExistingUrlsForPyProjectModules(project: Project): Set<String> {
+  val urlToPath = HashMap<String, Path>()
+  for (module in project.workspaceModel.currentSnapshot.entities<ModuleEntity>()) {
+    if (!module.entitySource.isPythonEntity) continue
+    for (cr in module.contentRoots) cr.allRootPaths { url, path -> urlToPath.putIfAbsent(url, path) }
+  }
+  if (urlToPath.isEmpty()) return emptySet()
+  return withContext(Dispatchers.IO) {
+    urlToPath.entries.mapNotNullTo(HashSet()) { (url, path) -> url.takeIf { path.exists() } }
+  }
+}
+
+/** Visit every url/path pair of `cr.sourceRoots + cr.excludedUrls` once. */
+private inline fun ContentRootEntity.allRootPaths(block: (url: String, path: Path) -> Unit) {
+  for (sr in sourceRoots) block(sr.url.url, sr.url.toPath())
+  for (eu in excludedUrls) block(eu.url.url, eu.url.toPath())
+}
+
+/**
+ * Convert a pyproject-sourced module back to plain `.iml`. Rewrites entity source on module +
+ * every child the JPS serializer routes by [EntitySource]: facets, content roots, source roots,
+ * excludes, javaSource/Resource roots, customSourceRootProperties.
+ */
+private fun demoteModuleToPlainIml(
+  module: ModuleEntity,
+  plainEntitySource: EntitySource,
+  projectStorage: MutableEntityStorage,
+) {
+  module.pyProjectTomlEntity?.let { projectStorage.removeEntity(it) }
+  module.exModuleOptions?.let { projectStorage.removeEntity(it) }
+
+  for (facet in module.facets.toList()) {
+    projectStorage.modifyFacetEntity(facet) { this.entitySource = plainEntitySource }
+  }
+
+  projectStorage.modifyModuleEntity(module) { this.entitySource = plainEntitySource }
+
+  // Re-fetch — modifyModuleEntity invalidates the old reference.
+  val freshModule = projectStorage.resolve(ModuleId(module.name)) ?: return
+  for (cr in freshModule.contentRoots) {
+    projectStorage.mergeRoots(cr, entitySource = plainEntitySource)
+    for (sr in cr.sourceRoots) {
+      for (resource in sr.javaResourceRoots) {
+        projectStorage.modifyJavaResourceRootPropertiesEntity(resource) { this.entitySource = plainEntitySource }
+      }
+      sr.customSourceRootProperties?.let { custom ->
+        projectStorage.modifyCustomSourceRootPropertiesEntity(custom) { this.entitySource = plainEntitySource }
+      }
+    }
+  }
+}
+
+/**
+ * Implementation of [com.intellij.python.pyproject.model.api.getPythonDependencies]. Reads the
+ * backing module's raw `ModuleRootManager.dependencies` under a `readAction`, then intersects it
+ * with the project's PyProjects — non-python order entries never leave this layer, so the public
+ * API hands callers a [PyProject]-typed set.
+ */
+internal suspend fun PyProject.getPythonDependenciesImpl(): Set<PyProject> {
+  val allProjects = project.getPyProjects()
+  val subject = residesOnModule
+  return readAction {
+    val depModules = ModuleRootManager.getInstance(subject).dependencies.toHashSet()
+    allProjects.filterTo(HashSet()) { it.residesOnModule in depModules }
+  }
+}
+
+/**
  * Builds the model once, and returns false when the platform changed the module set in the meantime.
  *
  * The mutex serializes one pyproject build against another, and against nothing else. The platform loads the
@@ -133,9 +299,10 @@ private suspend fun tryRebuildProjectModel(project: Project, files: FSWalkInfoWi
     .filterNot { it.isStaleRegistration() }
     .map { it.name }.toSet()
 
-  // Existing Python module names keyed by their content root directory.
+  // Existing module names keyed by their content root directory. In PyCharm each module is a Python module, and in another
+  // IDE the model keeps the module at the directory of an entry, see applyKeepingModules.
   val existingPythonNames: Map<Path, String> =
-    currentSnapshot.entities<ModuleEntity>().filter { it.type == PYTHON_MODULE_TYPE_ID }.mapNotNull { module ->
+    currentSnapshot.entities<ModuleEntity>().mapNotNull { module ->
       val moduleRootPath = module.contentRoots.singleOrNull()?.url?.toPath()
       moduleRootPath?.let { it to module.name }
     }.toMap()
@@ -201,6 +368,10 @@ private fun applyProjectModel(
   project: Project,
   projectStorage: MutableEntityStorage,
 ) {
+  if (!modelOwnsModules()) {
+    applyKeepingModules(entries, project, projectStorage)
+    return
+  }
   val virtualFileUrlManager = project.workspaceModel.getVirtualFileUrlManager()
   val allModules = projectStorage.entities<ModuleEntity>().toList()
   val pyProjectTomlModules = allModules.filter { it.entitySource.isPythonEntity }
@@ -241,10 +412,9 @@ private fun matchEntriesToModules(
   val matched = LinkedHashMap<PyProjectTomlBasedEntryImpl, ModuleEntity>()
   val claimedModules = mutableSetOf<ModuleEntity>()
 
-  // First pass: match by location against Python-typed modules (adopts non-pyproject Python modules at the same root)
-  // This is the primary and most reliable matching strategy.
-  val pythonTypedModules = allModules.filter { it.type == PYTHON_MODULE_TYPE_ID }
-  val moduleAnchors = pythonTypedModules.associateWith { ModuleAnchor(it) }
+  // First pass: match by location, so the model adopts any module at the same root. This runs in PyCharm only, see
+  // modelOwnsModules, where each module is a Python module. This is the primary and most reliable matching strategy.
+  val moduleAnchors = allModules.associateWith { ModuleAnchor(it) }
   for (entry in entries) {
     val entryRootUrl = entry.root.toVirtualFileUrl(virtualFileUrlManager)
     val entryTomlDirUrl = entry.tomlFile.parent.toVirtualFileUrl(virtualFileUrlManager)
@@ -288,36 +458,25 @@ private fun matchEntriesToModules(
  * The module then has no type and no content root, so it adds nothing to the project model.
  * It also held its own name, and the importer gave the new module the name `<name>@1` (PY-91133).
  */
-private fun ModuleEntity.isStaleRegistration(): Boolean =
+internal fun ModuleEntity.isStaleRegistration(): Boolean =
   type == null && contentRoots.isEmpty() && !entitySource.isPythonEntity
 
 private fun deleteModule(
   module: ModuleEntity,
   projectStorage: MutableEntityStorage,
 ) {
-  logger.debug { "Removing orphan Python module: ${module.name}" }
-
   // Preserve source roots and excluded folders by relocating them to the parent module,
   // but only if the underlying directory still physically exists on disk.
   val otherContentRootIndex = ContentRootIndex(projectStorage.entities<ContentRootEntity>().filter { it.module != module }.toList())
 
-  val sourcesByTarget = mutableMapOf<ContentRootEntity, MutableList<SourceRootEntityBuilder>>()
-  val excludesByTarget = mutableMapOf<ContentRootEntity, MutableList<ExcludeUrlEntityBuilder>>()
+  val buckets = RelocationBuckets()
   for (cr in module.contentRoots) {
     val parent = otherContentRootIndex.deepestContaining(cr.url.toPath()) ?: continue
-    for (sr in cr.sourceRoots) {
-      if (sr.url.toPath().exists()) {
-        sourcesByTarget.getOrPut(parent) { mutableListOf() }.add(copyOfSourceRoot(sr, parent.entitySource))
-      }
-    }
-    for (eu in cr.excludedUrls) {
-      if (eu.url.toPath().exists()) {
-        excludesByTarget.getOrPut(parent) { mutableListOf() }.add(ExcludeUrlEntity(eu.url, parent.entitySource))
-      }
-    }
+    buckets.sources.collect(cr) { sr -> parent.takeIf { sr.url.toPath().exists() } }
+    buckets.excludes.collect(cr) { eu -> parent.takeIf { eu.url.toPath().exists() } }
   }
 
-  projectStorage.addRelocatedRoots(sourcesByTarget, excludesByTarget)
+  projectStorage.addRelocatedRoots(buckets)
 
   projectStorage.removeEntity(module)
 }
@@ -341,15 +500,15 @@ private fun updateModule(
   val existingExModuleOptions = module.exModuleOptions
 
   val desiredModuleDeps = entry.dependencies.map { it.name }.toSet()
+  val desiredModuleDepIds = entry.dependencies.map { it.name }
   val existingModuleDeps = module.dependencies.filterIsInstance<ModuleDependency>().map { it.module.name }.toSet()
-  val isModuleDependenciesChanged = existingModuleDeps != desiredModuleDeps
+  val isModuleDependenciesChanged = modelWritesModuleDependencies() && existingModuleDeps != desiredModuleDeps
 
   // At most ONE modifyModuleEntity call per module to avoid "persistent id already exists" errors
   // and UI flicker from multiple change events.
   val needsModuleModify =
     module.name != entry.name.name
     || module.entitySource != entitySource
-    || module.type != PYTHON_MODULE_TYPE_ID
     || existingContentRoot == null
     || existingPyProjectToml == null
     || existingExModuleOptions == null
@@ -363,16 +522,17 @@ private fun updateModule(
     projectStorage.modifyModuleEntity(module) {
       this.name = entry.name.name
       this.entitySource = entitySource
-      this.type = PYTHON_MODULE_TYPE_ID
 
       if (isModuleDependenciesChanged) {
-        // Replacing `dependencies` wipes the SdkDependency item — save and restore it.
+        // Replacing `dependencies` wipes the SdkDependency item and the interpreter library entry — save and restore them.
         val existingSdk = module.sdkId
+        val existingInterpreter = module.dependencies.pyInterpreterDependency
         this.dependencies = mutableListOf<com.intellij.platform.workspace.jps.entities.ModuleDependencyItem>().apply {
           add(ModuleSourceDependency)
           for (depName in entry.dependencies) {
             add(ModuleDependency(ModuleId(depName.name), true, DependencyScope.COMPILE, false))
           }
+          existingInterpreter?.let(::add)
         }
         this.sdkId = existingSdk
       }
@@ -383,7 +543,14 @@ private fun updateModule(
         })
       }
       if (existingPyProjectToml == null) {
-        this.pyProjectTomlEntity = PyProjectTomlWorkspaceEntity(participatedTools, tomlDirUrl, entitySource)
+        this.pyProjectTomlEntity = PyProjectTomlWorkspaceEntity(
+          participatedTools = participatedTools,
+          dirWithToml = tomlDirUrl,
+          dependencies = desiredModuleDepIds,
+          sourceRoots = desiredSourceRootUrls.toList(),
+          addedSourceRoots = emptyList(),
+          entitySource = entitySource,
+        )
       }
       if (existingExModuleOptions == null) {
         this.exModuleOptions = ExternalSystemModuleOptionsEntity(entitySource) {
@@ -391,6 +558,11 @@ private fun updateModule(
         }
       }
     }
+  }
+
+  // Another importer, such as Bazel, can give one source to all its modules. Then only the known children move, see below.
+  if (module.entitySource != entitySource && module.entitySource.isFileOfOneModule) {
+    projectStorage.moveToEntitySource(module.entitySource, entitySource)
   }
 
   existingContentRoot?.let { cr ->
@@ -402,11 +574,14 @@ private fun updateModule(
   }
 
   existingPyProjectToml?.takeIf {
-    it.participatedTools != participatedTools || it.dirWithToml != tomlDirUrl || it.entitySource != entitySource
+    it.participatedTools != participatedTools || it.dirWithToml != tomlDirUrl || it.entitySource != entitySource ||
+    it.dependencies != desiredModuleDepIds || it.sourceRoots != desiredSourceRootUrls.toList()
   }?.let {
     projectStorage.modifyPyProjectTomlWorkspaceEntity(it) {
       this.participatedTools = participatedTools
       this.dirWithToml = tomlDirUrl
+      this.dependencies = desiredModuleDepIds.toMutableList()
+      this.sourceRoots = desiredSourceRootUrls.toMutableList()
       this.entitySource = entitySource
     }
   }
@@ -435,21 +610,29 @@ private fun addNewModule(
 
   projectStorage addEntity ModuleEntity(entry.name.name, emptyList(), entitySource) {
     dependencies += ModuleSourceDependency
-    for (depName in entry.dependencies) {
-      dependencies += ModuleDependency(ModuleId(depName.name), true, DependencyScope.COMPILE, false)
+    if (modelWritesModuleDependencies()) {
+      for (depName in entry.dependencies) {
+        dependencies += ModuleDependency(ModuleId(depName.name), true, DependencyScope.COMPILE, false)
+      }
     }
     contentRoots = listOf(ContentRootEntity(entryRootUrl, emptyList(), entitySource) {
       sourceRoots = entry.sourceRoots.map { pyProjectSourceRoot(it.toVirtualFileUrl(virtualFileUrlManager), entitySource) }
     })
-    type = PYTHON_MODULE_TYPE_ID
-    pyProjectTomlEntity = PyProjectTomlWorkspaceEntity(participatedTools, tomlDirUrl, entitySource)
+    pyProjectTomlEntity = PyProjectTomlWorkspaceEntity(
+      participatedTools = participatedTools,
+      dirWithToml = tomlDirUrl,
+      dependencies = entry.dependencies.map { it.name },
+      sourceRoots = entry.sourceRoots.map { it.toVirtualFileUrl(virtualFileUrlManager) },
+      addedSourceRoots = emptyList(),
+      entitySource = entitySource,
+    )
     exModuleOptions = ExternalSystemModuleOptionsEntity(entitySource) {
       externalSystem = PY_PROJECT_SYSTEM_ID.id
     }
   }
 }
 
-private fun buildParticipatedToolsMap(entry: PyProjectTomlBasedEntryImpl): Map<ToolId, ModuleId?> {
+internal fun buildParticipatedToolsMap(entry: PyProjectTomlBasedEntryImpl): Map<ToolId, ModuleId?> {
   val participatedTools: MutableMap<ToolId, ModuleId?> = entry.relationsWithTools.associate { Pair(it.toolId, null) }.toMutableMap()
   for (relation in entry.relationsWithTools) {
     when (relation) {
@@ -490,31 +673,22 @@ private fun ensureNoSrcIntersectsWithOtherRoots(projectStorage: MutableEntitySto
   }
 
   val pathsToRemove = mutableMapOf<ContentRootEntity, MutableSet<Path>>()
-  val sourcesToAdd = mutableMapOf<ContentRootEntity, MutableList<SourceRootEntityBuilder>>()
-  val excludesToAdd = mutableMapOf<ContentRootEntity, MutableList<ExcludeUrlEntityBuilder>>()
-
+  val buckets = RelocationBuckets()
   val contentRootIndex = ContentRootIndex(allContentRoots)
 
-  /** Find the innermost content root containing [path] that belongs to a different module than [cr]. */
-  fun clashTarget(path: Path, cr: ContentRootEntity): ContentRootEntity? {
-    return contentRootIndex.deepestContaining(path)?.takeIf { it.module != cr.module }?.also {
+  /** Innermost content root containing [path] that belongs to a different module than [cr], or null. */
+  fun clashTarget(cr: ContentRootEntity, path: Path): ContentRootEntity? =
+    contentRootIndex.deepestContaining(path)?.takeIf { it.module != cr.module }?.also {
       pathsToRemove.getOrPut(cr) { mutableSetOf() }.add(path)
     }
-  }
 
   for (cr in allContentRoots) {
-    for (sr in cr.sourceRoots) {
-      val target = clashTarget(sr.url.toPath(), cr) ?: continue
-      sourcesToAdd.getOrPut(target) { mutableListOf() }.add(copyOfSourceRoot(sr, target.entitySource))
-    }
-    for (eu in cr.excludedUrls) {
-      val target = clashTarget(eu.url.toPath(), cr) ?: continue
-      excludesToAdd.getOrPut(target) { mutableListOf() }.add(ExcludeUrlEntity(eu.url, target.entitySource))
-    }
+    buckets.sources.collect(cr) { sr -> clashTarget(cr, sr.url.toPath()) }
+    buckets.excludes.collect(cr) { eu -> clashTarget(cr, eu.url.toPath()) }
   }
 
   // Remove clashing roots from their current content roots and add to targets
-  projectStorage.addRelocatedRoots(sourcesToAdd, excludesToAdd)
+  projectStorage.addRelocatedRoots(buckets)
 
   for ((cr, paths) in pathsToRemove) {
     logger.info("Relocating roots from '${cr.module.name}': $paths")
@@ -526,12 +700,33 @@ private fun ensureNoSrcIntersectsWithOtherRoots(projectStorage: MutableEntitySto
 }
 
 /** Add the collected roots to their target content roots, with one modification for each target. */
-private fun MutableEntityStorage.addRelocatedRoots(
-  sourcesByTarget: Map<ContentRootEntity, List<SourceRootEntityBuilder>>,
-  excludesByTarget: Map<ContentRootEntity, List<ExcludeUrlEntityBuilder>>,
-) {
-  for (target in (sourcesByTarget.keys + excludesByTarget.keys)) {
-    mergeRoots(target, sourcesByTarget[target] ?: emptyList(), excludesByTarget[target] ?: emptyList())
+private fun MutableEntityStorage.addRelocatedRoots(buckets: RelocationBuckets) {
+  for (target in (buckets.sources.byTarget.keys + buckets.excludes.byTarget.keys)) {
+    mergeRoots(
+      target = target,
+      sourcesToAdd = buckets.sources.byTarget[target] ?: emptyList(),
+      excludesToAdd = buckets.excludes.byTarget[target] ?: emptyList(),
+    )
+  }
+}
+
+/**
+ * Whether this source is the `.iml` file of one module, so each entity that has it belongs to that module. The platform
+ * makes a new [JpsProjectFileEntitySource.FileInDirectory] for each file.
+ */
+private val EntitySource.isFileOfOneModule: Boolean
+  get() = this is JpsProjectFileEntitySource.FileInDirectory ||
+          (this as? JpsImportedEntitySource)?.internalFile is JpsProjectFileEntitySource.FileInDirectory
+
+/**
+ * Give each entity of [oldSource] the [newSource], when the model adopts a module. [oldSource] is the source of the `.iml`
+ * file of that module, see [isFileOfOneModule], so all its entities belong to the module. An entity that kept [oldSource]
+ * would name no file, and the save would delete the `.iml` that [newSource] now writes. `ModuleImlFileEntity` is such a
+ * child.
+ */
+private fun MutableEntityStorage.moveToEntitySource(oldSource: EntitySource, newSource: EntitySource) {
+  for (entity in entitiesBySource { it == oldSource }.toList()) {
+    modifyEntity(WorkspaceEntity.Builder::class.java, entity) { this.entitySource = newSource }
   }
 }
 
@@ -584,7 +779,7 @@ private fun MutableEntityStorage.mergeRoots(
  * default properties are correct. `ModifiableContentEntryBridge` reads a missing child as the default properties
  * (IJPL-254041), so the bridge finds this root when the user marks the same directory.
  */
-private fun pyProjectSourceRoot(url: VirtualFileUrl, entitySource: EntitySource): SourceRootEntityBuilder =
+internal fun pyProjectSourceRoot(url: VirtualFileUrl, entitySource: EntitySource): SourceRootEntityBuilder =
   SourceRootEntity(url, JAVA_SOURCE_ROOT_TYPE, entitySource)
 
 /**
@@ -597,6 +792,42 @@ private fun copyOfSourceRoot(sourceRoot: SourceRootEntity, entitySource: EntityS
   SourceRootEntity(sourceRoot.url, sourceRoot.rootTypeId, entitySource) {
     javaSourceRoots = sourceRoot.javaSourceRoots.map { JavaSourceRootPropertiesEntity(it.generated, it.packagePrefix, entitySource) }
   }
+
+/**
+ * Copy [excludeUrl] for another content root, with [entitySource].
+ *
+ * `ExcludeUrlEntity` is flat (no reparentable children) so only `url` is carried over; the shape
+ * mirrors [copyOfSourceRoot] so [RelocationBuckets] can pass both as a `::ref`.
+ */
+private fun copyOfExcludeUrl(excludeUrl: ExcludeUrlEntity, entitySource: EntitySource): ExcludeUrlEntityBuilder =
+  ExcludeUrlEntity(excludeUrl.url, entitySource)
+
+/**
+ * Per-target accumulators for sources + excludes relocated by the cleanup paths.
+ * `SourceRootEntity` has a non-reparentable child (`JavaSourceRootPropertiesEntity`), so needs
+ * `copyOfSourceRoot`. `ExcludeUrlEntity` is flat.
+ */
+private class RelocationBuckets {
+  val sources: Bucket<SourceRootEntity, SourceRootEntityBuilder> =
+    Bucket(ContentRootEntity::sourceRoots, ::copyOfSourceRoot)
+  val excludes: Bucket<ExcludeUrlEntity, ExcludeUrlEntityBuilder> =
+    Bucket(ContentRootEntity::excludedUrls, ::copyOfExcludeUrl)
+
+  class Bucket<E, B>(
+    private val rootsOf: (ContentRootEntity) -> List<E>,
+    private val copy: (E, EntitySource) -> B,
+  ) {
+    val byTarget: MutableMap<ContentRootEntity, MutableList<B>> = mutableMapOf()
+
+    /** Group each root under target chosen by [pickTarget] (null → skip). */
+    fun collect(cr: ContentRootEntity, pickTarget: (E) -> ContentRootEntity?) {
+      for (root in rootsOf(cr)) {
+        val target = pickTarget(root) ?: continue
+        byTarget.getOrPut(target) { mutableListOf() }.add(copy(root, target.entitySource))
+      }
+    }
+  }
+}
 
 /**
  * Content roots indexed by path, for a repeated [deepestContaining] query.
@@ -779,7 +1010,7 @@ private suspend fun resolveDependencies(entries: List<PyProjectTomlBasedEntryImp
 // Any other type isn't blue
 private val JAVA_SOURCE_ROOT_TYPE: SourceRootTypeId = SourceRootTypeId("java-source")
 
-private class PyProjectTomlBasedEntryImpl(
+internal class PyProjectTomlBasedEntryImpl(
   val tomlFile: Path,
   val relationsWithTools: MutableSet<PyProjectTomlToolRelation>,
   override val pyProjectToml: PyProjectToml,
@@ -796,7 +1027,7 @@ private class PyProjectTomlBasedEntryImpl(
 /**
  * What does [toolId] have to do with a certain project?
  */
-private sealed interface PyProjectTomlToolRelation {
+internal sealed interface PyProjectTomlToolRelation {
   val toolId: ToolId
 
   /**
@@ -812,8 +1043,6 @@ private sealed interface PyProjectTomlToolRelation {
 
 
 private val changeWorkspaceMutex = Mutex()
-
-private val PYTHON_MODULE_TYPE_ID: ModuleTypeId = ModuleTypeId(PYTHON_MODULE_ID)
 
 internal val EntitySource.isPythonEntity: Boolean get() = (this as? JpsImportedEntitySource)?.externalSystemId == PY_PROJECT_SYSTEM_ID.id
 
@@ -842,7 +1071,7 @@ private fun createEntitySourceForPyProjectToml(project: Project): EntitySource {
  * Creates [EntitySource] for [externalSource], pass `null` for simple `.iml` file
  */
 // Warning: this entity must be unique for each model, it can't be reused
-private fun createEntitySourceImpl(project: Project, externalSource: ProjectModelExternalSource?): EntitySource {
+internal fun createEntitySourceImpl(project: Project, externalSource: ProjectModelExternalSource?): EntitySource {
   val ideaDir = project.stateStore.directoryStorePath!!.toVirtualFileUrl(project.workspaceModel.getVirtualFileUrlManager())
   return LegacyBridgeJpsEntitySourceFactory.getInstance(project).createEntitySourceForModule(ideaDir, externalSource)
 }
@@ -873,7 +1102,6 @@ private fun preserveRootModule(
       usedNames = storage.entities<ModuleEntity>().map { it.name }.toSet(),
     )
     storage.addEntity(ModuleEntity(moduleName, emptyList(), entitySource) {
-      type = PYTHON_MODULE_TYPE_ID
       contentRoots = listOf(ContentRootEntity(rootUrl, emptyList(), entitySource))
     })
     logger.debug { "Root module recreated with $root" }

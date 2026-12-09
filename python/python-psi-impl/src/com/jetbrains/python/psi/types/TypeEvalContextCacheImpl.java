@@ -4,14 +4,20 @@ package com.jetbrains.python.psi.types;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.LowMemoryWatcher;
 import com.intellij.openapi.util.SimpleModificationTracker;
+import com.intellij.psi.PsiFile;
 import com.intellij.psi.util.CachedValue;
 import com.intellij.psi.util.CachedValueProvider;
 import com.intellij.psi.util.CachedValuesManager;
 import com.intellij.psi.util.PsiModificationTracker;
 import com.intellij.util.containers.ContainerUtil;
 import com.jetbrains.python.codeInsight.PyCodeInsightCounters;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 
 /**
@@ -19,13 +25,14 @@ import java.util.concurrent.ConcurrentMap;
  * <p>
  * Contexts for user code are flushed on every PSI change or low memory conditions. Contexts for library code are kept in a
  * separate map that deliberately outlives PSI changes — that is the point of the split — and is flushed only by
- * {@link PyLibraryModificationTracker} (roots change, dumb mode, forced reparse, or an edit inside a library file), low
- * memory conditions, or a change to the type engine settings.
+ * {@link PyLibraryModificationTracker} (roots change, dumb mode, forced reparse, or an edit inside a library file) or low
+ * memory conditions.
  * See {@link #getContext(TypeEvalContext)}
  *
  * @author Ilya.Kazakevich
  */
-final class TypeEvalContextCacheImpl implements TypeEvalContextCache {
+@ApiStatus.Internal
+public final class TypeEvalContextCacheImpl implements TypeEvalContextCache {
   private final @NotNull CachedValue<ConcurrentMap<TypeEvalConstraints, TypeEvalContext>> myCachedMapStorage;
   private final @NotNull CachedValue<ConcurrentMap<TypeEvalConstraints, TypeEvalContext>> myLibrariesCachedMapStorage;
   private final LowMemoryWatcher myLowMemoryWatcher;
@@ -38,8 +45,7 @@ final class TypeEvalContextCacheImpl implements TypeEvalContextCache {
         // This method is called if cache is empty. Create new map for it.
         // Concurrent map allows several threads to call get and put, so it is thread safe but not atomic
         final ConcurrentMap<TypeEvalConstraints, TypeEvalContext> map = ContainerUtil.createConcurrentSoftValueMap();
-        return new CachedValueProvider.Result<>(map, PsiModificationTracker.MODIFICATION_COUNT, myLowMemoryModificationTracker,
-                                                PyTypeEngineSettingsModificationTracker.getInstance(project));
+        return new CachedValueProvider.Result<>(map, PsiModificationTracker.MODIFICATION_COUNT, myLowMemoryModificationTracker);
       }
     });
 
@@ -49,10 +55,8 @@ final class TypeEvalContextCacheImpl implements TypeEvalContextCache {
         // This method is called if cache is empty. Create new map for it.
         // Concurrent map allows several threads to call get and put, so it is thread safe but not atomic
         final ConcurrentMap<TypeEvalConstraints, TypeEvalContext> map = ContainerUtil.createConcurrentSoftValueMap();
-        // library types come from the same engine, and nothing else invalidates them when its settings change
         return new CachedValueProvider.Result<>(map, PyLibraryModificationTracker.Companion.getInstance(project),
-                                                myLowMemoryModificationTracker,
-                                                PyTypeEngineSettingsModificationTracker.getInstance(project));
+                                                myLowMemoryModificationTracker);
       }
     });
 
@@ -84,11 +88,52 @@ final class TypeEvalContextCacheImpl implements TypeEvalContextCache {
   }
 
   @Override
-  public @NotNull TypeEvalContext getLibraryContext(@NotNull TypeEvalContext standard) {
-    return retrieveFromStorage(standard, myLibrariesCachedMapStorage);
+  public @Nullable TypeEvalContext getCachedContext(@NotNull TypeEvalConstraints constraints) {
+    return myCachedMapStorage.getValue().get(constraints);
+  }
+
+  @Override
+  public @NotNull TypeEvalContext getLibraryContext(@NotNull TypeEvalConstraints constraints) {
+    // code completion will always have a new PsiFile, use the original file instead
+    final PsiFile origin = constraints.myOrigin == null ? null : constraints.myOrigin.getOriginalFile();
+    // A file that is not a copy is its own original, and then the constraints are already the key
+    final TypeEvalConstraints key = origin == constraints.myOrigin
+                                    ? constraints
+                                    : new TypeEvalConstraints(constraints.myAllowDataFlow,
+                                                              constraints.myAllowStubToAST,
+                                                              constraints.myAllowCallContext,
+                                                              origin);
+    final ConcurrentMap<TypeEvalConstraints, TypeEvalContext> map = myLibrariesCachedMapStorage.getValue();
+    final TypeEvalContext cachedContext = map.get(key);
+    if (cachedContext != null) {
+      return cachedContext;
+    }
+    PyCodeInsightCounters.inc(PyCodeInsightCounters.Counter.CONTEXT_LOOKUP_MISSES);
+    final TypeEvalContext fresh = new TypeEvalContextImpl.LibraryTypeEvalContext(key);
+    final TypeEvalContext oldValue = map.putIfAbsent(key, fresh);
+    return oldValue == null ? fresh : oldValue;
   }
 
   public void dispose() {
     myLowMemoryWatcher.stop();
+  }
+
+  /** The cached contexts of user code and of library code. */
+  @TestOnly
+  public @NotNull Map<String, List<TypeEvalContext>> getCachedContexts() {
+    return Map.of("user", List.copyOf(myCachedMapStorage.getValue().values()),
+                  "library", List.copyOf(myLibrariesCachedMapStorage.getValue().values()));
+  }
+
+  /** Drops both context maps and the caches of each context in them. */
+  @TestOnly
+  public void clear() {
+    for (List<TypeEvalContext> contexts : getCachedContexts().values()) {
+      for (TypeEvalContext context : contexts) {
+        ((TypeEvalContextImpl)context).clearCaches();
+      }
+    }
+    myCachedMapStorage.getValue().clear();
+    myLibrariesCachedMapStorage.getValue().clear();
   }
 }

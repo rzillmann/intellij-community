@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -45,50 +46,24 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/kotlin/reflect"],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
         "//libraries/kotlinx/serialization/core",
         "//libraries/kotlinx/serialization/json",
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlin/reflect",
         "@lib//:slf4j-api",
         ":libraries_kotlinx_coroutines_core_provided",
         ":libraries_kotlinx_libraries-kotlinx-collections-immutable_provided",
     ],
 )
-
-jvm_library(
-    name = "core_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_core",
-    module_name = "intellij.textmate.core",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":core",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//libraries/kotlin/reflect:reflect_test_lib",
-        "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.textmate.core` end
 
 ### auto-generated section `iml intellij.textmate.core` start
-exports_files(
-    [
-        "intellij.textmate.core.iml",
-        "resources/intellij.textmate.core.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.textmate.core",
+    descriptors = ["resources/intellij.textmate.core.xml"],
+    target = "core",
 )
 ### auto-generated section `iml intellij.textmate.core` end

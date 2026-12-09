@@ -4,11 +4,11 @@ package org.jetbrains.plugins.github.pullrequest.data
 import com.intellij.collaboration.async.launchNow
 import com.intellij.collaboration.async.nestedDisposable
 import com.intellij.collaboration.util.getOrNull
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.util.Disposer
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.util.EventDispatcher
 import com.intellij.util.asDisposable
-import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.messages.MessageBusFactory
 import com.intellij.util.messages.MessageBusOwner
 import com.intellij.util.messages.impl.PluginListenerDescriptor
@@ -51,6 +51,7 @@ import org.jetbrains.plugins.github.pullrequest.data.service.GHPRTimelineService
 import org.jetbrains.plugins.github.pullrequest.ui.details.model.GHPRBranchesViewModel.Companion.getHeadRemoteDescriptor
 import org.jetbrains.plugins.github.util.AcquirableScopedValueOwner
 import java.util.EventListener
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
 internal class GHPRDataProviderRepositoryImpl(
@@ -59,24 +60,23 @@ internal class GHPRDataProviderRepositoryImpl(
   private val detailsService: GHPRDetailsService,
   private val timelineService: GHPRTimelineService,
   private val reviewService: GHPRReviewService,
+  private val reactionsService: GHReactionsService,
   private val filesService: GHPRFilesService,
   private val commentService: GHPRCommentService,
   private val changesService: GHPRChangesService,
 ) : GHPRDataProviderRepository {
   private val cs = parentCs.childScope(javaClass.name)
 
-  private val cache = mutableMapOf<GHPRIdentifier, AcquirableScopedValueOwner<GHPRDataProvider>>()
+  private val cache = ConcurrentHashMap<GHPRIdentifier, AcquirableScopedValueOwner<GHPRDataProvider>>()
   private val providerDetailsLoadedEventDispatcher = EventDispatcher.create(DetailsLoadedListener::class.java)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   override fun getDataProvider(id: GHPRIdentifier, hostCs: CoroutineScope): GHPRDataProvider =
-    cache.getOrPut(id) {
+    cache.computeIfAbsent(id) {
       AcquirableScopedValueOwner(cs) {
         createDataProvider(id)
       }
     }.acquireValue(hostCs)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
   override fun findDataProvider(id: GHPRIdentifier): GHPRDataProvider? = cache[id]?.value
 
   private fun CoroutineScope.createDataProvider(id: GHPRIdentifier): GHPRDataProvider {
@@ -90,7 +90,7 @@ internal class GHPRDataProviderRepositoryImpl(
 
     val providerCs = cs.childScope(GHPRDataProviderImpl::class.java.name)
     val detailsData = GHPRDetailsDataProviderImpl(providerCs, detailsService, id, messageBus)
-    providerCs.launchNow(Dispatchers.Main) {
+    providerCs.launchNow(Dispatchers.EDT) {
       detailsData.detailsComputationFlow.mapNotNull { it.getOrNull() }.collect {
         providerDetailsLoadedEventDispatcher.multicaster.onDetailsLoaded(it)
       }
@@ -102,7 +102,7 @@ internal class GHPRDataProviderRepositoryImpl(
 
     val timelineData = GHPRTimelineDataProviderImpl(providerCs, timelineService, messageBus, id)
     val changesData = GHPRChangesDataProviderImpl(providerCs, changesService, { detailsData.loadDetails().refs }, id)
-    val reviewData = GHPRReviewDataProviderImpl(providerCs, reviewService, changesData, id, messageBus)
+    val reviewData = GHPRReviewDataProviderImpl(providerCs, reviewService, reactionsService, changesData, id, messageBus)
     val viewedStateData = GHPRViewedStateDataProviderImpl(providerCs, filesService, id)
     val commentsData = GHPRCommentsDataProviderImpl(commentService, id, messageBus)
 

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -28,32 +29,12 @@ jvm_library(
         "//libraries/lsp4j/jsonrpc-debug:libraries-eclipse-lsp4j-jsonrpc-debug",
     ],
 )
-
-jvm_library(
-    name = "debug_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.eclipse.lsp4j.debug",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-eclipse-lsp4j-debug-eclipse-lsp4j-debug"],
-    runtime_deps = [
-        # do not sort,
-        ":debug",
-        "//libraries/lsp4j/jsonrpc-debug:libraries-eclipse-lsp4j-jsonrpc-debug_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.libraries.eclipse.lsp4j.debug` end
 
 ### auto-generated section `iml intellij.libraries.eclipse.lsp4j.debug` start
-exports_files(
-    [
-        "intellij.libraries.eclipse.lsp4j.debug.iml",
-        "resources/intellij.libraries.eclipse.lsp4j.debug.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.eclipse.lsp4j.debug",
+    descriptors = ["resources/intellij.libraries.eclipse.lsp4j.debug.xml"],
+    target = "debug",
 )
 ### auto-generated section `iml intellij.libraries.eclipse.lsp4j.debug` end

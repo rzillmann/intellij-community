@@ -20,11 +20,11 @@ import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore;
 import com.intellij.openapi.editor.markup.MarkupModel;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.Segment;
 import com.intellij.openapi.util.TextRange;
-import com.intellij.openapi.util.registry.Registry;
 import com.intellij.ui.ColorUtil;
 import com.intellij.util.DocumentUtil;
 import com.intellij.util.ObjectUtils;
@@ -51,13 +51,13 @@ public final class FocusModeModel implements Disposable {
   private final List<RangeHighlighter> myFocusModeMarkup = new SmartList<>();
   private final @NotNull EditorImpl myEditor;
   private RangeMarker myFocusModeRange;
+  private boolean myFocusModeUpdatePending;
 
   private final List<FocusModeModelListener> mySegmentListeners = new SmartList<>();
   private final @Nullable RangeMarkerTree<RangeMarkerEx> myFocusMarkerTree;
   private volatile @Nullable SnapshotFocusRegionStorage mySnapshotFocusRegionStorage;
 
-  @ApiStatus.Internal
-  public FocusModeModel(@NotNull EditorImpl editor) {
+  FocusModeModel(@NotNull EditorImpl editor) {
     myEditor = editor;
     myFocusMarkerTree = RangeMarkers.Holder.USE_PMARKER_IMPLEMENTATION ? null : new RangeMarkerTree<>(editor.getElfDocument());
 
@@ -111,6 +111,10 @@ public final class FocusModeModel implements Disposable {
   void applyFocusMode(@NotNull Caret caret) {
     // Focus mode should not be applied when idea is used as rd server (for example, centaur mode).
     if (ApplicationManager.getApplication().isHeadlessEnvironment() && !ApplicationManager.getApplication().isUnitTestMode()) return;
+    if (!caret.isUpToDate()) {
+      myFocusModeUpdatePending = true;
+      return;
+    }
 
     RangeMarkerEx[] startRange = new RangeMarkerEx[1];
     RangeMarkerEx[] endRange = new RangeMarkerEx[1];
@@ -133,8 +137,16 @@ public final class FocusModeModel implements Disposable {
     }
   }
 
+  void applyPendingFocusMode() {
+    if (myFocusModeUpdatePending) {
+      myEditor.applyFocusMode();
+    }
+  }
+
   void clearFocusMode() {
-    myFocusModeMarkup.forEach(myEditor.getMarkupModel()::removeHighlighter);
+    myFocusModeUpdatePending = false;
+    MarkupModel markupModel = myEditor.getMarkupModel();
+    myFocusModeMarkup.forEach(highlighter -> markupModel.removeHighlighter(highlighter));
     myFocusModeMarkup.clear();
     if (myFocusModeRange != null) {
       myFocusModeRange.dispose();
@@ -175,6 +187,7 @@ public final class FocusModeModel implements Disposable {
     return found[0];
   }
 
+  /** Notifies listeners only when the marker is removed from its storage. */
   @ApiStatus.Internal
   public void removeFocusRegion(@NotNull RangeMarker marker) {
     boolean removed;
@@ -219,7 +232,7 @@ public final class FocusModeModel implements Disposable {
   }
 
   @TestOnly
-  @NotNull SnapshotMarkerRootStore rootStore() {
+  @NotNull SnapshotMarkerRootStore<?> rootStore() {
     return getOrCreateSnapshotFocusRegionStorage().getRootStore();
   }
 
@@ -247,10 +260,8 @@ public final class FocusModeModel implements Disposable {
   private void applyFocusMode(@NotNull Segment focusRange) {
     EditorColorsScheme scheme = ObjectUtils.notNull(myEditor.getColorsScheme(), EditorColorsManager.getInstance().getGlobalScheme());
     Color background = scheme.getDefaultBackground();
-    //noinspection UseJBColor
-    Color foreground = Registry.getColor(ColorUtil.isDark(background) ?
-                                         "editor.focus.mode.color.dark" :
-                                         "editor.focus.mode.color.light", Color.GRAY);
+    EditorRegistry registry = EditorRegistry.current();
+    Color foreground = ColorUtil.isDark(background) ? registry.focusModeColorDark() : registry.focusModeColorLight();
     TextAttributes attributes = new TextAttributes(foreground, background, background, LINE_UNDERSCORE, Font.PLAIN);
     myEditor.putUserData(FOCUS_MODE_ATTRIBUTES, attributes);
 

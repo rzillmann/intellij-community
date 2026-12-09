@@ -641,7 +641,6 @@ f:com.intellij.ide.IdeEventQueue
 - f:addActivityListener(java.lang.Runnable,com.intellij.openapi.Disposable):V
 - f:addActivityListener(java.lang.Runnable,kotlinx.coroutines.CoroutineScope):V
 - f:addDispatcher(com.intellij.ide.IdeEventQueue$EventDispatcher,com.intellij.openapi.Disposable):V
-- f:addDispatcher(com.intellij.ide.IdeEventQueue$EventDispatcher,kotlinx.coroutines.CoroutineScope):V
 - f:addIdleListener(java.lang.Runnable,I):V
 - f:addPostEventListener(kotlin.jvm.functions.Function1,com.intellij.openapi.Disposable):V
 - f:addPostprocessor(com.intellij.ide.IdeEventQueue$EventDispatcher,com.intellij.openapi.Disposable):V
@@ -649,7 +648,6 @@ f:com.intellij.ide.IdeEventQueue
 - f:addPreprocessor(com.intellij.ide.IdeEventQueue$EventDispatcher,com.intellij.openapi.Disposable):V
 - f:blockNextEvents(java.awt.event.MouseEvent,com.intellij.ide.IdeEventQueue$BlockMode):V
 - bs:blockNextEvents$default(com.intellij.ide.IdeEventQueue,java.awt.event.MouseEvent,com.intellij.ide.IdeEventQueue$BlockMode,I,java.lang.Object):V
-- f:containsDispatcher(com.intellij.ide.IdeEventQueue$EventDispatcher):Z
 - f:executeInProductionModeEvenThoughWeAreInTests(java.lang.Runnable):V
 - f:flushNativeEventQueue():V
 - f:getPostedEventCount():J
@@ -1173,7 +1171,6 @@ f:com.intellij.ide.browsers.WebBrowserManager
 - addBrowser(java.util.UUID,com.intellij.ide.browsers.BrowserFamily,java.lang.String,java.lang.String,Z,com.intellij.ide.browsers.BrowserSpecificSettings):com.intellij.ide.browsers.WebBrowser
 - getBrowsers(com.intellij.openapi.util.Condition):java.util.List
 - getBrowsers(com.intellij.openapi.util.Condition,Z):java.util.List
-- getFirstBrowserOrNull(com.intellij.ide.browsers.BrowserFamily):com.intellij.ide.browsers.WebBrowser
 - getWebServerReloadMode():com.intellij.ide.browsers.ReloadMode
 - s:isEdge(com.intellij.ide.browsers.WebBrowser):Z
 - s:isOpera(com.intellij.ide.browsers.WebBrowser):Z
@@ -2620,8 +2617,6 @@ a:com.intellij.openapi.editor.actions.TextComponentEditorAction
 - f:getActionUpdateThread():com.intellij.openapi.actionSystem.ActionUpdateThread
 - p:getEditor(com.intellij.openapi.actionSystem.DataContext):com.intellij.openapi.editor.Editor
 - setInjectedContext(Z):V
-f:com.intellij.openapi.editor.actions.ToggleShowWhitespacesAction
-- <init>():V
 c:com.intellij.openapi.editor.actions.ToggleUseSoftWrapsMenuAction
 - getActionUpdateThread():com.intellij.openapi.actionSystem.ActionUpdateThread
 f:com.intellij.openapi.editor.colors.impl.AdditionalTextAttributesEP
@@ -2726,7 +2721,6 @@ f:com.intellij.openapi.editor.ex.util.EditorUtil
 - s:yToLogicalLineNoCustomRenderers(com.intellij.openapi.editor.Editor,I):I
 - s:yToLogicalLineRange(com.intellij.openapi.editor.Editor,I):com.intellij.openapi.editor.impl.Interval
 f:com.intellij.openapi.editor.impl.CaretModelImpl
-- <init>(com.intellij.openapi.editor.impl.EditorImpl):V
 - addCaret(com.intellij.openapi.editor.LogicalPosition,Z):com.intellij.openapi.editor.Caret
 - addCaret(com.intellij.openapi.editor.VisualPosition,Z):com.intellij.openapi.editor.Caret
 - addCaretActionListener(com.intellij.openapi.editor.CaretActionListener,com.intellij.openapi.Disposable):V
@@ -2890,7 +2884,6 @@ f:com.intellij.openapi.editor.impl.EditorImpl
 - applyFocusMode():V
 - bidiTextFound():V
 - createBoundColorSchemeDelegate(com.intellij.openapi.editor.colors.EditorColorsScheme):com.intellij.openapi.editor.colors.EditorColorsScheme
-- findNearestDirectionBoundary(I,Z):I
 - getComposedTextRange():com.intellij.openapi.util.TextRange
 - getContentSize():java.awt.Dimension
 - getCopyProvider():com.intellij.ide.CopyProvider
@@ -3010,9 +3003,6 @@ f:com.intellij.openapi.editor.impl.FontFallbackIterator
 - start(java.lang.CharSequence,I,I):V
 - start(C[],I,I):V
 f:com.intellij.openapi.editor.impl.FontInfo
-- <init>(java.awt.Font,F,Z,java.awt.font.FontRenderContext):V
-- <init>(java.awt.Font,I,Z,java.awt.font.FontRenderContext):V
-- <init>(java.lang.String,I,I,Z,java.awt.font.FontRenderContext):V
 - canDisplay(I):Z
 - s:canDisplay(java.awt.Font,I,Z):Z
 - equals(java.lang.Object):Z
@@ -3276,9 +3266,7 @@ f:com.intellij.openapi.fileChooser.actions.FileDeleteAction
 - <init>(java.lang.String,java.lang.String,javax.swing.Icon):V
 c:com.intellij.openapi.fileChooser.actions.NewFolderAction
 - <init>(java.lang.String,java.lang.String,javax.swing.Icon):V
-- p:actionPerformed(com.intellij.openapi.fileChooser.FileChooserPanel,com.intellij.openapi.actionSystem.AnActionEvent):V
 - p:actionPerformed(com.intellij.openapi.fileChooser.FileSystemTree,com.intellij.openapi.actionSystem.AnActionEvent):V
-- p:update(com.intellij.openapi.fileChooser.FileChooserPanel,com.intellij.openapi.actionSystem.AnActionEvent):V
 - p:update(com.intellij.openapi.fileChooser.FileSystemTree,com.intellij.openapi.actionSystem.AnActionEvent):V
 f:com.intellij.openapi.fileChooser.actions.VirtualFileDeleteProvider
 - canDeleteElement(com.intellij.openapi.actionSystem.DataContext):Z
@@ -3494,7 +3482,16 @@ a:com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
 - runWhenLoaded(com.intellij.openapi.editor.Editor,java.lang.Runnable):V
 f:com.intellij.openapi.fileEditor.ex.FileEditorManagerEx$Companion
 - f:getInstanceExAsync(com.intellij.openapi.project.Project,kotlin.coroutines.Continuation):java.lang.Object
-a:com.intellij.openapi.fileEditor.ex.IdeDocumentHistory
+f:com.intellij.openapi.fileEditor.history.EditorHistoryManager
+- sf:Companion:com.intellij.openapi.fileEditor.history.EditorHistoryManager$Companion
+- dispose():V
+- f:getSelectedProvider(com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.fileEditor.FileEditorProvider
+- getState():org.jdom.Element
+- f:getState(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.FileEditorProvider):com.intellij.openapi.fileEditor.FileEditorState
+- loadState(org.jdom.Element):V
+- f:removeAllFiles():V
+- f:updateHistoryEntry(com.intellij.openapi.vfs.VirtualFile,Z):V
+a:com.intellij.openapi.fileEditor.history.IdeDocumentHistory
 - <init>():V
 - a:back():V
 - a:clearHistory():V
@@ -3524,15 +3521,6 @@ c:com.intellij.openapi.fileEditor.impl.EditorComposite
 - f:setSelectedEditor(com.intellij.openapi.fileEditor.FileEditor):V
 - f:setSelectedEditor(com.intellij.openapi.fileEditor.ex.FileEditorWithProvider):V
 - f:setSelectedEditor(java.lang.String):V
-f:com.intellij.openapi.fileEditor.impl.EditorHistoryManager
-- sf:Companion:com.intellij.openapi.fileEditor.impl.EditorHistoryManager$Companion
-- dispose():V
-- f:getSelectedProvider(com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.fileEditor.FileEditorProvider
-- getState():org.jdom.Element
-- f:getState(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.fileEditor.FileEditorProvider):com.intellij.openapi.fileEditor.FileEditorState
-- loadState(org.jdom.Element):V
-- f:removeAllFiles():V
-- f:updateHistoryEntry(com.intellij.openapi.vfs.VirtualFile,Z):V
 f:com.intellij.openapi.fileEditor.impl.EditorTabbedContainer
 - f:removeTabAt(I,I):V
 - f:setForegroundAt(I,java.awt.Color):V
@@ -3939,14 +3927,9 @@ f:com.intellij.openapi.keymap.impl.ui.KeymapPanel
 - s:addKeyboardShortcut(java.lang.String,com.intellij.openapi.keymap.impl.ShortcutRestrictions,com.intellij.openapi.keymap.Keymap,java.awt.Component,com.intellij.openapi.actionSystem.KeyboardShortcut,com.intellij.openapi.keymap.impl.SystemShortcuts,com.intellij.openapi.actionSystem.ex.QuickList[]):V
 - s:addKeyboardShortcut(java.lang.String,com.intellij.openapi.keymap.impl.ShortcutRestrictions,com.intellij.openapi.keymap.Keymap,java.awt.Component,com.intellij.openapi.actionSystem.ex.QuickList[]):V
 - s:createTreeExpander(com.intellij.openapi.keymap.impl.ui.ActionsTree):com.intellij.ide.TreeExpander
-- dispose():V
 - getCurrentShortcuts(java.lang.String):com.intellij.openapi.actionSystem.Shortcut[]
 - getDisplayName():java.lang.String
 - getId():java.lang.String
-- processCurrentKeymapChanged():V
-- processCurrentKeymapChanged(com.intellij.openapi.actionSystem.ex.QuickList[]):V
-- quickListRenamed(com.intellij.openapi.actionSystem.ex.QuickList,com.intellij.openapi.actionSystem.ex.QuickList):V
-- updateUI():V
 c:com.intellij.openapi.module.GeneralModuleType
 - sf:INSTANCE:com.intellij.openapi.module.GeneralModuleType
 - sf:TYPE_ID:java.lang.String
@@ -5507,11 +5490,6 @@ f:com.intellij.ui.FontComboBox
 - isMonospacedOnly():Z
 - isMonospacedOnlySupported():Z
 - setModel(javax.swing.ComboBoxModel):V
-c:com.intellij.ui.FontInfoRenderer
-- p:applyAdditionalHints(java.awt.Graphics2D):V
-- p:customizeCellRenderer(javax.swing.JList,java.lang.Object,I,Z,Z):V
-- getPreferredSize():java.awt.Dimension
-- p:isEditorFont():Z
 f:com.intellij.ui.GotItTooltip
 - sf:BOTTOM_LEFT:kotlin.jvm.functions.Function2
 - sf:BOTTOM_MIDDLE:kotlin.jvm.functions.Function2
@@ -6111,46 +6089,14 @@ c:com.intellij.ui.components.BasicOptionButtonUI
 - uninstallUI(javax.swing.JComponent):V
 - p:updateOptions():V
 f:com.intellij.ui.components.ComponentsKt
-- sf:CheckBox(java.lang.String,Z,java.lang.String):javax.swing.JCheckBox
-- bs:CheckBox$default(java.lang.String,Z,java.lang.String,I,java.lang.Object):javax.swing.JCheckBox
 - sf:DialogPanel(java.lang.String,java.awt.LayoutManager2):com.intellij.openapi.ui.DialogPanel
 - bs:DialogPanel$default(java.lang.String,java.awt.LayoutManager2,I,java.lang.Object):com.intellij.openapi.ui.DialogPanel
-- sf:Label(java.lang.String,com.intellij.util.ui.UIUtil$ComponentStyle,com.intellij.util.ui.UIUtil$FontColor,Z):javax.swing.JLabel
+- bsf:Label(java.lang.String,com.intellij.util.ui.UIUtil$ComponentStyle,com.intellij.util.ui.UIUtil$FontColor,Z):javax.swing.JLabel
 - bs:Label$default(java.lang.String,com.intellij.util.ui.UIUtil$ComponentStyle,com.intellij.util.ui.UIUtil$FontColor,Z,I,java.lang.Object):javax.swing.JLabel
-- sf:dialog(java.lang.String,javax.swing.JComponent):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project,java.awt.Component):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project,java.awt.Component,java.lang.String):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,com.intellij.openapi.ui.DialogWrapper$IdeModalityType):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,com.intellij.openapi.ui.DialogWrapper$IdeModalityType,kotlin.jvm.functions.Function1):com.intellij.openapi.ui.DialogWrapper
-- sf:dialog(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,com.intellij.openapi.ui.DialogWrapper$IdeModalityType,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function0):com.intellij.openapi.ui.DialogWrapper
-- bs:dialog$default(java.lang.String,javax.swing.JComponent,Z,javax.swing.JComponent,Z,com.intellij.openapi.project.Project,java.awt.Component,java.lang.String,com.intellij.openapi.ui.DialogWrapper$IdeModalityType,kotlin.jvm.functions.Function1,kotlin.jvm.functions.Function0,I,java.lang.Object):com.intellij.openapi.ui.DialogWrapper
-- sf:getChars(javax.swing.JPasswordField):java.lang.CharSequence
-- sf:installFileCompletionAndBrowseDialog(com.intellij.openapi.project.Project,com.intellij.openapi.ui.ComponentWithBrowseButton,javax.swing.JTextField,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.ui.TextComponentAccessor):V
-- sf:installFileCompletionAndBrowseDialog(com.intellij.openapi.project.Project,com.intellij.openapi.ui.ComponentWithBrowseButton,javax.swing.JTextField,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.ui.TextComponentAccessor,kotlin.jvm.functions.Function1):V
-- bs:installFileCompletionAndBrowseDialog$default(com.intellij.openapi.project.Project,com.intellij.openapi.ui.ComponentWithBrowseButton,javax.swing.JTextField,com.intellij.openapi.fileChooser.FileChooserDescriptor,com.intellij.openapi.ui.TextComponentAccessor,kotlin.jvm.functions.Function1,I,java.lang.Object):V
-- sf:noteComponent(java.lang.String,kotlin.jvm.functions.Function1):javax.swing.JComponent
-- bs:noteComponent$default(java.lang.String,kotlin.jvm.functions.Function1,I,java.lang.Object):javax.swing.JComponent
-- sf:textFieldWithBrowseButton(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- sf:textFieldWithBrowseButton(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- sf:textFieldWithBrowseButton(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- sf:textFieldWithBrowseButton(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- sf:textFieldWithBrowseButton(com.intellij.openapi.project.Project,javax.swing.JTextField,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- sf:textFieldWithBrowseButton(com.intellij.openapi.project.Project,javax.swing.JTextField,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- bs:textFieldWithBrowseButton$default(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- bs:textFieldWithBrowseButton$default(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.openapi.ui.TextFieldWithBrowseButton
-- bs:textFieldWithBrowseButton$default(com.intellij.openapi.project.Project,javax.swing.JTextField,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.openapi.ui.TextFieldWithBrowseButton
 - sf:textFieldWithHistoryWithBrowseButton(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
 - sf:textFieldWithHistoryWithBrowseButton(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function0):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
 - sf:textFieldWithHistoryWithBrowseButton(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
-- sf:textFieldWithHistoryWithBrowseButton(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
-- sf:textFieldWithHistoryWithBrowseButton(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function0):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
-- sf:textFieldWithHistoryWithBrowseButton(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
 - bs:textFieldWithHistoryWithBrowseButton$default(com.intellij.openapi.project.Project,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
-- bs:textFieldWithHistoryWithBrowseButton$default(com.intellij.openapi.project.Project,java.lang.String,com.intellij.openapi.fileChooser.FileChooserDescriptor,kotlin.jvm.functions.Function0,kotlin.jvm.functions.Function1,I,java.lang.Object):com.intellij.ui.TextFieldWithHistoryWithBrowseButton
 c:com.intellij.ui.components.GradientViewport
 - <init>(java.awt.Component,java.awt.Insets,Z):V
 - p:getHeader():java.awt.Component

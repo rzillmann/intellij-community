@@ -2,32 +2,48 @@
 package com.intellij.openapi.editor.colors;
 
 import com.intellij.codeHighlighting.RainbowHighlighter;
-import com.intellij.editor.EditorColorSchemeTestCase;
+import com.intellij.ide.ui.ColorBlindness;
 import com.intellij.ide.ui.UISettings;
+import com.intellij.openapi.Disposable;
 import com.intellij.idea.TestFor;
 import com.intellij.lang.Language;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.DefaultLogger;
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors;
+import com.intellij.openapi.editor.HighlighterColors;
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme;
+import com.intellij.openapi.editor.colors.impl.AppConsoleFontOptions;
 import com.intellij.openapi.editor.colors.impl.AppEditorFontOptions;
+import com.intellij.openapi.editor.colors.impl.DefaultColorsScheme;
 import com.intellij.openapi.editor.colors.impl.EditorColorsManagerImpl;
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl;
+import com.intellij.openapi.editor.colors.impl.EmptyColorScheme;
 import com.intellij.openapi.editor.colors.impl.FontPreferencesImpl;
+import com.intellij.openapi.editor.ex.util.LayeredTextAttributes;
 import com.intellij.openapi.editor.markup.EffectType;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.options.Scheme;
 import com.intellij.openapi.options.SchemeManager;
+import com.intellij.openapi.options.SchemeState;
 import com.intellij.openapi.util.InvalidDataException;
 import com.intellij.openapi.util.JDOMUtil;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.util.registry.Registry;
+import com.intellij.testFramework.EdtTestUtil;
 import com.intellij.testFramework.ExpectedHighlightingData;
 import com.intellij.testFramework.TestLoggerKt;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.TestDisposable;
 import com.intellij.util.ui.UIUtil;
 import org.assertj.core.api.Assertions;
 import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.xml.sax.SAXException;
 
 import java.awt.Color;
@@ -36,23 +52,55 @@ import java.awt.GraphicsEnvironment;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
-public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
+import static com.intellij.editor.EditorColorSchemeTestUtil.assertXmlOutputEquals;
+import static com.intellij.editor.EditorColorSchemeTestUtil.doTestWriteRead;
+import static com.intellij.editor.EditorColorSchemeTestUtil.loadScheme;
+import static com.intellij.editor.EditorColorSchemeTestUtil.serialize;
+import static com.intellij.editor.EditorColorSchemeTestUtil.serializeWithFixedMeta;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+@TestApplication
+public class EditorColorsSchemeImplTest {
   private EditorColorsSchemeImpl myScheme;
 
-  @Override
-  protected void setUp() throws Exception {
-    super.setUp();
+  @TestDisposable
+  private Disposable testRootDisposable;
+
+  @BeforeEach
+  void setUp() {
     myScheme = new EditorColorsSchemeImpl(null);
   }
 
-  @Override
-  protected void tearDown() throws Exception {
+  @AfterEach
+  void tearDown() {
     myScheme = null;
-    super.tearDown();
   }
 
+  @Test
   public void testAppLevelEditorFontDefaults() {
     ModifiableFontPreferences appFontPrefs = (ModifiableFontPreferences)AppEditorFontOptions.getInstance().getFontPreferences();
     FontPreferences stored = new FontPreferencesImpl();
@@ -83,6 +131,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(fontSize, myScheme.getConsoleFontSize());
   }
 
+  @Test
   public void testDefaults() {
     myScheme.setFontPreferences(new FontPreferencesImpl());
     FontPreferencesTest.checkState(myScheme.getFontPreferences(),
@@ -102,19 +151,20 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(FontPreferences.DEFAULT_FONT_SIZE, myScheme.getConsoleFontSize());
   }
 
+  @Test
   public void testSetFontPreferences() {
     String fontName1 = FontPreferencesTest.getExistingNonDefaultFontName();
     String fontName2 = FontPreferencesTest.getAnotherExistingNonDefaultFontName();
     myScheme.setEditorFontName(fontName1);
     FontPreferences fontPreferences = myScheme.getFontPreferences();
-    assertInstanceOf(fontPreferences, ModifiableFontPreferences.class);
+    assertInstanceOf(ModifiableFontPreferences.class, fontPreferences);
     ((ModifiableFontPreferences)fontPreferences).register(fontName1, 25);
     ((ModifiableFontPreferences)fontPreferences).register(fontName2, 13);
     FontPreferences consoleFontPreferences = myScheme.getConsoleFontPreferences();
-    assertInstanceOf(consoleFontPreferences, FontPreferences.class);
+    assertInstanceOf(FontPreferences.class, consoleFontPreferences);
     myScheme.setConsoleFontSize(10);
     consoleFontPreferences = myScheme.getConsoleFontPreferences();
-    assertInstanceOf(consoleFontPreferences, ModifiableFontPreferences.class);
+    assertInstanceOf(ModifiableFontPreferences.class, consoleFontPreferences);
     ((ModifiableFontPreferences)consoleFontPreferences).register(fontName1, 21);
     ((ModifiableFontPreferences)consoleFontPreferences).register(fontName2, 15);
 
@@ -145,6 +195,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
 
   }
 
+  @Test
   public void testSetName() {
     String fontName1 = FontPreferencesTest.getExistingNonDefaultFontName();
     String fontName2 = FontPreferencesTest.getAnotherExistingNonDefaultFontName();
@@ -168,6 +219,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(scaledSize, myScheme.getConsoleFontSize2D());
   }
 
+  @Test
   public void testSetSize() {
     myScheme.setEditorFontSize(25);
     myScheme.setConsoleFontSize(21);
@@ -188,6 +240,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(21, myScheme.getConsoleFontSize());
   }
 
+  @Test
   public void testSetNameAndSize() {
     String fontName1 = FontPreferencesTest.getExistingNonDefaultFontName();
     String fontName2 = FontPreferencesTest.getAnotherExistingNonDefaultFontName();
@@ -212,6 +265,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(21, myScheme.getConsoleFontSize());
   }
 
+  @Test
   public void testSetSizeAndName() {
     String fontName1 = FontPreferencesTest.getExistingNonDefaultFontName();
     String fontName2 = FontPreferencesTest.getAnotherExistingNonDefaultFontName();
@@ -236,13 +290,14 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(21, myScheme.getConsoleFontSize());
   }
 
+  @Test
   public void testWriteColorWithAlpha() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme scheme = (EditorColorsScheme)defaultScheme.clone();
     scheme.setName("test");
     scheme.setColor(ColorKey.createColorKey("BASE_COLOR"), new Color(0x80, 0x81, 0x82));
     scheme.setColor(ColorKey.createColorKey("ALPHA_COLOR"), new Color(0x80, 0x81, 0x82, 0x83));
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       """
         <scheme name="test" version="142" parent_scheme="Default">
           <colors>
@@ -254,9 +309,10 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   }
 
   @TestFor(issues = "IJPL-223521")
+  @Test
   public void testWriteTextAttributesWithAlpha() {
     enableTextAttributesTransparency();
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       """
         <scheme name="test" version="142" parent_scheme="Default">
           <attributes>
@@ -276,9 +332,10 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
    * transparency support, so that turning the key on is the only thing that changes the saved format.
    */
   @TestFor(issues = "IJPL-223521")
+  @Test
   public void testWriteTextAttributesWithAlphaWhenTransparencyDisabled() {
     assertFalse(Registry.is("editor.text.attributes.transparency"));
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       """
         <scheme name="test" version="142" parent_scheme="Default">
           <attributes>
@@ -294,6 +351,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   }
 
   @TestFor(issues = "IJPL-223521")
+  @Test
   public void testTextAttributesAlphaSurvivesWriteRead() {
     enableTextAttributesTransparency();
     TextAttributesKey key = TextAttributesKey.createTextAttributesKey("TEST_TRANSPARENT_TEXT_ROUND_TRIP");
@@ -306,6 +364,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   }
 
   @TestFor(issues = "IJPL-223521")
+  @Test
   public void testTextAttributesAlphaDroppedWhenTransparencyDisabled() {
     assertFalse(Registry.is("editor.text.attributes.transparency"));
     TextAttributesKey key = TextAttributesKey.createTextAttributesKey("TEST_OPAQUE_TEXT_ROUND_TRIP");
@@ -315,8 +374,38 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(new Color(0xAF, 0x1D, 0x1D), result.second.getForegroundColor());
   }
 
+  @Test
+  public void testTextAttributesFontFamiliesSurviveWriteRead() {
+    TextAttributesKey key = TextAttributesKey.createTextAttributesKey("TEST_FONT_FAMILIES_ROUND_TRIP");
+    TextAttributes attributes = new TextAttributes(new Color(0x112233), null, null, EffectType.BOXED, Font.PLAIN);
+    attributes.setFontFamilies(FontFamilies.of("JetBrains Mono", "Noto Sans CJK JP"));
+
+    Pair<EditorColorsScheme, TextAttributes> result = doTestWriteRead(key, attributes);
+
+    assertEquals(attributes, result.second);
+  }
+
+  @Test
+  public void testLayeredTextAttributesKeepFontFamilies() {
+    EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
+    EditorColorsScheme scheme = (EditorColorsScheme)defaultScheme.clone();
+    TextAttributesKey under = TextAttributesKey.createTextAttributesKey("TEST_LAYERED_FONT_FAMILIES_UNDER");
+    TextAttributesKey above = TextAttributesKey.createTextAttributesKey("TEST_LAYERED_FONT_FAMILIES_ABOVE");
+    TextAttributes underAttributes = new TextAttributes(new Color(0x112233), null, null, null, Font.PLAIN);
+    underAttributes.setFontFamilies(FontFamilies.of("JetBrains Mono"));
+    scheme.setAttributes(under, underAttributes);
+    scheme.setAttributes(above, new TextAttributes(null, new Color(0x445566), null, null, Font.BOLD));
+
+    LayeredTextAttributes layered = LayeredTextAttributes.create(scheme, new TextAttributesKey[]{under, above});
+
+    assertEquals(FontFamilies.of("JetBrains Mono"), layered.getFontFamilies());
+    assertEquals(new Color(0x112233), layered.getForegroundColor());
+    assertEquals(new Color(0x445566), layered.getBackgroundColor());
+    assertEquals(Font.BOLD, layered.getFontType());
+  }
+
   private void enableTextAttributesTransparency() {
-    Registry.get("editor.text.attributes.transparency").setValue(true, getTestRootDisposable());
+    Registry.get("editor.text.attributes.transparency").setValue(true, testRootDisposable);
   }
 
   private static @NotNull EditorColorsScheme schemeWithTransparentText() {
@@ -329,11 +418,12 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     return scheme;
   }
 
+  @Test
   public void testWriteInheritedFromDefault() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme editorColorsScheme = (EditorColorsScheme)defaultScheme.clone();
     editorColorsScheme.setName("test");
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       "<scheme name=\"test\" version=\"142\" parent_scheme=\"Default\" />",
       serialize(editorColorsScheme));
 
@@ -341,7 +431,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
 
     editorColorsScheme.setConsoleFontName(fontName);
     editorColorsScheme.setConsoleFontSize(10);
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       """
         <scheme name="test" version="142" parent_scheme="Default">
           <option name="CONSOLE_FONT_NAME" value="Test" />
@@ -351,22 +441,25 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
       serialize(editorColorsScheme));
   }
 
+  @Test
   public void testWriteInheritedFromDarcula() {
     EditorColorsScheme darculaScheme = EditorColorsManager.getInstance().getScheme("Darcula");
     EditorColorsScheme editorColorsScheme = (EditorColorsScheme)darculaScheme.clone();
     editorColorsScheme.setName("test");
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       "<scheme name=\"test\" version=\"142\" parent_scheme=\"Darcula\" />",
       serialize(editorColorsScheme));
   }
 
 
+  @Test
   public void testSaveInheritance() {
     Pair<EditorColorsScheme, TextAttributes> result = doTestWriteRead(DefaultLanguageHighlighterColors.STATIC_METHOD, AbstractColorsScheme.INHERITED_ATTRS_MARKER);
     TextAttributes fallbackAttrs = result.first.getAttributes(DefaultLanguageHighlighterColors.STATIC_METHOD.getFallbackAttributeKey());
     assertSame(result.second, fallbackAttrs);
   }
 
+  @Test
   public void testSaveNoInheritanceAndDefaults() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     TextAttributes declarationAttrs = defaultScheme.getAttributes(DefaultLanguageHighlighterColors.IDENTIFIER).clone();
@@ -377,6 +470,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     Assertions.assertThat(ExpectedHighlightingData.sameTextAttributesByValue(result.second, fallbackAttrs)).isTrue();
   }
 
+  @Test
   public void testSaveInheritanceForEmptyAttrs() {
     Pair<EditorColorsScheme, TextAttributes> result = doTestWriteRead(DefaultLanguageHighlighterColors.INSTANCE_FIELD, AbstractColorsScheme.INHERITED_ATTRS_MARKER);
     TextAttributes fallbackAttrs = result.first.getAttributes(DefaultLanguageHighlighterColors.INSTANCE_FIELD.getFallbackAttributeKey());
@@ -386,12 +480,13 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertSame(fallbackAttrs, result.second);
   }
 
+  @Test
   public void testUpgradeFromVer141() throws Exception {
     TextAttributesKey constKey = DefaultLanguageHighlighterColors.CONSTANT;
     TextAttributesKey fallbackKey = constKey.getFallbackAttributeKey();
     assertNotNull(fallbackKey);
 
-    EditorColorsScheme scheme = EditorColorSchemeTestCase.loadScheme(
+    EditorColorsScheme scheme = loadScheme(
       """
         <?xml version="1.0" encoding="UTF-8"?>
         <scheme name="Test" version="141" parent_scheme="Default">
@@ -413,8 +508,9 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertSame(classFallbackAttrs, classAttrs);
   }
 
+  @Test
   public void testPreventCyclicTextAttributeDependency() {
-    DefaultLogger.disableStderrDumping(getTestRootDisposable());
+    DefaultLogger.disableStderrDumping(testRootDisposable);
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme editorColorsScheme = (EditorColorsScheme)defaultScheme.clone();
     editorColorsScheme.setName("test");
@@ -428,7 +524,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     }
     catch (IllegalArgumentException e) {
       String s = e.getMessage();
-      assertTrue(s, s.matches(".*B.*->C.*->.*D.*"));
+      assertTrue(s.matches(".*B.*->C.*->.*D.*"), s);
 
       try {
         editorColorsScheme.getAttributes(keyA);
@@ -445,8 +541,9 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     }
   }
 
+  @Test
   public void testMustNotBePossibleToRegisterTextAttributeKeysWithDifferentFallBacks() throws Exception {
-    DefaultLogger.disableStderrDumping(getTestRootDisposable());
+    DefaultLogger.disableStderrDumping(testRootDisposable);
     TestLoggerKt.rethrowLoggedErrorsIn(() -> {
       TextAttributesKey keyB = TextAttributesKey.createTextAttributesKey("B");
       TextAttributesKey keyD = TextAttributesKey.createTextAttributesKey("D");
@@ -466,6 +563,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     });
   }
 
+  @Test
   public void testIdea152156() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme parentScheme = (EditorColorsScheme)defaultScheme.clone();
@@ -494,6 +592,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   }
 
   @TestFor(issues = "IJPL-26971")
+  @Test
   public void testTransparencyHexPadding() {
     // Opacity gets stored in color schemes without padding.
     var testColor = new Color(0x88, 0x99, 0xAA, 0x01);
@@ -501,6 +600,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   }
 
   @TestFor(issues = "IJPL-26971")
+  @Test
   public void testColorZeroPadding() {
     // Another consequence of IJPL-26971: the color components also lose paddings, which would break if the opacity component is not FF.
     var testColor = new Color(0x00, 0x99, 0xAA, 0x00);
@@ -524,6 +624,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(color, targetColor);
   }
 
+  @Test
   public void testWriteDefaultSemanticHighlighting() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme editorColorsScheme = (EditorColorsScheme)defaultScheme.clone();
@@ -544,16 +645,16 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     boolean nonDefaultRainbow = !RainbowHighlighter.DEFAULT_RAINBOW_ON;
 
     RainbowHighlighter.setRainbowEnabled(editorColorsScheme, null, nonDefaultRainbow);
-    assertEquals(nonDefaultRainbow, (boolean)RainbowHighlighter.isRainbowEnabled(editorColorsScheme, null));
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertEquals(nonDefaultRainbow, RainbowHighlighter.isRainbowEnabled(editorColorsScheme, null));
+    assertXmlOutputEquals(
       BEGIN +
       "    <property name=\"rainbow Default language\">" + nonDefaultRainbow + "</property>\n" +
       END,
       serializeWithFixedMeta(editorColorsScheme));
 
     RainbowHighlighter.setRainbowEnabled(editorColorsScheme, Language.ANY, nonDefaultRainbow);
-    assertEquals(nonDefaultRainbow, (boolean)RainbowHighlighter.isRainbowEnabled(editorColorsScheme, Language.ANY));
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertEquals(nonDefaultRainbow, RainbowHighlighter.isRainbowEnabled(editorColorsScheme, Language.ANY));
+    assertXmlOutputEquals(
       BEGIN +
       "    <property name=\"rainbow " + Language.ANY.getID() + "\">" + nonDefaultRainbow + "</property>\n" +
       "    <property name=\"rainbow Default language\">" + nonDefaultRainbow + "</property>\n" +
@@ -563,22 +664,23 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     RainbowHighlighter.setRainbowEnabled(editorColorsScheme, Language.ANY, null);
     assertNull(RainbowHighlighter.isRainbowEnabled(editorColorsScheme, Language.ANY));
     assertEquals(nonDefaultRainbow, RainbowHighlighter.isRainbowEnabledWithInheritance(editorColorsScheme, Language.ANY));
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       BEGIN +
       "    <property name=\"rainbow Default language\">" + nonDefaultRainbow + "</property>\n" +
       END,
       serializeWithFixedMeta(editorColorsScheme));
 
     RainbowHighlighter.setRainbowEnabled(editorColorsScheme, null, RainbowHighlighter.DEFAULT_RAINBOW_ON);
-    assertEquals((boolean)RainbowHighlighter.DEFAULT_RAINBOW_ON,
+    assertEquals(RainbowHighlighter.DEFAULT_RAINBOW_ON,
                  RainbowHighlighter.isRainbowEnabledWithInheritance(editorColorsScheme, null));
-    assertEquals((boolean)RainbowHighlighter.DEFAULT_RAINBOW_ON,
+    assertEquals(RainbowHighlighter.DEFAULT_RAINBOW_ON,
                  RainbowHighlighter.isRainbowEnabledWithInheritance(editorColorsScheme, Language.ANY));
-    EditorColorSchemeTestCase.assertXmlOutputEquals(
+    assertXmlOutputEquals(
       BEGIN + END,
       serializeWithFixedMeta(editorColorsScheme));
   }
 
+  @Test
   public void testSettingsEqual() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)defaultScheme.clone();
@@ -587,10 +689,40 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertFalse(editorColorsScheme.settingsEqual(defaultScheme));
   }
 
+  @Test
+  public void testSettingsEqualIgnoresMetaInfo() {
+    EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
+    AbstractColorsScheme scheme = (AbstractColorsScheme)defaultScheme.clone();
+    AbstractColorsScheme otherScheme = (AbstractColorsScheme)defaultScheme.clone();
+    scheme.getMetaProperties().setProperty(AbstractColorsScheme.META_INFO_PLUGIN_ID, "test.plugin");
+    assertFalse(scheme.settingsEqual(otherScheme, null, false));
+    assertTrue(scheme.settingsEqual(otherScheme, null, true));
+  }
+
+  @Test
+  public void testSettingsEqualWithoutDefaultsAcceptsInheritedKeyWithoutFallback() throws Exception {
+    String keyName = "EditorColorsSchemeImplTest.INHERITED_KEY_WITHOUT_FALLBACK";
+    try {
+      AbstractColorsScheme scheme = (AbstractColorsScheme)loadScheme(
+        "<scheme name=\"Copy\" version=\"142\" parent_scheme=\"Default\">\n" +
+        "  <attributes>\n" +
+        "    <option name=\"" + keyName + "\" baseAttributes=\"DEFAULT_KEYWORD\" />\n" +
+        "  </attributes>\n" +
+        "</scheme>\n"
+      );
+      EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getDefaultScheme();
+      assertTrue(scheme.settingsEqual(defaultScheme, null, true, false));
+    }
+    finally {
+      TextAttributesKey.removeTextAttributesKey(keyName);
+    }
+  }
+
+  @Test
   public void testReadFontPreferences() throws Exception {
     String name1 = FontPreferencesTest.getExistingNonDefaultFontName();
     String name2 = FontPreferencesTest.getAnotherExistingNonDefaultFontName();
-    EditorColorsScheme scheme = EditorColorSchemeTestCase.loadScheme(
+    EditorColorsScheme scheme = loadScheme(
       "<scheme name=\"fira\" version=\"142\" parent_scheme=\"Default\">\n" +
       "  <option name=\"LINE_SPACING\" value=\"0.93\" />\n" +
       "  <font>\n" +
@@ -612,9 +744,10 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertFalse(scheme.getConsoleFontPreferences().useLigatures());
   }
 
+  @Test
   public void testReadFontPreferencesIdea176762() throws Exception {
     String fontName = FontPreferencesTest.getExistingNonDefaultFontName();
-    EditorColorsScheme scheme = EditorColorSchemeTestCase.loadScheme(
+    EditorColorsScheme scheme = loadScheme(
       "<scheme name=\"_@user_Default\" version=\"142\" parent_scheme=\"Default\">\n" +
       "  <option name=\"FONT_SCALE\" value=\"1.5\" />\n" +
       "  <option name=\"EDITOR_FONT_SIZE\" value=\"18\" />\n" +
@@ -623,12 +756,13 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
       "</scheme>"
     );
     assertEquals(fontName, scheme.getEditorFontName());
-    assertTrue("Expected font ligatures on", scheme.getFontPreferences().useLigatures());
+    assertTrue(scheme.getFontPreferences().useLigatures(), "Expected font ligatures on");
   }
 
+  @Test
   public void testOptimizeAttributes() throws Exception {
     TextAttributesKey staticFieldKey = TextAttributesKey.createTextAttributesKey("STATIC_FIELD_ATTRIBUTES");
-    AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)EditorColorSchemeTestCase.loadScheme(
+    AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)loadScheme(
       """
         <scheme name="IdeaLight" version="142" parent_scheme="Default">
           <colors>
@@ -764,10 +898,11 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, editorColorsScheme.getDirectlyDefinedAttributes(staticFieldKey));
   }
 
+  @Test
   public void testInheritedElementWithoutFallback() throws Exception {
     TextAttributesKey TEST_KEY = TextAttributesKey.createTextAttributesKey("TEST_ATTRIBUTE_KEY", DefaultLanguageHighlighterColors.KEYWORD);
     try {
-      AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)EditorColorSchemeTestCase.loadScheme(
+      AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)loadScheme(
         """
           <scheme name="Super Scheme" parent_scheme="Darcula" version="1">
             <attributes>
@@ -777,7 +912,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
       TextAttributes originalAttributes = editorColorsScheme.getAttributes(TEST_KEY);
 
       Element dumpedDom = editorColorsScheme.writeScheme();
-      AbstractColorsScheme reloadedScheme = (AbstractColorsScheme)EditorColorSchemeTestCase.loadScheme(JDOMUtil.writeElement(dumpedDom));
+      AbstractColorsScheme reloadedScheme = (AbstractColorsScheme)loadScheme(JDOMUtil.writeElement(dumpedDom));
 
       assertEquals(originalAttributes, reloadedScheme.getAttributes(TEST_KEY));
     }
@@ -786,6 +921,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     }
   }
 
+  @Test
   public void testIdea188308() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme initialScheme = (EditorColorsScheme)defaultScheme.clone();
@@ -798,6 +934,7 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     assertEquals(1.0f, targetScheme.getConsoleLineSpacing());
   }
 
+  @Test
   public void testNonDefaultConsoleLineSpacing() {
     ModifiableFontPreferences appPrefs = (ModifiableFontPreferences)AppEditorFontOptions.getInstance().getFontPreferences();
     float currSpacing = appPrefs.getLineSpacing();
@@ -821,6 +958,60 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     }
   }
 
+  @Test
+  public void testOwnFontsWriteAndReadTheLetterSpacing() throws Exception {
+    EditorColorsScheme scheme = loadScheme(letterSpacingScheme("""
+      <option name="LETTER_SPACING" value="0.05" />
+      <option name="CONSOLE_LETTER_SPACING" value="0.1" />
+      """));
+    assertEquals(0.05f, scheme.getFontPreferences().getLetterSpacing());
+    assertEquals(0.1f, scheme.getConsoleFontPreferences().getLetterSpacing());
+    Element root = serialize(scheme);
+    assertEquals("0.05", optionValue(root, "LETTER_SPACING"));
+    assertEquals("0.1", optionValue(root, "CONSOLE_LETTER_SPACING"));
+  }
+
+  @Test
+  public void testOwnFontWithoutLetterSpacingGetsZeroWhenTheAppFontHasLetterSpacing() throws Exception {
+    ModifiableFontPreferences appPrefs = (ModifiableFontPreferences)AppEditorFontOptions.getInstance().getFontPreferences();
+    float appLetterSpacing = appPrefs.getLetterSpacing();
+    try {
+      appPrefs.setLetterSpacing(0.05f);
+      EditorColorsScheme scheme = loadScheme(fontOptionsScheme(14, "1.2"));
+      assertEquals(0f, scheme.getFontPreferences().getLetterSpacing());
+      assertNull(optionValue(serialize(scheme), "LETTER_SPACING"));
+    }
+    finally {
+      appPrefs.setLetterSpacing(appLetterSpacing);
+    }
+  }
+
+  @Test
+  public void testOwnFontWithUnreadableLetterSpacingGetsZeroWhenTheAppFontHasLetterSpacing() throws Exception {
+    ModifiableFontPreferences appPrefs = (ModifiableFontPreferences)AppEditorFontOptions.getInstance().getFontPreferences();
+    float appLetterSpacing = appPrefs.getLetterSpacing();
+    try {
+      appPrefs.setLetterSpacing(0.05f);
+      EditorColorsScheme scheme = loadScheme(letterSpacingScheme("""
+        <option name="LETTER_SPACING" value="abc" />
+        """));
+      assertEquals(0f, scheme.getFontPreferences().getLetterSpacing());
+    }
+    finally {
+      appPrefs.setLetterSpacing(appLetterSpacing);
+    }
+  }
+
+  @Test
+  public void testOwnConsoleFontWithoutLetterSpacingGetsTheLetterSpacingOfTheEditorFont() throws Exception {
+    EditorColorsScheme scheme = loadScheme(letterSpacingScheme("""
+      <option name="LETTER_SPACING" value="0.05" />
+      """));
+    assertEquals(0.05f, scheme.getConsoleFontPreferences().getLetterSpacing());
+    assertNull(optionValue(serialize(scheme), "CONSOLE_LETTER_SPACING"));
+  }
+
+  @Test
   public void testEa124005() {
     EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getScheme(EditorColorsScheme.getDefaultSchemeName());
     EditorColorsScheme editorColorsScheme = (EditorColorsScheme)defaultScheme.clone();
@@ -831,8 +1022,9 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   /**
    * Previously saved schemes containing no "partialSave" attribute are considered to be valid and complete.
    */
+  @Test
   public void testMissingBundledSchemeNoException() throws Exception{
-    AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)EditorColorSchemeTestCase.loadScheme(
+    AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)loadScheme(
       """
         <scheme name="_@user_NonExistentBundled" version="142" parent_scheme="Darcula">
           <metaInfo>
@@ -853,8 +1045,9 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     EditorColorsManager.getInstance().resolveSchemeParent(editorColorsScheme);
   }
 
+  @Test
   public void testMissingBundledSchemeError() throws Exception{
-    AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)EditorColorSchemeTestCase.loadScheme(
+    AbstractColorsScheme editorColorsScheme = (AbstractColorsScheme)loadScheme(
       """
         <scheme name="_@user_NonExistentBundled" version="142" parent_scheme="Darcula">
           <metaInfo>
@@ -884,9 +1077,10 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
   }
 
   @TestFor(issues = "IJPL-148477")
+  @Test
   public void testAnnounceEditableCopy() throws IOException, SAXException, InterruptedException {
     final String fontName = FontPreferencesTest.getExistingNonDefaultFontName();
-    EditorColorsScheme userScheme = EditorColorSchemeTestCase.loadScheme(
+    EditorColorsScheme userScheme = loadScheme(
       "<scheme name=\"_@user_Default\" version=\"142\" parent_scheme=\"Default\">\n" +
       "  <option name=\"FONT_SCALE\" value=\"1.5\" />\n" +
       "  <option name=\"EDITOR_FONT_SIZE\" value=\"18\" />\n" +
@@ -901,21 +1095,22 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
 
     try {
       final AtomicBoolean handlerProcessed = new AtomicBoolean();
-      ApplicationManager.getApplication().getMessageBus().connect(getTestRootDisposable()).subscribe(EditorColorsManager.TOPIC, scheme -> {
-        assertEquals("Should have received actual scheme", fontName, scheme.getEditorFontName());
+      ApplicationManager.getApplication().getMessageBus().connect(testRootDisposable).subscribe(EditorColorsManager.TOPIC, scheme -> {
+        assertEquals(fontName, scheme.getEditorFontName(), "Should have received actual scheme");
         handlerProcessed.set(true);
       });
       EditorColorsScheme bundledDefault = EditorColorsManager.getInstance().getScheme("Default");
-      assertNotSame("Should have have default font name in bundled scheme", fontName, bundledDefault.getEditorFontName());
+      assertNotSame(fontName, bundledDefault.getEditorFontName(), "Should have have default font name in bundled scheme");
       EditorColorsManager.getInstance().setGlobalScheme(bundledDefault);
-      UIUtil.dispatchAllInvocationEvents();
-      assertTrue("Should have processed EditorColorsManager.TOPIC in 50ms", handlerProcessed.get());
+      EdtTestUtil.runInEdtAndWait(() -> UIUtil.dispatchAllInvocationEvents());
+      assertTrue(handlerProcessed.get(), "Should have processed EditorColorsManager.TOPIC in 50ms");
     }
     finally {
       schemeManager.removeScheme(userScheme);
     }
   }
 
+  @Test
   public void testCopyDoesNotCatastrophicallyWipeOldAttributes() {
     TextAttributesKey tempKey = TextAttributesKey.createTempTextAttributesKey("myxxx", null);
 
@@ -931,5 +1126,668 @@ public class EditorColorsSchemeImplTest extends EditorColorSchemeTestCase {
     finally {
       TextAttributesKey.removeTextAttributesKey(tempKey.getExternalName());
     }
+  }
+
+  @Test
+  public void testColorChangeAfterCopyChangesOnlyOneScheme() {
+    ColorKey key = ColorKey.createColorKey("EditorColorsSchemeImplTest.copiedColor");
+    myScheme.setColor(key, Color.RED);
+    EditorColorsSchemeImpl copy = new EditorColorsSchemeImpl(null);
+    myScheme.copyTo(copy);
+    copy.setColor(key, Color.BLUE);
+    assertEquals(Color.RED, myScheme.getColor(key));
+    assertEquals(Color.BLUE, copy.getColor(key));
+  }
+
+  @Test
+  public void testCopyToKeepsNameParentAndDeletionFlagOfTarget() {
+    EditorColorsSchemeImpl source = new EditorColorsSchemeImpl(EditorColorsManager.getInstance().getDefaultScheme());
+    source.setName("Source");
+    source.setCanBeDeleted(false);
+    EditorColorsSchemeImpl target = new EditorColorsSchemeImpl(null);
+    target.setName("Target");
+    source.copyTo(target);
+    assertEquals("Target", target.getName());
+    assertNull(target.getParentScheme());
+    assertTrue(target.canBeDeleted());
+  }
+
+  @Test
+  public void testColorKeysDoNotChangeWithScheme() {
+    ColorKey first = ColorKey.createColorKey("EditorColorsSchemeImplTest.firstKey");
+    ColorKey second = ColorKey.createColorKey("EditorColorsSchemeImplTest.secondKey");
+    myScheme.setColor(first, Color.RED);
+    Set<ColorKey> keys = myScheme.getColorKeys();
+    myScheme.setColor(second, Color.BLUE);
+    assertEquals(Set.of(first), keys);
+    assertThrows(UnsupportedOperationException.class, () -> keys.add(second));
+  }
+
+  @Test
+  public void testDeprecatedBackgroundColorGoesToTextAttributes() throws Exception {
+    EditorColorsScheme scheme = loadScheme(
+      """
+        <scheme name="DeprecatedBackground" version="142" parent_scheme="Default">
+          <colors>
+            <option name="BACKGROUND" value="102030" />
+          </colors>
+          <attributes>
+            <option name="TEXT">
+              <value>
+                <option name="FOREGROUND" value="405060" />
+              </value>
+            </option>
+          </attributes>
+        </scheme>
+        """
+    );
+    TextAttributes text = ((AbstractColorsScheme)scheme).getDirectlyDefinedAttributes(HighlighterColors.TEXT);
+    assertNotNull(text);
+    assertEquals(new Color(0x102030), text.getBackgroundColor());
+    assertEquals(new Color(0x405060), text.getForegroundColor());
+  }
+
+  @Test
+  public void testDeprecatedBackgroundColorDoesNotChangeTextAttributesOfCopiedScheme() throws Exception {
+    TextAttributes text = new TextAttributes(Color.BLACK, Color.WHITE, null, null, Font.PLAIN);
+    myScheme.setAttributes(HighlighterColors.TEXT, text);
+    EditorColorsSchemeImpl copy = new EditorColorsSchemeImpl(null);
+    myScheme.copyTo(copy);
+    copy.readExternal(JDOMUtil.load(
+      """
+        <scheme name="Copy" version="142">
+          <colors>
+            <option name="BACKGROUND" value="102030" />
+          </colors>
+        </scheme>
+        """
+    ));
+    TextAttributes copiedText = copy.getDirectlyDefinedAttributes(HighlighterColors.TEXT);
+    assertNotNull(copiedText);
+    assertEquals(new Color(0x102030), copiedText.getBackgroundColor());
+    assertEquals(Color.WHITE, text.getBackgroundColor());
+    assertSame(text, myScheme.getDirectlyDefinedAttributes(HighlighterColors.TEXT));
+  }
+
+  @Test
+  public void testReaderOnOtherThreadSeesAllColorsOfOneRead() throws InterruptedException {
+    ColorKey first = ColorKey.createColorKey("EditorColorsSchemeImplTest.firstReadColor");
+    ColorKey second = ColorKey.createColorKey("EditorColorsSchemeImplTest.secondReadColor");
+    Element redColors = colorsElement("ff0000", first, second);
+    Element blueColors = colorsElement("0000ff", first, second);
+    myScheme.readColors(redColors);
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger halfDone = new AtomicInteger();
+    AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+    Thread reader = new Thread(() -> {
+      try {
+        while (!stop.get()) {
+          Map<ColorKey, Color> colors = myScheme.getDirectlyDefinedColors();
+          if (!Objects.equals(colors.get(first), colors.get(second))) {
+            halfDone.incrementAndGet();
+          }
+        }
+      }
+      catch (Throwable e) {
+        readerFailure.set(e);
+      }
+    }, "EditorColorsSchemeImplTest reader");
+    reader.start();
+    try {
+      for (int i = 0; i < 20_000; i++) {
+        myScheme.readColors(i % 2 == 0 ? blueColors : redColors);
+      }
+    }
+    finally {
+      stop.set(true);
+      reader.join();
+    }
+    assertNull(readerFailure.get());
+    assertEquals(0, halfDone.get());
+  }
+
+  @Test
+  public void testReaderOnOtherThreadSeesAllFontOptionsOfOneRead() throws Exception {
+    Element smallFont = JDOMUtil.load(fontOptionsScheme(14, "1.2"));
+    Element largeFont = JDOMUtil.load(fontOptionsScheme(20, "1.8"));
+    myScheme.readExternal(smallFont);
+    FontPreferences small = myScheme.getFontPreferences().getSnapshot();
+    myScheme.readExternal(largeFont);
+    FontPreferences large = myScheme.getFontPreferences().getSnapshot();
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger halfDone = new AtomicInteger();
+    AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+    Thread reader = new Thread(() -> {
+      try {
+        while (!stop.get()) {
+          FontPreferences current = myScheme.getFontPreferences().getSnapshot();
+          if (!sameSizeAndLineSpacing(current, small) && !sameSizeAndLineSpacing(current, large)) {
+            halfDone.incrementAndGet();
+          }
+        }
+      }
+      catch (Throwable e) {
+        readerFailure.set(e);
+      }
+    }, "EditorColorsSchemeImplTest font reader");
+    reader.start();
+    try {
+      for (int i = 0; i < 20_000; i++) {
+        myScheme.readExternal(i % 2 == 0 ? smallFont : largeFont);
+      }
+    }
+    finally {
+      stop.set(true);
+      reader.join();
+    }
+    assertNull(readerFailure.get());
+    assertEquals(0, halfDone.get());
+  }
+
+  @Test
+  public void testReaderOnOtherThreadSeesOnlyTheSetFontPreferences() throws InterruptedException {
+    FontPreferencesImpl ownFont = new FontPreferencesImpl();
+    ownFont.register(FontPreferences.DEFAULT_FONT_NAME, 25);
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger halfDone = new AtomicInteger();
+    AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+    Thread reader = new Thread(() -> {
+      try {
+        while (!stop.get()) {
+          FontPreferences preferences = myScheme.getFontPreferences();
+          if (preferences instanceof DelegatingFontPreferences) {
+            continue;
+          }
+          FontPreferences current = preferences.getSnapshot();
+          if (current.getSize2D(current.getFontFamily()) != 25f) {
+            halfDone.incrementAndGet();
+          }
+        }
+      }
+      catch (Throwable e) {
+        readerFailure.set(e);
+      }
+    }, "EditorColorsSchemeImplTest font preferences reader");
+    reader.start();
+    try {
+      for (int i = 0; i < 20_000; i++) {
+        myScheme.setFontPreferences(ownFont);
+        myScheme.setUseAppFontPreferencesInEditor();
+      }
+    }
+    finally {
+      stop.set(true);
+      reader.join();
+    }
+    assertNull(readerFailure.get());
+    assertEquals(0, halfDone.get());
+  }
+
+  @Test
+  public void testReadDoesNotMarkSchemeForSave() throws Exception {
+    myScheme.readExternal(JDOMUtil.load(fontOptionsScheme(14, "1.2")));
+    assertEquals(SchemeState.UNCHANGED, myScheme.getSchemeState());
+  }
+
+  @Test
+  public void testSetEditorFontSizeMarksSchemeForSave() {
+    myScheme.setEditorFontSize(15);
+    assertEquals(SchemeState.POSSIBLY_CHANGED, myScheme.getSchemeState());
+  }
+
+  @Test
+  public void testChangeDuringWriteKeepsSchemeMarkedForSave() {
+    AtomicBoolean changeOnce = new AtomicBoolean(true);
+    EditorColorsSchemeImpl scheme = new EditorColorsSchemeImpl(null) {
+      @Override
+      public @NotNull String getName() {
+        // writeExternal reads the name after it reads the snapshot
+        if (changeOnce.getAndSet(false)) {
+          setEditorFontSize(21);
+        }
+        return "ChangeDuringWrite";
+      }
+    };
+    Element written = new Element("scheme");
+    scheme.writeExternal(written);
+    assertNotEquals("21", optionValue(written, "EDITOR_FONT_SIZE"));
+    assertEquals(SchemeState.POSSIBLY_CHANGED, scheme.getSchemeState());
+  }
+
+  @Test
+  public void testFailedWriteKeepsSchemeMarkedForSave() {
+    EditorColorsSchemeImpl scheme = new EditorColorsSchemeImpl(null) {
+      @Override
+      public @NotNull String getName() {
+        throw new IllegalStateException("EditorColorsSchemeImplTest: the write fails");
+      }
+    };
+    scheme.setEditorFontSize(15);
+    assertThrows(IllegalStateException.class, () -> scheme.writeExternal(new Element("scheme")));
+    assertEquals(SchemeState.POSSIBLY_CHANGED, scheme.getSchemeState());
+  }
+
+  @Test
+  public void testReaderOnOtherThreadSeesOneConsoleFontSize() throws InterruptedException {
+    String firstFamily = "EditorColorsSchemeImplTest.firstConsoleFamily";
+    String secondFamily = "EditorColorsSchemeImplTest.secondConsoleFamily";
+    myScheme.setEditorFontSize(13);
+    myScheme.setConsoleFontName(firstFamily);
+    myScheme.setConsoleFontSize(20);
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger halfDone = new AtomicInteger();
+    AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+    Thread reader = new Thread(() -> {
+      try {
+        while (!stop.get()) {
+          if (myScheme.getConsoleFontSize2D() != 20f) {
+            halfDone.incrementAndGet();
+          }
+        }
+      }
+      catch (Throwable e) {
+        readerFailure.set(e);
+      }
+    }, "EditorColorsSchemeImplTest console font size reader");
+    reader.start();
+    try {
+      for (int i = 0; i < 20_000; i++) {
+        myScheme.setConsoleFontName(i % 2 == 0 ? secondFamily : firstFamily);
+      }
+    }
+    finally {
+      stop.set(true);
+      reader.join();
+    }
+    assertNull(readerFailure.get());
+    assertEquals(0, halfDone.get());
+  }
+
+  @Test
+  public void testResolveParentKeepsParentThatIsSetDuringTheResolve() throws Exception {
+    AbstractColorsScheme scheme = (AbstractColorsScheme)loadScheme(
+      """
+        <scheme name="LateParent" version="142" parent_scheme="NotLoadedYet" />
+        """
+    );
+    EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getDefaultScheme();
+    EditorColorsScheme emptyScheme = EmptyColorScheme.getEmptyScheme();
+    scheme.resolveParent(parentName -> {
+      scheme.setParent(emptyScheme);
+      return parentName.equals("NotLoadedYet") ? defaultScheme : null;
+    });
+    assertSame(emptyScheme, scheme.getParentScheme());
+  }
+
+  @Test
+  public void testWrittenUserCopyEqualsItsBundledSchemeUntilItChanges() {
+    EditorColorsSchemeImpl bundled = new EditorColorsSchemeImpl(EditorColorsManager.getInstance().getDefaultScheme());
+    bundled.setName("EditorColorsSchemeImplTest.Bundled");
+    bundled.setAttributes(HighlighterColors.TEXT, new TextAttributes(new Color(1, 2, 3), null, null, null, Font.PLAIN));
+    EditorColorsSchemeImpl userCopy = (EditorColorsSchemeImpl)bundled.clone();
+    userCopy.setName(Scheme.EDITABLE_COPY_PREFIX + bundled.getName());
+    Function<String, EditorColorsScheme> oldSchemeById = AbstractColorsScheme.getSchemeById;
+    AbstractColorsScheme.getSchemeById = name -> name.equals(bundled.getName()) ? bundled : oldSchemeById.apply(name);
+    try {
+      userCopy.writeExternal(new Element("scheme"));
+      assertEquals("true", userCopy.getMetaProperties().getProperty("partialSave"));
+      assertTrue(userCopy.settingsEqual(bundled));
+      userCopy.setAttributes(HighlighterColors.TEXT, new TextAttributes(new Color(4, 5, 6), null, null, null, Font.PLAIN));
+      assertFalse(userCopy.settingsEqual(bundled));
+    }
+    finally {
+      AbstractColorsScheme.getSchemeById = oldSchemeById;
+    }
+  }
+
+  @Test
+  public void testReaderOnOtherThreadAlwaysSeesMetaProperties() throws Exception {
+    Element first = JDOMUtil.load(metaInfoScheme("first"));
+    Element second = JDOMUtil.load(metaInfoScheme("second"));
+    myScheme.readExternal(first);
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger halfDone = new AtomicInteger();
+    AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+    Thread reader = new Thread(() -> {
+      try {
+        while (!stop.get()) {
+          if (myScheme.getMetaProperties().getProperty(META_PROPERTY) == null) {
+            halfDone.incrementAndGet();
+          }
+        }
+      }
+      catch (Throwable e) {
+        readerFailure.set(e);
+      }
+    }, "EditorColorsSchemeImplTest meta properties reader");
+    reader.start();
+    try {
+      for (int i = 0; i < 20_000; i++) {
+        myScheme.readExternal(i % 2 == 0 ? second : first);
+      }
+    }
+    finally {
+      stop.set(true);
+      reader.join();
+    }
+    assertNull(readerFailure.get());
+    assertEquals(0, halfDone.get());
+  }
+
+  @Test
+  public void testReadOfOldVersionWritesCurrentVersion() throws Exception {
+    EditorColorsScheme scheme = loadScheme(
+      """
+        <scheme name="OldVersion" version="141" parent_scheme="Default" />
+        """
+    );
+    Element written = serialize(scheme);
+    assertEquals(Integer.toString(AbstractColorsScheme.CURR_VERSION), written.getAttributeValue("version"));
+  }
+
+  @Test
+  public void testDefaultSchemeTakesItsNameFromEachRead() throws Exception {
+    DefaultColorsScheme scheme = new DefaultColorsScheme();
+    scheme.readExternal(JDOMUtil.load("<scheme name=\"FirstDefault\" version=\"142\" />"));
+    assertEquals("FirstDefault", scheme.getName());
+    assertEquals(Scheme.EDITABLE_COPY_PREFIX + "FirstDefault", scheme.getEditableCopyName());
+    scheme.readExternal(JDOMUtil.load("<scheme name=\"SecondDefault\" version=\"142\" />"));
+    assertEquals("SecondDefault", scheme.getName());
+  }
+
+  @Test
+  public void testAttributeChangeResetsTempAttributes() {
+    withTempKey("EditorColorsSchemeImplTest.attributeChangeTemp", tempKey -> {
+      myScheme.setAttributes(tempKey, plainAttributes(new Color(4, 5, 6)));
+      myScheme.setAttributes(HighlighterColors.TEXT, plainAttributes(new Color(1, 2, 3)));
+      assertNull(myScheme.getAttributes(tempKey));
+    });
+  }
+
+  @Test
+  public void testCopyToResetsTempAttributesOfTarget() {
+    withTempKey("EditorColorsSchemeImplTest.copyTemp", tempKey -> {
+      EditorColorsSchemeImpl source = new EditorColorsSchemeImpl(null);
+      source.setAttributes(HighlighterColors.TEXT, plainAttributes(new Color(1, 2, 3)));
+      myScheme.setAttributes(tempKey, plainAttributes(new Color(4, 5, 6)));
+      source.copyTo(myScheme);
+      assertNull(myScheme.getAttributes(tempKey));
+    });
+  }
+
+  @Test
+  public void testReadResetsTempAttributes() throws Exception {
+    Element read = JDOMUtil.load("""
+      <scheme name="ReadTemp" version="142">
+        <attributes>
+          <option name="TEXT">
+            <value>
+              <option name="FOREGROUND" value="ff0000" />
+            </value>
+          </option>
+        </attributes>
+      </scheme>
+      """);
+    withTempKey("EditorColorsSchemeImplTest.readTemp", tempKey -> {
+      myScheme.setAttributes(tempKey, plainAttributes(new Color(4, 5, 6)));
+      myScheme.readExternal(read);
+      assertNull(myScheme.getAttributes(tempKey));
+    });
+  }
+
+  @Test
+  public void testFontChangeKeepsTempAttributes() {
+    withTempKey("EditorColorsSchemeImplTest.fontChangeTemp", tempKey -> {
+      TextAttributes generated = plainAttributes(new Color(4, 5, 6));
+      myScheme.setAttributes(tempKey, generated);
+      myScheme.setEditorFontSize(20);
+      assertSame(generated, myScheme.getAttributes(tempKey));
+    });
+  }
+
+  @Test
+  public void testEditableCopyNameOfEmptySchemeUsesItsName() {
+    assertEquals(Scheme.EDITABLE_COPY_PREFIX + EmptyColorScheme.getSchemeName(), EmptyColorScheme.getEmptyScheme().getEditableCopyName());
+  }
+
+  @Test
+  public void testConsoleFontSizeIsEditorFontSizeInPresentationMode() {
+    myScheme.setEditorFontSize(13);
+    myScheme.setConsoleFontSize(20);
+    assertEquals(20f, myScheme.getConsoleFontSize2D());
+    inPresentationMode(() -> assertEquals(myScheme.getEditorFontSize2D(), myScheme.getConsoleFontSize2D()));
+  }
+
+  @Test
+  public void testToStringOfSchemeWithoutName() {
+    assertEquals("<unnamed scheme>", myScheme.toString());
+    myScheme.setName("Named");
+    assertEquals("Named", myScheme.toString());
+  }
+
+  @Test
+  public void testSettingsEqualIgnoresSeparateAppConsoleFont() {
+    EditorColorsScheme defaultScheme = EditorColorsManager.getInstance().getDefaultScheme();
+    EditorColorsSchemeImpl first = new EditorColorsSchemeImpl(defaultScheme);
+    EditorColorsSchemeImpl second = new EditorColorsSchemeImpl(defaultScheme);
+    withSeparateAppConsoleFont(() -> {
+      assertTrue(first.settingsEqual(second));
+      assertTrue(second.settingsEqual(first));
+    });
+  }
+
+  @Test
+  public void testWriteKeepsOwnConsoleFontWithSeparateAppConsoleFont() {
+    String consoleFontName = FontPreferencesTest.getExistingNonDefaultFontName();
+    myScheme.setName("OwnConsoleFont");
+    myScheme.setEditorFontSize(13);
+    myScheme.setConsoleFontName(consoleFontName);
+    myScheme.setConsoleFontSize(20);
+    myScheme.setConsoleLineSpacing(1.5f);
+    withSeparateAppConsoleFont(() -> {
+      Element written = myScheme.writeScheme();
+      assertEquals(consoleFontName, optionValue(written, "CONSOLE_FONT_NAME"));
+      assertEquals("20", optionValue(written, "CONSOLE_FONT_SIZE"));
+      assertEquals("1.5", optionValue(written, "CONSOLE_LINE_SPACING"));
+    });
+  }
+
+  @Test
+  public void testSetConsoleFontSizeKeepsOwnFontWithSeparateAppConsoleFont() {
+    String consoleFontName = FontPreferencesTest.getExistingNonDefaultFontName();
+    myScheme.setName("OwnConsoleFont");
+    myScheme.setEditorFontSize(13);
+    myScheme.setConsoleFontName(consoleFontName);
+    withSeparateAppConsoleFont(() -> myScheme.setConsoleFontSize(22));
+    Element written = myScheme.writeScheme();
+    assertEquals(consoleFontName, optionValue(written, "CONSOLE_FONT_NAME"));
+    assertEquals("22", optionValue(written, "CONSOLE_FONT_SIZE"));
+  }
+
+  @Test
+  public void testWriteKeepsOwnConsoleFontSizeInPresentationMode() {
+    myScheme.setName("OwnConsoleFont");
+    myScheme.setEditorFontSize(13);
+    myScheme.setConsoleFontSize(20);
+    inPresentationMode(() -> {
+      Element written = myScheme.writeScheme();
+      assertEquals("20", optionValue(written, "CONSOLE_FONT_SIZE"));
+    });
+  }
+
+  @Test
+  public void testSetConsoleFontNameKeepsOwnSizeInPresentationMode() {
+    String consoleFontName = FontPreferencesTest.getExistingNonDefaultFontName();
+    myScheme.setName("OwnConsoleFont");
+    myScheme.setEditorFontSize(13);
+    myScheme.setConsoleFontSize(20);
+    inPresentationMode(() -> myScheme.setConsoleFontName(consoleFontName));
+    Element written = myScheme.writeScheme();
+    assertEquals(consoleFontName, optionValue(written, "CONSOLE_FONT_NAME"));
+    assertEquals("20", optionValue(written, "CONSOLE_FONT_SIZE"));
+  }
+
+  @Test
+  @TestFor(issues = "IJPL-254840")
+  public void testSchemeWithMissingParentKeepsParentNameOnWrite() throws Exception {
+    EditorColorsScheme scheme = loadScheme(
+      """
+        <scheme name="MissingParent" version="142" parent_scheme="NonExistentParent" />
+        """
+    );
+    assertThrows(InvalidDataException.class, () -> EditorColorsManager.getInstance().resolveSchemeParent(scheme));
+    Element written = serialize(scheme);
+    assertEquals("NonExistentParent", written.getAttributeValue("parent_scheme"));
+  }
+
+  @Test
+  public void testReadColorsUsesColorBlindnessOfIde() {
+    UISettings settings = UISettings.getInstance();
+    ColorBlindness before = settings.getColorBlindness();
+    settings.setColorBlindness(ColorBlindness.protanopia);
+    try {
+      ColorKey key = ColorKey.createColorKey("EditorColorsSchemeImplTest.colorBlindnessColor");
+      Element option = new Element("option")
+        .setAttribute("name", key.getExternalName())
+        .setAttribute("value", "000000")
+        .setAttribute(ColorBlindness.protanopia.name(), "ff0000");
+      Element colors = new Element("colors").addContent(option);
+      myScheme.readColors(colors);
+      assertEquals(new Color(0xff0000), myScheme.getDirectlyDefinedColor(key));
+    }
+    finally {
+      settings.setColorBlindness(before);
+    }
+  }
+
+  @Test
+  public void testConcurrentFontChangesOfDelegatingSchemeAreKept() throws Exception {
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      for (int i = 0; i < 2_000; i++) {
+        EditorColorsSchemeImpl scheme = new EditorColorsSchemeImpl(null);
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        Future<?> sizeChange = executor.submit(() -> {
+          barrier.await();
+          scheme.setEditorFontSize(20f);
+          return null;
+        });
+        Future<?> lineSpacingChange = executor.submit(() -> {
+          barrier.await();
+          scheme.setLineSpacing(1.7f);
+          return null;
+        });
+        sizeChange.get();
+        lineSpacingChange.get();
+        assertEquals(20f, scheme.getEditorFontSize2D(), "iteration " + i);
+        assertEquals(1.7f, scheme.getLineSpacing(), "iteration " + i);
+      }
+    } finally {
+      executor.shutdownNow();
+      executor.awaitTermination(10, TimeUnit.SECONDS);
+    }
+  }
+
+  /**
+   * Runs {@code action} while the application console uses its own font instead of the editor font.
+   */
+  private static void withSeparateAppConsoleFont(@NotNull Runnable action) {
+    AppConsoleFontOptions consoleFontOptions = AppConsoleFontOptions.getInstance();
+    boolean useEditorFont = consoleFontOptions.isUseEditorFont();
+    consoleFontOptions.setUseEditorFont(false);
+    try {
+      action.run();
+    } finally {
+      consoleFontOptions.setUseEditorFont(useEditorFont);
+    }
+  }
+
+  private static void inPresentationMode(@NotNull Runnable action) {
+    UISettings settings = UISettings.getInstance();
+    boolean presentationMode = settings.getPresentationMode();
+    settings.setPresentationMode(true);
+    try {
+      action.run();
+    } finally {
+      settings.setPresentationMode(presentationMode);
+    }
+  }
+
+  private static final String META_PROPERTY = "EditorColorsSchemeImplTest.meta";
+
+  /**
+   * Runs {@code action} with a new temporary key and removes the key after the action.
+   */
+  private static void withTempKey(@NotNull String externalName, @NotNull Consumer<? super TextAttributesKey> action) {
+    TextAttributesKey tempKey = TextAttributesKey.createTempTextAttributesKey(externalName, null);
+    try {
+      action.accept(tempKey);
+    }
+    finally {
+      TextAttributesKey.removeTextAttributesKey(tempKey.getExternalName());
+    }
+  }
+
+  private static @NotNull TextAttributes plainAttributes(@NotNull Color foreground) {
+    return new TextAttributes(foreground, null, null, null, Font.PLAIN);
+  }
+
+  private static @NotNull String metaInfoScheme(@NotNull String value) {
+    return """
+      <scheme name="MetaInfo" version="142">
+        <metaInfo>
+          <property name="%s">%s</property>
+        </metaInfo>
+      </scheme>
+      """.formatted(META_PROPERTY, value);
+  }
+
+  private static @NotNull String fontOptionsScheme(int fontSize, @NotNull String lineSpacing) {
+    return """
+      <scheme name="FontOptions" version="142">
+        <option name="FONT_SCALE" value="1.0" />
+        <option name="LINE_SPACING" value="%s" />
+        <option name="EDITOR_FONT_SIZE" value="%d" />
+      </scheme>
+      """.formatted(lineSpacing, fontSize);
+  }
+
+  /**
+   * Returns a scheme with an own editor font and an own console font, and with the letter spacing options.
+   */
+  private static @NotNull String letterSpacingScheme(@NotNull String letterSpacingOptions) {
+    return """
+      <scheme name="LetterSpacing" version="142">
+        <option name="FONT_SCALE" value="1.0" />
+        <option name="LINE_SPACING" value="1.2" />
+        <option name="EDITOR_FONT_SIZE" value="13" />
+        <option name="CONSOLE_FONT_NAME" value="%s" />
+      %s</scheme>
+      """.formatted(FontPreferences.DEFAULT_FONT_NAME, letterSpacingOptions);
+  }
+
+  private static boolean sameSizeAndLineSpacing(@NotNull FontPreferences preferences1, @NotNull FontPreferences preferences2) {
+    return preferences1.getSize2D(preferences1.getFontFamily()) == preferences2.getSize2D(preferences2.getFontFamily()) &&
+           preferences1.getLineSpacing() == preferences2.getLineSpacing();
+  }
+
+  private static @Nullable String optionValue(@NotNull Element root, @NotNull String optionName) {
+    for (Element option : root.getChildren("option")) {
+      if (optionName.equals(option.getAttributeValue("name"))) {
+        return option.getAttributeValue("value");
+      }
+    }
+    return null;
+  }
+
+  private static @NotNull Element colorsElement(@NotNull String value, ColorKey @NotNull ... keys) {
+    Element colors = new Element("colors");
+    for (ColorKey key : keys) {
+      Element option = new Element("option")
+        .setAttribute("name", key.getExternalName())
+        .setAttribute("value", value);
+      colors.addContent(option);
+    }
+    return colors;
   }
 }

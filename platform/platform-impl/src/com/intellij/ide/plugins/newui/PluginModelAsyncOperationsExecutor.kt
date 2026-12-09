@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins.newui
 
-import com.intellij.ide.plugins.marketplace.PluginSearchResult
+import com.intellij.ide.plugins.marketplace.CheckErrorsResult
 import com.intellij.ide.plugins.marketplace.SetEnabledStateResult
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.application.EDT
@@ -29,14 +29,14 @@ import kotlin.coroutines.CoroutineContext
 internal class PluginOperationUiBridge {
   private val handles = mutableSetOf<PluginOperationUiHandle>()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createHandle(parentComponent: JComponent): PluginOperationUiHandle {
     return PluginOperationUiHandle(parentComponent) { handle ->
       handles.remove(handle)
     }.also(handles::add)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun detach() {
     handles.toList().forEach(PluginOperationUiHandle::detach)
   }
@@ -49,14 +49,14 @@ internal class PluginOperationUiHandle(
   private var parentComponent: JComponent? = parentComponent
   private var detached = false
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun captureContext(modalityComponent: JComponent? = parentComponent): PluginOperationUiContext {
     if (modalityComponent == null) return PluginOperationUiContext.withoutParent()
     val modalityState = ModalityState.stateForComponent(modalityComponent)
     return PluginOperationUiContext(modalityState, ::getParentComponent)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun detach() {
     if (detached) return
     detached = true
@@ -64,7 +64,7 @@ internal class PluginOperationUiHandle(
     onDetached(this)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun getParentComponent(): JComponent? = parentComponent
 }
 
@@ -72,7 +72,7 @@ internal class PluginOperationUiContext(
   val modalityState: ModalityState,
   private val parentComponent: () -> JComponent?,
 ) {
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun getParentComponent(): JComponent? = parentComponent()
 
   companion object {
@@ -110,31 +110,36 @@ internal object PluginModelAsyncOperationsExecutor {
     operationUi: PluginOperationUiContext,
   ) {
     operationLauncher.launch(Dispatchers.IO) {
-      val pluginUpdateSourceApplier = PluginUpdateSourceApplier.createApplier(descriptor, modelFacade)
-      pluginUpdateSourceApplier.runWithRevertOnException {
-        val pluginToInstall = loadModelForAutoInstall(descriptor, customizer)
-        if (pluginToInstall == null) {
-          pluginUpdateSourceApplier.applyPluginUpdateSourcesBasedOnResult(null)
-          return@runWithRevertOnException
+      installPlugin(modelFacade, descriptor, customizer, operationUi)
+    }
+  }
+
+  suspend fun installPlugin(
+    modelFacade: PluginModelFacade,
+    descriptor: PluginUiModel,
+    customizer: PluginManagerCustomizer?,
+    operationUi: PluginOperationUiContext,
+  ) {
+    val pluginUpdateSourceApplier = PluginUpdateSourceApplier.createApplier(descriptor, modelFacade)
+    pluginUpdateSourceApplier.runWithRevertOnException {
+      val pluginToInstall = loadModelForAutoInstall(descriptor, customizer)
+      if (pluginToInstall == null) {
+        pluginUpdateSourceApplier.applyPluginUpdateSourcesBasedOnResult(null)
+        return@runWithRevertOnException
+      }
+      val customizationModel = customizer?.getInstallButonCustomizationModel(
+        modelFacade,
+        pluginToInstall,
+        operationUi.modalityState,
+      )
+      withContext(Dispatchers.EDT + operationUi.modalityState.asContextElement()) {
+        val customAction = customizationModel?.mainAction
+        if (customAction != null) {
+          customAction()
+          return@withContext
         }
-        val customizationModel = customizer?.getInstallButonCustomizationModel(
-          modelFacade,
-          pluginToInstall,
-          operationUi.modalityState,
-        )
-        withContext(Dispatchers.EDT + operationUi.modalityState.asContextElement()) {
-          val customAction = customizationModel?.mainAction
-          if (customAction != null) {
-            customAction()
-            return@withContext
-          }
-          val result = modelFacade.installOrUpdatePlugin(
-            operationUi,
-            pluginToInstall,
-            null,
-          )
-          pluginUpdateSourceApplier.applyPluginUpdateSourcesBasedOnResult(result)
-        }
+        val result = modelFacade.installOrUpdatePlugin(operationUi, pluginToInstall, null)
+        pluginUpdateSourceApplier.applyPluginUpdateSourcesBasedOnResult(result)
       }
     }
   }
@@ -147,37 +152,18 @@ internal object PluginModelAsyncOperationsExecutor {
     return UiPluginManager.getInstance().loadPluginDetails(descriptor)
   }
 
-  suspend fun performMarketplaceSearch(
-    query: String,
-  ): PluginSearchResult {
-    return withContext(Dispatchers.IO) {
-      val pluginManager = UiPluginManager.getInstance()
-      pluginManager.executeMarketplaceQuery(query, 10000, true)
-    }
-  }
-
-  suspend fun getCustomRepositoriesPluginMap(): Map<String, List<PluginUiModel>> {
-    return withContext(Dispatchers.IO) {
-      val pluginManager = UiPluginManager.getInstance()
-      pluginManager.getCustomRepositoryPluginMap()
-    }
-  }
-
-  suspend fun loadUpdates(): List<PluginUiModel> {
-    return withContext(Dispatchers.IO) {
-      PluginUpdatesService.getInstance().awaitUpdates().toList()
-    }
-  }
-
   @JvmOverloads
   @ApiStatus.Internal
   fun updateErrors(cs: CoroutineScope = service<FrontendRpcCoroutineContext>().coroutineScope, sessionId: String, pluginId: PluginId, callback: (List<HtmlChunk>) -> Unit) {
+    updateLoadingProblems(cs, sessionId, pluginId) { callback(MyPluginModel.getErrors(it)) }
+  }
+
+  fun updateLoadingProblems(cs: CoroutineScope, sessionId: String, pluginId: PluginId, callback: (CheckErrorsResult) -> Unit) {
     cs.launch(Dispatchers.IO) {
       try {
         val errors = UiPluginManager.getInstance().getErrors(sessionId, pluginId)
-        val htmlChunks = MyPluginModel.getErrors(errors)
         withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-          callback(htmlChunks)
+          callback(errors)
         }
       }
       catch (_: RpcClientDisconnectedException) {

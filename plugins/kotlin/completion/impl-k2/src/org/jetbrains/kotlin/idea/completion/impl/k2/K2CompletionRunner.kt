@@ -6,6 +6,7 @@ import com.intellij.codeInsight.completion.CompletionType
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.psi.PsiElement
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
@@ -13,9 +14,10 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.components.KaCompletionExtensionCandidateChecker
 import org.jetbrains.kotlin.analysis.api.expressions.expectedType
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
-import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseIllegalPsiException
+import org.jetbrains.kotlin.analysis.api.fir.components.KaFirIllegalPsiException
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaDanglingFileResolutionMode
-import org.jetbrains.kotlin.analysis.api.renderer.render
+import org.jetbrains.kotlin.analysis.api.projectStructure.copyOrigin
+import org.jetbrains.kotlin.analysis.api.rendering.KaRenderer
 import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.session.analyzeCopy
 import org.jetbrains.kotlin.analysis.api.session.useSiteSession
@@ -28,7 +30,7 @@ import org.jetbrains.kotlin.idea.completion.impl.k2.ParallelCompletionRunner.Com
 import org.jetbrains.kotlin.idea.completion.impl.k2.checkers.CompletionVisibilityChecker
 import org.jetbrains.kotlin.idea.completion.impl.k2.checkers.KtCompletionExtensionCandidateChecker
 import org.jetbrains.kotlin.idea.completion.impl.k2.contributors.K2ChainCompletionContributor
-import org.jetbrains.kotlin.idea.completion.impl.k2.contributors.replaceTypeParametersWithStarProjections
+import org.jetbrains.kotlin.idea.completion.impl.k2.contributors.toCodeFragmentCastType
 import org.jetbrains.kotlin.idea.completion.impl.k2.jfr.CompletionCollectResultsEvent
 import org.jetbrains.kotlin.idea.completion.impl.k2.jfr.CompletionCommonSectionDataSetupEvent
 import org.jetbrains.kotlin.idea.completion.impl.k2.jfr.CompletionSectionEvent
@@ -44,16 +46,21 @@ import org.jetbrains.kotlin.idea.util.positionContext.KotlinExpressionNameRefere
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinNameReferencePositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinRawPositionContext
 import org.jetbrains.kotlin.idea.util.positionContext.KotlinSimpleNameReferencePositionContext
+import org.jetbrains.kotlin.idea.util.renderToStringIfPresent
+import org.jetbrains.kotlin.idea.util.withQualifiedNames
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
+import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtThrowExpression
+import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
 import org.jetbrains.kotlin.renderer.render
-import org.jetbrains.kotlin.types.Variance
 import java.util.ArrayDeque
 import java.util.LinkedList
 import java.util.PriorityQueue
@@ -150,7 +157,7 @@ internal interface K2CompletionRunner {
                         positionContext = KotlinExpressionNameReferencePositionContext(nameExpression, explicitReceiver = receiverExpression)
                     )
 
-                    // TODO: Remove once KT-79109 KaBaseIllegalPsiException is thrown incorrectly when using CodeFragments in KtCompletionExtensionCandidateChecker.create
+                    // TODO: Remove once KT-79109 KaFirIllegalPsiException is thrown incorrectly when using CodeFragments in KtCompletionExtensionCandidateChecker.create
                     val commonData = createCommonSectionData(newCompletionContext) ?: return@analyze
 
                     val sink = K2DelegatingLookupElementSink(completionResultSet)
@@ -185,6 +192,13 @@ internal interface K2CompletionRunner {
     }
 }
 
+private fun KtElement.getParentForExpectedType(): PsiElement? {
+    if (this !is KtExpression) return parent
+    return getQualifiedExpressionForSelectorOrThis()
+        .getOutermostParenthesizerOrThis()
+        .parent
+}
+
 context(_: KaSession)
 private fun createWeighingContext(
     positionContext: KotlinRawPositionContext,
@@ -193,7 +207,7 @@ private fun createWeighingContext(
     return when (positionContext) {
         is KotlinNameReferencePositionContext -> {
             val nameExpression = positionContext.nameExpression
-            val nameExpressionParent = nameExpression.parent
+            val nameExpressionParent = nameExpression.getParentForExpectedType()
             val expectedType = when {
                 // during the sorting of completion suggestions expected type from position and actual types of suggestions are compared;
                 // see `org.jetbrains.kotlin.idea.completion.weighers.ExpectedTypeWeigher`;
@@ -202,7 +216,7 @@ private fun createWeighingContext(
                 // TODO: calculate actual types for callable references correctly and use information about expected type
                 positionContext is KotlinCallableReferencePositionContext -> null
                 nameExpression.expectedType != null -> nameExpression.expectedType
-                nameExpressionParent is KtBinaryExpression -> getEqualityExpectedType(nameExpression)
+                nameExpressionParent is KtBinaryExpression -> getEqualityExpectedType(nameExpression, nameExpressionParent)
                 nameExpressionParent is KtCollectionLiteralExpression -> getAnnotationLiteralExpectedType(nameExpressionParent)
                 nameExpressionParent is KtThrowExpression -> {
                     typeCreator.classType(StandardClassIds.Throwable)
@@ -228,9 +242,10 @@ internal fun createExtensionChecker(
 ): KaCompletionExtensionCandidateChecker? {
     val positionContext = positionContext as? KotlinSimpleNameReferencePositionContext ?: return null
     val receiver = positionContext.explicitReceiver
-    val runtimeTypeWithErasedTypeParameters = runtimeType?.replaceTypeParametersWithStarProjections()?.render(position = Variance.INVARIANT)
+    val runtimeCastTypeText = KaRenderer.withQualifiedNames
+        .renderToStringIfPresent(runtimeType?.toCodeFragmentCastType())
     val runtimeTypeClassId = runtimeType?.symbol?.classId
-    val castedReceiver = if (runtimeTypeWithErasedTypeParameters == null || runtimeTypeClassId == receiver?.expressionType?.symbol?.classId) {
+    val castedReceiver = if (runtimeCastTypeText == null || runtimeTypeClassId == receiver?.expressionType?.symbol?.classId) {
         receiver
     } else if (receiver != null) {
         // A local or an anonymous class has no `ClassId`, so it is rendered by its short name, and that name cannot be
@@ -238,14 +253,14 @@ internal fun createExtensionChecker(
         // extension look applicable (KTIJ-39555), so it is better not to check extensions of such a runtime type at all.
         if (runtimeTypeClassId == null) return null
         // FIXME: check extensions applicable to the runtime type properly KTIJ-35532
-        val codeFragment = "(${receiver.text} as $runtimeTypeWithErasedTypeParameters)"
+        val codeFragment = "(${receiver.text} as $runtimeCastTypeText)"
         KtPsiFactory.contextual(receiver).createExpression(codeFragment)
     } else {
         null
     }
     // FIXME: KTIJ-34285
     @OptIn(KaImplementationDetail::class)
-    return KaBaseIllegalPsiException.allowIllegalPsiAccess {
+    return KaFirIllegalPsiException.allowIllegalPsiAccess {
         KtCompletionExtensionCandidateChecker.create(
             originalFile = originalFile,
             nameExpression = positionContext.nameExpression,
@@ -533,6 +548,10 @@ private class ParallelCompletionRunner : K2CompletionRunner {
         completionContext: K2CompletionContext<P>,
         sections: List<K2CompletionSection<P>>,
     ): K2CompletionRunnerResult {
+        if (completionContext.parameters.completionFile.copyOrigin == null) {
+            return SequentialCompletionRunner().runCompletion(completionContext, sections)
+        }
+
         // Each section gets its own sink which is then later collected by the main thread in the same order as the sections
         val sectionsWithSinks = sections.map { it to K2AccumulatingLookupElementSink() }
         // This is the queue of all remaining sections ordered by their priority.

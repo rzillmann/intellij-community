@@ -7,7 +7,7 @@ import com.intellij.internal.statistic.service.fus.collectors.ApplicationUsagesC
 import com.intellij.mcpserver.McpSessionInvocationMode
 import com.intellij.mcpserver.clients.McpClientInfo
 import com.intellij.mcpserver.impl.McpClientDetector
-import com.intellij.mcpserver.impl.McpServerService
+import com.intellij.mcpserver.impl.McpServerServiceImpl
 import com.intellij.mcpserver.settings.McpServerConsent
 import com.intellij.mcpserver.settings.McpServerSettings
 import com.intellij.mcpserver.settings.McpToolDisallowListSettings
@@ -71,16 +71,16 @@ internal class McpServerApplicationUsagesCollector : ApplicationUsagesCollector(
 
   override suspend fun getMetricsAsync(): Set<MetricEvent> {
     val settings = McpServerSettings.getInstance()
-    val mcpServerService = McpServerService.getInstanceAsync()
+    val mcpServerService = McpServerServiceImpl.getInstanceAsync()
     val metrics = mutableSetOf<MetricEvent>()
 
     metrics.add(MCP_RUNNING.metric(mcpServerService.isRunning))
     metrics.add(MCP_BRAVE_MODE_ENABLED.metric(settings.enableBraveMode))
     metrics.add(MCP_CONSENT.metric(settings.consent))
-    metrics.add(MCP_ROUTER_MODE.metric(McpToolFilterSettings.getInstance().invocationMode))
+    metrics.add(MCP_ROUTER_MODE.metric(McpToolFilterSettings.getInstance().effectiveInvocationMode))
 
     McpClientDetector.detectGlobalMcpClients().forEach { client ->
-      metrics.add(MCP_GLOBAL_CLIENTS.metric(client.mcpClientInfo.name, client.isConfigured() ?: false, !client.isPortCorrect()))
+      metrics.add(MCP_GLOBAL_CLIENTS.metric(client.mcpClientInfo.name, client.isConfigured() ?: false, !client.isConfigUpToDate()))
     }
 
     metrics.addAll(collectToolStateMetrics(mcpServerService))
@@ -88,14 +88,14 @@ internal class McpServerApplicationUsagesCollector : ApplicationUsagesCollector(
     return metrics
   }
 
-  private fun collectExposedToolsMetric(mcpServerService: McpServerService): MetricEvent {
+  private fun collectExposedToolsMetric(mcpServerService: McpServerServiceImpl): MetricEvent {
     val disallowListSettings = McpToolDisallowListSettings.getInstance()
     var enabled = 0
     var routerOnly = 0
     var descriptionBytes = 0
     val tools = mcpServerService.getAllMcpTools()
     for (tool in tools) {
-      val state = disallowListSettings.toolStateFor(tool)
+      val state = disallowListSettings.effectiveToolStateFor(tool)
       if (!state.enabled) continue
       enabled++
       if (state.routerOnly) routerOnly++
@@ -110,10 +110,10 @@ internal class McpServerApplicationUsagesCollector : ApplicationUsagesCollector(
     )
   }
 
-  private fun collectToolStateMetrics(mcpServerService: McpServerService): List<MetricEvent> {
+  private fun collectToolStateMetrics(mcpServerService: McpServerServiceImpl): List<MetricEvent> {
     val disallowListSettings = McpToolDisallowListSettings.getInstance()
     return mcpServerService.getAllMcpTools().map { tool ->
-      val state = disallowListSettings.toolStateFor(tool)
+      val state = disallowListSettings.effectiveToolStateFor(tool)
       MCP_TOOL_STATE.metric(tool.descriptor.name, state.enabled, state.routerOnly)
     }
   }

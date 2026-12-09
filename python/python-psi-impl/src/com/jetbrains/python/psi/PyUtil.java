@@ -8,26 +8,16 @@ import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.codeInspection.SuppressionUtil;
 import com.intellij.lang.ASTFactory;
 import com.intellij.lang.ASTNode;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleUtilCore;
-import com.intellij.openapi.progress.ProgressIndicator;
-import com.intellij.openapi.progress.ProgressManager;
-import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.roots.ContentEntry;
-import com.intellij.openapi.roots.ModifiableRootModel;
-import com.intellij.openapi.roots.ModuleOrderEntry;
-import com.intellij.openapi.roots.ModuleRootManager;
-import com.intellij.openapi.roots.ProjectFileIndex;
-import com.intellij.openapi.roots.SourceFolder;
-import com.intellij.openapi.util.Comparing;
+import com.intellij.openapi.util.Key;
+import com.intellij.openapi.util.RecursionGuard;
+import com.intellij.openapi.util.RecursionManager;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.io.FileUtilRt;
 import com.intellij.openapi.util.io.NioFiles;
-import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiComment;
 import com.intellij.psi.PsiDirectory;
@@ -47,6 +37,7 @@ import com.intellij.psi.util.ParameterizedCachedValueProvider;
 import com.intellij.psi.util.PsiModificationTracker;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.QualifiedName;
+import com.intellij.python.community.PyPackageRootUtil;
 import com.intellij.ui.IconManager;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.Consumer;
@@ -54,7 +45,6 @@ import com.intellij.util.Function;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.NullableFunction;
 import com.intellij.util.ObjectUtils;
-import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.PyNames;
@@ -67,6 +57,8 @@ import com.jetbrains.python.codeInsight.controlflow.ScopeOwner;
 import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil;
 import com.jetbrains.python.codeInsight.mlcompletion.PyCompletionMlElementInfo;
 import com.jetbrains.python.codeInsight.mlcompletion.PyCompletionMlElementKind;
+import com.jetbrains.python.project.PyProject;
+import com.jetbrains.python.project.PyProjectRootsKt;
 import com.jetbrains.python.psi.impl.PyBuiltinCache;
 import com.jetbrains.python.psi.impl.PyExpressionCodeFragmentImpl;
 import com.jetbrains.python.psi.impl.PyPsiUtils;
@@ -90,13 +82,10 @@ import com.jetbrains.python.pyi.PyiStubSuppressor;
 import one.util.streamex.StreamEx;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Contract;
-import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.jps.model.java.JavaSourceRootType;
 
-import javax.swing.JComponent;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -106,7 +95,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -291,30 +279,8 @@ public final class PyUtil {
     final PyIfStatement dunderMain = SyntaxTraverser.psiApi()
       .children(file)
       .filterMap(psi -> psi instanceof PyIfStatement ? ((PyIfStatement)psi) : null)
-      .find(ifStatement -> isIfNameEqualsMain(ifStatement));
+      .find(ifStatement -> PyUtilCore.isIfNameEqualsMain(ifStatement));
     return dunderMain != null;
-  }
-
-  public static boolean isIfNameEqualsMain(PyIfStatement ifStatement) {
-    final PyExpression condition = ifStatement.getIfPart().getCondition();
-    return isNameEqualsMain(condition);
-  }
-
-  private static boolean isNameEqualsMain(PyExpression condition) {
-    if (condition instanceof PyParenthesizedExpression) {
-      return isNameEqualsMain(((PyParenthesizedExpression)condition).getContainedExpression());
-    }
-    if (condition instanceof PyBinaryExpression binaryExpression) {
-      if (binaryExpression.getOperator() == PyTokenTypes.OR_KEYWORD) {
-        return isNameEqualsMain(binaryExpression.getLeftExpression()) || isNameEqualsMain(binaryExpression.getRightExpression());
-      }
-      if (binaryExpression.getRightExpression() instanceof PyStringLiteralExpression rhs) {
-        return binaryExpression.getOperator() == PyTokenTypes.EQEQ &&
-               binaryExpression.getLeftExpression().getText().equals(PyNames.NAME) &&
-               rhs.getStringValue().equals("__main__");
-      }
-    }
-    return false;
   }
 
   /**
@@ -607,6 +573,35 @@ public final class PyUtil {
   }
 
   /**
+   * Same as {@link #getParameterizedCachedValue(PsiElement, Object, Function)}, but keeps no answer that a recursion
+   * guard cut short. The stamp is of the whole stack, so an outer guard counts as well.
+   * <p>
+   * Use it for an answer that a partial computation would make wrong, such as whether a class has a member. Do NOT use
+   * it where the entry of a computation in progress is what ends a cycle: {@code getAncestorTypesWithMetaClassInstances}
+   * recurses through {@code getMetaClassType} and terminates because its own entry appears, and with this it overflows
+   * the recursion guard instead. That is why {@link #getParameterizedCachedValue} keeps every answer.
+   */
+  @ApiStatus.Internal
+  public static @NotNull <T, P> T getParameterizedCachedValueOutsideRecursion(@NotNull PsiElement element,
+                                                                              @Nullable P param,
+                                                                              @NotNull Function<P, @NotNull T> f) {
+    final CachedValuesManager manager = CachedValuesManager.getManager(element.getProject());
+    final Map<Optional<P>, T> cache = CachedValuesManager.getCachedValue(element, manager.getKeyForClass(f.getClass()), () ->
+      CachedValueProvider.Result.create(Maps.newConcurrentMap(), PsiModificationTracker.MODIFICATION_COUNT));
+    final Optional<P> wrappedParam = Optional.ofNullable(param);
+    final T cached = cache.get(wrappedParam);
+    if (cached != null) {
+      return cached;
+    }
+    final RecursionGuard.StackStamp stamp = RecursionManager.markStack();
+    final T value = f.fun(param);
+    if (stamp.mayCacheNow()) {
+      cache.put(wrappedParam, value);
+    }
+    return value;
+  }
+
+  /**
    * Calculates and caches value based on param. Think about it as about map with param as key which flushes on each psi modification.
    * <p>
    * For nullable function see {@link #getNullableParameterizedCachedValue(PsiElement, Object, NullableFunction)}.
@@ -648,24 +643,6 @@ public final class PyUtil {
       cache.put(wrappedParam, value);
     }
     return value.orElse(null);
-  }
-
-  /**
-   * This method is allowed to be called from any thread, but in general you should not set {@code modal=true} if you're calling it
-   * from the write action, because in this case {@code function} will be executed right in the current thread (presumably EDT)
-   * without any progress whatsoever to avoid possible deadlock.
-   *
-   * @see com.intellij.openapi.application.impl.ApplicationImpl#runProcessWithProgressSynchronously(Runnable, String, boolean, boolean, Project, JComponent, String)
-   */
-  public static void runWithProgress(@Nullable Project project, @Nls(capitalization = Nls.Capitalization.Title) @NotNull String title,
-                                     boolean modal, boolean canBeCancelled, final @NotNull Consumer<? super ProgressIndicator> function) {
-    Task.Backgroundable task = new Task.Backgroundable(project, title, canBeCancelled) {
-      @Override
-      public void run(@NotNull ProgressIndicator indicator) {
-        function.consume(indicator);
-      }
-    };
-    ProgressManager.getInstance().run(task.toModalIfNeeded(modal));
   }
 
   /**
@@ -728,21 +705,42 @@ public final class PyUtil {
     return context.getReturnType(function);
   }
 
+  private static final Key<Boolean> ADDED_FRAGMENT_PARENTHESES = Key.create("PyUtil.ADDED_FRAGMENT_PARENTHESES");
+
   /**
    * Create a new expressions fragment from the given text, setting the specified element as its context,
    * and return the contained expression of the first expression statement in it.
+   * <p>
+   * The text can span several lines, e.g. a parameter annotation stored in a stub.
+   * In the source, the enclosing brackets make such line breaks legal.
+   * If the text contains a line break and does not parse as one expression statement,
+   * it is parsed again inside parentheses, and the expression inside them is returned.
+   * {@link #getFragmentContextAwareParent} skips these parentheses.
    *
    * @param expressionText text of the expression
-   * @param context        context element used to resolve symbols in the expression
+   * @param context        context element used to resolve symbols in the expression.
+   *                       A class means a text of the class header, such as a base or a keyword argument.
+   *                       Such a text resolves in the scope that holds the class, and it sees only the type parameters of the class.
+   *                       For a text of the class body, pass a member of the class.
    * @return instance of {@link PyExpression} as described
    * @see PyExpressionCodeFragment
    */
   public static @Nullable PyExpression createExpressionFromFragment(@NotNull String expressionText, @NotNull PsiElement context) {
-    final PyExpressionCodeFragmentImpl codeFragment =
-      new PyExpressionCodeFragmentImpl(context.getProject(), "dummy.py", expressionText, false);
-    codeFragment.setContext(context);
-    final PyExpressionStatement statement = as(codeFragment.getFirstChild(), PyExpressionStatement.class);
+    var statement = parseExpressionStatement(expressionText, context);
+    if (expressionText.indexOf('\n') >= 0 && (statement == null || PsiTreeUtil.skipWhitespacesAndCommentsForward(statement) != null) &&
+        parseExpressionStatement("(" + expressionText + "\n)", context) instanceof PyExpressionStatement wrapped &&
+        wrapped.getExpression() instanceof PyParenthesizedExpression parenthesized &&
+        parenthesized.getContainedExpression() instanceof PyExpression contained) {
+      parenthesized.putUserData(ADDED_FRAGMENT_PARENTHESES, Boolean.TRUE);
+      return contained;
+    }
     return statement != null ? statement.getExpression() : null;
+  }
+
+  private static @Nullable PyExpressionStatement parseExpressionStatement(@NotNull String text, @NotNull PsiElement context) {
+    var codeFragment = new PyExpressionCodeFragmentImpl(context.getProject(), "dummy.py", text, false);
+    codeFragment.setContext(context);
+    return codeFragment.getFirstChild() instanceof PyExpressionStatement statement ? statement : null;
   }
 
   /**
@@ -759,11 +757,16 @@ public final class PyUtil {
    * Returns the parent of the given element.
    * Supports parent boundary transition if the given element is inside a {@link PyExpressionCodeFragment}
    * created by {@link PyUtil#createExpressionFromFragment}.
+   * The parentheses that this method adds around a text with a line break are skipped too.
    */
   public static @Nullable PsiElement getFragmentContextAwareParent(@Nullable PsiElement element) {
     if (element == null) return null;
     var parent = getStubOrPsiParent(element);
     if (parent == null) return null;
+    if (parent instanceof PyParenthesizedExpression && parent.getUserData(ADDED_FRAGMENT_PARENTHESES) != null) {
+      parent = getStubOrPsiParent(parent);
+      if (parent == null) return null;
+    }
     if (parent instanceof PyExpressionStatement && getStubOrPsiParent(parent) instanceof PyExpressionCodeFragment fragment) {
       return fragment.getContext();
     }
@@ -775,14 +778,7 @@ public final class PyUtil {
     VirtualFile vFile = directory.getVirtualFile();
     if (vFile == null) return true;
     Project project = directory.getProject();
-    return isRoot(vFile, project);
-  }
-
-  public static boolean isRoot(@NotNull VirtualFile directory, @NotNull Project project) {
-    ProjectFileIndex fileIndex = ProjectFileIndex.getInstance(project);
-    return Comparing.equal(fileIndex.getClassRootForFile(directory), directory) ||
-           Comparing.equal(fileIndex.getContentRootForFile(directory), directory) ||
-           Comparing.equal(fileIndex.getSourceRootForFile(directory), directory);
+    return PyPackageRootUtil.isRoot(vFile, project);
   }
 
   /**
@@ -939,7 +935,7 @@ public final class PyUtil {
    * @see PyNames#isIdentifier(String)
    */
   public static boolean isPackage(@NotNull PsiDirectory directory, boolean checkSetupToolsPackages, @Nullable PsiElement anchor) {
-    if (isExplicitPackage(directory)) return true;
+    if (PyPackageRootUtil.isExplicitPackage(directory)) return true;
     @NotNull PsiElement element = anchor != null ? anchor : directory;
     final LanguageLevel level = LanguageLevel.forElement(element);
     if (!level.isPython2()) {
@@ -960,19 +956,6 @@ public final class PyUtil {
   public static boolean isPackage(@NotNull PsiFileSystemItem anchor, @Nullable PsiElement location) {
     return anchor instanceof PsiFile ? isPackage((PsiFile)anchor) :
            anchor instanceof PsiDirectory && isPackage((PsiDirectory)anchor, location);
-  }
-
-  public static boolean isCustomPackage(@NotNull PsiDirectory directory) {
-    for (PyCustomPackageIdentifier customPackageIdentifier : PyCustomPackageIdentifier.EP_NAME.getExtensions()) {
-      if (customPackageIdentifier.isPackage(directory)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  public static boolean isExplicitPackage(@NotNull PsiDirectory directory) {
-    return isOrdinaryPackage(directory) || isCustomPackage(directory);
   }
 
   private static boolean isSetuptoolsNamespacePackage(@NotNull PsiDirectory directory) {
@@ -1064,108 +1047,20 @@ public final class PyUtil {
     return selfName;
   }
 
-  @RequiresEdt
-  public static void addSourceRoots(@NotNull Module module, @NotNull Collection<VirtualFile> roots) {
-    if (roots.isEmpty()) {
-      return;
-    }
-
-    ApplicationManager.getApplication().runWriteAction(
-      () -> {
-        final ModifiableRootModel model = ModuleRootManager.getInstance(module).getModifiableModel();
-        for (VirtualFile root : roots) {
-          for (ContentEntry entry : model.getContentEntries()) {
-            final VirtualFile file = entry.getFile();
-            if (file != null && VfsUtilCore.isAncestor(file, root, true)) {
-              entry.addSourceFolder(root.getUrl(), JavaSourceRootType.SOURCE, true);
-            }
-          }
-        }
-        model.commit();
-      }
-    );
-  }
-
-  @RequiresEdt
-  public static void addModuleDependencies(@NotNull Module module, @NotNull Collection<Module> dependencies) {
-    if (dependencies.isEmpty()) {
-      return;
-    }
-
-    ApplicationManager.getApplication().runWriteAction(
-      () -> {
-        ModifiableRootModel model = ModuleRootManager.getInstance(module).getModifiableModel();
-        for (Module dependency : dependencies) {
-          if (dependency != module && model.findModuleOrderEntry(dependency) == null) {
-            model.addModuleOrderEntry(dependency);
-          }
-        }
-        model.commit();
-      }
-    );
-  }
-
-  @RequiresEdt
-  public static void removeSourceRoots(@NotNull Module module, @NotNull Collection<VirtualFile> roots) {
-    if (roots.isEmpty()) {
-      return;
-    }
-
-    ApplicationManager.getApplication().runWriteAction(
-      () -> {
-        final ModifiableRootModel model = ModuleRootManager.getInstance(module).getModifiableModel();
-        for (ContentEntry entry : model.getContentEntries()) {
-          for (SourceFolder folder : entry.getSourceFolders()) {
-            if (roots.contains(folder.getFile())) {
-              entry.removeSourceFolder(folder);
-            }
-          }
-        }
-        model.commit();
-      }
-    );
-  }
-
-  @RequiresEdt
-  public static void removeModuleDependencies(@NotNull Module module, @NotNull Collection<Module> dependencies) {
-    if (dependencies.isEmpty()) {
-      return;
-    }
-
-    ApplicationManager.getApplication().runWriteAction(
-      () -> {
-        final ModifiableRootModel model = ModuleRootManager.getInstance(module).getModifiableModel();
-        for (Module dependency : dependencies) {
-          ModuleOrderEntry moduleOrderEntry = model.findModuleOrderEntry(dependency);
-          if (moduleOrderEntry != null) {
-            model.removeOrderEntry(moduleOrderEntry);
-          }
-        }
-        model.commit();
-      }
-    );
-  }
-
   /**
    * @return Source roots <strong>and</strong> content roots for element's project
    */
   public static @NotNull Collection<VirtualFile> getSourceRoots(@NotNull PsiElement foothold) {
-    final Module module = ModuleUtilCore.findModuleForPsiElement(foothold);
-    if (module != null) {
-      return getSourceRoots(module);
-    }
-    return Collections.emptyList();
+    final PyProject pyProject = PyProjectRootsKt.getPyProject(foothold);
+    return pyProject != null ? PyProjectRootsKt.getSourceAndContentRoots(pyProject) : Collections.emptyList();
   }
 
   /**
    * @return Source roots <strong>and</strong> content roots for module
    */
   public static @NotNull Collection<VirtualFile> getSourceRoots(@NotNull Module module) {
-    final Set<VirtualFile> result = new LinkedHashSet<>();
-    final ModuleRootManager manager = ModuleRootManager.getInstance(module);
-    Collections.addAll(result, manager.getSourceRoots());
-    Collections.addAll(result, manager.getContentRoots());
-    return result;
+    final PyProject pyProject = PyProjectRootsKt.getPyProject(module);
+    return pyProject != null ? PyProjectRootsKt.getSourceAndContentRoots(pyProject) : Collections.emptySet();
   }
 
   public static @Nullable VirtualFile findInRoots(Module module, String path) {
@@ -1246,10 +1141,10 @@ public final class PyUtil {
                                                                      @NotNull TypeEvalContext context) {
     String className;
     if (location instanceof PyReferenceExpression re && isBoundMethodReference(callableType, re, context)) {
-      className = PyNames.TYPES_METHOD_TYPE;
+      className = LanguageLevel.forElement(location).isPython2() ? PyNames.FQN.UNBOUND_METHOD_TYPE : PyNames.FQN.METHOD_TYPE;
     }
     else {
-      className = PyNames.TYPES_FUNCTION_TYPE;
+      className = PyNames.FQN.FUNCTION_TYPE;
     }
     PyCallable callable = callableType.getCallable();
     PyClass cls = callable != null ? PyPsiFacade.getInstance(callable.getProject()).createClassByQName(className, callable) : null;
@@ -1259,29 +1154,41 @@ public final class PyUtil {
   private static boolean isBoundMethodReference(@NotNull PyCallableType callableType,
                                                 @NotNull PyReferenceExpression location,
                                                 @NotNull TypeEvalContext context) {
-    final PyFunction function = as(callableType.getCallable(), PyFunction.class);
-    final boolean isNonStaticMethod = function != null && function.getContainingClass() != null && function.getModifier() != STATICMETHOD;
-    if (isNonStaticMethod) {
-      // In Python 2 unbound methods have __method fake type
-      if (LanguageLevel.forElement(location).isPython2()) {
-        return true;
-      }
-      final PyExpression qualifier;
-      if (location.isQualified()) {
-        qualifier = location.getQualifier();
-      }
-      else {
-        final PyResolveContext resolveContext = PyResolveContext.defaultContext(context);
-        qualifier = ContainerUtil.getLastItem(location.followAssignmentsChain(resolveContext).getQualifiers());
-      }
-      if (qualifier != null) {
-        final PyType qualifierType = context.getType(qualifier);
-        if (PyTypeUtil.toStream(qualifierType).select(PyClassType.class).anyMatch(it -> !it.isDefinition())) {
-          return true;
-        }
-      }
+    // In Python 2 unbound methods have the same class as bound ones
+    if (LanguageLevel.forElement(location).isPython2()) {
+      final PyFunction function = as(callableType.getCallable(), PyFunction.class);
+      return function != null && function.getContainingClass() != null && function.getModifier() != STATICMETHOD;
     }
-    return false;
+    return getBoundMethodReceiver(callableType, location, context) != null;
+  }
+
+  /**
+   * Returns the qualifier through which the method reference {@code location} is bound: an instance of the class of a method,
+   * or the class or an instance of the class of a class method. Returns {@code null} if {@code location} refers to a function,
+   * a static method or a method accessed through its class, or if its qualifier is not of the class of the method.
+   */
+  @ApiStatus.Internal
+  public static @Nullable PyExpression getBoundMethodReceiver(@NotNull PyCallableType callableType,
+                                                              @NotNull PyReferenceExpression location,
+                                                              @NotNull TypeEvalContext context) {
+    final PyFunction function = as(callableType.getCallable(), PyFunction.class);
+    final PyClass containingClass = function != null ? function.getContainingClass() : null;
+    if (containingClass == null) return null;
+    final PyFunction.Modifier modifier = function.getModifier();
+    if (modifier == STATICMETHOD) return null;
+    final PyExpression qualifier;
+    if (location.isQualified()) {
+      qualifier = location.getQualifier();
+    }
+    else {
+      final PyResolveContext resolveContext = PyResolveContext.defaultContext(context);
+      qualifier = ContainerUtil.getLastItem(location.followAssignmentsChain(resolveContext).getQualifiers());
+    }
+    if (qualifier == null) return null;
+    final boolean isBound = PyTypeUtil.toStream(context.getType(qualifier))
+      .select(PyClassType.class)
+      .anyMatch(it -> (modifier == CLASSMETHOD || !it.isDefinition()) && it.getPyClass().isSubclass(containingClass, context));
+    return isBound ? qualifier : null;
   }
 
   public static final class MethodFlags {
@@ -1608,10 +1515,6 @@ public final class PyUtil {
     else {
       function.addBefore(newDecorators, function.getFirstChild());
     }
-  }
-
-  public static boolean isOrdinaryPackage(@NotNull PsiDirectory directory) {
-    return directory.findFile(PyNames.INIT_DOT_PY) != null;
   }
 
   public static boolean isNoinspectionComment(@NotNull PsiComment comment) {

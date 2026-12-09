@@ -1,6 +1,8 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.debugger.impl.rpc
 
+import com.intellij.ide.rpc.awaitWithOptionalLocalFallback
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.platform.rpc.Id
 import com.intellij.platform.rpc.UID
 import com.intellij.platform.rpc.lite.LiteRemoteApiProviderService
@@ -23,8 +25,7 @@ interface XExecutionStackApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XExecutionStackApi {
-      // TODO: IJPL-252054
-      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XExecutionStackApi>())
+      return LiteRemoteApiProviderService.awaitWithOptionalLocalFallback(remoteApiDescriptor<XExecutionStackApi>()) { serviceOrNull<XExecutionStackApi>() }
     }
   }
 }

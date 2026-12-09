@@ -26,6 +26,8 @@
   <extensions defaultExtensionNs="com.intellij">
     <registryKey key="workspaceModel.update.under.wa" defaultValue="false" restartRequired="false"
                  description="Disable workspace model initial 2 attempts to execute updater without write action"/>
+    <registryKey key="workspace.model.exclude.by.pattern.apply.to.root.enable" defaultValue="true" restartRequired="true"
+                 description="Apply exclusion patterns to the root name as well as descendant names"/>
     <applicationService serviceInterface="com.intellij.openapi.application.PathMacros" open="true"
                         serviceImplementation="com.intellij.application.options.PathMacrosImpl"/>
     <projectService serviceInterface="com.intellij.configurationStore.ProjectIdManager"
@@ -56,6 +58,9 @@
     <projectService serviceInterface="com.intellij.platform.backend.workspace.WorkspaceModel" open="true"
                     serviceImplementation="com.intellij.workspaceModel.ide.impl.WorkspaceModelImpl"/>
     <workspaceModel.fileIndexContributor implementation="com.intellij.workspaceModel.ide.ProjectRootEntityWorkspaceFileIndexContributor"/>
+    <workspaceModel.fileIndexContributor implementation="com.intellij.workspaceModel.ide.ModuleImlFileEntityWorkspaceFileIndexContributor"/>
+    <workspaceModel.fileIndexContributor implementation="com.intellij.workspaceModel.ide.ProjectStoreDirectoryEntityWorkspaceFileIndexContributor"/>
+    <workspaceModel.entityLifecycleSupporter implementation="com.intellij.workspaceModel.ide.impl.ProjectStoreDirectoryEntityLifecycleSupporter"/>
     <workspaceModel.fileIndexContributor implementation="com.intellij.workspaceModel.ide.AutoExcludeWorkspaceFileIndexContributor"/>
     <workspaceModel.fileIndexContributor implementation="com.intellij.workspaceModel.ide.AutoExcludeInContentRootsWorkspaceFileIndexContributor"/>
 
@@ -118,8 +123,6 @@
                     serviceImplementation="com.intellij.openapi.module.DummyAutomaticModuleUnloader"/>
     <projectService serviceInterface="com.intellij.workspaceModel.ide.legacyBridge.ModuleDependencyIndex"
                     serviceImplementation="com.intellij.workspaceModel.ide.impl.legacyBridge.module.ModuleDependencyIndexImpl"/>
-    <applicationService serviceInterface="com.intellij.openapi.roots.AdditionalLibraryRootsListenerHelper"
-                        serviceImplementation="com.intellij.openapi.roots.impl.AdditionalLibraryRootsListenerHelperImpl"/>
     <workspaceModel.preUpdateHandler implementation="com.intellij.workspaceModel.ide.impl.ModulePreUpdateHandler"/>
     <workspaceModel.serializerHook implementation="com.intellij.workspaceModel.ide.impl.RemoveTransientJpsEntities"/>
     <projectService serviceInterface="com.intellij.openapi.roots.impl.DirectoryIndex"
@@ -157,12 +160,12 @@
                     dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.workspaceModel.facetContributor" interface="com.intellij.workspaceModel.ide.legacyBridge.WorkspaceFacetContributor"
                     dynamic="true"/>
-    <extensionPoint qualifiedName="com.intellij.workspaceFileIndexContributorEnforcer" interface="com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndexContributorEnforcer"
-                    dynamic="true"/>
   </extensionPoints>
   <applicationListeners>
     <listener class="com.intellij.workspaceModel.ide.impl.GlobalWorkspaceModelSeparationListener"
               topic="com.intellij.openapi.util.registry.RegistryValueListener"/>
+    <listener class="com.intellij.workspaceModel.ide.impl.WorkspaceEntityClassesUnloadListener"
+              topic="com.intellij.ide.plugins.DynamicPluginListener"/>
   </applicationListeners>
   <projectListeners>
     <listener class="com.intellij.workspaceModel.ide.impl.GlobalWorkspaceModelSynchronizerListener"

@@ -6,6 +6,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.platform.recentFiles.frontend.Switcher.SwitcherPanel
 import com.intellij.platform.recentFiles.frontend.model.FrontendRecentFilesModel
 import com.intellij.platform.recentFiles.shared.FileSwitcherApi
@@ -63,7 +64,11 @@ private suspend fun createAndShow(
 ): SwitcherPanel {
   val parameters = SwitcherLaunchEventParameters(eventCollector?.initialEvent)
   val remoteApi = FileSwitcherApi.getInstance()
-  val frontendModel = FrontendRecentFilesModel.getInstanceAsync(project)
+  val frontendModels = LinkedHashMap<Project, FrontendRecentFilesModel>()
+  // the frame shows the editors of each of its projects
+  for (frameProject in IdeFrameGuests.frameProjectsOf(project)) {
+    frontendModels[frameProject] = FrontendRecentFilesModel.getInstanceAsync(frameProject)
+  }
 
   // IJPL-242053
   return withContext(Dispatchers.UiWithModelAccess) {
@@ -72,7 +77,7 @@ private suspend fun createAndShow(
                   launchParameters = parameters,
                   alreadyReleasedKeys = eventCollector?.getKeyReleaseEventsSoFar(),
                   onlyEditedFiles = onlyEditedFiles,
-                  frontendModel = frontendModel,
+                  frontendModels = frontendModels,
                   remoteApi = remoteApi)
   }
 }

@@ -1,10 +1,9 @@
 package com.jetbrains.python.fixture;
 
 import com.intellij.application.options.CodeStyle;
-import com.intellij.openapi.application.WriteAction;
-import com.intellij.openapi.projectRoots.Sdk;
-import com.intellij.openapi.projectRoots.SdkModificator;
-import com.intellij.openapi.roots.OrderRootType;
+import com.intellij.openapi.application.ReadAction;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtil;
@@ -12,6 +11,7 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.codeStyle.CodeStyleSettings;
 import com.intellij.psi.codeStyle.CommonCodeStyleSettings;
+import com.intellij.python.sdk.backend.PythonInterpreterDetails;
 import com.jetbrains.python.PythonLanguage;
 import com.jetbrains.python.PythonTestUtil;
 import com.jetbrains.python.documentation.PyDocumentationSettings;
@@ -20,66 +20,58 @@ import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyFile;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.impl.PyFileImpl;
-import com.jetbrains.python.psi.impl.PythonLanguageLevelPusher;
 import com.jetbrains.python.psi.types.TypeEvalContext;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
-import junit.framework.TestCase;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.junit.Assert;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestInfo;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiPredicate;
-import java.util.function.Consumer;
 
-public abstract class PythonCommonTestCase extends TestCase {
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * The base of the common Python code insight tests. A test runs off the EDT.
+ * A concrete subclass declares the fixtures and returns the adapter of them from {@link #getFixture()}.
+ */
+public abstract class PythonCommonTestCase {
   protected PythonCommonCodeInsightTestFixture myFixture;
 
+  private String myTestMethodName;
+
+  /** Gives the fixture of the current test. The fixtures of the test are ready when the base calls it. */
   protected abstract PythonCommonCodeInsightTestFixture getFixture();
 
-  @Override
-  protected void setUp() throws Exception {
-    super.setUp();
+  @BeforeEach
+  void setUpPythonCommonTestCase(@NotNull TestInfo testInfo) {
+    myTestMethodName = testInfo.getTestMethod().orElseThrow().getName();
     myFixture = getFixture();
-    myFixture.setUp();
-  }
-
-  @Override
-  protected void runTest() throws Throwable {
-    myFixture.runTest(() -> {
-      super.runTest();
-    });
-  }
-
-  @Override
-  protected void tearDown() throws Exception {
-    try {
-      myFixture.tearDown();
-    }
-    catch (Throwable e) {
-      myFixture.addSuppressedException(e);
-    }
-    finally {
-      super.tearDown();
-    }
   }
 
   @NotNull
   protected String getTestName(boolean lowercaseFirstLetter) {
-    return getTestName(getName(), lowercaseFirstLetter);
+    return getTestName(myTestMethodName, lowercaseFirstLetter);
   }
 
   protected void setLanguageLevel(@Nullable LanguageLevel languageLevel) {
-    PythonLanguageLevelPusher.setForcedLanguageLevel(myFixture.getProject(), languageLevel);
+    myFixture.setLanguageLevel(languageLevel);
   }
 
   protected void runWithLanguageLevel(@NotNull LanguageLevel languageLevel, @NotNull Runnable runnable) {
@@ -128,26 +120,30 @@ public abstract class PythonCommonTestCase extends TestCase {
   }
 
   protected void assertSdkRootsNotParsed(@NotNull PsiFile currentFile) {
-    final Sdk testSdk = PythonSdkUtil.findPythonSdk(currentFile);
-    for (VirtualFile root : testSdk.getRootProvider().getFiles(OrderRootType.CLASSES)) {
+    final PythonInterpreter interpreter = myFixture.getPythonInterpreter();
+    assertNotNull(interpreter);
+    for (VirtualFile root : PythonInterpreterExtKt.getClassRoots(interpreter)) {
       assertRootNotParsed(currentFile, root, null);
     }
   }
 
   private void assertRootNotParsed(@NotNull PsiFile currentFile, @NotNull VirtualFile root, @Nullable TypeEvalContext context) {
-    for (VirtualFile file : VfsUtil.collectChildrenRecursively(root)) {
-      final PyFile pyFile = PyUtil.as(myFixture.getPsiManager().findFile(file), PyFile.class);
-      if (pyFile != null && !pyFile.equals(currentFile) && (context == null || !context.maySwitchToAST(pyFile))) {
-        assertNotParsed(pyFile);
+    // A walk of all PSI files under the root, so one read action holds the whole walk.
+    ReadAction.runBlocking(() -> {
+      for (VirtualFile file : VfsUtil.collectChildrenRecursively(root)) {
+        final PyFile pyFile = PyUtil.as(myFixture.getPsiManager().findFile(file), PyFile.class);
+        if (pyFile != null && !pyFile.equals(currentFile) && (context == null || !context.maySwitchToAST(pyFile))) {
+          assertNotParsed(pyFile);
+        }
       }
-    }
+    });
   }
 
   @Contract("null, _ -> fail")
   @NotNull
   public static <T> T assertInstanceOf(Object o, @NotNull Class<T> aClass) {
-    Assert.assertNotNull("Expected instance of: " + aClass.getName() + " actual: " + null, o);
-    Assert.assertTrue("Expected instance of: " + aClass.getName() + " actual: " + o.getClass().getName(), aClass.isInstance(o));
+    assertNotNull(o, "Expected instance of: " + aClass.getName() + " actual: " + null);
+    assertTrue(aClass.isInstance(o), "Expected instance of: " + aClass.getName() + " actual: " + o.getClass().getName());
     @SuppressWarnings("unchecked") T t = (T)o;
     return t;
   }
@@ -238,7 +234,7 @@ public abstract class PythonCommonTestCase extends TestCase {
     for (int i = 0; i < actual.length; i++) {
       byte a = actual[i];
       byte e = expected[i];
-      assertEquals("not equals at index: " + i, e, a);
+      assertEquals(e, a, "not equals at index: " + i);
     }
   }
 
@@ -256,7 +252,7 @@ public abstract class PythonCommonTestCase extends TestCase {
     for (int i = 0; i < actual.length; i++) {
       int a = actual[i];
       int e = expected[i];
-      assertEquals("not equals at index: " + i, e, a);
+      assertEquals(e, a, "not equals at index: " + i);
     }
   }
 
@@ -282,15 +278,15 @@ public abstract class PythonCommonTestCase extends TestCase {
     if (!equals(actual, expected, comparator)) {
       String expectedString = toString(expected);
       String actualString = toString(actual);
-      Assert.assertEquals(errorMsg, expectedString, actualString);
-      Assert.fail("Warning! 'toString' does not reflect the difference.\nExpected: " + expectedString + "\nActual: " + actualString);
+      assertEquals(expectedString, actualString, errorMsg);
+      fail("Warning! 'toString' does not reflect the difference.\nExpected: " + expectedString + "\nActual: " + actualString);
     }
   }
 
   protected static void assertNotParsed(PsiFile file) {
     assertInstanceOf(file, PyFileImpl.class);
-    assertNull("Operations should have been performed on stubs but caused file to be parsed: " + file.getVirtualFile().getPath(),
-               ((PyFileImpl)file).getTreeElement());
+    assertNull(((PyFileImpl)file).getTreeElement(),
+               "Operations should have been performed on stubs but caused file to be parsed: " + file.getVirtualFile().getPath());
   }
 
   /**
@@ -321,7 +317,7 @@ public abstract class PythonCommonTestCase extends TestCase {
    */
   public static <T> void assertSameElements(@NotNull String message, @NotNull Collection<? extends T> actual, @NotNull Collection<? extends T> expected) {
     if (actual.size() != expected.size() || !new HashSet<>(expected).equals(new HashSet<T>(actual))) {
-      Assert.assertEquals(message, new HashSet<>(expected), new HashSet<T>(actual));
+      assertEquals(new HashSet<>(expected), new HashSet<T>(actual), message);
     }
   }
 
@@ -359,50 +355,43 @@ public abstract class PythonCommonTestCase extends TestCase {
 
   public static void assertSize(int expectedSize, Object @NotNull [] array) {
     if (array.length != expectedSize) {
-      assertEquals(toString(Arrays.asList(array)), expectedSize, array.length);
+      assertEquals(expectedSize, array.length, toString(Arrays.asList(array)));
     }
   }
 
   public static void assertSize(int expectedSize, @NotNull Collection<?> c) {
     if (c.size() != expectedSize) {
-      assertEquals(toString(c), expectedSize, c.size());
+      assertEquals(expectedSize, c.size(), toString(c));
     }
   }
 
+  /**
+   * Runs {@code runnable} while {@code directory} is a class root of the interpreter: the user added it, see
+   * {@link PythonInterpreterDetails#writeAddedPaths}.
+   */
   protected void runWithAdditionalClassEntryInSdkRoots(@NotNull VirtualFile directory, @NotNull Runnable runnable) {
-    final Sdk sdk = PythonSdkUtil.findPythonSdk(myFixture.getModule());
-    assertNotNull(sdk);
-    runWithAdditionalRoot(sdk, directory, OrderRootType.CLASSES, (_) -> runnable.run());
+    final PythonInterpreter interpreter = myFixture.getPythonInterpreter();
+    assertNotNull(interpreter);
+    final PythonInterpreterDetails details = PythonInterpreterDetails.getInstance(myFixture.getProject());
+    final List<Path> before = details.facts(interpreter).getAddedPaths();
+    final List<Path> added = new ArrayList<>(before);
+    if (!added.contains(directory.toNioPath())) added.add(directory.toNioPath());
+    PythonCommonInterpreterFacts.writeAddedPathsForTests(myFixture.getProject(), interpreter, added);
+    myFixture.interpreterFactsChanged();
+    try {
+      runnable.run();
+    }
+    finally {
+      PythonCommonInterpreterFacts.writeAddedPathsForTests(myFixture.getProject(), interpreter, before);
+      myFixture.interpreterFactsChanged();
+    }
   }
 
   protected void runWithAdditionalClassEntryInSdkRoots(@NotNull String relativeTestDataPath, @NotNull Runnable runnable) {
     final String absPath = getTestDataPath() + "/" + relativeTestDataPath;
     final VirtualFile testDataDir = StandardFileSystems.local().findFileByPath(absPath);
-    assertNotNull("Additional class entry directory '" + absPath + "' not found", testDataDir);
+    assertNotNull(testDataDir, "Additional class entry directory '" + absPath + "' not found");
     runWithAdditionalClassEntryInSdkRoots(testDataDir, runnable);
-  }
-
-  private static void runWithAdditionalRoot(@NotNull Sdk sdk,
-                                            @NotNull VirtualFile root,
-                                            @NotNull OrderRootType rootType,
-                                            @NotNull Consumer<VirtualFile> rootConsumer) {
-    WriteAction.run(() -> {
-      final SdkModificator modificator = sdk.getSdkModificator();
-      assertNotNull(modificator);
-      modificator.addRoot(root, rootType);
-      modificator.commitChanges();
-    });
-    try {
-      rootConsumer.accept(root);
-    }
-    finally {
-      WriteAction.run(() -> {
-        final SdkModificator modificator = sdk.getSdkModificator();
-        assertNotNull(modificator);
-        modificator.removeRoot(root, rootType);
-        modificator.commitChanges();
-      });
-    }
   }
 
   protected @NotNull String getTestDataPath() {

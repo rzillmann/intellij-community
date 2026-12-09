@@ -18,11 +18,14 @@ import com.intellij.mcpserver.util.projectDirectory
 import com.intellij.mcpserver.util.relativizeIfPossible
 import com.intellij.navigation.NavigationItem
 import com.intellij.navigation.PsiElementNavigationItem
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.serviceAsync
+import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.progress.EmptyProgressIndicator
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.blockingContextToIndicator
 import com.intellij.openapi.project.Project
@@ -46,6 +49,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
+
+private val LOG = fileLogger()
 
 /**
  * Searches for symbols via a customizable symbol search engine and maps them to [SearchItem]s.
@@ -71,7 +76,14 @@ open class SymbolSearchEngine {
     includeExternal: Boolean,
     limit: Int,
   ): SearchResult {
-    return chooseByNameSearchSymbols(q, paths, includeExternal, limit)
+    return chooseByNameSearchSymbols(q, paths, includeExternal, limit, ::createModels)
+  }
+
+  protected open suspend fun createModels(project: Project, parentDisposable: Disposable): List<ChooseByNameModel> {
+    return listOf(
+      GotoClassModel2(project).also { Disposer.register(parentDisposable, it) },
+      GotoSymbolModel2(project, parentDisposable).also { Disposer.register(parentDisposable, it) },
+    )
   }
 }
 
@@ -83,6 +95,7 @@ private suspend fun chooseByNameSearchSymbols(
   paths: List<String>?,
   includeExternal: Boolean,
   limit: Int,
+  createModels: suspend (Project, Disposable) -> List<ChooseByNameModel>,
 ): SearchResult {
   val effectiveLimit = normalizeLimit(limit)
   val project = currentCoroutineContext().project
@@ -109,9 +122,7 @@ private suspend fun chooseByNameSearchSymbols(
       cancellable = true,
     ) {
       val parentDisposable = asDisposable()
-      val classModel = GotoClassModel2(project).also { Disposer.register(parentDisposable, it) }
-      val symbolModel = GotoSymbolModel2(project, parentDisposable).also { Disposer.register(parentDisposable, it) }
-      val models = listOf(classModel, symbolModel)
+      val models = createModels(project, parentDisposable)
       for (model in models) {
         val viewModel = McpChooseByNameViewModel(project, model, requestedCount)
         val transformedPattern = viewModel.transformPattern(q)
@@ -231,12 +242,16 @@ private fun mapNavigationItem(
   if (!matchesPathScope(pathScope, projectDir, filePath)) return null
 
   val snippet = buildSnippet(project, fileDocumentManager, anchor)
+  val presentation = item.presentation
   return SearchItem(
     filePath = filePath,
     startLine = snippet?.startLine,
     startColumn = snippet?.startColumn,
     endLine = snippet?.endLine,
     endColumn = snippet?.endColumn,
+    name = item.name?.takeIf { it.isNotBlank() },
+    presentation = presentation?.presentableText?.takeIf { it.isNotBlank() && it != item.name },
+    container = presentation?.locationString?.takeIf { it.isNotBlank() },
   )
 }
 
@@ -299,7 +314,17 @@ private fun resolveNavigationAnchor(element: PsiElement): NavigationAnchor? {
   val originalElement = EditSourceUtil.getNavigatableOriginalElement(element) ?: element
   val navigationElement = originalElement.navigationElement ?: originalElement
   val gotoTarget = TargetElementUtil.getInstance().getGotoDeclarationTarget(originalElement, navigationElement) ?: navigationElement
-  val descriptor = PsiNavigationSupport.getInstance().getDescriptor(gotoTarget)
+  // A host without the navigation services has no descriptor. The PSI fallback below reports the same location.
+  val descriptor = try {
+    PsiNavigationSupport.getInstance().getDescriptor(gotoTarget)
+  }
+  catch (cancellation: ProcessCanceledException) {
+    throw cancellation
+  }
+  catch (unavailable: Throwable) {
+    LOG.debug("No navigation descriptor for $gotoTarget; falling back to its PSI location", unavailable)
+    null
+  }
   if (descriptor is OpenFileDescriptor) {
     val file = descriptor.file
     if (file.isValid) {

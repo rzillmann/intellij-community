@@ -14,13 +14,14 @@ import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 
 @GeneratedCodeApiVersion(3)
 interface SdkEntityBuilder : WorkspaceEntityBuilder<SdkEntity> {
-  override var entitySource: EntitySource
   var name: String
   var type: String
   var version: String?
   var homePath: VirtualFileUrl?
   var roots: MutableList<SdkRoot>
   var additionalData: String
+  val symbolicId: SdkId
+    get() = SdkId(name, type)
 }
 
 internal object SdkEntityType : EntityType<SdkEntity, SdkEntityBuilder>() {

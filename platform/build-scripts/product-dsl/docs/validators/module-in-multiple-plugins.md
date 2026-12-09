@@ -79,16 +79,7 @@ The allowlist does not live in `platform/buildScripts/suppressions.json`, for th
 3. `SuppressionConfigGenerator` copies such a map without a change, so a stale entry of that file is never reported.
    The stale report is half of this rule.
 
-The allowlist holds two groups, and the group of a name says which guard first saw it.
-
-### The names the earlier guard held
-
-- `intellij.go.utils`, packed by `intellij.go.plugin` and `intellij.go.template`
-- `intellij.javaee.jax.ws.utils`, packed by `intellij.javaee.jax.rs` and `intellij.javaee.jax.ws`
-- `intellij.javaee.jax.ws.rt`, packed by `intellij.javaee.jax.rs` and `intellij.javaee.jax.ws`
-- `intellij.marketplace.statisticsCompat`, packed by `intellij.kmm.plugin` and `intellij.marketplace`
-- `intellij.libraries.kotlinc.kotlin.compiler.common`, packed by `intellij.kotlin.jsr223.plugin`,
-  `intellij.kotlin.plugin`
+The allowlist holds no name that the earlier guard held. Each of those names is now in one plugin only.
 
 ### The names outside the earlier guard's reach
 
@@ -100,12 +91,20 @@ generator reads the layout registry rather than one packaged product.
 entry, so an entry drains as the deprecation proceeds. The issue closes when the group is empty.
 
 `intellij.kmm.plugin` packs the AppCode and the CIDR modules of the plugins that own them: `intellij.appcode`,
-`intellij.appcode.swift`, `intellij.appcode.swiftDebugger`, `intellij.cidr.cocoa`, `intellij.cidr.cocoaCommon`,
-`intellij.cidr.cocoaDevices`, `intellij.cidr.cocoaDevices.debugging`, `intellij.cidr.plist`, `intellij.cidr.strings`,
+`intellij.cidr.cocoa`, `intellij.cidr.cocoaCommon`, `intellij.cidr.cocoaDevices`,
+`intellij.cidr.cocoaDevices.debugging`, `intellij.cidr.plist`,
 `intellij.cidr.xcodeModel.core`, `intellij.cidr.xctest`, `intellij.swbuild` and `intellij.swift.packageManager`.
 
 `intellij.python.wsl` names a Windows-only plugin and a module of `intellij.python.plugin`, and each plugin packs the
 module.
+
+`intellij.kotlin.jsr223.plugin` and `intellij.kotlin.plugin` each pack `intellij.libraries.kotlinc.kotlin.analysis.api.implementation`,
+`intellij.libraries.kotlinc.kotlin.analysis.api.platform.interface`,
+`intellij.libraries.kotlinc.kotlin.analysis.api.scripting.support`,
+`intellij.libraries.kotlinc.kotlin.analysis.api.syntax.implementation` and
+`intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface`. The library jar of each module holds a descriptor
+file that an `xi:include` reads. The packager reads a library jar only for a module in the plugin layout. The two
+plugins are incompatible, so they never load together.
 
 ## Output
 
@@ -117,7 +116,7 @@ module.
 - The stale report names each name that no registry duplicates any more.
 - Neither report names a product. Many products share one registry, so a product name would say nothing.
 - The rule joins the `commitChanges` guard beside `collectPluginVariantOverlaps`, so a red rule blocks the
-  dev-distribution plan write and every XML write of the run.
+  distribution plan write and every XML write of the run.
 
 ## Auto-fix
 

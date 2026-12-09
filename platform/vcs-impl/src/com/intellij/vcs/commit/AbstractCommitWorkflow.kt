@@ -14,6 +14,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.progress.withCurrentJob
 import com.intellij.openapi.project.DumbService
+import com.intellij.openapi.project.DumbUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages.YES
@@ -198,7 +199,7 @@ abstract class AbstractCommitWorkflow(val project: Project) {
     commitContext = CommitContext()
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun startExecution(block: suspend () -> Boolean) {
     check(!isExecuting) { "Commit session is already started" }
     isExecuting = true
@@ -228,7 +229,7 @@ abstract class AbstractCommitWorkflow(val project: Project) {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun endExecution() {
     check(isExecuting) { "Commit session has already finished" }
 
@@ -358,6 +359,8 @@ abstract class AbstractCommitWorkflow(val project: Project) {
 
   private fun checkDumbMode(commitInfo: DynamicCommitInfo,
                             commitChecks: List<CommitCheck>): Boolean {
+    // In an endless dumb mode, "Wait" never ends. runCommitCheck skips each blocked check, so commit without the question.
+    if (DumbUtil.getInstance().isDumbModeEndless(project)) return true
     if (commitChecks.none { commitCheck -> commitCheck.isEnabled() && !DumbService.getInstance(project).isUsableInCurrentContext(commitCheck) }) return true
 
     return !MessageDialogBuilder.yesNo(message("commit.checks.error.indexing"),

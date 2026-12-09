@@ -21,6 +21,7 @@ import org.jetbrains.intellij.build.impl.productInfo.generateEmbeddedFrontendLau
 import org.jetbrains.intellij.build.impl.productInfo.generateIjLightLaunchData
 import org.jetbrains.intellij.build.impl.productInfo.generateProductInfoJson
 import org.jetbrains.intellij.build.impl.productInfo.resolveProductInfoJsonSibling
+import org.jetbrains.intellij.build.impl.productInfo.decodeProductJson
 import org.jetbrains.intellij.build.impl.productInfo.validateProductJson
 import org.jetbrains.intellij.build.impl.productInfo.writeProductInfoJson
 import org.jetbrains.intellij.build.impl.qodana.generateQodanaLaunchData
@@ -43,7 +44,6 @@ import java.util.concurrent.Semaphore
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.name
-import kotlin.io.path.readText
 import kotlin.time.Duration.Companion.minutes
 
 private const val EXECUTABLE_TEMPLATE_NAME = "executable-template.sh"
@@ -92,7 +92,7 @@ class LinuxDistributionBuilder(
 
       //todo converting line separators to unix-style make sense only when building Linux distributions under Windows on a local machine;
       // for real installers we need to checkout all text files with 'lf' separators anyway
-      Files.writeString(distBinDir.resolve(PROPERTIES_FILE_NAME), ideaProperties!!.lineSequence().joinToString("\n"))
+      Files.writeString(distBinDir.resolve(PROPERTIES_FILE_NAME), osIdeaProperties(OsFamily.LINUX, ideaProperties!!, context.isLanguageServer, emptyMap()))
 
       if (iconPngPath != null) {
         Files.copy(iconPngPath, distBinDir.resolve("${context.productProperties.baseFileName}.png"), StandardCopyOption.REPLACE_EXISTING)
@@ -150,29 +150,82 @@ class LinuxDistributionBuilder(
         "linux_tar_gz_${arch.name}"
       ) { _ ->
         val suffix = suffix(arch, targetLibcImpl)
-        createChecksumAndGpgSignFiles(
-          context = context,
-          buildArtifact = { buildTarGz(arch, runtimeDir, osAndArchSpecificDistPath, suffix) }
-        )
+        createChecksumAndGpgSignFiles(context) {
+          buildTarGz(arch, runtimeDir, osAndArchSpecificDistPath, suffix)
+        }
       }
 
       if (targetLibcImpl != LinuxLibcImpl.MUSL) {
         fork("build Snap package") {
-          buildSnapPackage(runtimeDir, osAndArchSpecificDistPath, arch, targetLibcImpl)
+          buildSnapPackage(tarGzPath, arch, targetLibcImpl)
         }
       }
 
       if (tarGzPath != null) {
-        context.executeStep(spanBuilder("bundle repair utility"), BuildOptions.REPAIR_UTILITY_BUNDLE_STEP) {
-          val tempTar = Files.createTempDirectory(context.paths.tempDir, "tar-")
-          try {
-            unTar(tarGzPath, tempTar)
-            generateInstallationIntegrityManifest(unpackedDistribution = tempTar.resolve(rootDirectoryName), os = OsFamily.LINUX, arch = arch, context = context)
+        bundleRepairUtility(tarGzPath, arch)
+      }
+    }
+  }
+
+  /**
+   * Publishes [archive], the `.tar.gz` of a Bazel installer export with the runtime, as the `.tar.gz` of [buildArtifacts]: under
+   * the same name, with `product-info.json` of [home] beside it, the signed checksums, the snaps and the repair utility manifest.
+   * [home] is the staged home of the same export.
+   *
+   * Bazel writes the archive with the modes and the links of the export, see `light_linux_archive` of `build/light_installers.bzl`.
+   * The validation action `dist check-linux-archive` of the rule checks the root directory, compares the archive with the export
+   * and checks the paths of its `product-info.json`. The rule takes the root directory name from the generated plan, which
+   * [rootDirectoryName] of the customizer states. This method checks `product-info.json` against its schema and its build
+   * number against the build number of the build, so the root directory of the archive is [rootDirectoryName]. The archive keeps every runtime file, see [buildDistributionsFromBazelDist].
+   */
+  fun publishBazelArchive(archive: Path, home: Path, arch: JvmArchitecture) {
+    check(!customizer.buildArtifactWithoutRuntime) { "A Bazel installer export gives no Linux .tar.gz without the runtime" }
+    context.executeStep(
+      spanBuilder("Build Linux artifacts").setAttribute("arch", arch.name).setAttribute("targetLibcImpl", targetLibcImpl.name),
+      BuildOptions.LINUX_ARTIFACTS_STEP
+    ) {
+      val tarGzPath = context.executeStep(
+        spanBuilder("publish the Linux .tar.gz of the Bazel export").setAttribute("arch", arch.name).setAttribute("archive", "$archive"),
+        "linux_tar_gz_${arch.name}"
+      ) { _ ->
+        createChecksumAndGpgSignFiles(context) {
+          val tarPath = context.paths.artifactDir.resolve(context.productProperties.getBaseArtifactName(context) + suffix(arch, targetLibcImpl) + ".tar.gz")
+          Files.createDirectories(tarPath.parent)
+          Files.copy(archive, tarPath, StandardCopyOption.REPLACE_EXISTING)
+          val tarProductInfoJsonPath = tarPath.resolveProductInfoJsonSibling()
+          copyFile(home.resolve(PRODUCT_INFO_FILE_NAME), tarProductInfoJsonPath)
+          val exportBuildNumber = decodeProductJson(Files.readString(tarProductInfoJsonPath), context).buildNumber
+          check(exportBuildNumber == context.buildNumber) {
+            "The export of $archive has the build number $exportBuildNumber, and the build has ${context.buildNumber}. " +
+            "Pass the same build number to the build scripts and to Bazel (--ide_build_number)."
           }
-          finally {
-            NioFiles.deleteRecursively(tempTar)
-          }
+          context.notifyArtifactBuilt(tarProductInfoJsonPath)
+          context.notifyArtifactBuilt(tarPath)
+          tarPath
         }
+      }
+
+      if (targetLibcImpl != LinuxLibcImpl.MUSL) {
+        fork("build Snap package") {
+          buildSnapPackage(tarGzPath, arch, targetLibcImpl)
+        }
+      }
+
+      if (tarGzPath != null) {
+        bundleRepairUtility(tarGzPath, arch)
+      }
+    }
+  }
+
+  private fun bundleRepairUtility(tarGzPath: Path, arch: JvmArchitecture) {
+    context.executeStep(spanBuilder("bundle repair utility"), BuildOptions.REPAIR_UTILITY_BUNDLE_STEP) {
+      val tempTar = Files.createTempDirectory(context.paths.tempDir, "tar-")
+      try {
+        unTar(tarGzPath, tempTar)
+        generateInstallationIntegrityManifest(unpackedDistribution = tempTar.resolve(rootDirectoryName), OsFamily.LINUX, arch, context)
+      }
+      finally {
+        NioFiles.deleteRecursively(tempTar)
       }
     }
   }
@@ -180,6 +233,10 @@ class LinuxDistributionBuilder(
   override fun writeProductInfoFile(targetDir: Path, arch: JvmArchitecture): Path = writeProductJsonFile(targetDir, arch, withRuntime = true)
 
   override fun writeVmOptions(distBinDir: Path): Path = writeLinuxVmOptions(distBinDir, context)
+
+  override fun writeEmbeddedFrontendVmOptions(distBinDir: Path): Path? {
+    return context.getEmbeddedFrontendProductContext()?.let { writeLinuxVmOptions(distBinDir, it) }
+  }
 
   private fun generateReadme(unixDistPath: Path) {
     if (context.isLanguageServer) return
@@ -252,28 +309,29 @@ class LinuxDistributionBuilder(
 
   private fun getSnapArtifactName(snapName: String, arch: JvmArchitecture): String = "${snapName}_${snapVersion}_${getSnapArchName(arch)}.snap"
 
-  private fun buildSnapPackage(runtimeDir: Path, unixDistPath: Path, arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl) {
-    if (!context.options.buildUnixSnaps) {
-      Span.current().addEvent("Linux .snap package build is disabled")
+  /**
+   * Packs each snap of [customizer] from [tarGzPath], the Linux `.tar.gz` with the bundled runtime.
+   *
+   * The `.tar.gz` holds the executable bits of the patterns, so the snap does not read the disk modes of the distribution
+   * directories.
+   */
+  private fun buildSnapPackage(tarGzPath: Path?, arch: JvmArchitecture, targetLibcImpl: LinuxLibcImpl) {
+    if (!context.options.buildUnixSnaps || customizer.snaps.isEmpty()) {
+      Span.current().addEvent("Linux .snap package build is disabled, or the product has no snap")
       return
     }
-    customizer.snaps.forEach {
-      buildSnapPackage(
-        snapName = it.name,
-        snapDescription = it.description,
-        runtimeDir = runtimeDir,
-        unixDistPath = unixDistPath,
-        arch = arch,
-        targetLibcImpl = targetLibcImpl,
-      )
+    checkNotNull(tarGzPath) {
+      "A Linux .snap package is built from the .tar.gz with the bundled runtime, but the build skips the step 'linux_tar_gz_${arch.name}'"
+    }
+    customizer.snaps.forEach { (val name, val description) ->
+      buildSnapPackage(name, description, tarGzPath, arch, targetLibcImpl)
     }
   }
 
   private fun buildSnapPackage(
     snapName: String,
     snapDescription: String,
-    runtimeDir: Path,
-    unixDistPath: Path,
+    tarGzPath: Path,
     arch: JvmArchitecture,
     targetLibcImpl: LinuxLibcImpl,
   ) = BuildSnapSemaphore.withPermit {
@@ -328,10 +386,6 @@ class LinuxDistributionBuilder(
           |# </${snapcraftConfig.name}>
         """.trimMargin()
         )
-        val productJsonDir = context.paths.tempDir.resolve("linux.dist.snap.$snapName.product-info.json.$architecture")
-        val productJsonFile = writeProductJsonFile(productJsonDir, arch, withRuntime = true)
-        val installationDirectories = listOf(context.paths.distAllDir, unixDistPath, runtimeDir)
-        validateProductJson(jsonText = productJsonFile.readText(), installationDirectories, installationArchives = emptyList(), context)
         val resultDir = snapDir.resolve("result")
         Files.createDirectories(resultDir)
 
@@ -343,10 +397,7 @@ class LinuxDistributionBuilder(
             "--volume=$snapDir/$snapName.desktop:/build/snap/gui/$snapName.desktop:ro",
             "--volume=$snapDir/$snapName.png:/build/prime/meta/gui/icon.png:ro",
             "--volume=$snapDir/result:/build/result",
-            "--volume=${context.paths.distAllDir}:/build/dist.all:ro",
-            "--volume=$productJsonDir:/build/dist.product-json:ro",
-            "--volume=$unixDistPath:/build/dist.unix:ro",
-            "--volume=$runtimeDir:/build/jre:ro",
+            "--volume=$tarGzPath:/build/dist.tar.gz:ro",
             "--workdir=/build",
             context.options.snapDockerImage,
             "snapcraft",
@@ -362,13 +413,12 @@ class LinuxDistributionBuilder(
         context.notifyArtifactBuilt(snapArtifactPath)
         checkExecutablePermissions(distribution = snapArtifactPath, root = "", includeRuntime = true, arch, targetLibcImpl, context)
 
-        createChecksumAndGpgSignFiles(
-          context = context,
-          buildArtifact = { snapArtifactPath }
-        )
+        createChecksumAndGpgSignFiles(context) {
+          snapArtifactPath
+        }
 
         val snapProductInfoJsonPath = snapArtifactPath.resolveProductInfoJsonSibling()
-        copyFile(productJsonFile, snapProductInfoJsonPath)
+        copyFile(tarGzPath.resolveProductInfoJsonSibling(), snapProductInfoJsonPath)
         context.notifyArtifactBuilt(snapProductInfoJsonPath)
       }
   }
@@ -402,16 +452,18 @@ class LinuxDistributionBuilder(
           stdioRedirectArg = context.productProperties.stdioRedirectArg,
           startupWmClass = getLinuxFrameClass(context),
           customCommands = run {
-            val vmOptionsFilePath: (BuildContext) -> String = {
-              "bin/${it.add64IfNeeded(it.productProperties.baseFileName)}.vmoptions"
+            if (context.productProperties.launcherCustomCommands) {
+              val vmOptionsFilePath: (BuildContext) -> String = {
+                "bin/${it.add64IfNeeded(it.productProperties.baseFileName)}.vmoptions"
+              }
+              listOfNotNull(
+                generateEmbeddedFrontendLaunchData(arch, OsFamily.LINUX, context, vmOptionsFilePath),
+                generateIjLightLaunchData(arch, OsFamily.LINUX, context, vmOptionsFilePath),
+                generateQodanaLaunchData(context, arch, OsFamily.LINUX),
+                generateStdioMcpRunnerLaunchData(context, OsFamily.LINUX)
+              )
             }
-            val base = listOfNotNull(
-              generateEmbeddedFrontendLaunchData(arch, OsFamily.LINUX, context, vmOptionsFilePath),
-              generateIjLightLaunchData(arch, OsFamily.LINUX, context, vmOptionsFilePath),
-              generateQodanaLaunchData(context, arch, OsFamily.LINUX),
-              generateStdioMcpRunnerLaunchData(context, OsFamily.LINUX)
-            )
-            if (context.productProperties.launcherCustomCommands) base else emptyList()
+            else emptyList()
           }
         )
       ),

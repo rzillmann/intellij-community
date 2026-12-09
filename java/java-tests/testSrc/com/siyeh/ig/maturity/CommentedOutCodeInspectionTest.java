@@ -2,32 +2,44 @@
 package com.siyeh.ig.maturity;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import com.siyeh.InspectionGadgetsBundle;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.Nullable;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class CommentedOutCodeInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class CommentedOutCodeInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> getInspection());
 
+  @Test
   public void testCommentedOutCode() {
-    doTest();
-    checkQuickFixAll();
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFixAll();
   }
 
+  @Test
   public void testUncommentBlock() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("commented.out.code.uncomment.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("commented.out.code.uncomment.quickfix"));
   }
 
+  @Test
   public void testUncommentEndOfLine() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("commented.out.code.uncomment.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("commented.out.code.uncomment.quickfix"));
   }
 
-  @Override
-  protected @Nullable InspectionProfileEntry getInspection() {
+  private static InspectionProfileEntry getInspection() {
     final CommentedOutCodeInspection inspection = new CommentedOutCodeInspection();
     inspection.minLines = 1;
     return inspection;

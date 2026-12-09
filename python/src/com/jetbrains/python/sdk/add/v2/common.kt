@@ -1,12 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.add.v2
 
-import com.intellij.python.venv.PipPyTool
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.notification.NotificationsManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.getOrLogException
 import com.intellij.openapi.help.HelpManager
 import com.intellij.openapi.module.Module
@@ -24,35 +24,35 @@ import com.intellij.python.community.impl.poetry.common.POETRY_TOOL_ID
 import com.intellij.python.community.impl.poetry.common.icons.PythonCommunityImplPoetryCommonIcons
 import com.intellij.python.hatch.common.icons.PythonHatchCommonIcons
 import com.intellij.python.hatch.impl.HATCH_TOOL_ID
-import com.intellij.python.pytools.backend.PyExecutable
-import com.intellij.python.pytools.backend.setCustomExecutablePath
 import com.intellij.python.sdk.backend.PythonInterpreter
-import com.intellij.python.sdk.backend.getSdkAPI
-import com.intellij.python.sdk.backend.pythonInterpreterAsync
 import com.intellij.python.uv.common.UV_TOOL_ID
 import com.intellij.python.uv.common.icons.PythonUvCommonIcons
+import com.intellij.python.venv.PipPyTool
 import com.intellij.python.venv.common.icons.PythonVenvCommonIcons
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.Row
-import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.jetbrains.python.PyBundle.message
+import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.newProject.collector.InterpreterStatisticsInfo
 import com.jetbrains.python.parser.icons.PythonParserIcons
 import com.jetbrains.python.sdk.LOGGER
 import com.jetbrains.python.sdk.ModuleOrProject
-import com.jetbrains.python.sdk.PythonSdkUtil
 import com.jetbrains.python.sdk.configuration.CONDA_TOOL_ID
 import com.jetbrains.python.sdk.configuration.PIPENV_TOOL_ID
 import com.jetbrains.python.sdk.configuration.VENV_TOOL_ID
 import com.jetbrains.python.sdk.createSdkGuessingTypeByPath
-import com.jetbrains.python.sdk.excludeInnerVirtualEnv
+import com.jetbrains.python.sdk.findInstalledPython
+import com.jetbrains.python.statistics.InterpreterCreationMode
 import com.jetbrains.python.statistics.InterpreterTarget
+import com.jetbrains.python.statistics.InterpreterType
 import com.jetbrains.python.statistics.PythonInterpreterInstallationIdsHolder.Companion.PYTHON_INSTALLATION_INTERRUPTED
 import com.jetbrains.python.target.ui.TargetPanelExtension
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import javax.swing.Icon
 
@@ -95,9 +95,8 @@ abstract class PythonAddEnvironment<P : PathHolder>(open val model: PythonAddInt
   @ApiStatus.Internal
   suspend fun setupSdk(moduleOrProject: ModuleOrProject): PyResult<PythonInterpreter> {
     savePathToExecutableToProperties()
-    val pythonInterpreter = getOrCreateSdk(moduleOrProject).getOr { return it }
-    moduleOrProject.project.excludeInnerVirtualEnv(pythonInterpreter.getSdkAPI())
-    return Result.success(pythonInterpreter)
+    // setPythonInterpreter, which the caller calls next, excludes a virtual environment inside the project.
+    return getOrCreateSdk(moduleOrProject)
   }
 
   /**
@@ -114,7 +113,8 @@ abstract class PythonAddEnvironment<P : PathHolder>(open val model: PythonAddInt
   /** @see PySdkCreator.createPythonModuleStructure */
   open suspend fun createPythonModuleStructure(module: Module, createGitRepository: Boolean): PyResult<Unit> = Result.success(Unit)
 
-  internal abstract fun createStatisticsInfo(target: PythonInterpreterCreationTargets): InterpreterStatisticsInfo
+  @ApiStatus.Internal
+  abstract fun createStatisticsInfo(target: PythonInterpreterCreationTargets): InterpreterStatisticsInfo
 }
 
 abstract class PythonNewEnvironmentCreator<P : PathHolder>(override val model: PythonMutableTargetAddInterpreterModel<P>) :
@@ -143,24 +143,33 @@ abstract class PythonNewEnvironmentCreator<P : PathHolder>(override val model: P
   }
 }
 
-internal abstract class PythonExistingEnvironmentConfigurator<P : PathHolder>(model: PythonAddInterpreterModel<P>) :
+@ApiStatus.Internal
+abstract class PythonExistingEnvironmentConfigurator<P : PathHolder>(model: PythonAddInterpreterModel<P>) :
   PythonAddEnvironment<P>(model)
 
 
 enum class PythonSupportedEnvironmentManagers(
-  val toolId: ToolId,
+  override val toolId: ToolId,
   val nameKey: String,
-  val icon: Icon,
-  val sshAutoUploadRequired: Boolean,
-  val isFSSupported: (FileSystem<*>) -> Boolean = { it.isLocal },
-) {
+  override val icon: Icon,
+  override val sshAutoUploadRequired: Boolean,
+  private val isFileSystemSupported: (FileSystem<*>) -> Boolean = { it.isLocal },
+) : PythonEnvironmentManager {
   VIRTUALENV(VENV_TOOL_ID, "sdk.create.custom.virtualenv", PythonVenvCommonIcons.VirtualEnv, sshAutoUploadRequired = false, { true }),
   CONDA(CONDA_TOOL_ID, "sdk.create.custom.conda", PythonCommunityImplCondaCommonIcons.Anaconda, sshAutoUploadRequired = false, { true }),
   POETRY(POETRY_TOOL_ID, "sdk.create.custom.poetry", PythonCommunityImplPoetryCommonIcons.Poetry, sshAutoUploadRequired = true, { true }),
   PIPENV(PIPENV_TOOL_ID, "sdk.create.custom.pipenv", PythonCommunityImplPipenvCommonIcons.Pipenv, sshAutoUploadRequired = true, { true }),
   UV(UV_TOOL_ID, "sdk.create.custom.uv", PythonUvCommonIcons.UV, sshAutoUploadRequired = true, { true }),
   HATCH(HATCH_TOOL_ID, "sdk.create.custom.hatch", PythonHatchCommonIcons.Logo, sshAutoUploadRequired = true, { true }),
-  PYTHON(VENV_TOOL_ID, "sdk.create.custom.python", PythonParserIcons.PythonFile, sshAutoUploadRequired = false, { true })
+  PYTHON(VENV_TOOL_ID, "sdk.create.custom.python", PythonParserIcons.PythonFile, sshAutoUploadRequired = false, { true });
+
+  override val displayName: String
+    get() = message(nameKey)
+
+  override val order: Int
+    get() = ordinal
+
+  override fun supports(fileSystem: FileSystem<*>): Boolean = isFileSystemSupported(fileSystem)
 }
 
 enum class PythonInterpreterSelectionMode(val nameKey: String) {
@@ -175,7 +184,8 @@ enum class PythonInterpreterCreationTargets(val nameKey: String, val icon: Icon)
   SSH("", AllIcons.Nodes.HomeFolder),
 }
 
-internal fun PythonInterpreterCreationTargets.toStatisticsField(): InterpreterTarget {
+@ApiStatus.Internal
+fun PythonInterpreterCreationTargets.toStatisticsField(): InterpreterTarget {
   return when (this) {
     PythonInterpreterCreationTargets.LOCAL_MACHINE -> InterpreterTarget.LOCAL
     else -> throw NotImplementedError("PythonInterpreterCreationTargets added, but not accounted for in statistics")
@@ -187,14 +197,35 @@ enum class PythonInterpreterSelectionMethod {
   CREATE_NEW, SELECT_EXISTING
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-internal suspend fun installBaseSdk(installRequest: InstallablePythonSdk): kotlin.Result<PythonInterpreter> {
-  val installed = installRequest.install(null) {
-    PythonSdkUtil.getAllSdks()
+/** Creates statistics for a custom environment manager. */
+@ApiStatus.Internal
+fun customEnvironmentStatistics(
+  type: InterpreterType,
+  target: PythonInterpreterCreationTargets,
+  previouslyConfigured: Boolean,
+): InterpreterStatisticsInfo = InterpreterStatisticsInfo(
+  type = type,
+  target = target.toStatisticsField(),
+  previouslyConfigured = previouslyConfigured,
+  creationMode = InterpreterCreationMode.CUSTOM,
+)
+
+/**
+ * Installs [installable] and returns the binary of the new Python. The system Python detection finds the binary by the
+ * language level of [installable].
+ */
+internal suspend fun installBasePython(installable: InstallableSelectableInterpreter<*>): kotlin.Result<PythonBinary> {
+  // installBinary (reached via InstallablePythonSdk.install) is @RequiresEdt because it drives a
+  // modal ProgressManager.Task.WithResult. Callers of installBasePython run on background coroutines
+  // (PyV3ProjectBaseGenerator → generateAndGetSdk → setupVirtualenv / getOrInstallBasePython), so
+  // hop here instead of pushing the EDT contract onto every caller.
+  val installed = withContext(Dispatchers.EDT) {
+    installable.installableSdk.install()
   }
 
   // Logs the failure and rethrows control flow exceptions (cancellation must not show the balloon)
-  if (installed.getOrLogException(LOGGER) == null) {
+  val python = installed.getOrLogException(LOGGER)?.let { findInstalledPython(installable.pythonInfo.languageLevel) }
+  if (python == null) {
     val notification = NotificationGroupManager.getInstance()
       .getNotificationGroup("Python interpreter installation")
       .createNotification(message("python.sdk.installation.balloon.error.message"), NotificationType.ERROR)
@@ -209,8 +240,11 @@ internal suspend fun installBaseSdk(installRequest: InstallablePythonSdk): kotli
     NotificationsManager
       .getNotificationsManager()
       .showNotification(notification, IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project)
+    val cause = installed.exceptionOrNull()
+                ?: IllegalStateException("No Python of ${installable.pythonInfo.languageLevel} is found after the install")
+    return kotlin.Result.failure(cause)
   }
-  return installed.map { it.pythonInterpreterAsync() }
+  return kotlin.Result.success(python)
 }
 
 
@@ -225,7 +259,8 @@ internal suspend fun <P : PathHolder> InterpreterWithPath<P>.setupSdk(
   }
 
   // A plain venv or a system Python: the pip node builds it, as it does for the widget.
-  (homePath as? PathHolder.Eel)?.let { fileSystem.addInterpreterByBinary(moduleOrProject, PipPyTool.getInstance(), it.path) }?.let { return it }
+  (homePath as? PathHolder.Eel)?.let { fileSystem.addInterpreterByBinary(moduleOrProject, PipPyTool.getInstance(), it.path) }
+    ?.let { return it }
   // Do our best to guess the flavor
   return createSdkGuessingTypeByPath(homePath, fileSystem, moduleOrProject, targetPanelExtension)
 }

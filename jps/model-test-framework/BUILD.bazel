@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 
 ### auto-generated section `build intellij.platform.jps.model.testFramework` start
@@ -23,36 +24,18 @@ jvm_library(
         "//platform/testFramework",
         "//jps/model-impl",
         "//jps/model-api:model",
+        "//platform/bazel-runfiles",
+        "//jps/model-serialization",
+        "@lib//:kotlin-stdlib",
         ":libraries_junit4_provided",
-    ],
-)
-
-jvm_library(
-    name = "model-testFramework_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.jps.model.testFramework",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":model-testFramework",
-        "//platform/testFramework:testFramework_test_lib",
-        "//jps/model-impl:model-impl_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.jps.model.testFramework` end
 
 ### auto-generated section `iml intellij.platform.jps.model.testFramework` start
-exports_files(
-    [
-        "intellij.platform.jps.model.testFramework.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jps.model.testFramework",
+    resources = False,
+    target = "model-testFramework",
 )
 ### auto-generated section `iml intellij.platform.jps.model.testFramework` end

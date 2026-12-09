@@ -2,13 +2,16 @@
 package com.intellij.util.indexing.storage;
 
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.diagnostic.ThrottledLogger;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.util.io.ByteArraySequence;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.util.Processor;
+import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.ContainerUtil;
+import com.intellij.util.indexing.FileBasedIndexExtension;
 import com.intellij.util.indexing.FileContent;
 import com.intellij.util.indexing.ID;
 import com.intellij.util.indexing.IdFilter;
@@ -20,11 +23,13 @@ import com.intellij.util.indexing.StorageException;
 import com.intellij.util.indexing.UpdatableIndex;
 import com.intellij.util.indexing.VfsAwareIndexStorage;
 import com.intellij.util.indexing.impl.IndexStorage;
+import com.intellij.util.indexing.impl.IndexStorageUtil;
 import com.intellij.util.indexing.impl.InputDataDiffBuilder;
 import com.intellij.util.indexing.impl.MapReduceIndex;
 import com.intellij.util.indexing.impl.forward.AbstractMapForwardIndexAccessor;
 import com.intellij.util.indexing.impl.forward.ForwardIndex;
 import com.intellij.util.indexing.impl.forward.ForwardIndexAccessor;
+import com.intellij.util.indexing.impl.forward.IterableForwardIndex;
 import org.jetbrains.annotations.ApiStatus.Internal;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -32,10 +37,25 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
+
+import static com.intellij.util.SystemProperties.getLongProperty;
+import static com.intellij.util.indexing.FileBasedIndexExtension.USE_FORWARD_INDEX_FOR_KEYS_FILTERING;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
 @Internal
 public abstract class MapReduceIndexBase<Key, Value, FileCache> extends MapReduceIndex<Key, Value, FileContent>
   implements UpdatableIndex<Key, Value, FileContent, FileCache> {
+
+  private static final Logger LOG = Logger.getInstance(MapReduceIndexBase.class);
+  private static final ThrottledLogger THROTTLED_LOG = new ThrottledLogger(LOG, /*ignoreRepeatedLogsInMs: */5_000);
+
+  /// Warn if [#processAllKeys] with a non-trivial [IdFilter] takes longer than this
+  private static final long SLOW_KEYS_FILTERING_THRESHOLD_NS = MILLISECONDS.toNanos(
+    Math.max(getLongProperty("ide.indexes.slow-keys-filtering-threshold-ms", 1_000), 0L)
+  );
+
   private final boolean mySingleEntryIndex;
 
   protected MapReduceIndexBase(@NotNull IndexExtension<Key, Value, FileContent> extension,
@@ -56,10 +76,72 @@ public abstract class MapReduceIndexBase<Key, Value, FileCache> extends MapReduc
     return (ID<Key, Value>)super.indexId();
   }
 
+  /** Reads keys from accepted files when the forward map can enumerate file IDs */
   @Override
-  public boolean processAllKeys(@NotNull Processor<? super Key> processor, @NotNull GlobalSearchScope scope, @Nullable IdFilter idFilter)
-    throws StorageException {
-    return ((VfsAwareIndexStorage<Key, Value>)getStorage()).processKeys(processor, scope, idFilter);
+  public boolean processAllKeys(@NotNull Processor<? super Key> processor,
+                                @NotNull GlobalSearchScope scope,
+                                @Nullable IdFilter idFilter) throws StorageException {
+    // traceKeyHashToVirtualFileMapping() takes priority: the storage keeps a KeyHashLog, and filters keys with it.
+    // TODO RC: long-term, it is better to treat traceKeyHashToVirtualFileMapping() as a _hint_ 'fast keys filtering is important',
+    //          rather than a _requirement_.
+    //          Better let the index engine choose the optimal filtering approach, because index engine has more information to decide on:
+    //          e.g. an IndexLayout knows if a forward index is available and can filter keys -- while an extension doesn't have this info.
+    //          In this case the extensions need no `traceKeyHashToVirtualFileMapping() = !USE_FORWARD_INDEX_FOR_KEYS_FILTERING` idiom.
+    //          The implementation of this approach is more complex though: e.g. the same decision must be made at the storage creation,
+    //          the index version, and here.
+    boolean filteringKeysWithForwardIndexAllowed = USE_FORWARD_INDEX_FOR_KEYS_FILTERING
+                                                   && !traceKeyHashToVirtualFileMapping()
+                                                   && canFilterKeysByFileIdWithForwardIndex();
+    long startedAtNs = System.nanoTime();
+    try {
+      // Keys traversal with _trivial_ IdFilter is usually faster via main storage -- no need for deduplication;
+      // With _non-trivial_ IdFilter filtering via ForwardIndex is usually faster -- if ForwardIndex exists & supports iteration.
+      if (idFilter == null || idFilter == IdFilter.ACCEPT_ALL
+          || !filteringKeysWithForwardIndexAllowed
+          || !(getForwardIndex() instanceof IterableForwardIndex forwardIndex)
+          || !(getForwardIndexAccessor() instanceof AbstractMapForwardIndexAccessor<Key, Value, ?> forwardIndexAccessor)) {
+        return ((VfsAwareIndexStorage<Key, Value>)getStorage()).processKeys(processor, scope, idFilter);
+      }
+
+      // => Collect & filter keys via (Iterable)ForwardIndex:
+      Set<Key> alreadySeenKeys = CollectionFactory.createCustomHashingStrategySet(
+        IndexStorageUtil.adaptKeyDescriptorToStrategy(getExtension().getKeyDescriptor())
+      );
+      try {
+        return forwardIndex.processFilteredKeys(
+          fileId -> idFilter.containsFileId(fileId),
+          forwardIndexAccessor,
+          key -> {
+            boolean alreadySeen = !alreadySeenKeys.add(key);
+            return alreadySeen || processor.process(key);
+          }
+        );
+      }
+      catch (IOException e) {
+        throw new StorageException(e);
+      }
+    }
+    finally {
+      long elapsedNs = System.nanoTime() - startedAtNs;
+      if (idFilter != null && idFilter != IdFilter.ACCEPT_ALL
+          && elapsedNs >= SLOW_KEYS_FILTERING_THRESHOLD_NS) {
+        THROTTLED_LOG.warn(
+          () -> "processAllKeys(" + indexId() + ",.." + idFilter + "): took " + NANOSECONDS.toMillis(elapsedNs) + " ms; " +
+                "filteringKeysWithForwardIndexAllowed: " + filteringKeysWithForwardIndexAllowed
+        );
+      }
+    }
+  }
+
+  /// @return true if the extension requests use of [com.intellij.util.indexing.impl.storage.KeyHashLog] for faster keys filtering
+  private boolean traceKeyHashToVirtualFileMapping() {
+    return getExtension() instanceof FileBasedIndexExtension<?, ?> fileBasedExtension
+           && fileBasedExtension.traceKeyHashToVirtualFileMapping();
+  }
+
+  /** @return capability: true if forward index data could be used for [IdFilter] filtering */
+  protected boolean canFilterKeysByFileIdWithForwardIndex() {
+    return true;
   }
 
   @Override

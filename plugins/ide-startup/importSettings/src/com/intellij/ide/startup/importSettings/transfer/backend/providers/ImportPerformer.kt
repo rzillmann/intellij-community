@@ -25,6 +25,7 @@ import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.TestOnly
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 
@@ -51,11 +52,19 @@ interface ImportPerformer {
 
 private val logger = logger<DefaultImportPerformer>()
 
-class DefaultImportPerformer(private val partials: Collection<PartialImportPerformer>) : ImportPerformer {
-  constructor() : this(arrayListOf(LookAndFeelImportPerformer(),
-                                   SyntaxSchemeImportPerformer(),
-                                   KeymapSchemeImportPerformer(),
-                                   RecentProjectsImportPerformer()))
+class DefaultImportPerformer: ImportPerformer {
+  companion object {
+    @TestOnly
+    fun withCustomPartialPerformers(partials: Collection<PartialImportPerformer>): DefaultImportPerformer = DefaultImportPerformer(partials)
+  }
+
+  private val partials: Collection<PartialImportPerformer>
+
+  constructor() : this(PartialImportPerformer.EP_NAME.extensionList)
+
+  private constructor(partials: Collection<PartialImportPerformer>) {
+    this.partials = partials
+  }
 
   private fun onlyRequiredPartials(settings: Settings) = partials.filter { p -> p.willPerform(settings) }
 
@@ -81,15 +90,22 @@ class DefaultImportPerformer(private val partials: Collection<PartialImportPerfo
     logger.info("Installing plugins")
     val installedPlugins = PluginManagerCore.plugins.map { it.pluginId.idString }.toSet()
     val pluginsToInstall = pluginIds.filter { !installedPlugins.contains(it.idString) }.toSet()
+    if (pluginsToInstall.isEmpty()) {
+      logger.info("All required plugins are already installed: $pluginIds")
+      return PluginInstallationState.NoPlugins
+    }
 
     val installAndEnableTask = getInstallAndEnableTask(project, pluginsToInstall, false, false, pi.modalityState) {}
     installAndEnableTask.loadPlugins()
 
-    val plugins = installAndEnableTask.getPlugins()
-    val customPlugins = installAndEnableTask.getCustomPlugins().map { it.getDescriptor() as PluginNode }
-    if (plugins.isEmpty() && customPlugins.isEmpty()) return PluginInstallationState.NoPlugins
+    val resolvedPluginsToInstall = installAndEnableTask.getPlugins()
+    val customRepositoryPlugins = installAndEnableTask.getCustomPlugins().map { it.getDescriptor() as PluginNode }
+    if (resolvedPluginsToInstall.isEmpty()) {
+      logger.info("No plugins found for: $pluginsToInstall")
+      return PluginInstallationState.NoPlugins
+    }
     val restartRequiringPlugins = AtomicInteger()
-    val installStatus = doInstallPlugins(project, plugins, customPlugins, pi, restartRequiringPlugins)
+    val installStatus = doInstallPlugins(project, resolvedPluginsToInstall, customRepositoryPlugins, pi, restartRequiringPlugins)
 
     logger.info("Finished installing plugins, result: $installStatus")
     return if (restartRequiringPlugins.get() > 0) PluginInstallationState.RestartRequired else PluginInstallationState.Done
@@ -125,23 +141,23 @@ class DefaultImportPerformer(private val partials: Collection<PartialImportPerfo
 
 private suspend fun doInstallPlugins(
   project: Project?,
-  plugins: Collection<PluginDownloader>,
-  customPlugins: List<PluginNode>,
+  resolvedPluginsToInstall: Collection<PluginDownloader>,
+  customRepositoryPlugins: List<PluginNode>,
   pi: ProgressIndicator,
   restartRequiringPlugins: AtomicInteger): Boolean = coroutineScope {
   val scope = this
 
   fun createInstaller(finished: CompletableDeferred<Boolean>) =
-    object : PluginsAdvertiserDialogPluginInstaller(project, plugins, customPlugins, finished::complete) {
-      override fun downloadPlugins(plugins: MutableList<PluginNode>,
-                                   customPlugins: MutableCollection<PluginNode>,
+    object : PluginsAdvertiserDialogPluginInstaller(project, resolvedPluginsToInstall, customRepositoryPlugins, finished::complete) {
+      override fun downloadPlugins(pluginsToInstall: MutableList<PluginNode>,
+                                   customRepositoryPlugins: MutableCollection<PluginNode>,
                                    onSuccess: Runnable?,
                                    modalityState: ModalityState,
                                    function: Consumer<Boolean>?) {
         scope.launch {
           var success = false
           try {
-            success = doDownloadPlugins(plugins, customPlugins, modalityState, pi, restartRequiringPlugins)
+            success = doDownloadPlugins(pluginsToInstall, customRepositoryPlugins, modalityState, pi, restartRequiringPlugins)
           } finally {
             if (function != null) {
               withContext(Dispatchers.EDT + pi.modalityState.asContextElement()) {
@@ -169,13 +185,13 @@ private suspend fun doInstallPlugins(
 }
 
 private suspend fun doDownloadPlugins(
-  plugins: MutableList<PluginNode>,
-  customPlugins: MutableCollection<PluginNode>,
+  pluginsToInstall: MutableList<PluginNode>,
+  customRepositoryPlugins: MutableCollection<PluginNode>,
   modalityState: ModalityState,
   pi:ProgressIndicator,
   restartRequiringPlugins: AtomicInteger): Boolean {
   var success: Boolean
-  val operation = PluginInstallOperation(plugins, customPlugins, PluginEnabler.HEADLESS, pi)
+  val operation = PluginInstallOperation(pluginsToInstall, customRepositoryPlugins, PluginEnabler.HEADLESS, pi)
   operation.setAllowInstallWithoutRestart(true)
   withContext(Dispatchers.IO) {
     operation.run()

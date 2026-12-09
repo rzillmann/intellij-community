@@ -15,6 +15,7 @@ import com.intellij.ide.lightEdit.LightEditCompatible
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.plugins.PluginUtil
 import com.intellij.ide.startup.StartupManagerEx
+import com.intellij.openapi.application.AccessToken
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
@@ -23,6 +24,7 @@ import com.intellij.openapi.application.currentThreadContextModality
 import com.intellij.openapi.application.impl.TestOnlyThreading
 import com.intellij.openapi.application.readActionBlocking
 import com.intellij.openapi.components.serviceAsync
+import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.getOrLogException
@@ -30,6 +32,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.extensions.ExtensionPointListener
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.extensions.LazyExtension
 import com.intellij.openapi.extensions.PluginDescriptor
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.extensions.impl.ExtensionsAreaImpl
@@ -45,10 +48,13 @@ import com.intellij.openapi.project.impl.isCorePlugin
 import com.intellij.openapi.startup.InitProjectActivity
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.startup.StartupActivity
+import com.intellij.openapi.startup.StartupManager
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
 import com.intellij.openapi.wm.ex.ProjectFrameCapability
+import com.intellij.openapi.wm.impl.ToolWindowManagerImpl
 import com.intellij.platform.diagnostic.telemetry.Scope
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager
 import com.intellij.platform.ide.progress.withBackgroundProgress
@@ -83,6 +89,7 @@ import java.util.ArrayDeque
 import java.util.Deque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -108,34 +115,30 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
     fun addActivityEpListener(project: Project) {
       StartupActivity.POST_STARTUP_ACTIVITY.addExtensionPointListener(object : ExtensionPointListener<Any> {
         override fun extensionAdded(extension: Any, pluginDescriptor: PluginDescriptor) {
-          if (project is LightEditCompatible && extension !is LightEditCompatible) {
-            return
-          }
-
-          val startupManager = getInstance(project) as StartupManagerImpl
-          when (extension) {
-            is ProjectActivity -> {
-              val pluginScope = createActivityScope(project, extension.javaClass)
-              pluginScope.launch {
-                extension.execute(project)
-              }
-            }
-            is DumbAware -> {
-              val pluginScope = createActivityScope(project, extension.javaClass)
-              pluginScope.launch {
-                @Suppress("UsagesOfObsoleteApi")
-                startupManager.runOldActivity(extension as StartupActivity)
-              }
-            }
-            else -> {
-              DumbService.getInstance(project).runWhenSmart {
-                @Suppress("UsagesOfObsoleteApi")
-                startupManager.runOldActivity(extension as StartupActivity)
-              }
-            }
-          }
+          (getInstance(project) as StartupManagerImpl).startAddedActivity(extension)
         }
       }, project)
+    }
+  }
+
+  /**
+   * Starts [extension], a `postStartupActivity` that a plugin load added after the project opened.
+   * The activity waits for the end of a hold, see [holdActivities].
+   */
+  @VisibleForTesting
+  fun startAddedActivity(extension: Any) {
+    if (project is LightEditCompatible && extension !is LightEditCompatible) {
+      return
+    }
+
+    createActivityScope(project, extension.javaClass).launch {
+      awaitActivityHold()
+      @Suppress("UsagesOfObsoleteApi")
+      when (extension) {
+        is ProjectActivity -> extension.execute(project)
+        is DumbAware -> runOldActivity(extension as StartupActivity)
+        else -> DumbService.getInstance(project).runWhenSmart { runOldActivity(extension as StartupActivity) }
+      }
     }
   }
 
@@ -143,6 +146,7 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
   private val initProjectStartupActivities = ArrayDeque<Runnable>()
   private val postStartupActivities = ArrayDeque<Runnable>()
   private val runningProjectActivities = ConcurrentHashMap<Class<*>, Job>()
+  private val activityHold = AtomicReference<CompletableDeferred<Unit>?>()
 
   @Volatile
   private var freezePostStartupActivities = false
@@ -176,6 +180,39 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
     }
     else {
       LOG.error("Activities registered via registerPostStartupActivity must be dumb-aware: $runnable")
+    }
+  }
+
+  /**
+   * Holds the start of the post-startup activities of this project until the returned token is finished.
+   * The hold covers the `postStartupActivity` and the `backgroundPostStartupActivity` extensions.
+   * An activity that starts while the hold is active waits for the end of the hold, and then runs.
+   * An activity that runs already is not affected.
+   * A legacy `StartupActivity` waits too. The initial pass of the post-startup activities then waits at it,
+   * and the activities that [runAfterOpened] queued wait with it.
+   *
+   * A plugin load runs the activities that it adds at once. A caller that loads the project model after the plugin load
+   * takes the hold before the load, so these activities see the loaded model.
+   *
+   * Only one hold can be active at a time. The caller must finish the token in a `finally` block.
+   * Otherwise, the held activities never run.
+   */
+  @ApiStatus.Internal
+  fun holdActivities(): AccessToken {
+    val hold = CompletableDeferred<Unit>()
+    check(activityHold.compareAndSet(null, hold)) { "The activities of '${project.name}' are held already" }
+    return object : AccessToken() {
+      override fun finish() {
+        activityHold.compareAndSet(hold, null)
+        hold.complete(Unit)
+      }
+    }
+  }
+
+  internal suspend fun awaitActivityHold() {
+    while (true) {
+      val hold = activityHold.get() ?: return
+      hold.await()
     }
   }
 
@@ -251,7 +288,8 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
   }
 
   /**
-   * Waits until the frame content of a project with [ProjectFrameCapability.SUPPRESS_BACKGROUND_ACTIVITIES] first paints.
+   * Waits until the frame content of a project with [ProjectFrameCapability.SUPPRESS_BACKGROUND_ACTIVITIES] first paints,
+   * and the tool windows that its frame registers after the paint are registered.
    * The wait stops after [FRAME_CONTENT_PAINTED_TIMEOUT].
    * A project without the capability does not wait.
    */
@@ -263,6 +301,7 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
     withContext(tracer.span("post-startup activities waiting for the frame content")) {
       withTimeoutOrNull(FRAME_CONTENT_PAINTED_TIMEOUT) {
         project.getOrCreateFrameContentPaintedDeferred().join()
+        (project.serviceIfCreated<ToolWindowManager>() as? ToolWindowManagerImpl)?.awaitToolWindowsRegistered()
       }
     }
   }
@@ -314,6 +353,21 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
     runActivities(initProjectStartupActivities)
   }
 
+  /**
+   * Returns the `postStartupActivity` extensions for the initial pass. With [listenForAdded], [startAddedActivity] starts
+   * each extension that a plugin load adds after this call.
+   * A plugin load runs in a write action, so each extension is either in the result or reaches the listener.
+   */
+  @VisibleForTesting
+  suspend fun takePostStartupActivities(listenForAdded: Boolean): Sequence<LazyExtension<Any>> {
+    return readActionBlocking {
+      if (listenForAdded) {
+        addActivityEpListener(project)
+      }
+      StartupActivity.POST_STARTUP_ACTIVITY.filterableLazySequence()
+    }
+  }
+
   // Must be executed in a pooled thread outside a project loading modal task. The only exclusion - test mode.
   private suspend fun doRunPostStartupActivities() {
     try {
@@ -326,7 +380,8 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
       val counter = AtomicInteger()
       val dumbService = project.serviceAsync<DumbService>()
       val isProjectLightEditCompatible = project is LightEditCompatible
-      for (item in StartupActivity.POST_STARTUP_ACTIVITY.filterableLazySequence()) {
+      val activities = takePostStartupActivities(listenForAdded = !ApplicationManager.getApplication().isUnitTestMode)
+      for (item in activities) {
         val activity = item.instance ?: continue
         if (isProjectLightEditCompatible && activity !is LightEditCompatible) {
           continue
@@ -358,6 +413,7 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
           continue
         }
 
+        awaitActivityHold()
         @Suppress("SSBasedInspection", "UsagesOfObsoleteApi")
         if (activity is DumbAware) {
           if (pluginDescriptor.pluginId == PluginManagerCore.CORE_ID) {
@@ -377,6 +433,7 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
         }
       }
 
+      awaitActivityHold()
       withContext(tracer.span("run post-startup dynamically registered activities")) {
         freezePostStartupActivities = true
         runActivities(postStartupActivities)
@@ -396,7 +453,6 @@ open class StartupManagerImpl(private val project: Project, private val coroutin
         snapshot.logResponsivenessSinceCreation("Post-startup activities under progress")
 
         scheduleBackgroundPostStartupActivities(project, coroutineScope)
-        addActivityEpListener(project)
       }
     }
     catch (e: CancellationException) {
@@ -534,6 +590,7 @@ private fun launchBackgroundPostStartupActivity(activity: Any, pluginId: PluginI
   }
 
   createActivityScope(project, activity.javaClass).launch {
+    awaitActivityHold(project)
     try {
       @Suppress("UsagesOfObsoleteApi")
       (activity as StartupActivity).runActivity(project)
@@ -554,20 +611,22 @@ private fun launchActivity(
   pluginId: PluginId,
   additionalContext: CoroutineContext = EmptyCoroutineContext,
 ): Job {
-  return createActivityScope(project, activity.javaClass).launch(
-    additionalContext +
-    tracer.rootSpan(name = "run activity", arrayOf("class", activity.javaClass.name, "plugin", pluginId.idString)),
-  ) {
-    try {
-      activity.execute(project = project)
-    }
-    catch (e: CancellationException) {
-      throw e
-    }
-    catch (e: Throwable) {
-      LOG.error(PluginException(e, pluginId))
+  return createActivityScope(project, activity.javaClass).launch(additionalContext) {
+    awaitActivityHold(project)
+    withContext(tracer.rootSpan(name = "run activity", arrayOf("class", activity.javaClass.name, "plugin", pluginId.idString))) {
+      try {
+        activity.execute(project = project)
+      }
+      catch (e: Throwable) {
+        rethrowControlFlowException(e)
+        LOG.error(PluginException(e, pluginId))
+      }
     }
   }
+}
+
+private suspend fun awaitActivityHold(project: Project) {
+  (project.serviceAsync<StartupManager>() as? StartupManagerImpl)?.awaitActivityHold()
 }
 
 private fun createActivityScope(project: Project, aClass: Class<*>): CoroutineScope {

@@ -7,6 +7,7 @@ import com.intellij.openapi.diagnostic.ExceptionWithAttachments
 import com.intellij.openapi.diagnostic.IdeaLogRecord
 import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments
 import com.intellij.openapi.diagnostic.UnhandledExceptionKind
+import com.intellij.openapi.util.ShutDownTracker
 import com.intellij.util.ExceptionUtil
 import com.intellij.util.io.pagecache.impl.Throttler
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +30,7 @@ class DialogAppender : Handler() {
 
   private var earlyEventCounter = 0
   private val earlyEvents = ArrayDeque<Entry>()
+  private var handedOver = false
   private var loggerBroken = AtomicBoolean(false)
   private val queue = Channel<Message>(Channel.UNLIMITED)
 
@@ -53,11 +55,13 @@ class DialogAppender : Handler() {
     if (event.level.intValue() < Level.SEVERE.intValue() || loggerBroken.get()) return
 
     val throwable = event.thrown ?: return
+    // Check here, not in processEvent(): the queue runs later, possibly after the analysis ends.
+    if (DefaultIdeaErrorLogger.getOOMErrorKind(throwable) == VMOptions.MemoryKind.HEAP && LowMemoryNotifier.isMemoryAnalysisRunning()) return
     // `JulLogger` drops the `UnhandledException` wrapper and puts the kind here. See IJPL-254578.
     val kind = (event as? IdeaLogRecord)?.unhandledExceptionKind ?: UnhandledExceptionKind.HANDLED
     val entry = Entry(event.message, throwable, kind)
     synchronized(this) {
-      if (LoadingState.APP_READY.isOccurred) {
+      if (handedOver || LoadingState.APP_READY.isOccurred) {
         processEarlyEventsIfNeeded()
         queue.trySend(entry)
       }
@@ -67,6 +71,26 @@ class DialogAppender : Handler() {
           earlyEvents.add(entry)
         }
       }
+    }
+  }
+
+  private fun processEarlyEvents() {
+    synchronized(this) {
+      processEarlyEventsIfNeeded()
+    }
+  }
+
+  private fun handOverEarlyEvents() {
+    synchronized(this) {
+      handedOver = true
+      processEarlyEventsIfNeeded()
+    }
+  }
+
+  private fun clearEarlyEvents() {
+    synchronized(this) {
+      earlyEvents.clear()
+      earlyEventCounter = 0
     }
   }
 
@@ -90,7 +114,7 @@ class DialogAppender : Handler() {
   private suspend fun processEvent(entry: Entry) {
     try {
       val app = ApplicationManager.getApplication()
-      if (app == null || app.isExitInProgress || app.isDisposed()) return
+      if (app == null || app.isExitInProgress || app.isDisposed() || ShutDownTracker.isShutdownStarted()) return
 
       val throwable = entry.throwable
       val oomErrorKind = DefaultIdeaErrorLogger.getOOMErrorKind(throwable)
@@ -119,9 +143,7 @@ class DialogAppender : Handler() {
 
   @ApiStatus.Internal
   suspend fun awaitPendingJobs() {
-    synchronized(this) {
-      processEarlyEventsIfNeeded()
-    }
+    processEarlyEvents()
 
     val future = CompletableDeferred<Unit>()
     queue.send(Barrier(future))
@@ -131,4 +153,32 @@ class DialogAppender : Handler() {
   override fun flush() {}
 
   override fun close() {}
+
+  companion object {
+    /**
+     * Hands the errors that the IDE logged before [LoadingState.APP_READY] to the message pool, and sends each later error
+     * there at once. [IdeMessagePanel] calls it after it adds its advisors, so the advisors see the early errors.
+     */
+    @ApiStatus.Internal
+    @JvmStatic
+    fun processEarlyEventsOfRootLogger() {
+      forEachOfRootLogger { it.handOverEarlyEvents() }
+    }
+
+    /**
+     * Drops the early errors that wait for the message pool. A plugin unload calls it with [MessagePool.clearErrors], so the
+     * stack of an early error does not keep the class loader of the plugin.
+     */
+    @ApiStatus.Internal
+    @JvmStatic
+    fun clearEarlyEventsOfRootLogger() {
+      forEachOfRootLogger { it.clearEarlyEvents() }
+    }
+
+    private inline fun forEachOfRootLogger(action: (DialogAppender) -> Unit) {
+      for (handler in java.util.logging.Logger.getLogger("").handlers) {
+        (handler as? DialogAppender)?.let(action)
+      }
+    }
+  }
 }

@@ -16,7 +16,8 @@ internal const val ANALYSIS_IGNORE_DEFAULTS_ENABLED_KEY: String = "ide.analysisi
  * The exclusions of a project root without a [`.analysisignore`][ANALYSIS_IGNORE_FILE_NAME] file in the root directory. A
  * [default entity][AnalysisIgnoreDefaultEntitySource] holds [lines] for such a root, and the file in the root directory removes that
  * entity. A new file in the root directory gets the lines first, so that it states every exclusion of the root, and the user edits each of
- * them there. A file below the root gets no lines: its lines add to the defaults. The user edits [lines] in the File Types settings.
+ * them there. A file below the root gets no lines: its lines add to the defaults. The user edits [lines] on the
+ * [Default Exclusions][AnalysisIgnoreDefaultsConfigurable] page.
  */
 @ApiStatus.Internal
 object AnalysisIgnoreDefaults {
@@ -61,7 +62,7 @@ object AnalysisIgnoreDefaults {
     get() = AnalysisIgnoreDefaultsSettings.getInstance().lines
 
   /** Returns `true` while the [feature][ANALYSIS_IGNORE_ENABLED_KEY] and its [defaults][ANALYSIS_IGNORE_DEFAULTS_ENABLED_KEY] are on. */
-  fun areEnabled(): Boolean = Registry.`is`(ANALYSIS_IGNORE_ENABLED_KEY, true) && Registry.`is`(ANALYSIS_IGNORE_DEFAULTS_ENABLED_KEY, false)
+  fun areEnabled(): Boolean = Registry.`is`(ANALYSIS_IGNORE_ENABLED_KEY, true) && Registry.`is`(ANALYSIS_IGNORE_DEFAULTS_ENABLED_KEY, true)
 
   /**
    * Returns the default lines of a new file in [baseDir]. A new file in a project root directory gets [lines]. A file in any other

@@ -1,0 +1,38 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `build intellij.module.other.tests` start
+jvm_library(
+    name = "module-other-tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    kotlinc_opts = "@community//:k21",
+    module_name = "intellij.module.other.tests",
+    visibility = ["//visibility:public"],
+    exports = ["//util"],
+    deps = ["//util"],
+)
+### auto-generated section `build intellij.module.other.tests` end
+
+### auto-generated section `iml intellij.module.other.tests` start
+jps_module(
+    name = "intellij.module.other.tests",
+    resources = False,
+    target = "module-other-tests_test_lib",
+)
+### auto-generated section `iml intellij.module.other.tests` end
+
+### auto-generated section `test intellij.module.other.tests` start
+jps_test(
+    name = "module-other-tests_test",
+    runtime_deps = [":module-other-tests_test_lib"],
+)
+### auto-generated section `test intellij.module.other.tests` end

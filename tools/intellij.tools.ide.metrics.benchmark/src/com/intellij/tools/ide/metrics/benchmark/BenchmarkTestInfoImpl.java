@@ -16,7 +16,6 @@ import com.intellij.platform.diagnostic.telemetry.helpers.TraceKt;
 import com.intellij.testFramework.BenchmarkTestInfo;
 import com.intellij.testFramework.PlatformTestUtil;
 import com.intellij.testFramework.ProfilerForTests;
-import com.intellij.testFramework.UsefulTestCase;
 import com.intellij.tools.ide.metrics.collector.MetricsCollector;
 import com.intellij.util.ExceptionUtil;
 import com.intellij.util.ThrowableRunnable;
@@ -240,21 +239,14 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
   }
 
   private static Method filterMethodFromStackTrace(Function<Method, Boolean> methodFilter) {
-    StackTraceElement[] stackTraceElements = Thread.currentThread().getStackTrace();
-
-    for (StackTraceElement element : stackTraceElements) {
-      try {
-        Method foundMethod = ContainerUtil.find(
-          Class.forName(element.getClassName()).getDeclaredMethods(),
-          method -> method.getName().equals(element.getMethodName()) && methodFilter.apply(method)
-        );
-        if (foundMethod != null) return foundMethod;
-      }
-      catch (ClassNotFoundException e) {
-        // do nothing, continue
-      }
-    }
-    return null;
+    return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
+      .map(frame -> ContainerUtil.find(
+        frame.getDeclaringClass().getDeclaredMethods(),
+        method -> method.getName().equals(frame.getMethodName()) && methodFilter.apply(method)
+      ))
+      .filter(method -> method != null)
+      .findFirst()
+      .orElse(null));
   }
 
   private static Method tryToFindCallingTestMethodByJUnitAnnotation() {
@@ -394,9 +386,9 @@ public class BenchmarkTestInfoImpl implements BenchmarkTestInfo {
                                       .setAttribute("warmup", String.valueOf(iterationType.equals(IterationMode.WARMUP))),
                                     ignore -> perfTestWorkload.get());
 
-                        if (!UsefulTestCase.IS_UNDER_TEAMCITY) {
+                        //if (!UsefulTestCase.IS_UNDER_TEAMCITY) {
                           // TODO: Print debug metrics here https://youtrack.jetbrains.com/issue/AT-726
-                        }
+                        //}
                         //noinspection CallToSystemGC
                         System.gc();
                         StorageLockContext.forceDirectMemoryCache();

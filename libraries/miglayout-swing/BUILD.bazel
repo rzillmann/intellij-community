@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-miglayout-swing-miglayout-swing"],
     runtime_deps = ["@lib//:libraries-miglayout-swing-miglayout-swing"],
 )
-
-jvm_library(
-    name = "miglayout-swing_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.miglayout.swing",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-miglayout-swing-miglayout-swing"],
-    runtime_deps = [":miglayout-swing"],
-)
 ### auto-generated section `build intellij.libraries.miglayout.swing` end
 
 ### auto-generated section `iml intellij.libraries.miglayout.swing` start
-exports_files(
-    [
-        "intellij.libraries.miglayout.swing.iml",
-        "resources/intellij.libraries.miglayout.swing.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.miglayout.swing",
+    descriptors = ["resources/intellij.libraries.miglayout.swing.xml"],
+    target = "miglayout-swing",
 )
 ### auto-generated section `iml intellij.libraries.miglayout.swing` end

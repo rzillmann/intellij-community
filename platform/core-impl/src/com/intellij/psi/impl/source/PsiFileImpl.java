@@ -9,12 +9,10 @@ import com.intellij.lang.Language;
 import com.intellij.lang.LanguageParserDefinitions;
 import com.intellij.lang.ParserDefinition;
 import com.intellij.navigation.ItemPresentation;
-import com.intellij.openapi.application.AppUIExecutor;
+import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
-import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Queryable;
@@ -49,6 +47,7 @@ import com.intellij.psi.impl.PsiManagerEx;
 import com.intellij.psi.impl.ResolveScopeManager;
 import com.intellij.psi.impl.SharedPsiElementImplUtil;
 import com.intellij.psi.impl.file.PsiFileImplUtil;
+import com.intellij.psi.impl.file.impl.EagerViewProviderRevalidation;
 import com.intellij.psi.impl.file.impl.FileManagerEx;
 import com.intellij.psi.impl.file.impl.FileManagerImpl;
 import com.intellij.psi.impl.source.codeStyle.CodeEditUtil;
@@ -73,6 +72,8 @@ import com.intellij.psi.stubs.PsiFileStubImpl;
 import com.intellij.psi.stubs.StubBase;
 import com.intellij.psi.stubs.StubElement;
 import com.intellij.psi.stubs.StubElementRegistryService;
+import com.intellij.psi.stubs.StubRecoveryExtraStep;
+import com.intellij.psi.stubs.StubRecoveryService;
 import com.intellij.psi.stubs.StubTree;
 import com.intellij.psi.stubs.StubTreeBuilder;
 import com.intellij.psi.stubs.StubTreeLoader;
@@ -87,7 +88,6 @@ import com.intellij.testFramework.ReadOnlyLightVirtualFile;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.AstLoadingFilter;
 import com.intellij.util.CharTable;
-import com.intellij.util.FileContentUtilCore;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.PatchedWeakReference;
 import com.intellij.util.indexing.IndexingDataKeys;
@@ -108,6 +108,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static com.intellij.psi.stubs.StubRecoveryService.logStubInconsistency;
 import static com.intellij.util.ObjectUtils.tryCast;
 
 public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiFileWithStubSupport, Queryable, Cloneable {
@@ -134,11 +135,14 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
   private volatile FileTrees myTrees;
   // We are attempting to avoid the logic with resurrection of PsiFiles in versioned environment.
   // For this reason, invalidation of psi files in versioned env is tracked without the involvement of `myPossiblyInvalidated`
-  // because `myPossiblyInvalidated` can change from `true` to `false`
+  // because `myPossiblyInvalidated` can change from `true` to `false`.
+  // With EagerViewProviderRevalidation, only the final invalidation sets this reference, and it never goes back.
+  // So isValid reads it with no lock and no IO, and a frozen PSI version sees the value of its own version.
   private final VersionedPsiReference<Object> versionedInvalidationTrace = new VersionedPsiReference<>();
   private volatile boolean myPossiblyInvalidated;
   protected final PsiManagerEx myManager;
   public static final Key<Boolean> BUILDING_STUB = new Key<>("Don't use stubs mark!");
+  private static final Key<String> TREE_LOAD_INFO = Key.create("TREE_LOAD_INFO");
   private final PsiLock myPsiLock;
   private volatile boolean myLoadingAst;
 
@@ -214,6 +218,9 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
       // but there's temporary disposed project in tests, which doesn't actually dispose its components :(
       return false;
     }
+    if (EagerViewProviderRevalidation.isEnabled()) {
+      return isValidPure();
+    }
     if (InternalPsiVersioning.isInsideVersioningButNotLocks()) {
       // todo: rework after lazy validation happens in a dumb task: IJPL-250756
       return true;
@@ -243,6 +250,18 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
     return false;
   }
 
+  private boolean isValidPure() {
+    if (versionedInvalidationTrace.get() != null) {
+      return false;
+    }
+    if (InternalPsiVersioning.isInsideVersioningButNotLocks()) {
+      // a frozen PSI version does not touch the VFS
+      return true;
+    } else {
+      return myViewProvider.getVirtualFile().isValid();
+    }
+  }
+
   @Override
   public final void markInvalidated() {
     myPossiblyInvalidated = true;
@@ -261,6 +280,19 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
     InternalPsiVersioning.assertReadAccessOrVersionedEnvironment();
   }
 
+  /**
+   * Does the check of {@link #assertReadAccessAllowed()} and {@link InternalPsiVersioning#isInsideVersioningButNotLocks()}
+   * with one check of the lock state.
+   *
+   * @return {@code true} if the current computation runs in a versioned environment without locks
+   */
+  private boolean isInsideVersioningElseAssertReadAccess() {
+    if (myViewProvider.getVirtualFile() instanceof ReadOnlyLightVirtualFile) {
+      return InternalPsiVersioning.isInsideVersioningButNotLocks();
+    }
+    return InternalPsiVersioning.isInsideVersioningElseSoftAssertReadAccess();
+  }
+
   private @NotNull FileElement loadTreeElement() {
     assertReadAccessAllowed();
 
@@ -277,47 +309,79 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
       }
     }
 
-    try {
-      synchronized (myPsiLock) {
-        FileElement treeElement = derefTreeElement();
-        if (treeElement != null) {
-          if (InternalPsiVersioning.isVersionedSyntaxTreeEnabled() && viewProvider.correspondsToRealFile() && !treeElement.isVersioned()) {
-            VersionedPsiConsistencyException exception = new VersionedPsiConsistencyException.ViewProvider("Illegal state: attempted to attach a versioned=" + treeElement.isVersioned() + " tree to a physical=" + viewProvider.correspondsToRealFile() + " file.");
-            LOG.error(exception);
-          }
-          return treeElement;
+    try (AccessToken ignored = myPsiLock.lock()) {
+      FileElement treeElement = derefTreeElement();
+      if (treeElement != null) {
+        if (InternalPsiVersioning.isVersionedSyntaxTreeEnabled() && viewProvider.correspondsToRealFile() && !treeElement.isVersioned()) {
+          VersionedPsiConsistencyException exception = new VersionedPsiConsistencyException.ViewProvider("Illegal state: attempted to attach a versioned=" + treeElement.isVersioned() + " tree to a physical=" + viewProvider.correspondsToRealFile() + " file.");
+          LOG.error(exception);
         }
+        return treeElement;
+      }
 
-        boolean shouldNodeBeVersioned = shouldNodeBeVersioned(viewProvider);
+      // A stamp mismatch means the content changed after the stub was attached and no reparse cleared the stub,
+      // for example because the GC collected the document that carried the pending change.
+      // The mismatch alone does not prove staleness: a commit with no PSI change also moves the stamp,
+      // and the stub stays valid (see ChangedPsiRangeUtil.getChangedPsiRange).
+      // A drop on the mismatch alone would therefore discard a valid stub and its cached PSI.
+      // The stub records structure, not text, so the only reliable staleness test is the
+      // reconciliation inside withAst. Run it first; the catch below classifies a failure.
+      boolean stubMayBeStale = !InternalPsiVersioning.isInsideVersioningButNotLocks() &&
+                               myTrees.isStubStale(viewProvider.getModificationStamp());
 
-        treeElement = InternalPsiVersioning.inVersionedEnvironment(shouldNodeBeVersioned, () -> {
-          if (shouldNodeBeVersioned) {
-            FileElement fileElement = InternalPsiVersioning.runModificationOfVersionedPsi(() -> createFileElement(viewProvider.getContents()));
-            return fileElement;
-          } else {
-            return createFileElement(viewProvider.getContents());
-          }
-        });
-        treeElement.setPsi(this);
+      boolean shouldNodeBeVersioned = shouldNodeBeVersioned(viewProvider);
 
-        myLoadingAst = true;
+      treeElement = InternalPsiVersioning.inVersionedEnvironment(shouldNodeBeVersioned, () -> {
+        if (shouldNodeBeVersioned) {
+          FileElement fileElement = InternalPsiVersioning.runModificationOfVersionedPsi(() -> createFileElement(viewProvider.getContents()));
+          return fileElement;
+        } else {
+          return createFileElement(viewProvider.getContents());
+        }
+      });
+      treeElement.setPsi(this);
+      treeElement.putUserData(TREE_LOAD_INFO, "length=" + treeElement.getTextLength() +
+                                              ", stamp=" + viewProvider.getModificationStamp() +
+                                              ", versionedEnv=" + InternalPsiVersioning.isInsideVersioningButNotLocks() +
+                                              ", forkedTimeline=" + InternalPsiVersioning.isInForkedTimeline());
+
+      myLoadingAst = true;
+      try {
         try {
           updateTrees(myTrees.withAst(createTreeElementPointer(treeElement)));
         }
-        finally {
-          myLoadingAst = false;
+        catch (StubTreeLoader.StubTreeAndIndexUnmatchCoarseException e) {
+          if (!stubMayBeStale) throw e;
+          // A failure under a mismatched stamp proves that the stub was a stale cache, not an index fault.
+          // The failure path has already dropped the stub (see FileTrees.syncPsiWithStub),
+          // so the retry attaches the AST with nothing to reconcile, and no report is filed.
+          // A failure under an equal stamp is rethrown above and becomes the 'PSI and index do not match' report.
+          LOG.info("dropped a stale stub for " + viewProvider.getVirtualFile());
+          updateTrees(myTrees.withAst(createTreeElementPointer(treeElement)));
         }
-
-        if (LOG.isDebugEnabled() && viewProvider.correspondsToRealFile()) {
-          LOG.debug("Loaded text for file " + viewProvider.getVirtualFile().getPresentableUrl());
-        }
-
-        return treeElement;
       }
+      finally {
+        myLoadingAst = false;
+      }
+
+      if (LOG.isDebugEnabled() && viewProvider.correspondsToRealFile()) {
+        LOG.debug("Loaded text for file " + viewProvider.getVirtualFile().getPresentableUrl());
+      }
+
+      return treeElement;
     }
     catch (StubTreeLoader.StubTreeAndIndexUnmatchCoarseException e) {
       throw e.createCompleteException();
     }
+  }
+
+  /**
+   * Returns the state of the file content at the time when {@link #loadTreeElement} created {@code tree}, for diagnostics only.
+   * Returns {@code null} when the tree has another origin, for example a clone.
+   */
+  @ApiStatus.Internal
+  public static @Nullable @NonNls String getTreeLoadInfo(@NotNull ASTNode tree) {
+    return tree.getUserData(TREE_LOAD_INFO);
   }
 
   /**
@@ -350,7 +414,7 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
       ast -> {
         AstSpine astSpine = ast.getStubbedSpine();
         if (!myTrees.useSpineRefs()) {
-          synchronized (myPsiLock) {
+          try (AccessToken ignored = myPsiLock.lock()) {
             updateTrees(myTrees.switchToSpineRefs(FileTrees.getAllSpinePsi(astSpine)));
           }
         }
@@ -457,7 +521,7 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
       tree.clearCaches();
     }
 
-    synchronized (myPsiLock) {
+    try (AccessToken ignored = myPsiLock.lock()) {
       if (myTrees.useSpineRefs()) {
         LOG.error("Somebody has requested stubbed spine during PSI operations; not only is this expensive, but will also cause stub PSI invalidation");
       }
@@ -533,6 +597,9 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
 
   @Override
   public @Nullable PsiDirectory getContainingDirectory() {
+    if (InternalPsiVersioning.isInsideVersioningButNotLocks()) {
+      return null;
+    }
     VirtualFile file = getViewProvider().getVirtualFile();
     VirtualFile parentFile = file.getParent();
     if (parentFile == null) return null;
@@ -697,7 +764,7 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
 
   final void clearContent(String reason) {
     DebugUtil.performPsiModification(reason, () -> {
-      synchronized (myPsiLock) {
+      try (AccessToken ignored = myPsiLock.lock()) {
         FileElement treeElement = derefTreeElement();
         if (treeElement != null) {
           treeElement.detachFromFile();
@@ -749,18 +816,17 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
    */
   @Deprecated
   public final @Nullable StubTree getGreenStubTree() {
-    if (InternalPsiVersioning.isInsideVersioningButNotLocks()) {
+    if (isInsideVersioningElseAssertReadAccess()) {
       // as of now, we do not allow working with stubs inside versioned environment, as stubs are not represented as a versioned structure
       // so the green stub functionality is disabled.
       return null;
     }
-    assertReadAccessAllowed();
 
     StubTree deref = derefStub();
     if (deref != null) {
       return deref;
     }
-    return getStubTreeOrFileElement().first;
+    return getStubTreeOrFileElement(false).first;
   }
 
   /**
@@ -782,8 +848,9 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
     Function<S, T> stubProcessor,
     Function<FileElement, T> astProcessor
   ) {
-    Pair<@Nullable StubTree, @Nullable FileElement> result = getStubTreeOrFileElement();
-    StubElement<?> stubElement = result.first != null && !InternalPsiVersioning.isInsideVersioningButNotLocks() ? result.first.getRoot() : null;
+    boolean insideVersioning = isInsideVersioningElseAssertReadAccess();
+    Pair<@Nullable StubTree, @Nullable FileElement> result = getStubTreeOrFileElement(insideVersioning);
+    StubElement<?> stubElement = result.first != null && !insideVersioning ? result.first.getRoot() : null;
     if (stubElement != null && !stubClass.isAssignableFrom(stubElement.getClass())) {
       LanguageStubDescriptor descriptor = getStubDescriptor();
       String elementTypeName = descriptor != null ? descriptor.getFileElementSerializer().getExternalId() : null;
@@ -805,8 +872,9 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
     Function<StubTree, T> stubProcessor,
     Function<FileElement, T> astProcessor
   ) {
-    Pair<@Nullable StubTree, @Nullable FileElement> result = getStubTreeOrFileElement();
-    if (result.first != null && !InternalPsiVersioning.isInsideVersioningButNotLocks()) {
+    boolean insideVersioning = isInsideVersioningElseAssertReadAccess();
+    Pair<@Nullable StubTree, @Nullable FileElement> result = getStubTreeOrFileElement(insideVersioning);
+    if (result.first != null && !insideVersioning) {
       return stubProcessor.apply(result.first);
     }
     FileElement fileElement = result.second;
@@ -823,7 +891,7 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
    */
   @Override
   public @Nullable StubTree getStubTree() {
-    assertReadAccessAllowed();
+    boolean insideVersioning = isInsideVersioningElseAssertReadAccess();
 
     StubTree deref = derefStub();
     FileElement treeElement = getTreeElement();
@@ -833,13 +901,18 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
     if (deref != null) {
       return deref;
     }
-    Pair<StubTree, FileElement> result = getStubTreeOrFileElement();
+    Pair<StubTree, FileElement> result = getStubTreeOrFileElement(insideVersioning);
     return result.second == null ? result.first : null;
   }
 
   public @NotNull Pair<@Nullable StubTree, @Nullable FileElement> getStubTreeOrFileElement() {
-    assertReadAccessAllowed();
+    return getStubTreeOrFileElement(isInsideVersioningElseAssertReadAccess());
+  }
 
+  /**
+   * @param insideVersioning the result of {@link #isInsideVersioningElseAssertReadAccess()}, which the caller has already computed
+   */
+  private @NotNull Pair<@Nullable StubTree, @Nullable FileElement> getStubTreeOrFileElement(boolean insideVersioning) {
     StubTree deref = derefStub();
     FileElement treeElement = getTreeElement();
     if (deref != null || treeElement != null) {
@@ -852,48 +925,47 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
 
     VirtualFile vFile = getVirtualFile();
 
-    ObjectStubTree<?> tree = InternalPsiVersioning.isInsideVersioningButNotLocks() ? null : StubTreeLoader.getInstance().readOrBuild(getProject(), vFile, this);
+    ObjectStubTree<?> tree = insideVersioning ? null : StubTreeLoader.getInstance().readOrBuild(getProject(), vFile, this);
     if (!(tree instanceof StubTree)) return Pair.empty();
     FileViewProvider viewProvider = getViewProvider();
     List<Pair<LanguageStubDescriptor, PsiFile>> roots = StubTreeBuilder.getStubbedRootDescriptors(viewProvider);
 
-    try {
-      synchronized (myPsiLock) {
-        FileElement treeElementOnLock = getTreeElement();
-        StubTree dereferencedOnLock = derefStub();
-        if (dereferencedOnLock != null || treeElementOnLock != null) {
-          return Pair.create(dereferencedOnLock, treeElementOnLock);
-        }
+    try (AccessToken ignored = myPsiLock.lock()) {
+      FileElement treeElementOnLock = getTreeElement();
+      StubTree dereferencedOnLock = derefStub();
+      if (dereferencedOnLock != null || treeElementOnLock != null) {
+        return Pair.create(dereferencedOnLock, treeElementOnLock);
+      }
 
-        PsiFileStubImpl<?> baseRoot = (PsiFileStubImpl<?>)((StubTree)tree).getRoot();
-        if (!baseRoot.rootsAreSet()) {
-          LOG.error("Stub roots must be set when stub tree was read or built with StubTreeLoader");
-          return Pair.empty();
-        }
-        PsiFileStub<?>[] stubRoots = baseRoot.getStubRoots();
-        if (stubRoots.length != roots.size()) {
-          com.intellij.util.Function<PsiFileStub<?>, String> stubToString =
-            stub -> "{" + stub.getClass().getSimpleName() + " " + stub.getFileElementType().getLanguage() + "}";
-          LOG.error("readOrBuilt roots = " + StringUtil.join(stubRoots, stubToString, ", ") + "; " +
-                    StubTreeLoader.getFileViewProviderMismatchDiagnostics(viewProvider));
-          rebuildStub();
-          return Pair.empty();
-        }
+      PsiFileStubImpl<?> baseRoot = (PsiFileStubImpl<?>)((StubTree)tree).getRoot();
+      if (!baseRoot.rootsAreSet()) {
+        LOG.error("Stub roots must be set when stub tree was read or built with StubTreeLoader");
+        return Pair.empty();
+      }
+      PsiFileStub<?>[] stubRoots = baseRoot.getStubRoots();
+      if (stubRoots.length != roots.size()) {
+        com.intellij.util.Function<PsiFileStub<?>, String> stubToString =
+          stub -> "{" + stub.getClass().getSimpleName() + " " + stub.getFileElementType().getLanguage() + "}";
+        logStubInconsistency(getProject(), LOG, "readOrBuilt roots = " + StringUtil.join(stubRoots, stubToString, ", ") + "; " +
+                             StubTreeLoader.getFileViewProviderMismatchDiagnostics(viewProvider));
+        StubRecoveryService.scheduleReindexing(this, StubRecoveryExtraStep.DROP_PSI_CACHES,
+                                              StubRecoveryExtraStep.SAVE_DOCUMENT, StubRecoveryExtraStep.REPARSE_FILE);
+        return Pair.empty();
+      }
 
-        StubTree result = null;
-        for (int i = 0; i < roots.size(); i++) {
-          PsiFileImpl eachPsiRoot = (PsiFileImpl)roots.get(i).second;
-          if (eachPsiRoot.derefStub() == null) {
-            StubTree stubTree = eachPsiRoot.setStubTree(stubRoots[i]);
-            if (eachPsiRoot == this) {
-              result = stubTree;
-            }
+      StubTree result = null;
+      for (int i = 0; i < roots.size(); i++) {
+        PsiFileImpl eachPsiRoot = (PsiFileImpl)roots.get(i).second;
+        if (eachPsiRoot.derefStub() == null) {
+          StubTree stubTree = eachPsiRoot.setStubTree(stubRoots[i]);
+          if (eachPsiRoot == this) {
+            result = stubTree;
           }
         }
-
-        assert result != null : "Current file not in root list: " + roots + ", vp=" + viewProvider;
-        return Pair.create(result, null);
       }
+
+      assert result != null : "Current file not in root list: " + roots + ", vp=" + viewProvider;
+      return Pair.create(result, null);
     }
     catch (StubTreeLoader.StubTreeAndIndexUnmatchCoarseException e) {
       throw e.createCompleteException();
@@ -1189,60 +1261,40 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
       return tree;
     }
     FileElement fileElement = calcTreeElement();
-    try {
-      synchronized (myPsiLock) {
-        tree = derefStub();
+    try (AccessToken ignored = myPsiLock.lock()) {
+      tree = derefStub();
 
-        if (tree == null) {
-          assertReadAccessAllowed();
-          LanguageStubDescriptor stubDescriptor = getStubDescriptor();
-          if (stubDescriptor == null) {
-            VirtualFile vFile = getVirtualFile();
-            String message = "ContentElementType: " + getContentElementType() +
-                             "; file: " + this + (vFile.isValid() ? "" : " (" + vFile + " invalid)") +
-                             "\n\t" + "Boolean.TRUE.equals(getUserData(BUILDING_STUB)) = " + Boolean.TRUE.equals(getUserData(BUILDING_STUB)) +
-                             "\n\t" + "getTreeElement() = " + getTreeElement() +
-                             "\n\t" + "vFile instanceof VirtualFileWithId = " + (vFile instanceof VirtualFileWithId) +
-                             "\n\t" + "StubUpdatingIndex.canHaveStub(vFile) = " + StubTreeLoader.getInstance().canHaveStub(vFile);
-            rebuildStub();
-            throw new AssertionError(message);
-          }
-
-          StubElement<?> currentStubTree = stubDescriptor.getStubDefinition().getBuilder().buildStubTree(this);
-          if (currentStubTree == null) {
-            throw new AssertionError("Stub tree wasn't built for " + stubDescriptor + "; file: " + this);
-          }
-
-          tree = new StubTree((PsiFileStub<?>)currentStubTree);
-          tree.setDebugInfo("created in calcStubTree");
-          updateTrees(myTrees.withStub(tree, fileElement));
+      if (tree == null) {
+        assertReadAccessAllowed();
+        LanguageStubDescriptor stubDescriptor = getStubDescriptor();
+        if (stubDescriptor == null) {
+          VirtualFile vFile = getVirtualFile();
+          String message = "ContentElementType: " + getContentElementType() +
+                           "; file: " + this + (vFile.isValid() ? "" : " (" + vFile + " invalid)") +
+                           "\n\t" + "Boolean.TRUE.equals(getUserData(BUILDING_STUB)) = " + Boolean.TRUE.equals(getUserData(BUILDING_STUB)) +
+                           "\n\t" + "getTreeElement() = " + getTreeElement() +
+                           "\n\t" + "vFile instanceof VirtualFileWithId = " + (vFile instanceof VirtualFileWithId) +
+                           "\n\t" + "StubUpdatingIndex.canHaveStub(vFile) = " + StubTreeLoader.getInstance().canHaveStub(vFile);
+          StubRecoveryService.scheduleReindexing(this, StubRecoveryExtraStep.DROP_PSI_CACHES,
+                                                StubRecoveryExtraStep.SAVE_DOCUMENT, StubRecoveryExtraStep.REPARSE_FILE);
+          throw new AssertionError(message);
         }
 
-        return tree;
+        StubElement<?> currentStubTree = stubDescriptor.getStubDefinition().getBuilder().buildStubTree(this);
+        if (currentStubTree == null) {
+          throw new AssertionError("Stub tree wasn't built for " + stubDescriptor + "; file: " + this);
+        }
+
+        tree = new StubTree((PsiFileStub<?>)currentStubTree);
+        tree.setDebugInfo("created in calcStubTree");
+        updateTrees(myTrees.withStub(tree, fileElement));
       }
+
+      return tree;
     }
     catch (StubTreeLoader.StubTreeAndIndexUnmatchCoarseException e) {
       throw e.createCompleteException();
     }
-  }
-
-  final void rebuildStub() {
-    AppUIExecutor.onWriteThread(ModalityState.nonModal()).later().submit(() -> {
-      if (!myManager.isDisposed()) {
-        myManager.dropPsiCaches();
-      }
-
-      VirtualFile vFile = getVirtualFile();
-      if (vFile != null && vFile.isValid()) {
-        Document doc = FileDocumentManager.getInstance().getCachedDocument(vFile);
-        if (doc != null) {
-          FileDocumentManager.getInstance().saveDocument(doc);
-        }
-
-        FileContentUtilCore.reparseFiles(vFile);
-        StubTreeLoader.getInstance().rebuildStubTree(vFile);
-      }
-    });
   }
 
   @Override
@@ -1262,7 +1314,7 @@ public abstract class PsiFileImpl extends ElementBase implements PsiFileEx, PsiF
 
   public final void beforeAstChange() {
     checkWritable();
-    synchronized (myPsiLock) {
+    try (AccessToken ignored = myPsiLock.lock()) {
       FileTrees updated = myTrees.switchToStrongRefs();
       if (updated != myTrees) {
         updateTrees(updated);

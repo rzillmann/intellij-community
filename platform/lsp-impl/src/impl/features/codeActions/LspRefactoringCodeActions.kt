@@ -14,6 +14,7 @@ import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.customization.LspCodeActionsSupport
 import com.intellij.platform.lsp.api.customization.LspIntentionAction
 import com.intellij.platform.lsp.impl.LspClientImpl
+import com.intellij.platform.lsp.impl.features.intention.isEnabledAndPreferred
 import com.intellij.platform.lsp.impl.features.intention.toCodeAction
 import com.intellij.platform.lsp.util.getLsp4jRange
 import com.intellij.psi.PsiManager
@@ -24,7 +25,7 @@ import org.eclipse.lsp4j.CodeActionParams
 import org.eclipse.lsp4j.CodeActionTriggerKind
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 
-private data class ClientCodeAction(val lspClient: LspClientImpl, val intentionAction: LspIntentionAction)
+private data class ClientCodeAction(val lspClient: LspClientImpl, val intentionAction: LspIntentionAction, val isPreferred: Boolean)
 
 /**
  * Requests the code actions of the given [kinds] from every client of [lspClients] for [offset] and [length],
@@ -34,6 +35,7 @@ private data class ClientCodeAction(val lspClient: LspClientImpl, val intentionA
  * The actions go through [LspCodeActionsSupport.createIntentionAction], so a plugin filters the refactoring shortcuts like the intention popup.
  * A deferred caller passes the position it captured at the invocation, so a later caret move cannot retarget the request.
  * Then it shows an error hint for zero results, applies a single result, or opens a chooser popup.
+ * An action of a child kind of a requested kind counts, unless [exactKind] is `true`.
  * A client that fails the request contributes no actions; its error shows only when every client returns nothing.
  */
 internal fun requestAndApplyCodeActions(
@@ -46,6 +48,7 @@ internal fun requestAndApplyCodeActions(
   popupTitle: @NlsContexts.PopupTitle String,
   offset: Int = editor.caretModel.primaryCaret.selectionStart,
   length: Int = editor.caretModel.primaryCaret.selectionEnd - offset,
+  exactKind: Boolean = false,
 ) {
   val project = lspClients.firstOrNull()?.project ?: return
   val document = editor.document
@@ -58,7 +61,7 @@ internal fun requestAndApplyCodeActions(
         val codeActionsSupport = lspClient.descriptor.lspCustomization.codeActionsCustomizer as? LspCodeActionsSupport
                                  ?: return@flatMap emptyList()
         val received = try {
-          requestCodeActions(lspClient, document, virtualFile, offset, length, kind)
+          requestCodeActions(lspClient, document, virtualFile, offset, length, kind, exactKind)
         }
         catch (e: ResponseErrorException) {
           if (firstError == null) firstError = e
@@ -67,7 +70,9 @@ internal fun requestAndApplyCodeActions(
         val (disabled, enabled) = received.partition { it.disabled != null }
         if (firstDisabledReason == null) firstDisabledReason = disabled.firstOrNull()?.disabled?.reason?.takeIf { it.isNotBlank() }
         enabled.mapNotNull { codeAction ->
-          codeActionsSupport.createIntentionAction(lspClient as LspClient, codeAction)?.let { ClientCodeAction(lspClient, it) }
+          codeActionsSupport.createIntentionAction(lspClient as LspClient, codeAction)?.let {
+            ClientCodeAction(lspClient, it, codeAction.isEnabledAndPreferred)
+          }
         }
       }.takeIf { it.isNotEmpty() }
     } ?: emptyList()
@@ -77,7 +82,7 @@ internal fun requestAndApplyCodeActions(
     codeActions.isEmpty() -> showErrorHint(editor, firstDisabledReason ?: firstError?.responseError?.message ?: noActionsMessage)
     codeActions.size == 1 -> applyCodeAction(codeActions.single(), editor, virtualFile, progressTitle, noActionsMessage)
     else -> JBPopupFactory.getInstance()
-      .createPopupChooserBuilder(codeActions)
+      .createPopupChooserBuilder(codeActions.sortedByDescending { it.isPreferred })
       .setTitle(popupTitle)
       .setRenderer(textListCellRenderer { it?.intentionAction?.text })
       .setItemChosenCallback { applyCodeAction(it, editor, virtualFile, progressTitle, noActionsMessage) }
@@ -93,6 +98,7 @@ private suspend fun requestCodeActions(
   offset: Int,
   length: Int,
   kind: String,
+  exactKind: Boolean,
 ): List<CodeAction> {
   val lspDocumentRanges = readAction {
     val hostRange = getLsp4jRange(document, offset, length)
@@ -110,7 +116,7 @@ private suspend fun requestCodeActions(
   // A bare `Command` and a kind-less `CodeAction` carry no kind to check; trust the request's `only` filter for them.
   // A kind counts only inside the requested dot-separated subtree: `refactor.inline2` does not answer `refactor.inline`.
   return lsp4jResults
-    .filter { it.isLeft || it.right?.kind?.let { k -> k == kind || k.startsWith("$kind.") } != false }
+    .filter { it.isLeft || it.right?.kind?.let { k -> k == kind || !exactKind && k.startsWith("$kind.") } != false }
     .map { it.toCodeAction() }
 }
 

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 filegroup(
@@ -16,25 +17,12 @@ jvm_library(
     module_name = "kotlin.jvm-debugger.test",
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "test_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "kotlin.jvm-debugger.test",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":test"],
-)
 ### auto-generated section `build kotlin.jvm-debugger.test` end
 
 ### auto-generated section `iml kotlin.jvm-debugger.test` start
-exports_files(
-    [
-        "kotlin.jvm-debugger.test.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "kotlin.jvm-debugger.test",
+    resources = False,
+    target = "test",
 )
 ### auto-generated section `iml kotlin.jvm-debugger.test` end

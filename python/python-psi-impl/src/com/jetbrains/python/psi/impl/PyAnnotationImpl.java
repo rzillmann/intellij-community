@@ -2,19 +2,21 @@
 package com.jetbrains.python.psi.impl;
 
 import com.intellij.lang.ASTNode;
-import com.jetbrains.python.PyStubElementTypes;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.psi.PyAnnotation;
 import com.jetbrains.python.psi.PyElementVisitor;
 import com.jetbrains.python.psi.stubs.PyAnnotationStub;
+import org.jetbrains.annotations.ApiStatus;
 
 
+@ApiStatus.Internal
 public class PyAnnotationImpl extends PyBaseElementImpl<PyAnnotationStub> implements PyAnnotation {
   public PyAnnotationImpl(ASTNode astNode) {
     super(astNode);
   }
 
   public PyAnnotationImpl(PyAnnotationStub stub) {
-    super(stub, PyStubElementTypes.ANNOTATION);
+    super(stub, PyElementTypes.ANNOTATION);
   }
 
   @Override

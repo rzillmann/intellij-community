@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.mockito.kotlin` start
@@ -20,31 +21,12 @@ jvm_library(
         "@lib//:libraries-mockito-kotlin-mockito-kotlin",
     ],
 )
-
-jvm_library(
-    name = "mockito-kotlin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.libraries.mockito.kotlin",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-mockito-kotlin-mockito-kotlin"],
-    runtime_deps = [
-        # do not sort,
-        ":mockito-kotlin",
-        "//libraries/mockito:mockito_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.libraries.mockito.kotlin` end
 
 ### auto-generated section `iml intellij.libraries.mockito.kotlin` start
-exports_files(
-    [
-        "intellij.libraries.mockito.kotlin.iml",
-        "resources/intellij.libraries.mockito.kotlin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.mockito.kotlin",
+    descriptors = ["resources/intellij.libraries.mockito.kotlin.xml"],
+    target = "mockito-kotlin",
 )
 ### auto-generated section `iml intellij.libraries.mockito.kotlin` end

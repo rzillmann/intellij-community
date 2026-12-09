@@ -32,6 +32,7 @@ import com.intellij.openapi.startup.StartupManager
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.openapi.wm.IdeFrame
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.ui.AppIcon
 import com.intellij.ui.mac.foundation.Foundation
@@ -47,6 +48,7 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus.Internal
 import java.awt.Desktop
 import java.awt.event.MouseEvent
+import java.net.URI
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,7 +82,8 @@ fun initMacApplication(mainScope: CoroutineScope) {
       val showSettingsUtil = serviceAsync<ShowSettingsUtil>()
       // we should not use RW to get focused frame - pure UI should be enough
       val project = withContext(Dispatchers.ui(CoroutineSupport.UiDispatcherKind.STRICT)) {
-        (ideFocusManager.lastFocusedIdeWindow as? IdeFrame)?.project
+        // a frame that shows frame guests gives its active project, see WindowManagerEx.getActiveProject
+        (ideFocusManager.lastFocusedIdeWindow as? IdeFrame)?.project?.let(IdeFrameGuests::activeProjectOf)
       }
 
       if (project == null || project.isDefault) {
@@ -125,7 +128,7 @@ fun initMacApplication(mainScope: CoroutineScope) {
     if (LoadingState.COMPONENTS_LOADED.isOccurred) {
       val project = getNonDefaultProject()
       mainScope.launch {
-        ProjectUtil.openOrImportFilesAsync(list = list, location = "MacMenu", projectToClose = project)
+        requestFocusForFrameOf(ProjectUtil.openOrImportFilesAsync(list = list, location = "MacMenu", projectToClose = project))
       }
     }
     else {
@@ -175,7 +178,7 @@ private fun installAutoUpdateMenu() {
   Foundation.invoke(pool, Foundation.createSelector("release"))
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun getNonDefaultProject(): Project? {
   @Suppress("DEPRECATION")
   var project = CommonDataKeys.PROJECT.getData(DataManager.getInstance().dataContext)
@@ -230,6 +233,28 @@ private fun submit(name: String, scope: CoroutineScope, task: suspend CoroutineS
   }
 }
 
+/**
+ * Requests the focus for the frame that shows [project]. The request restores a minimized frame.
+ * Without a project, the newest visible frame gets the request. A closed project has no frame, so nothing gets the request.
+ */
+private suspend fun requestFocusForFrameOf(project: Project?) {
+  withContext(Dispatchers.EDT) {
+    if (project == null) {
+      CommandLineProcessor.findVisibleFrame()?.let { AppIcon.getInstance().requestFocus(it) }
+    }
+    else {
+      WindowManager.getInstance().getIdeFrame(project)?.let { AppIcon.getInstance().requestFocus(it) }
+    }
+  }
+}
+
+/** The protocol command of [uri] for [CommandLineProcessor]. An `open?file=` URI gets [CommandLineProcessor.SCHEME_INTERNAL]. */
+internal fun protocolCommand(uri: URI): String {
+  val uriString = uri.toString()
+  return if ("open" == uri.host && QueryStringDecoder(uri).parameters()["file"] != null) CommandLineProcessor.SCHEME_INTERNAL + uriString
+  else uriString
+}
+
 private fun installProtocolHandler(desktop: Desktop, mainScope: CoroutineScope) {
   val mainBundle = Foundation.invoke("NSBundle", "mainBundle")
   val urlTypes = Foundation.invoke(mainBundle, "objectForInfoDictionaryKey:", Foundation.nsString("CFBundleURLTypes"))
@@ -243,26 +268,11 @@ private fun installProtocolHandler(desktop: Desktop, mainScope: CoroutineScope) 
 
   desktop.setOpenURIHandler { event ->
     val uri = event.uri
-    var uriString = uri.toString()
-    URLDecoder.decode(uriString, "UTF-8")
-    if ("open" == uri.host && QueryStringDecoder(uri).parameters()["file"] != null) {
-      uriString = CommandLineProcessor.SCHEME_INTERNAL + uriString
-    }
+    URLDecoder.decode(uri.toString(), "UTF-8")
+    val uriString = protocolCommand(uri)
     if (LoadingState.APP_STARTED.isOccurred) {
       mainScope.launch {
-       val result = CommandLineProcessor.processProtocolCommand(uriString)
-        withContext(Dispatchers.EDT) {
-          if (result.project != null) {
-            WindowManager.getInstance().getIdeFrame(result.project)?.let { frame ->
-              AppIcon.getInstance().requestFocus(frame)
-            }
-          }
-          else {
-            CommandLineProcessor.findVisibleFrame()?.let { frame ->
-              AppIcon.getInstance().requestFocus(frame)
-            }
-          }
-        }
+        requestFocusForFrameOf(CommandLineProcessor.processProtocolCommand(uriString).project)
       }
     }
     else {

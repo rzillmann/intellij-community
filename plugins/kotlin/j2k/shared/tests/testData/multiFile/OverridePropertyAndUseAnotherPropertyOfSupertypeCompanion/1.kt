@@ -1,5 +1,5 @@
-// IGNORE_K2
+// ERROR: VIRTUAL_MEMBER_HIDDEN
 internal class J : K() {
-    override val type: Int
+    val type: Int
         get() = FOO
 }

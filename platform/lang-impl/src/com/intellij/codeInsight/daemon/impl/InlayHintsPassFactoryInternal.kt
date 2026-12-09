@@ -11,6 +11,8 @@ import com.intellij.codeInsight.hints.InlayGroup
 import com.intellij.codeInsight.hints.InlayHintsPass
 import com.intellij.codeInsight.hints.InlayHintsSettings
 import com.intellij.codeInsight.hints.InlayHintsSinkImpl
+import com.intellij.codeInsight.hints.InlayHintSettingsOverrider
+import com.intellij.codeInsight.hints.LegacyInlayHintSettingsKey
 import com.intellij.codeInsight.hints.ProviderWithSettings
 import com.intellij.codeInsight.hints.SettingsKey
 import com.intellij.codeInsight.hints.getCollectorWrapperFor
@@ -60,7 +62,7 @@ class InlayHintsPassFactoryInternal : TextEditorHighlightingPassFactory, TextEdi
      * NOTE: Consider running [com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.restart]
      * in the same EDT transaction as the one that calls this method to avoid race conditions in modification stamp setting
      */
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun forceHintsUpdateOnNextPass() {
       for (editor in EditorFactory.getInstance().allEditors) {
         clearModificationStamp(editor)
@@ -73,7 +75,7 @@ class InlayHintsPassFactoryInternal : TextEditorHighlightingPassFactory, TextEdi
       DaemonCodeAnalyzerEx.getInstanceEx(project).restart("InlayHintsPassFactoryInternal.restartDaemonUpdatingHints")
     }
     @ApiStatus.Internal
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun restartDaemonUpdatingHints(project: Project, reason: String) {
       forceHintsUpdateOnNextPass()
       DaemonCodeAnalyzerEx.getInstanceEx(project).restart(reason)
@@ -114,10 +116,13 @@ private fun getProviders(element: PsiElement, editor: Editor): List<ProviderWith
 
   val project = element.project
 
-  return HintUtils.getHintProvidersForLanguage(language).filter {
+  return HintUtils.getHintProvidersForLanguage(language, project).filter {
     DumbService.getInstance(project).isUsableInCurrentContext(it.provider) &&
     // to avoid cases when old and new code vision UI are shown
     !(it.provider.group == InlayGroup.CODE_VISION_GROUP && Registry.`is`("editor.codeVision.new")) &&
-    (settings.hintsShouldBeShown(it.provider.key, language) || isProviderAlwaysEnabledForEditor(editor, it.provider.key))
+    ((settings.hintsEnabledGlobally() && settings.hintsEnabled(language) &&
+      (InlayHintSettingsOverrider.isEnabledByOverriders(LegacyInlayHintSettingsKey(language, it.provider.key.id))
+       ?: settings.hintsEnabled(it.provider.key, language))) ||
+     isProviderAlwaysEnabledForEditor(editor, it.provider.key))
   }
 }

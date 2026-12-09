@@ -1,22 +1,18 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.fileEditor
 
-import com.intellij.codeWithMe.ClientId
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.ModalityState
-import com.intellij.openapi.application.asContextElement
-import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.util.concurrency.annotations.RequiresBlockingContext
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.UIUtil
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Unmodifiable
@@ -28,7 +24,7 @@ import javax.swing.border.Border
 /**
  * @see FileEditorManagerListener
  */
-@Suppress("DEPRECATION")
+@Suppress("DEPRECATION", "ForbiddenInSuspectContextMethod")
 @ApiStatus.NonExtendable
 abstract class FileEditorManager {
   companion object {
@@ -37,6 +33,9 @@ abstract class FileEditorManager {
 
     @JvmStatic
     fun getInstance(project: Project): FileEditorManager = project.service()
+
+    @JvmStatic
+    suspend fun getInstanceAsync(project: Project): FileEditorManager = project.serviceAsync()
 
     @JvmField
     val SEPARATOR_DISABLED: Key<Boolean> = Key.create("FileEditorSeparatorDisabled")
@@ -84,7 +83,7 @@ abstract class FileEditorManager {
    */
   @ApiStatus.Experimental
   open fun requestOpenFile(file: VirtualFile, request: FileEditorOpenRequest): CompletableFuture<FileEditorComposite> {
-    return submitOpen { openFile(file, request) }
+    return submitEditorRequest(project) { openFile(file, request) }
   }
 
   /**
@@ -96,7 +95,7 @@ abstract class FileEditorManager {
    */
   @ApiStatus.Experimental
   open fun requestOpenEditor(descriptor: FileEditorNavigatable, request: FileEditorOpenRequest): CompletableFuture<FileEditorComposite> {
-    return submitOpen { openEditor(descriptor, request) }
+    return submitEditorRequest(project) { openEditor(descriptor, request) }
   }
 
   /**
@@ -108,7 +107,7 @@ abstract class FileEditorManager {
    */
   @ApiStatus.Experimental
   open fun requestOpenTextEditor(descriptor: OpenFileDescriptor, request: FileEditorOpenRequest): CompletableFuture<Editor?> {
-    return submitOpen { openTextEditor(descriptor, request) }
+    return submitEditorRequest(project) { openTextEditor(descriptor, request) }
   }
 
   /**
@@ -129,7 +128,8 @@ abstract class FileEditorManager {
    * @deprecated Use [requestOpenFile].
    * The replacement can complete asynchronously, thus, not blocking the caller thread with potentially heavy operations.
    */
-  @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenFile(file, request)"))
+  @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenFile(file, FileEditorOpenRequest.withFocus(focusEditor))"))
+  @RequiresBlockingContext(ReplaceWith("openFile(file, FileEditorOpenRequest.withFocus(focusEditor))"))
   abstract fun openFile(file: VirtualFile, focusEditor: Boolean): Array<FileEditor>
 
   /**
@@ -140,6 +140,7 @@ abstract class FileEditorManager {
    * The replacement can complete asynchronously, thus, not blocking the caller thread with potentially heavy operations.
    */
   @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenFile(file)"))
+  @RequiresBlockingContext(ReplaceWith("openFile(file, FileEditorOpenRequest.defaults())"))
   abstract fun openFile(file: VirtualFile): @Unmodifiable List<FileEditor>
 
   /**
@@ -152,7 +153,11 @@ abstract class FileEditorManager {
    * @deprecated Use [requestOpenFile].
    * The replacement can complete asynchronously, thus, not blocking the caller thread with potentially heavy operations.
    */
-  @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenFile(file, request)"))
+  @Deprecated(
+    "Use non-blocking variant",
+    ReplaceWith("requestOpenFile(file, FileEditorOpenRequest.withFocus(focusEditor).withReuseOpen(searchForOpen))")
+  )
+  @RequiresBlockingContext(ReplaceWith("openFile(file, FileEditorOpenRequest.withFocus(focusEditor).withReuseOpen(searchForOpen))"))
   open fun openFile(file: VirtualFile, focusEditor: Boolean, searchForOpen: Boolean): Array<FileEditor> {
     throw UnsupportedOperationException("Not implemented")
   }
@@ -185,7 +190,13 @@ abstract class FileEditorManager {
    * @deprecated Use [requestOpenTextEditor].
    * The replacement can complete asynchronously, thus, not blocking the caller thread with potentially heavy operations.
    */
-  @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenTextEditor(descriptor, request)"))
+  @Deprecated(
+    "Use non-blocking variant",
+    ReplaceWith("requestOpenTextEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(focusEditor))")
+  )
+  @RequiresBlockingContext(
+    ReplaceWith("openTextEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(focusEditor))"),
+  )
   abstract fun openTextEditor(descriptor: OpenFileDescriptor, focusEditor: Boolean): Editor?
 
   /**
@@ -384,8 +395,14 @@ abstract class FileEditorManager {
    * @deprecated Use [requestOpenEditor].
    * The replacement can complete asynchronously, thus, not blocking the caller thread with potentially heavy operations.
    */
-  @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenEditor(descriptor, requets)"))
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @Deprecated(
+    "Use non-blocking variant",
+    ReplaceWith("requestOpenEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(focusEditor))")
+  )
+  @RequiresBlockingContext(
+    ReplaceWith("openEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(focusEditor))")
+  )
+  @RequiresEdt
   fun openEditor(descriptor: OpenFileDescriptor, focusEditor: Boolean): @Unmodifiable List<FileEditor> {
     return openFileEditor(descriptor, focusEditor)
   }
@@ -394,8 +411,14 @@ abstract class FileEditorManager {
    * @deprecated Use [requestOpenEditor].
    * The replacement can complete asynchronously, thus, not blocking the caller thread with potentially heavy operations.
    */
-  @Deprecated("Use non-blocking variant", ReplaceWith("requestOpenEditor(descriptor, request)"))
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @Deprecated(
+    "Use non-blocking variant",
+    ReplaceWith("requestOpenEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(focusEditor))")
+  )
+  @RequiresBlockingContext(
+    ReplaceWith("openEditor(descriptor, FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(focusEditor))")
+  )
+  @RequiresEdt
   abstract fun openFileEditor(descriptor: FileEditorNavigatable, focusEditor: Boolean): @Unmodifiable List<FileEditor>
 
   /**
@@ -425,25 +448,6 @@ abstract class FileEditorManager {
   @ApiStatus.Experimental
   abstract suspend fun awaitLoaded(editor: Editor)
 
-  private inline fun <T> submitOpen(crossinline action: suspend () -> T): CompletableFuture<T> {
-    val future = EditorOpenFuture<T>()
-    if (project.isDisposed) {
-      future.cancel(false)
-      return future
-    }
-    val context = ModalityState.defaultModalityState().asContextElement() + ClientId.coroutineContext()
-    val job = project.service<EditorOpenRequestScope>().coroutineScope.launch(context + Dispatchers.EDT) {
-      future.complete(action())
-    }
-    job.invokeOnCompletion { cause ->
-      if (cause != null) future.completeExceptionally(cause)
-    }
-    future.whenComplete { _, _ ->
-      if (future.isCancelled) job.cancel()
-    }
-    return future
-  }
-
   /**
    * Refreshes the text, colors, and icon of the editor tabs representing the specified file.
    *
@@ -465,7 +469,7 @@ abstract class FileEditorManager {
    * @param file file to check
    */
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   open fun hasPinnedEditorTab(file: VirtualFile): Boolean {
     return false
   }
@@ -478,7 +482,7 @@ abstract class FileEditorManager {
    * @param pinned whether the editor tab should be pinned
    */
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   open fun setPinnedEditorTab(file: VirtualFile, pinned: Boolean) { }
 
   /**
@@ -490,6 +494,3 @@ abstract class FileEditorManager {
       return if (editor != null && UIUtil.isFocusAncestor(editor.component)) editor else null
     }
 }
-
-@Service(Service.Level.PROJECT)
-private class EditorOpenRequestScope(val coroutineScope: CoroutineScope)

@@ -1544,6 +1544,11 @@ public abstract class K2EnterHandlerTestGenerated extends AbstractK2EnterHandler
                     runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/InsertDefaultMargin.after.kt");
                 }
 
+                @TestMetadata("NoTrimIndentInAnnotationParameterDefault.after.kt")
+                public void testNoTrimIndentInAnnotationParameterDefault() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/NoTrimIndentInAnnotationParameterDefault.after.kt");
+                }
+
                 @TestMetadata("NoTrimIndentInAnnotations.after.kt")
                 public void testNoTrimIndentInAnnotations() throws Exception {
                     runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/NoTrimIndentInAnnotations.after.kt");
@@ -1577,6 +1582,36 @@ public abstract class K2EnterHandlerTestGenerated extends AbstractK2EnterHandler
                 @TestMetadata("RestoreIndentFromEmptyLine.after.kt")
                 public void testRestoreIndentFromEmptyLine() throws Exception {
                     runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/RestoreIndentFromEmptyLine.after.kt");
+                }
+
+                @TestMetadata("TrimIndentInAnnotationParameterDefault.after.kt")
+                public void testTrimIndentInAnnotationParameterDefault() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/TrimIndentInAnnotationParameterDefault.after.kt");
+                }
+
+                @TestMetadata("TrimIndentInAnnotations.after.kt")
+                public void testTrimIndentInAnnotations() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/TrimIndentInAnnotations.after.kt");
+                }
+
+                @TestMetadata("TrimIndentInConst.after.kt")
+                public void testTrimIndentInConst() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/TrimIndentInConst.after.kt");
+                }
+
+                @TestMetadata("TrimIndentInConstInObject.after.kt")
+                public void testTrimIndentInConstInObject() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/TrimIndentInConstInObject.after.kt");
+                }
+
+                @TestMetadata("TrimIndentInConstInterpolationPrefix.after.kt")
+                public void testTrimIndentInConstInterpolationPrefix() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/TrimIndentInConstInterpolationPrefix.after.kt");
+                }
+
+                @TestMetadata("TrimMarginInConst.after.kt")
+                public void testTrimMarginInConst() throws Exception {
+                    runTest("../../idea/tests/testData/editor/enterHandler/multilineString/spaces/TrimMarginInConst.after.kt");
                 }
             }
 
@@ -2257,6 +2292,36 @@ public abstract class K2EnterHandlerTestGenerated extends AbstractK2EnterHandler
             @TestMetadata("SettingAlignMultilineParametersInCalls.after.kt")
             public void testSettingAlignMultilineParametersInCalls() throws Exception {
                 runTest("../../idea/tests/testData/editor/enterHandler/SettingAlignMultilineParametersInCalls.after.kt");
+            }
+
+            @TestMetadata("SingleLineKDocAtContentStart.after.kt")
+            public void testSingleLineKDocAtContentStart() throws Exception {
+                runTest("../../idea/tests/testData/editor/enterHandler/SingleLineKDocAtContentStart.after.kt");
+            }
+
+            @TestMetadata("SingleLineKDocAtContentStartIndented.after.kt")
+            public void testSingleLineKDocAtContentStartIndented() throws Exception {
+                runTest("../../idea/tests/testData/editor/enterHandler/SingleLineKDocAtContentStartIndented.after.kt");
+            }
+
+            @TestMetadata("SingleLineKDocAtContentStartInline.after.kt")
+            public void testSingleLineKDocAtContentStartInline() throws Exception {
+                runTest("../../idea/tests/testData/editor/enterHandler/SingleLineKDocAtContentStartInline.after.kt");
+            }
+
+            @TestMetadata("SingleLineKDocAtContentStartInlineWithoutSeparator.after.kt")
+            public void testSingleLineKDocAtContentStartInlineWithoutSeparator() throws Exception {
+                runTest("../../idea/tests/testData/editor/enterHandler/SingleLineKDocAtContentStartInlineWithoutSeparator.after.kt");
+            }
+
+            @TestMetadata("SingleLineKDocAtContentStartWithoutSeparator.after.kt")
+            public void testSingleLineKDocAtContentStartWithoutSeparator() throws Exception {
+                runTest("../../idea/tests/testData/editor/enterHandler/SingleLineKDocAtContentStartWithoutSeparator.after.kt");
+            }
+
+            @TestMetadata("SingleLineKDocBeforeSingleLineKDoc.after.kt")
+            public void testSingleLineKDocBeforeSingleLineKDoc() throws Exception {
+                runTest("../../idea/tests/testData/editor/enterHandler/SingleLineKDocBeforeSingleLineKDoc.after.kt");
             }
 
             @TestMetadata("SmartEnterBetweenOpeningAndClosingBrackets.after.kt")

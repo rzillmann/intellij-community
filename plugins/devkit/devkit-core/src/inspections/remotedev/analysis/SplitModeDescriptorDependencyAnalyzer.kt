@@ -89,6 +89,10 @@ internal object SplitModeDescriptorDependencyAnalyzer {
     val directDependencies = collectDirectDependencies(ideaPlugin).toList()
     for (dependency in directDependencies) {
       val dependencyName = dependency.name
+      if (isRpcDependency(dependencyName)) {
+        accumulator.record(DependencyInfo(dependencyName, directDependencyTrace(descriptorLocation)))
+        continue
+      }
       val dependencyDescriptors = dependency.resolveDescriptors()
       var hasPredefinedDependencyFacts = false
       for (dependencyDescriptor in dependencyDescriptors) {
@@ -154,6 +158,7 @@ internal object SplitModeDescriptorDependencyAnalyzer {
                                                                     ProjectRootModificationTracker.getInstance(project),
                                                                     PsiManager.getInstance(project).modificationTracker.forLanguage(
                                                                       XMLLanguage.INSTANCE),
+                                                                    SplitModeApiRestrictionsService.getInstance(project).getModificationTracker(),
                                                                   )
                                                                 }, false)
     )
@@ -230,12 +235,15 @@ private fun resolvePluginDependencyDescriptors(ideaPlugin: IdeaPlugin, dependenc
 private fun getDirectPredefinedDependencyFacts(
   ideaPlugin: IdeaPlugin,
   dependencyName: String,
-  descriptorLocation: DescriptorLocation,
+  descriptorLocation: DependencyTraceStep.Descriptor,
 ): DependencyFacts? {
   val project = ideaPlugin.xmlElement?.project ?: return null
   val dependencyInfo = DependencyInfo(dependencyName, directDependencyTrace(descriptorLocation))
-  return when (SplitModeApiRestrictionsService.getInstance(project).getPredefinedDependencyKind(dependencyName)) {
-    SplitModeApiRestrictionsService.ModuleKind.FRONTEND -> DependencyFacts(frontendEvidence = dependencyInfo)
+  val predefinedDependencyKind =
+    SplitModeApiRestrictionsService.getInstance(project).getPredefinedDependencyKind(dependencyName) ?: return null
+  val rpcEvidence = createImpliedRpcDependencyInfo(dependencyName, predefinedDependencyKind, dependencyInfo.trace)
+  return when (predefinedDependencyKind) {
+    SplitModeApiRestrictionsService.ModuleKind.FRONTEND -> DependencyFacts(frontendEvidence = dependencyInfo, rpcEvidence = rpcEvidence)
     SplitModeApiRestrictionsService.ModuleKind.BACKEND -> DependencyFacts(backendEvidence = dependencyInfo)
     SplitModeApiRestrictionsService.ModuleKind.MONOLITH -> DependencyFacts(monolithEvidence = dependencyInfo)
     else -> null
@@ -248,51 +256,90 @@ private fun getPredefinedDependencyFacts(ideaPlugin: IdeaPlugin): DependencyFact
   val predefinedModuleKind =
     SplitModeApiRestrictionsService.getInstance(descriptorFile.project).getPredefinedModuleKind(module, descriptorFile, ideaPlugin)
     ?: return null
-  return createPredefinedDependencyFacts(predefinedModuleKind)
+  return createPredefinedDependencyFacts(module.name, descriptorFile.name, ideaPlugin.pluginId, predefinedModuleKind)
 }
 
 private fun createPredefinedDependencyFacts(
+  moduleName: String,
+  descriptorName: String,
+  pluginId: String?,
   predefinedModuleKind: SplitModeApiRestrictionsService.PredefinedModuleKindMatch,
 ): DependencyFacts {
   return when (predefinedModuleKind.moduleKind) {
-    SplitModeApiRestrictionsService.ModuleKind.FRONTEND -> DependencyFacts(
-      frontendEvidence = createPredefinedDependencyInfo(SplitModeApiRestrictionsService.ModuleKind.FRONTEND, predefinedModuleKind),
-    )
+    SplitModeApiRestrictionsService.ModuleKind.FRONTEND -> {
+      val frontendEvidence =
+        createPredefinedDependencyInfo(SplitModeApiRestrictionsService.ModuleKind.FRONTEND, descriptorName, pluginId, predefinedModuleKind)
+      DependencyFacts(
+        frontendEvidence = frontendEvidence,
+        rpcEvidence = createImpliedRpcDependencyInfo(
+          moduleName,
+          SplitModeApiRestrictionsService.ModuleKind.FRONTEND,
+          frontendEvidence.trace,
+        ),
+      )
+    }
     SplitModeApiRestrictionsService.ModuleKind.BACKEND -> DependencyFacts(
-      backendEvidence = createPredefinedDependencyInfo(SplitModeApiRestrictionsService.ModuleKind.BACKEND, predefinedModuleKind),
+      backendEvidence =
+        createPredefinedDependencyInfo(SplitModeApiRestrictionsService.ModuleKind.BACKEND, descriptorName, pluginId, predefinedModuleKind),
     )
     SplitModeApiRestrictionsService.ModuleKind.MONOLITH -> DependencyFacts(
-      monolithEvidence = createPredefinedDependencyInfo(SplitModeApiRestrictionsService.ModuleKind.MONOLITH, predefinedModuleKind),
+      monolithEvidence =
+        createPredefinedDependencyInfo(SplitModeApiRestrictionsService.ModuleKind.MONOLITH, descriptorName, pluginId, predefinedModuleKind),
     )
     SplitModeApiRestrictionsService.ModuleKind.SHARED -> DependencyFacts()
+    SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND,
     SplitModeApiRestrictionsService.ModuleKind.MIXED,
     is SplitModeApiRestrictionsService.ModuleKind.Composite,
       -> error("Unsupported predefined module kind: ${predefinedModuleKind.moduleKind}")
   }
 }
 
+private fun createImpliedRpcDependencyInfo(
+  predefinedDependencyName: String,
+  predefinedModuleKind: SplitModeApiRestrictionsService.ModuleKind,
+  predefinedDependencyTrace: DependencyTrace,
+): DependencyInfo? {
+  if (!isRpcImpliedByPredefinedDependency(predefinedDependencyName, predefinedModuleKind)) {
+    return null
+  }
+  return DependencyInfo(
+    name = RPC_MODULE_NAME,
+    trace = DependencyTrace(
+      cacheKey = "implied-rpc|$predefinedDependencyName|${predefinedDependencyTrace.cacheKey}",
+      steps = predefinedDependencyTrace.steps + DependencyTraceStep.ImpliedRpc(predefinedModuleKind, predefinedDependencyName),
+    ),
+  )
+}
+
 private fun createPredefinedDependencyInfo(
   moduleKind: SplitModeApiRestrictionsService.ModuleKind,
+  descriptorName: String,
+  pluginId: String?,
   predefinedModuleKind: SplitModeApiRestrictionsService.PredefinedModuleKindMatch,
 ): DependencyInfo {
   return DependencyInfo(
     name = getExplicitPlatformDependencyName(moduleKind),
     trace = DependencyTrace(
       cacheKey = "predefined|${predefinedModuleKind.cacheKey}",
-      description = predefinedModuleKind.reasoning,
+      steps = listOf(DependencyTraceStep.Predefined(predefinedModuleKind.reasoning, predefinedModuleKind.moduleName, descriptorName, pluginId)),
     ),
   )
 }
 
 private class DependencyFactsAccumulator(
-  private val descriptorLocation: DescriptorLocation,
+  private val descriptorLocation: DependencyTraceStep.Descriptor,
 ) {
   private val seenDependencyNames = mutableSetOf<String>()
   private var frontendEvidence: DependencyInfo? = null
   private var backendEvidence: DependencyInfo? = null
   private var monolithEvidence: DependencyInfo? = null
+  private var rpcEvidence: DependencyInfo? = null
 
   fun record(dependencyInfo: DependencyInfo) {
+    if (isRpcDependency(dependencyInfo.name)) {
+      recordRpc(dependencyInfo)
+      return
+    }
     val dependencyKind = when {
       isExplicitMonolithDependency(dependencyInfo.name) -> SplitModeApiRestrictionsService.ModuleKind.MONOLITH
       isFrontendDependency(dependencyInfo.name) -> SplitModeApiRestrictionsService.ModuleKind.FRONTEND
@@ -306,6 +353,14 @@ private class DependencyFactsAccumulator(
     dependencyFacts.frontendEvidence?.let { record(it, SplitModeApiRestrictionsService.ModuleKind.FRONTEND) }
     dependencyFacts.backendEvidence?.let { record(it, SplitModeApiRestrictionsService.ModuleKind.BACKEND) }
     dependencyFacts.monolithEvidence?.let { record(it, SplitModeApiRestrictionsService.ModuleKind.MONOLITH) }
+    dependencyFacts.rpcEvidence?.let(::recordRpc)
+  }
+
+  private fun recordRpc(dependencyInfo: DependencyInfo) {
+    if (!seenDependencyNames.add(dependencyInfo.name)) {
+      return
+    }
+    rpcEvidence = dependencyInfo
   }
 
   private fun record(
@@ -329,6 +384,7 @@ private class DependencyFactsAccumulator(
         backendEvidence = pickPreferredEvidence(backendEvidence, dependencyInfo, ::isExplicitBackendDependency)
       }
       null,
+      SplitModeApiRestrictionsService.ModuleKind.LITE_FRONTEND,
       SplitModeApiRestrictionsService.ModuleKind.MIXED,
       SplitModeApiRestrictionsService.ModuleKind.SHARED,
       is SplitModeApiRestrictionsService.ModuleKind.Composite,
@@ -367,7 +423,7 @@ private class DependencyFactsAccumulator(
   }
 
   fun toDependencyFacts(): DependencyFacts {
-    return DependencyFacts(frontendEvidence, backendEvidence, monolithEvidence)
+    return DependencyFacts(frontendEvidence, backendEvidence, monolithEvidence, rpcEvidence)
   }
 
   private fun pickPreferredEvidence(
@@ -405,45 +461,21 @@ private data class ContentModuleDependency(
   fun resolveDescriptor(): IdeaPlugin? = resolver()
 }
 
-private data class DescriptorLocation(
-  val descriptorName: String,
-  val moduleName: String?,
-) {
-  fun presentableName(): String {
-    return if (moduleName != null) {
-      "descriptor '$descriptorName' in module '$moduleName'"
-    }
-    else {
-      "descriptor '$descriptorName'"
-    }
-  }
-}
-
-private fun directDependencyTrace(descriptorLocation: DescriptorLocation): DependencyTrace {
+private fun directDependencyTrace(descriptorLocation: DependencyTraceStep.Descriptor): DependencyTrace {
   return DependencyTrace(
     cacheKey = "direct|${descriptorLocation.moduleName}|${descriptorLocation.descriptorName}",
-    description = descriptorLocation.presentableName(),
+    steps = listOf(descriptorLocation),
   )
 }
 
 private fun transitiveDependencyTrace(
-  descriptorLocation: DescriptorLocation,
+  descriptorLocation: DependencyTraceStep.Descriptor,
   viaDependencyName: String,
   nestedTrace: DependencyTrace,
 ): DependencyTrace {
-  val nestedDescription = nestedTrace.description
   return DependencyTrace(
     cacheKey = "transitive|${descriptorLocation.moduleName}|${descriptorLocation.descriptorName}|$viaDependencyName|${nestedTrace.cacheKey}",
-    description = buildString {
-      append(descriptorLocation.presentableName())
-      append("\nvia dependency '")
-      append(viaDependencyName)
-      append("' -> ")
-      append(nestedDescription)
-      if (!nestedDescription.endsWith(".")) {
-        append('.')
-      }
-    },
+    steps = listOf(descriptorLocation, DependencyTraceStep.ViaDependency(viaDependencyName)) + nestedTrace.steps,
   )
 }
 
@@ -453,18 +485,18 @@ private fun contentModuleDependencyTrace(
 ): DependencyTrace {
   return DependencyTrace(
     cacheKey = "content|${loadingRule.value}|${nestedTrace.cacheKey}",
-    description = "${loadingRule.value} content module ${nestedTrace.description}",
+    steps = listOf(DependencyTraceStep.ContentModule(loadingRule)) + nestedTrace.steps,
   )
 }
 
-private fun getDescriptorLocation(ideaPlugin: IdeaPlugin): DescriptorLocation {
+private fun getDescriptorLocation(ideaPlugin: IdeaPlugin): DependencyTraceStep.Descriptor {
   val xmlFile = getDescriptorXmlFile(ideaPlugin)
   if (xmlFile == null) {
-    return DescriptorLocation("unknown descriptor location", null)
+    return DependencyTraceStep.Descriptor("unknown descriptor location", null)
   }
 
   val module = ModuleUtilCore.findModuleForPsiElement(xmlFile)
-  return DescriptorLocation(xmlFile.name, module?.name)
+  return DependencyTraceStep.Descriptor(xmlFile.name, module?.name, ideaPlugin.pluginId)
 }
 
 private fun getDescriptorXmlFile(ideaPlugin: IdeaPlugin): XmlFile? {

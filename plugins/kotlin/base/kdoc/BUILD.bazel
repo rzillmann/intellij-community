@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -44,40 +45,18 @@ jvm_library(
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
         "//platform/core-api:core",
         "//platform/util",
         "//platform/core-impl",
     ],
 )
-
-jvm_library(
-    name = "kdoc_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_kdoc",
-    module_name = "intellij.kotlin.base.kdoc",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":kdoc",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.kotlin.base.kdoc` end
 
 ### auto-generated section `iml intellij.kotlin.base.kdoc` start
-exports_files(
-    [
-        "intellij.kotlin.base.kdoc.iml",
-        "resources/intellij.kotlin.base.kdoc.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.base.kdoc",
+    descriptors = ["resources/intellij.kotlin.base.kdoc.xml"],
+    target = "kdoc",
 )
 ### auto-generated section `iml intellij.kotlin.base.kdoc` end

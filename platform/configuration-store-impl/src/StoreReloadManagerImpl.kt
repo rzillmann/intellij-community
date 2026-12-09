@@ -103,7 +103,7 @@ internal open class StoreReloadManagerImpl(protected val project: Project, corou
    *
    * @return set of projects that need to be fully re-loaded to apply the changes
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected open suspend fun doReloadChangedStorages(): Set<Project> {
     val projectsToReload = LinkedHashSet<Project>()
 
@@ -379,10 +379,28 @@ private fun doReloadProject(project: Project) {
 
     // must compute here, before dispose of the project
     val presentableUrl = project.presentableUrl!!
-    if (!ProjectManager.getInstance().closeAndDispose(project)) {
+    if (!closeForReload(project)) {
       return@invokeLater
     }
 
     ProjectManagerEx.getInstanceEx().openProject(Path.of(presentableUrl), OpenProjectTask())
   }, ModalityState.nonModal(), project.disposed)
+}
+
+/**
+ * Closes [project] with the mark [StoreReloadManager.CLOSES_FOR_RELOAD], and tells whether it closed. A project that
+ * stays open loses the mark, so a later close by the user is no reload.
+ */
+private fun closeForReload(project: Project): Boolean {
+  project.putUserData(StoreReloadManager.CLOSES_FOR_RELOAD, true)
+  var closed = false
+  try {
+    closed = ProjectManager.getInstance().closeAndDispose(project)
+  }
+  finally {
+    if (!closed && !project.isDisposed) {
+      project.putUserData(StoreReloadManager.CLOSES_FOR_RELOAD, null)
+    }
+  }
+  return closed
 }

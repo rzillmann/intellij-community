@@ -7,6 +7,7 @@ import com.intellij.diagnostic.StartUpMeasurer
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.idea.AppMode
 import com.intellij.internal.statistic.eventLog.EventLogGroup
+import com.intellij.internal.statistic.eventLog.events.BaseEventId
 import com.intellij.internal.statistic.eventLog.events.BooleanEventField
 import com.intellij.internal.statistic.eventLog.events.EnumEventField
 import com.intellij.internal.statistic.eventLog.events.EventField
@@ -26,12 +27,13 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.FileIdAdapter
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.EmptyProjectMarker
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.MarkupType
-import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.isRemDevTestWorkaround
+import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer.isRemDevFrontend
 import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.util.PlatformUtils
 import com.intellij.util.containers.ComparatorUtil
@@ -64,7 +66,8 @@ private var statsIsWritten = false
 
 @Internal
 object FUSProjectHotStartUpMeasurer {
-  private val channel = Channel<Event>(Int.MAX_VALUE)
+  @Volatile
+  private var channel = Channel<Event>(Int.MAX_VALUE)
   private val counter = AtomicInteger(0)
   private val handlingStarted = AtomicBoolean(false)
 
@@ -141,9 +144,7 @@ object FUSProjectHotStartUpMeasurer {
 
     class ProjectTypeReportEvent(val projectsType: ProjectsType) : Event
     class ProjectPathReportEvent(override val projectId: ProjectId, val hasSettings: Boolean) : ProjectDependentEvent
-    class FrameBecameVisibleEvent(override val projectId: ProjectId) : FUSReportableEvent, ProjectDependentEvent {
-      val time: Long = System.nanoTime()
-    }
+    class FrameBecameVisibleEvent(override val projectId: ProjectId, val time: Long = System.nanoTime()) : FUSReportableEvent, ProjectDependentEvent
 
     class FrameBecameInteractiveEvent(override val projectId: ProjectId) : FUSReportableEvent, ProjectDependentEvent {
       val time: Long = System.nanoTime()
@@ -173,21 +174,18 @@ object FUSProjectHotStartUpMeasurer {
    * Might happen before [getStartUpContextElementIntoIdeStarter]
    */
   fun splashBecameVisible() {
-    channel.trySend(Event.SplashBecameVisibleEvent())
+    sendEvent(Event.SplashBecameVisibleEvent())
   }
 
-  fun isReopenAndWelcomeScreenStatEnabled(): Boolean {
-    if (AppMode.isMonolith()) return true
-    if (isRemDevTestWorkaround()) return true
-    return false
-  }
+  fun isReopenAndWelcomeScreenStatEnabled(): Boolean =
+    AppMode.isMonolith() || isRemDevFrontend()
 
   /**
-   * See IJPL-206077 and IJPL-200676
-   * For now this collector works in rem dev only for a client in integration tests;
-   * only one project marker - [EmptyProjectMarker] is used in that case.
+   * The collector runs on the frontend (the JetBrains Client and IJ Light) with one project marker, [EmptyProjectMarker].
+   * It does not run on the backend. The split-mode design is IJPL-200676.
    */
-  private fun isRemDevTestWorkaround(): Boolean = PlatformUtils.isJetBrainsClient() && ApplicationManagerEx.isInIntegrationTest()
+  private fun isRemDevFrontend(): Boolean =
+    PlatformUtils.isJetBrainsClient()
 
   fun getStartUpContextElementIntoIdeStarter(close: Boolean): CoroutineContext.Element? {
     val close = close || !isReopenAndWelcomeScreenStatEnabled()
@@ -197,7 +195,8 @@ object FUSProjectHotStartUpMeasurer {
       WelcomeScreenCollector.shouldNotStart()
       return null
     }
-    channel.trySend(Event.IdeStarterStartedEvent)
+    sendEvent(Event.IdeStarterStartedEvent)
+    WelcomeScreenCollector.reportingBegan()
     return MyMarker
   }
 
@@ -227,16 +226,15 @@ object FUSProjectHotStartUpMeasurer {
   }
 
   /**
-   * For IJPL-206077 reopening projects in rem dev mode doesn't get marker from IdeStarter
-   * and uses this method as `I swear it's the project reopening part`. Passing that marker would be a cleaner solution,
-   * but it's still not implemented.
+   * The JetBrains Client opens the project outside the `IdeStarter` coroutine,
+   * so the marker from [getStartUpContextElementIntoIdeStarter] does not reach it.
+   * This method supplies the marker. It does not report the start of the IDE.
+   * Passing the real marker is not implemented (IJPL-200676).
    *
-   * The difference with [getStartUpContextElementIntoIdeStarter] is that this method doesn't notify about beginning of starting an IDE
-   *
-   * @see isRemDevTestWorkaround
+   * @see isRemDevFrontend
    */
   fun getContextElementForRemDevWorkaround(): CoroutineContext {
-    return if (isRemDevTestWorkaround()) {
+    return if (isRemDevFrontend()) {
       MyMarker
     }
     else {
@@ -249,7 +247,7 @@ object FUSProjectHotStartUpMeasurer {
       thisLogger().error("Use `openingMultipleProjects()` instead")
     }
     else {
-      channel.trySend(Event.ViolationEvent(violation))
+      sendEvent(Event.ViolationEvent(violation))
       channel.close()
     }
   }
@@ -260,7 +258,7 @@ object FUSProjectHotStartUpMeasurer {
    * This event shouldn't be used for performance investigations for (non-)modal Welcome Screen.
    */
   fun reportWelcomeScreenIsGoingToBeShown() {
-    channel.trySend(Event.WelcomeScreenEvent())
+    sendEvent(Event.WelcomeScreenEvent())
   }
 
   fun reportModalWelcomeScreenBecameVisible() {
@@ -288,7 +286,7 @@ object FUSProjectHotStartUpMeasurer {
   fun reportProjectType(projectsType: ProjectsType) {
     if (!currentThreadContext().isProperContext()) return
     //too early for project distinction
-    channel.trySend(Event.ProjectTypeReportEvent(projectsType))
+    sendEvent(Event.ProjectTypeReportEvent(projectsType))
   }
 
   /**
@@ -320,7 +318,7 @@ object FUSProjectHotStartUpMeasurer {
     }
 
     val hasSettings = ProjectUtil.isValidProjectPath(projectFile)
-    channel.trySend(Event.ProjectPathReportEvent(projectId, hasSettings))
+    sendEvent(Event.ProjectPathReportEvent(projectId, hasSettings))
     WelcomeScreenCollector.projectIsOpening(projectId, isWelcomeScreenProject)
     return withContext(MyProjectMarker(projectId)) {
       block.invoke()
@@ -342,7 +340,7 @@ object FUSProjectHotStartUpMeasurer {
 
   fun openingMultipleProjects(reopening: Boolean, numberOfProjects: Int, hasLightEditProjects: Boolean) {
     if (!currentThreadContext().isProperContext()) return
-    channel.trySend(Event.MultipleProjectsEvent(reopening, numberOfProjects, hasLightEditProjects))
+    sendEvent(Event.MultipleProjectsEvent(reopening, numberOfProjects, hasLightEditProjects))
   }
 
   fun reportAlreadyOpenedProject() {
@@ -369,26 +367,30 @@ object FUSProjectHotStartUpMeasurer {
   }
 
   fun frameBecameVisible() {
+    frameBecameVisible(System.nanoTime())
+  }
+
+  fun frameBecameVisible(time: Long) {
     withRequiredProjectMarker { projectId ->
-      channel.trySend(Event.FrameBecameVisibleEvent(projectId))
+      sendEvent(Event.FrameBecameVisibleEvent(projectId, time))
       WelcomeScreenCollector.frameBecameVisible(projectId)
     }
   }
 
   fun reportFrameBecameInteractive() {
     withRequiredProjectMarker { projectId ->
-      channel.trySend(Event.FrameBecameInteractiveEvent(projectId))
+      sendEvent(Event.FrameBecameInteractiveEvent(projectId))
       WelcomeScreenCollector.frameBecameInteractive(projectId)
     }
   }
 
   fun markupRestored(recipe: SpawnRecipe, type: MarkupType) {
-    channel.trySend(Event.MarkupRestoredEvent(recipe.fileId, type))
+    sendEvent(Event.MarkupRestoredEvent(recipe.fileId, type))
   }
 
   fun firstOpenedEditor(file: VirtualFile, project: Project, fileEditor: FileEditor) {
     withRequiredProjectMarker { projectId ->
-      channel.trySend(Event.FirstEditorEvent(SourceOfSelectedEditor.TextEditor, file, System.nanoTime(), projectId))
+      sendEvent(Event.FirstEditorEvent(SourceOfSelectedEditor.TextEditor, file, System.nanoTime(), projectId))
       if (ApplicationManagerEx.isInIntegrationTest()) {
         checkEditorHasBasicHighlight(file, project, fileEditor)
       }
@@ -426,7 +428,7 @@ object FUSProjectHotStartUpMeasurer {
 
   fun firstOpenedUnknownEditor(file: VirtualFile, nanoTime: Long) {
     withRequiredProjectMarker { projectId ->
-      channel.trySend(Event.FirstEditorEvent(SourceOfSelectedEditor.UnknownEditor, file, nanoTime, projectId))
+      sendEvent(Event.FirstEditorEvent(SourceOfSelectedEditor.UnknownEditor, file, nanoTime, projectId))
       if (ApplicationManagerEx.isInIntegrationTest()) {
         val openProjects = ProjectManager.getInstance().openProjects
         if (openProjects.size == 0) {
@@ -444,7 +446,7 @@ object FUSProjectHotStartUpMeasurer {
 
   fun openedReadme(readmeFile: VirtualFile, nanoTime: Long) {
     withRequiredProjectMarker { projectId ->
-      channel.trySend(Event.FirstEditorEvent(SourceOfSelectedEditor.FoundReadmeFile, readmeFile, nanoTime, projectId))
+      sendEvent(Event.FirstEditorEvent(SourceOfSelectedEditor.FoundReadmeFile, readmeFile, nanoTime, projectId))
       // Do not check highlights here, because the readme file is opened in preview-only mode with
       // `readme.putUserData(TextEditorWithPreview.DEFAULT_LAYOUT_FOR_FILE, TextEditorWithPreview.Layout.SHOW_PREVIEW)`,
       // see the caller
@@ -453,8 +455,67 @@ object FUSProjectHotStartUpMeasurer {
 
   fun reportNoMoreEditorsOnStartup(nanoTime: Long) {
     withRequiredProjectMarker { projectId ->
-      channel.trySend(Event.NoMoreEditorsEvent(nanoTime, projectId))
+      sendEvent(Event.NoMoreEditorsEvent(nanoTime, projectId))
     }
+  }
+
+  /**
+   * Binds the project marker of the running startup open to [project], so the machinery that opens the frame guests of
+   * [project] can report the editors of the frame, see [firstOpenedEditorOfGuest]. A call outside the startup open finds
+   * no marker and binds nothing.
+   */
+  internal fun bindProjectMarker(project: Project) {
+    if (!currentThreadContext().isProperContext()) return
+    val marker = currentThreadContext().getProjectMarker() ?: return
+    project.putUserData(PROJECT_MARKER_KEY, marker)
+  }
+
+  /**
+   * Reports the first editor of the frame of [frameOwner] when a frame guest restored it,
+   * see `ProjectFrameCapability.GUEST_STARTUP_EDITORS`. A [frameOwner] without a bound marker, see [bindProjectMarker],
+   * is not the project of the measured startup, and the call does nothing.
+   */
+  fun firstOpenedEditorOfGuest(frameOwner: Project, file: VirtualFile, guest: Project, fileEditor: FileEditor) {
+    withBoundProjectMarker(frameOwner) { projectId ->
+      sendEvent(Event.FirstEditorEvent(SourceOfSelectedEditor.TextEditor, file, System.nanoTime(), projectId))
+      if (ApplicationManagerEx.isInIntegrationTest()) {
+        checkEditorHasBasicHighlight(file, guest, fileEditor)
+      }
+    }
+  }
+
+  /** [firstOpenedUnknownEditor] for the frame of [frameOwner], see [firstOpenedEditorOfGuest]. */
+  fun firstOpenedUnknownEditorOfGuest(frameOwner: Project, file: VirtualFile, nanoTime: Long) {
+    withBoundProjectMarker(frameOwner) { projectId ->
+      sendEvent(Event.FirstEditorEvent(SourceOfSelectedEditor.UnknownEditor, file, nanoTime, projectId))
+    }
+  }
+
+  /** [reportNoMoreEditorsOnStartup] for the frame of [frameOwner], see [firstOpenedEditorOfGuest]. */
+  fun reportNoMoreGuestEditorsOnStartup(frameOwner: Project, nanoTime: Long) {
+    withBoundProjectMarker(frameOwner) { projectId ->
+      sendEvent(Event.NoMoreEditorsEvent(nanoTime, projectId))
+    }
+  }
+
+  private inline fun withBoundProjectMarker(frameOwner: Project, block: (ProjectId) -> Unit) {
+    val marker = frameOwner.getUserData(PROJECT_MARKER_KEY) ?: return
+    block(marker.id)
+  }
+
+  private fun sendEvent(event: Event) {
+    logInTest { "Registered event: ${event.javaClass.simpleName}" }
+    channel.trySend(event)
+  }
+
+  private fun logInTest(messageProvider: () -> String) {
+    if (ApplicationManagerEx.isInIntegrationTest()) {
+      thisLogger().debug(messageProvider.invoke())
+    }
+  }
+
+  private fun logFusEvent(eventId: BaseEventId) {
+    logInTest { "Logging FUS event ${eventId.eventId}" }
   }
 
   private data class LastHandledEvent(val event: Event.FUSReportableEvent, val durationReportedToFUS: Duration)
@@ -468,8 +529,10 @@ object FUSProjectHotStartUpMeasurer {
     val duration = getDurationFromStart(time, reportedFirstUiShownEvent)
     if ((reportedFirstUiShownEvent == null || reportedFirstUiShownEvent.event is Event.SplashBecameVisibleEvent) && (ideStarterStartedEvent != null)) {
       if (reportedFirstUiShownEvent == null) {
+        logFusEvent(FIRST_UI_SHOWN_EVENT)
         FIRST_UI_SHOWN_EVENT.log(duration, UIResponseType.Frame)
       }
+      logFusEvent(FRAME_BECAME_VISIBLE_EVENT)
       FRAME_BECAME_VISIBLE_EVENT.log(DURATION.with(duration), VIOLATION.with(violation))
     }
     return duration
@@ -492,6 +555,7 @@ object FUSProjectHotStartUpMeasurer {
   }
 
   private suspend fun startWritingReopenProjectStatistics() {
+    logInTest { "Started handling stat events" }
     try {
       //ensures non-thread-safe structures work correctly on different threads
       Mutex().withLock {
@@ -501,12 +565,22 @@ object FUSProjectHotStartUpMeasurer {
     finally {
       statsIsWritten = true
       channel.close()
+      logInTest { "Finished handling stat events" }
     }
   }
 
   @TestOnly
   fun isHandlingFinished(): Boolean {
     return statsIsWritten
+  }
+
+  @TestOnly
+  internal fun resetForTest() {
+    channel.close()
+    channel = Channel(Int.MAX_VALUE)
+    counter.set(0)
+    handlingStarted.set(false)
+    statsIsWritten = false
   }
 
   private class MarkupResurrectedFileIds {
@@ -546,6 +620,7 @@ object FUSProjectHotStartUpMeasurer {
     }
 
     for (event in channel) {
+      logInTest { "Handling event ${event.javaClass.simpleName}" }
       yield()
       when (event) {
         is Event.IdeStarterStartedEvent -> ideStarterStartedEvent = event
@@ -583,6 +658,9 @@ object FUSProjectHotStartUpMeasurer {
           }
           if (multipleProjectsOpenedEvent.hasLightEditProjects) {
             for (value in 1..multipleProjectsOpenedEvent.numberOfProjects) {
+              logFusEvent(
+                MULTIPLE_PROJECT_FRAME_BECAME_VISIBLE_EVENT
+              )
               MULTIPLE_PROJECT_FRAME_BECAME_VISIBLE_EVENT.log(
                 DURATION.with(duration),
                 VIOLATION.with(Violation.MightBeLightEditProject),
@@ -596,54 +674,67 @@ object FUSProjectHotStartUpMeasurer {
         is Event.FirstEditorEvent -> firstEditorEventMap.putIfAbsent(event)
         is Event.NoMoreEditorsEvent -> noEditorEventMap.putIfAbsent(event)
       }
+      logInTest { "Finished dispatching event ${event.javaClass.simpleName}" }
 
       while (true) {
+        logInTest { "Started reporting events if possible after event ${event.javaClass.simpleName}" }
         if (reportedFirstUiShownEvent == null) {
           if (splashBecameVisibleEvent != null) {
             val durationFromStart = getDurationFromStart(splashBecameVisibleEvent.time, null)
+            logFusEvent(FIRST_UI_SHOWN_EVENT)
             FIRST_UI_SHOWN_EVENT.log(durationFromStart, UIResponseType.Splash)
             reportedFirstUiShownEvent = LastHandledEvent(splashBecameVisibleEvent, durationFromStart)
           }
           else if (multipleProjectsOpenedEvent == null && !frameBecameVisibleEventMap.isEmpty()) {
             val frameBecameVisibleEvent = frameBecameVisibleEventMap.values.first()
             val durationFromStart = getDurationFromStart(frameBecameVisibleEvent.time, null)
+            logFusEvent(FIRST_UI_SHOWN_EVENT)
             FIRST_UI_SHOWN_EVENT.log(durationFromStart, UIResponseType.Frame)
             reportedFirstUiShownEvent = LastHandledEvent(frameBecameVisibleEvent, durationFromStart)
           }
           else {
+            logInTest { "Break: waiting to report the first UI shown event" }
             break
           }
         }
 
         if (multipleProjectsOpenedEvent != null && projectPathReportEvents.isEmpty()) {
+          logInTest { "Break: waiting for a project path event for multiple projects" }
           break
         }
 
         if (multipleProjectsOpenedEvent == null && reportedFrameBecameVisibleEventMap.isEmpty() && frameBecameVisibleEventMap.isEmpty()) {
+          logInTest { "Break: waiting to report frame visible event" }
           break
         }
         else if (frameBecameVisibleEventMap.size > reportedFrameBecameVisibleEventMap.size) {
-          if (ideStarterStartedEvent == null) throw CancellationException()
+          if (ideStarterStartedEvent == null) {
+            logInTest { "Cancel the reporting: invalid scenario, the IDE starter event is missing" }
+            throw CancellationException()
+          }
           if (multipleProjectsOpenedEvent == null) {
             thisLogger().assertTrue(frameBecameVisibleEventMap.size == 1, "There are more than one frame became visible")
           }
 
           for ((projectId, frameBecameVisibleEvent) in frameBecameVisibleEventMap) {
             if (reportedFrameBecameVisibleEventMap.containsKey(projectId)) continue
+            val settingsExist = projectPathReportEvents[projectId]?.hasSettings
+            if (projectId != EmptyProjectMarker.id && settingsExist == null) continue
             val durationFromStart = getDurationFromStart(frameBecameVisibleEvent.time, reportedFirstUiShownEvent)
             val projectsType = projectTypeReportEvent?.projectsType
                                ?: (if (multipleProjectsOpenedEvent?.reopening == true) ProjectsType.Reopened else ProjectsType.Unknown)
             val data: MutableList<EventPair<*>> = mutableListOf(DURATION.with(durationFromStart), PROJECTS_TYPE.with(projectsType))
-            val settingsExist = projectPathReportEvents[projectId]?.hasSettings
             if (settingsExist != null) {
               data.add(HAS_SETTINGS.with(settingsExist))
             }
 
             if (multipleProjectsOpenedEvent == null) {
+              logFusEvent(FRAME_BECAME_VISIBLE_EVENT)
               FRAME_BECAME_VISIBLE_EVENT.log(data)
             }
             else {
               addMultipleProjectSpecificFields(data, projectId, multipleProjectsOpenedEvent)
+              logFusEvent(MULTIPLE_PROJECT_FRAME_BECAME_VISIBLE_EVENT)
               MULTIPLE_PROJECT_FRAME_BECAME_VISIBLE_EVENT.log(data)
             }
             reportedFrameBecameVisibleEventMap[projectId] = LastHandledEvent(frameBecameVisibleEvent, durationFromStart)
@@ -651,18 +742,21 @@ object FUSProjectHotStartUpMeasurer {
         }
 
         if (multipleProjectsOpenedEvent == null && reportedFrameBecameInteractiveEvenMap.isEmpty() && frameBecameInteractiveEventMap.isEmpty()) {
+          logInTest { "Break: waiting to report frame became interactive event" }
           break
         }
         else if (frameBecameInteractiveEventMap.size > reportedFrameBecameInteractiveEvenMap.size) {
           for ((projectId, frameBecameInteractiveEvent) in frameBecameInteractiveEventMap) {
             if (reportedFrameBecameInteractiveEvenMap.containsKey(projectId)) continue
-            val lastReportedEvent = reportedFrameBecameVisibleEventMap[projectId] ?: reportedFirstUiShownEvent
+            val lastReportedEvent = reportedFrameBecameVisibleEventMap[projectId] ?: continue
             val durationFromStart = getDurationFromStart(frameBecameInteractiveEvent.time, lastReportedEvent)
 
             if (multipleProjectsOpenedEvent == null) {
+              logFusEvent(FRAME_BECAME_INTERACTIVE_EVENT)
               FRAME_BECAME_INTERACTIVE_EVENT.log(durationFromStart)
             }
             else {
+              logFusEvent(MULTIPLE_PROJECT_FRAME_BECAME_INTERACTIVE_EVENT)
               MULTIPLE_PROJECT_FRAME_BECAME_INTERACTIVE_EVENT.log(durationFromStart,
                                                                   projectId.projectOrder,
                                                                   multipleProjectsOpenedEvent.numberOfProjects)
@@ -675,8 +769,7 @@ object FUSProjectHotStartUpMeasurer {
         if (projectPathReportEvents.size > reportedFirstEditorEvenMap.size) {
           for ((projectId, projectPathReportEvent) in projectPathReportEvents) {
             if (reportedFirstEditorEvenMap[projectId] != null) continue
-            val lastReportedEvent = reportedFrameBecameInteractiveEvenMap[projectId] ?: reportedFrameBecameVisibleEventMap[projectId]
-                                    ?: reportedFirstUiShownEvent
+            val lastReportedEvent = reportedFrameBecameInteractiveEvenMap[projectId] ?: continue
             val firstEditorEvent = firstEditorEventMap[projectId]
             val data: MutableList<EventPair<*>> = mutableListOf(HAS_SETTINGS.with(projectPathReportEvent.hasSettings))
 
@@ -708,20 +801,25 @@ object FUSProjectHotStartUpMeasurer {
             }
 
             if (multipleProjectsOpenedEvent == null) {
+              logFusEvent(CODE_LOADED_AND_VISIBLE_IN_EDITOR_EVENT)
               CODE_LOADED_AND_VISIBLE_IN_EDITOR_EVENT.log(data)
             }
             else {
               addMultipleProjectSpecificFields(data, projectId, multipleProjectsOpenedEvent)
+              logFusEvent(MULTIPLE_PROJECT_CODE_LOADED_AND_VISIBLE_IN_EDITOR_EVENT)
               MULTIPLE_PROJECT_CODE_LOADED_AND_VISIBLE_IN_EDITOR_EVENT.log(data)
             }
             reportedFirstEditorEvenMap[projectId] = lastHandledEvent
           }
         }
 
-        if (projectPathReportEvents.size > reportedFirstEditorEvenMap.size) {
+        val expectedProjectsCount = multipleProjectsOpenedEvent?.numberOfProjects ?: 1
+        if (reportedFirstEditorEvenMap.size < expectedProjectsCount || projectPathReportEvents.size > reportedFirstEditorEvenMap.size) {
+          logInTest { "Break: waiting for events to report first editor event" }
           break
         }
         else {
+          logInTest { "Cancel the reporting: all required events are reported" }
           throw CancellationException()
         }
       }
@@ -745,6 +843,9 @@ object FUSProjectHotStartUpMeasurer {
   }
 
   private val EmptyProjectMarker = MyProjectMarker(ProjectId(-1))
+
+  /** The marker of the startup open on the project it opened, see [bindProjectMarker]. */
+  private val PROJECT_MARKER_KEY: Key<MyProjectMarker> = Key.create("FUSProjectHotStartUpMeasurer.projectMarker")
 
   private data class MyProjectMarker(val id: ProjectId) : CoroutineContext.Element, IntelliJContextElement {
     object Key : CoroutineContext.Key<MyProjectMarker>

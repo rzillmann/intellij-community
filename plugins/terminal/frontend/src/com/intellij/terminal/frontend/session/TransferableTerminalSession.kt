@@ -12,8 +12,11 @@ import com.intellij.platform.util.coroutines.childScope
 import com.intellij.terminal.frontend.view.TerminalView
 import com.intellij.terminal.frontend.view.TerminalViewSessionState
 import com.intellij.terminal.frontend.view.impl.TerminalViewImpl
-import com.intellij.terminal.frontend.view.impl.awaitLaidOutTermSize
+import com.intellij.terminal.frontend.view.impl.awaitLaidOutGridGeometry
+import com.intellij.terminal.frontend.view.impl.initialGridGeometry
 import com.intellij.terminal.frontend.view.portForwarding.installPortForwarding
+import com.intellij.util.AwaitCancellationAndInvoke
+import com.intellij.util.awaitCancellationAndInvoke
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.ui.initOnShow
 import kotlinx.coroutines.CancellationException
@@ -35,7 +38,6 @@ import org.jetbrains.annotations.TestOnly
 import org.jetbrains.plugins.terminal.JBTerminalSystemSettingsProvider
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
-import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationProjectResolver
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -54,13 +56,10 @@ interface TransferableTerminalSession : AutoCloseable {
   val view: TerminalView
 
   /** Replaces the project-specific presentation without restarting the process/session. Must be called on EDT. */
-  fun bind(project: Project, sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver? = null): TerminalView
+  fun bind(project: Project): TerminalView
 
   /** Creates and connects a destination presentation without replacing the current binding. */
-  fun prepareBind(
-    project: Project,
-    sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver? = null,
-  ): PreparedTransferableTerminalBinding
+  fun prepareBind(project: Project): PreparedTransferableTerminalBinding
 
   suspend fun processId(): Long
 
@@ -248,7 +247,6 @@ class TransferableTerminalSessionFactory(private val coroutineScope: CoroutineSc
   suspend fun create(
     project: Project,
     options: ShellStartupOptions,
-    sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver? = null,
     startupFusInfo: TerminalStartupFusInfo? = null,
     deferSessionStartUntilUiShown: Boolean = false,
   ): TransferableTerminalSession {
@@ -256,7 +254,6 @@ class TransferableTerminalSessionFactory(private val coroutineScope: CoroutineSc
       parentScope = coroutineScope,
       initialProject = project,
       requestedOptions = options,
-      sourceNavigationProjectResolver = sourceNavigationProjectResolver,
       startupFusInfo = startupFusInfo,
       deferSessionStartUntilUiShown = deferSessionStartUntilUiShown,
     )
@@ -281,7 +278,6 @@ suspend fun createTransferableTerminalSessionForTest(
     parentScope = parentScope,
     initialProject = initialProject,
     requestedOptions = ShellStartupOptions.Builder().build(),
-    sourceNavigationProjectResolver = null,
     startupFusInfo = null,
     deferSessionStartUntilUiShown = deferSessionStartUntilUiShown,
     sessionStarter = { _, options, scope -> sessionStarter(options, scope) },
@@ -322,7 +318,6 @@ private class TransferableTerminalSessionImpl(
   private suspend fun initialize(
     initialProject: Project,
     requestedOptions: ShellStartupOptions,
-    sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver?,
     deferSessionStartUntilUiShown: Boolean,
   ): TransferableTerminalSessionImpl {
     try {
@@ -332,7 +327,7 @@ private class TransferableTerminalSessionImpl(
       }
       if (deferSessionStartUntilUiShown) {
         withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-          bind(initialProject, sourceNavigationProjectResolver)
+          bind(initialProject)
           scheduleSessionStartOnShow(initialProject, requestedOptions, currentView)
         }
       }
@@ -340,7 +335,7 @@ private class TransferableTerminalSessionImpl(
         startSession(initialProject, requestedOptions)
         check(transitionToRunning()) { "Transferable terminal runtime terminated during startup" }
         withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-          bind(initialProject, sourceNavigationProjectResolver)
+          bind(initialProject)
         }
         check(sessionState.value == TerminalViewSessionState.Running) { "Transferable terminal runtime terminated during startup" }
       }
@@ -374,7 +369,7 @@ private class TransferableTerminalSessionImpl(
       // Launched on the runtime scope so the start survives the component being hidden again.
       coroutineScope.launch(CoroutineName(SESSION_START_NAME)) {
         try {
-          startSession(project, options.builder().initialTermSize(view.awaitLaidOutTermSize()).build())
+          startSession(project, options.builder().initialGridGeometry(view.awaitLaidOutGridGeometry()).build())
           transitionToRunning()
         }
         catch (e: CancellationException) {
@@ -403,9 +398,9 @@ private class TransferableTerminalSessionImpl(
     stateTransitionObserver(TerminalViewSessionState.Terminated)
   }
 
-  override fun bind(project: Project, sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver?): TerminalView {
+  override fun bind(project: Project): TerminalView {
     ThreadingAssertions.assertEventDispatchThread()
-    val prepared = prepareBind(project, sourceNavigationProjectResolver)
+    val prepared = prepareBind(project)
     val committed = prepared.commit() ?: run {
       prepared.close()
       error("Transferable terminal destination project is already disposed")
@@ -414,10 +409,7 @@ private class TransferableTerminalSessionImpl(
     return prepared.view
   }
 
-  override fun prepareBind(
-    project: Project,
-    sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver?,
-  ): PreparedTransferableTerminalBinding {
+  override fun prepareBind(project: Project): PreparedTransferableTerminalBinding {
     ThreadingAssertions.assertEventDispatchThread()
     check(!closed.get()) { "Transferable terminal session is already closed" }
     val projectScope = project.service<TransferableTerminalProjectBindingScope>().coroutineScope
@@ -427,7 +419,6 @@ private class TransferableTerminalSessionImpl(
         settings = JBTerminalSystemSettingsProvider(),
         startupFusInfo = startupFusInfo,
         coroutineScope = bindingScope,
-        sourceNavigationProjectResolver = sourceNavigationProjectResolver,
       )
     }
     val binding = prepared.binding
@@ -495,20 +486,23 @@ private class TransferableTerminalSessionImpl(
     private val nextRuntimeId = AtomicLong(1)
     private const val SESSION_START_NAME = "Transferable terminal session start"
 
+    @OptIn(AwaitCancellationAndInvoke::class)
     suspend fun create(
       parentScope: CoroutineScope,
       initialProject: Project,
       requestedOptions: ShellStartupOptions,
-      sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver?,
       startupFusInfo: TerminalStartupFusInfo?,
       deferSessionStartUntilUiShown: Boolean = false,
       sessionStarter: (Project, ShellStartupOptions, CoroutineScope) -> TerminalSession = { project, options, scope ->
-        startStandardTerminalSession(
+        val started = startStandardTerminalSession(
           project = project,
           options = options,
           scope = scope,
           statisticsProject = null,
-        ).session
+        )
+        // The runtime owns the process: the end of the runtime scope ends it.
+        scope.awaitCancellationAndInvoke { started.processConnector.close() }
+        started.session
       },
       stateTransitionObserver: (TerminalViewSessionState) -> Unit = {},
     ): TransferableTerminalSession {
@@ -520,7 +514,6 @@ private class TransferableTerminalSessionImpl(
       ).initialize(
         initialProject = initialProject,
         requestedOptions = requestedOptions,
-        sourceNavigationProjectResolver = sourceNavigationProjectResolver,
         deferSessionStartUntilUiShown = deferSessionStartUntilUiShown,
       )
     }

@@ -1,7 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.actionSystem.impl
 
-import com.intellij.featureStatistics.FeatureUsageTracker
 import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.ui.UISettings
 import com.intellij.openapi.actionSystem.ActionManager
@@ -10,6 +9,7 @@ import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.actionSystem.ExperimentalIconRendering
 import com.intellij.openapi.actionSystem.KeepPopupOnPerform
 import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
@@ -41,6 +41,8 @@ import com.intellij.util.ui.EmptyIcon
 import com.intellij.util.ui.LafIconLookup.getDisabledIcon
 import com.intellij.util.ui.LafIconLookup.getIcon
 import com.intellij.util.ui.LafIconLookup.getSelectedIcon
+import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.annotations.TestOnly
 import java.awt.event.ActionEvent
 import java.awt.event.ActionListener
 import java.awt.event.InputEvent
@@ -195,14 +197,21 @@ class ActionMenuItem internal constructor(action: AnAction,
 
   private fun updateIcon(presentation: Presentation) {
     isToggled = isToggleable && Toggleable.isSelected(presentation)
-    if (isToggleable && (presentation.icon == null || insideCheckedGroup || !UISettings.getInstance().showIconsInMenus)) {
+    val showIcons = UISettings.getInstance().showIconsInMenus
+    if (!isToggleable && !showIcons) return
+    val darkOverride = menuIconDarkOverride(place, useDarkIcons)
+    val baseIcon = menuIcon(presentation, darkOverride)
+    if (isToggleable && (baseIcon == null || insideCheckedGroup || !showIcons)) {
       if (ActionPlaces.MAIN_MENU == place && MacMenuSettings.isSystemMenu) {
         state = isToggled
         screenMenuItemPeer?.setState(isToggled)
       }
-      val adjustedIcon = adjustIcon(presentation.icon, presentation)
+      val adjustedIcon = adjustIcon(baseIcon, presentation)
       if (adjustedIcon != null) {
         setIcon(adjustedIcon)
+        if (ExperimentalIconRendering.isEnabled) {
+          setDisabledIcon(adjustIcon(menuDisabledIcon(presentation, darkOverride), presentation))
+        }
       }
       else if (isToggled) {
         setToggledIcon()
@@ -213,16 +222,16 @@ class ActionMenuItem internal constructor(action: AnAction,
         setDisabledIcon(EmptyIcon.ICON_16)
       }
     }
-    else if (UISettings.getInstance().showIconsInMenus) {
-      var icon = presentation.icon
+    else {
+      var icon = baseIcon
       if (isToggleable && isToggled && icon != null) {
         icon = PoppedIcon(icon, 16, 16)
       }
-      var disabled = presentation.disabledIcon
+      var disabled = framedDisabledIcon(menuDisabledIcon(presentation, darkOverride), isToggleable && isToggled)
       if (disabled == null) {
         disabled = if (icon == null) null else getDisabledIcon(icon)
       }
-      var selected = presentation.selectedIcon
+      var selected = menuSelectedIcon(presentation, darkOverride)
       if (selected == null) {
         selected = icon
       }
@@ -260,10 +269,6 @@ class ActionMenuItem internal constructor(action: AnAction,
   override fun isSelected(): Boolean = isToggled
 
   private fun performAction(modifiers: Int) {
-    val id = ActionManager.getInstance().getId(actionRef.getAction())
-    if (id != null) {
-      FeatureUsageTracker.getInstance().triggerFeatureUsed("context.menu.click.stats.${id.replace(' ', '.')}")
-    }
     IdeFocusManager.findInstanceByContext(context).runOnOwnContext(context) {
       val action = actionRef.getAction()
       val currentEvent = IdeEventQueue.getInstance().trueCurrentEvent
@@ -289,3 +294,21 @@ internal fun JMenuItem.setToggledIcon() {
   setSelectedIcon(selectedCheckmark)
   setDisabledIcon(disabledCheckmark)
 }
+
+/** The [ActionMenuItem] constructor is internal, so tests in other modules create an item here. */
+@TestOnly
+@ApiStatus.Internal
+fun createActionMenuItemForTest(
+  action: AnAction,
+  place: String = "TestPlace",
+  insideCheckedGroup: Boolean = false,
+): ActionMenuItem =
+  ActionMenuItem(
+    action,
+    DataContext.EMPTY_CONTEXT,
+    place,
+    ActionUiKind.POPUP,
+    enableMnemonics = false,
+    insideCheckedGroup = insideCheckedGroup,
+    useDarkIcons = false,
+  )

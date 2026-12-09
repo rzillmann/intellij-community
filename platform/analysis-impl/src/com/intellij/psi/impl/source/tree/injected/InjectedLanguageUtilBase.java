@@ -8,13 +8,11 @@ import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.Pair;
-import com.intellij.openapi.util.ProperTextRange;
 import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.Trinity;
@@ -41,9 +39,11 @@ import com.intellij.psi.util.CachedValuesManager;
 import com.intellij.psi.util.PsiModificationTracker;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.PsiUtilCore;
+import com.intellij.psi.util.PsiVersioningService;
 import com.intellij.psi.util.ReadActionCache;
 import com.intellij.reference.SoftReference;
 import com.intellij.testFramework.LightVirtualFile;
+import com.intellij.util.InjectionUtils;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.containers.ConcurrentList;
 import com.intellij.util.containers.ContainerUtil;
@@ -86,14 +86,6 @@ public class InjectedLanguageUtilBase {
     return host;
   }
 
-  private static final Key<List<? extends TokenInfo>> HIGHLIGHT_TOKENS = Key.create("HIGHLIGHT_TOKENS");
-  static List<? extends TokenInfo> getHighlightTokens(@NotNull PsiFile file) {
-    return file.getUserData(HIGHLIGHT_TOKENS);
-  }
-  static void setHighlightTokens(@NotNull PsiFile file, @NotNull List<? extends TokenInfo> tokens) {
-    file.putUserData(HIGHLIGHT_TOKENS, tokens);
-  }
-
   public static String getUnescapedText(@NotNull PsiFile file, @Nullable PsiElement startElement, @Nullable PsiElement endElement) {
     InjectedLanguageManager manager = InjectedLanguageManager.getInstance(file.getProject());
     if (manager.getInjectionHost(file) == null) {
@@ -119,12 +111,6 @@ public class InjectedLanguageUtilBase {
       }
     });
     return sb.toString();
-  }
-
-  record TokenInfo(@NotNull IElementType type,
-                   @NotNull ProperTextRange rangeInsideInjectionHost,
-                   int shredIndex,
-                   @NotNull TextAttributesKey @NotNull [] textAttributesKeys) {
   }
 
   public static Place getShreds(@NotNull PsiFile injectedFile) {
@@ -159,6 +145,7 @@ public class InjectedLanguageUtilBase {
                                   @NotNull PsiFile containingFile,
                                   boolean probeUp,
                                   @NotNull PsiLanguageInjectionHost.InjectedPsiVisitor visitor) {
+    if (!InjectionUtils.shouldInjectIntoFile(containingFile)) return false;
     //do not inject into nonphysical files except during completion
     if (!containingFile.isPhysical() && containingFile.getOriginalFile() == containingFile) {
       PsiElement context = InjectedLanguageManager.getInstance(containingFile.getProject()).getInjectionHost(containingFile);
@@ -251,13 +238,18 @@ public class InjectedLanguageUtilBase {
     if (injectedManager == null) return;
     InjectionResult result = null;
     PsiElement current;
+    boolean hasRejections = false;
 
     for (current = element; current != null && current != hostPsiFile && !(current instanceof PsiDirectory); ) {
       ProgressManager.checkCanceled();
       if ("EL".equals(current.getLanguage().getID())) break;
       result = SoftReference.deref(current.getUserData(INJECTED_PSI));
       if (result == null || !result.isModCountUpToDate() || !result.isValid()) {
-        result = injectedManager.processInPlaceInjectorsFor(hostPsiFile, current);
+        PsiElement host = current;
+        PsiVersioningService.Caches.CountedRejections<InjectionResult> counted =
+          PsiVersioningService.Caches.countRejections(() -> injectedManager.processInPlaceInjectorsFor(hostPsiFile, host));
+        result = counted.getValue();
+        hasRejections |= counted.getHasRejections();
         preventResultFromGCWhileInjectedPsiIsReachable(result);
       }
 
@@ -296,7 +288,7 @@ public class InjectedLanguageUtilBase {
       }
     }
 
-    if (element != current && (probeUp || result != null)) {
+    if (element != current && (probeUp || result != null) && !hasRejections) {
       cacheResults(element, current, hostPsiFile, result);
     }
   }

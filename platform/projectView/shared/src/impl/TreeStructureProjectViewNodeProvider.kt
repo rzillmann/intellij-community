@@ -4,6 +4,7 @@
 package com.intellij.platform.projectView.impl
 
 import com.intellij.ide.projectView.NodeSortKey
+import com.intellij.ide.projectView.ProjectViewNode
 import com.intellij.ide.projectView.impl.AbstractProjectTreeStructure
 import com.intellij.ide.projectView.impl.GroupByTypeComparator
 import com.intellij.ide.projectView.impl.nodes.AbstractModuleNode
@@ -12,9 +13,14 @@ import com.intellij.ide.projectView.impl.nodes.getVirtualFileForNodeOrItsPSI
 import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.ide.util.treeView.AbstractTreeStructure
 import com.intellij.ide.util.treeView.NodeDescriptor
+import com.intellij.ide.util.treeView.PathElementIdProvider
 import com.intellij.ide.util.treeView.PresentableNodeDescriptor
+import com.intellij.ide.util.treeView.TreeState
 import com.intellij.ide.util.treeView.ValidateableNode
 import com.intellij.openapi.application.readAction
+import com.intellij.openapi.diagnostic.debug
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.projectView.pane.BackendProjectViewNodeModel
@@ -44,11 +50,17 @@ interface TreeStructureProjectViewNode : ProjectViewNodeUserObject {
   }
 }
 
-private data class TreeStructureProjectViewNodeImpl(
+/**
+ * @param slowData the data that needs a read action, as the full model of the node computed it.
+ * It is not part of [equals], so the pane matches all copies of one node.
+ */
+private class TreeStructureProjectViewNodeImpl(
+  override val name: String,
   val element: Any,
   override val elementDescriptor: NodeDescriptor<*>,
   val isRoot: Boolean,
-) : TreeStructureProjectViewNode {
+  val slowData: TreeStructureProjectViewNodeSlowData = TreeStructureProjectViewNodeSlowData.EMPTY,
+) : TreeStructureProjectViewNode, PathElementIdProvider {
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   fun canNavigate(): Boolean {
     return (elementDescriptor as? Navigatable)?.canNavigate() == true
@@ -78,6 +90,59 @@ private data class TreeStructureProjectViewNodeImpl(
   fun shouldBeInitiallyExpanded(): Boolean {
     return (elementDescriptor as? AbstractTreeNode<*>)?.shouldBeInitiallyExpanded() == true
   }
+  
+  fun isSynthetic(): Boolean {
+    return (elementDescriptor as? ProjectViewNode<*>)?.isSynthetic == true
+  }
+
+  /** Returns a copy of this node with [slowData]. The copy is equal to this node. */
+  fun withSlowData(slowData: TreeStructureProjectViewNodeSlowData): TreeStructureProjectViewNodeImpl {
+    return TreeStructureProjectViewNodeImpl(name, element, elementDescriptor, isRoot, slowData)
+  }
+
+  override fun getVirtualFiles(): List<VirtualFile> = getVirtualFile()?.let { listOf(it) } ?: slowData.roots
+
+  override fun getPathElementType(): String = TreeState.calcType(elementDescriptor)
+
+  override fun getPathElementId(): String = TreeState.calcId(elementDescriptor)
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (javaClass != other?.javaClass) return false
+
+    other as TreeStructureProjectViewNodeImpl
+
+    if (elementDescriptor != other.elementDescriptor) return false
+
+    return true
+  }
+
+  override fun hashCode(): Int {
+    return elementDescriptor.hashCode()
+  }
+
+  override fun toString(): String {
+    return "TreeStructureProjectViewNodeImpl(name='$name', element=$element, elementDescriptor=$elementDescriptor, isRoot=$isRoot)"
+  }
+}
+
+/**
+ * The data of a node that needs a read action.
+ * [TreeStructureProjectViewNodeProvider] computes it for each full model.
+ * So [TreeStructureProjectViewNodeImpl.getVirtualFiles] needs no read action.
+ */
+private class TreeStructureProjectViewNodeSlowData(val roots: List<VirtualFile>) {
+  companion object {
+    val EMPTY: TreeStructureProjectViewNodeSlowData = TreeStructureProjectViewNodeSlowData(roots = emptyList())
+
+    /** Takes the [ProjectViewNode.getRoots] of a node without a file. */
+    @RequiresReadLock
+    fun compute(node: TreeStructureProjectViewNodeImpl): TreeStructureProjectViewNodeSlowData {
+      if (node.getVirtualFile() != null) return EMPTY
+      val roots = (node.elementDescriptor as? ProjectViewNode<*>)?.roots?.toList().orEmpty()
+      return TreeStructureProjectViewNodeSlowData(roots)
+    }
+  }
 }
 
 @ApiStatus.Experimental
@@ -102,16 +167,20 @@ class TreeStructureProjectViewNodeProvider(
     parent as TreeStructureProjectViewNodeImpl?
     return read {
       if (parent == null) {
+        LOG.debug { "Retrieving the root" }
         val root = structure.getRoot()
-        root.elementDescriptor.update()
+        LOG.debug { "The root is $root" }
         listOf(root)
       }
       else {
-        if (!structure.isValid(parent)) return@read null
-        val children = structure.getChildren(parent)
-        for (child in children) {
-          child.elementDescriptor.update() // sadly, needed for the comparator
+        LOG.debug { "Retrieving the children of $parent" }
+        if (!structure.isValid(parent)) {
+          LOG.debug { "The node is no longer valid" }
+          return@read null
         }
+        val children = structure.getChildren(parent)
+        LOG.debug { "Retrieved ${children.size} children" }
+        LOG.trace { "The children are $children" }
         children.sortedWith { node1, node2 -> comparator.compare(node1.elementDescriptor, node2.elementDescriptor) }
       }
     }
@@ -152,6 +221,7 @@ class TreeStructureProjectViewNodeProvider(
       nodeBuilder.setIsDirectory(node.isDirectory())
       nodeBuilder.setExpandOnDoubleClick(node.isExpandOnDoubleClick())
       nodeBuilder.setShouldBeInitiallyExpanded(node.shouldBeInitiallyExpanded())
+      nodeBuilder.setIsSynthetic(node.isSynthetic())
     }
   }
 
@@ -161,7 +231,8 @@ class TreeStructureProjectViewNodeProvider(
     fastModel: BackendProjectViewNodeModel<TreeStructureProjectViewNodeImpl>,
   ): BackendProjectViewNodeModel<TreeStructureProjectViewNodeImpl>? = read {
     if (!structure.isValid(node)) return@read null
-    buildProjectViewNodeModel(id, node) { nodeBuilder ->
+    val fullNode = node.withSlowData(TreeStructureProjectViewNodeSlowData.compute(node))
+    buildProjectViewNodeModel(id, fullNode) { nodeBuilder ->
       nodeBuilder.setModel(fastModel)
       nodeBuilder.buildPresentation { presentationBuilder -> 
         presentationBuilder.setLeaf(computeIsLeaf(node))
@@ -191,7 +262,7 @@ class TreeStructureProjectViewNodeProvider(
     return when (structure.getLeafState(validNode)) {
       LeafState.ALWAYS -> true
       LeafState.NEVER -> false
-      else -> structure.getChildren(validNode).isEmpty()
+      else -> !structure.hasChildren(validNode)
     }
   }
 
@@ -221,9 +292,12 @@ private class TypesafeTreeStructure(
   fun getRoot(): TreeStructureProjectViewNodeImpl {
     ThreadingAssertions.assertReadAccess()
     val rootElement = structure.rootElement
+    val elementDescriptor = structure.createDescriptor(rootElement, null)
+    elementDescriptor.update()
     return TreeStructureProjectViewNodeImpl(
+      name = "",
       element = rootElement,
-      elementDescriptor = structure.createDescriptor(rootElement, null),
+      elementDescriptor = elementDescriptor,
       isRoot = true,
     )
   }
@@ -233,12 +307,24 @@ private class TypesafeTreeStructure(
     val validParent = parent.takeIf { isValid(it) } ?: return emptyList()
     val parentDescriptor = validParent.elementDescriptor
     return structure.getChildElements(validParent.element).map {
+      val elementDescriptor = structure.createDescriptor(it, parentDescriptor)
+      // It can be slow, but unavoidable at the moment:
+      // 1. the comparator needs it;
+      // 2. we need it to get the node name before the full model is created.
+      elementDescriptor.update()
       TreeStructureProjectViewNodeImpl(
+        name = (elementDescriptor as? PresentableNodeDescriptor<*>)?.name ?: "",
         element = it,
-        elementDescriptor = structure.createDescriptor(it, parentDescriptor),
+        elementDescriptor = elementDescriptor,
         isRoot = false,
       )
     }
+  }
+
+  fun hasChildren(parent: TreeStructureProjectViewNodeImpl): Boolean {
+    ThreadingAssertions.assertReadAccess()
+    val validParent = parent.takeIf { isValid(it) } ?: return false
+    return structure.getChildElements(validParent.element).isNotEmpty()
   }
 
   fun isValid(node: TreeStructureProjectViewNodeImpl): Boolean {
@@ -255,3 +341,5 @@ private class TypesafeTreeStructure(
     return structure.getLeafState(node.element)
   }
 }
+
+private val LOG = logger<TreeStructureProjectViewNodeProvider>()

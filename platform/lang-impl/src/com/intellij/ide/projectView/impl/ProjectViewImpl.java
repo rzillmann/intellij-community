@@ -6,6 +6,7 @@ import com.intellij.ide.CopyPasteDelegator;
 import com.intellij.ide.IdeBundle;
 import com.intellij.ide.IdeView;
 import com.intellij.ide.SelectInTarget;
+import com.intellij.ide.actions.ViewInplaceCommentsListener;
 import com.intellij.ide.bookmark.BookmarksListener;
 import com.intellij.ide.impl.ProjectViewSelectInTarget;
 import com.intellij.ide.projectView.HelpID;
@@ -54,6 +55,8 @@ import com.intellij.openapi.editor.ex.EditorEventMulticasterEx;
 import com.intellij.openapi.editor.ex.FocusChangeListener;
 import com.intellij.openapi.extensions.ExtensionPointListener;
 import com.intellij.openapi.extensions.PluginDescriptor;
+import com.intellij.openapi.extensions.TechnologyAwareProjectExtensionPointName;
+import com.intellij.openapi.extensions.TechnologyFilter;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl;
@@ -64,6 +67,7 @@ import com.intellij.openapi.options.advanced.AdvancedSettings;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbAwareToggleAction;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.project.impl.ProjectFrameAllocatorKt;
 import com.intellij.openapi.ui.SimpleToolWindowPanel;
 import com.intellij.openapi.ui.SplitterProportionsData;
 import com.intellij.openapi.util.ActionCallback;
@@ -82,6 +86,7 @@ import com.intellij.openapi.wm.ToolWindowContentUiType;
 import com.intellij.openapi.wm.ToolWindowId;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService;
+import com.intellij.openapi.wm.ex.ProjectFrameCapability;
 import com.intellij.openapi.wm.ex.ToolWindowEx;
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener;
 import com.intellij.openapi.wm.impl.content.ToolWindowContentUi;
@@ -101,7 +106,6 @@ import com.intellij.ui.content.ContentManagerEvent;
 import com.intellij.ui.content.ContentManagerListener;
 import com.intellij.ui.switcher.QuickActionProvider;
 import com.intellij.ui.tree.TreeVisitor;
-import com.intellij.ui.treeStructure.ProjectViewUpdateCause;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.IJSwingUtilities;
@@ -114,6 +118,7 @@ import com.intellij.util.progress.CancellationUtil;
 import com.intellij.util.ui.EDT;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.util.ui.tree.TreeUtil;
+import kotlin.Unit;
 import org.jdom.Element;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.CalledInAny;
@@ -142,6 +147,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
@@ -150,12 +157,14 @@ import java.util.function.Supplier;
 import static com.intellij.application.options.OptionId.PROJECT_VIEW_SHOW_VISIBILITY_ICONS;
 import static com.intellij.ide.projectView.impl.SelectInProjectViewImplKt.selectInProjectViewLog;
 import static com.intellij.ide.scratch.ScratchTreeStructureProvider.SCRATCHES_NODE_SETTING;
-import static com.intellij.ui.tree.project.ProjectViewUpdateCauseUtilKt.guessProjectViewUpdateCauseByCaller;
 import static com.intellij.ui.treeStructure.Tree.AUTO_SCROLL_FROM_SOURCE_BLOCKED;
 
 @State(name = "ProjectView", storages = @Storage(StoragePathMacros.PRODUCT_WORKSPACE_FILE), getStateRequiresEdt = true)
 public class ProjectViewImpl extends ProjectView implements PersistentStateComponent<Element>, QuickActionProvider, BusyObject {
   private static final Logger LOG = Logger.getInstance(ProjectViewImpl.class);
+  /** The panes applicable to a project: the ones whose techs the project has enabled. */
+  private static final TechnologyAwareProjectExtensionPointName<AbstractProjectViewPane> TECH_AWARE_PANES =
+    new TechnologyAwareProjectExtensionPointName<>(AbstractProjectViewPane.EP);
   private static final Key<String> ID_KEY = Key.create("pane-id");
   private static final Key<String> SUB_ID_KEY = Key.create("pane-sub-id");
   public static final @NonNls String ANDROID_VIEW_ID = "AndroidView";
@@ -175,6 +184,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
   private boolean firstShow = true;
 
   private final ProjectViewState currentState;
+  private final ProjectViewFrontendState frontendState;
   // + options
   private final Option abbreviatePackageNames = new Option() {
     @Override
@@ -212,7 +222,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
   private final Option myAutoscrollFromSource = new Option() {
     @Override
     public boolean isSelected() {
-      return currentState.getAutoscrollFromSource();
+      return frontendState.getAutoscrollFromSource();
     }
 
     @Override
@@ -221,6 +231,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
         return;
       }
 
+      frontendState.setAutoscrollFromSource(selected);
       currentState.setAutoscrollFromSource(selected);
       getDefaultState().setAutoscrollFromSource(selected);
       getGlobalOptions().setAutoscrollFromSource(selected);
@@ -234,7 +245,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
   private final Option myAutoscrollToSource = new Option() {
     @Override
     public boolean isSelected() {
-      return currentState.getAutoscrollToSource();
+      return frontendState.getAutoscrollToSource();
     }
 
     @Override
@@ -243,6 +254,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
         return;
       }
 
+      frontendState.setAutoscrollToSource(selected);
       currentState.setAutoscrollToSource(selected);
       getDefaultState().setAutoscrollToSource(selected);
       getGlobalOptions().setAutoscrollToSource(selected);
@@ -252,12 +264,13 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
   private final Option myOpenDirectoriesWithSingleClick = new Option() {
     @Override
     public boolean isSelected() {
-      return currentState.getOpenDirectoriesWithSingleClick();
+      return frontendState.getOpenDirectoriesWithSingleClick();
     }
 
     @Override
     public void setSelected(boolean selected) {
       if (project.isDisposed()) return;
+      frontendState.setOpenDirectoriesWithSingleClick(selected);
       currentState.setOpenDirectoriesWithSingleClick(selected);
       getDefaultState().setOpenDirectoriesWithSingleClick(selected);
       getGlobalOptions().setOpenDirectoriesWithSingleClick(selected);
@@ -602,6 +615,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
   private static final String ATTRIBUTE_ID = "id";
   private JPanel viewContentPanel;
   private static final Comparator<AbstractProjectViewPane> PANE_WEIGHT_COMPARATOR = Comparator.comparingInt(AbstractProjectViewPane::getWeight);
+  private static final int OTHER_PANES_TIMEOUT_SECONDS = 10;
   private final JComponent myDataProvider;
   private final SplitterProportionsData splitterProportions = new SplitterProportionsDataImpl();
   private final Map<String, Element> myUninitializedPaneState = new HashMap<>();
@@ -614,6 +628,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
   public ProjectViewImpl(@NotNull Project project) {
     this.project = project;
     currentState = ProjectViewState.getInstance(project);
+    frontendState = ProjectViewFrontendState.getInstance(project);
 
     constructUi();
 
@@ -660,20 +675,23 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
 
     AbstractProjectViewPane.EP.addExtensionPointListener(project, new ExtensionPointListener<>() {
       @Override
-      public void extensionAdded(@NotNull AbstractProjectViewPane extension, @NotNull PluginDescriptor pluginDescriptor) {
-        reloadPanes();
-      }
-
-      @Override
       public void extensionRemoved(@NotNull AbstractProjectViewPane extension, @NotNull PluginDescriptor pluginDescriptor) {
         if (idToPane.containsKey(extension.getId()) || uninitializedPanes.contains(extension)) {
-          reloadPanes();
+          reloadPanes(); // detaches the pane: the point does not give it anymore
         }
-        else {
-          Disposer.dispose(extension);
-        }
+        // the view disposes a pane when it stops being an extension, attached or not; this is the only place that does
+        Disposer.dispose(extension);
       }
     }, project);
+    // the attached panes follow the techs of the project and the loaded plugins alike: one reload for both causes
+    TECH_AWARE_PANES.addChangeListener(project, project, _ -> reloadPanes());
+
+    // the icon providers that apply to the project follow its techs
+    ApplicationManager.getApplication().getMessageBus().connect(project).subscribe(TechnologyFilter.TOPIC, changed -> {
+      if (project.equals(changed)) {
+        ApplicationManager.getApplication().invokeLater(this::refresh, project.getDisposed());
+      }
+    });
   }
 
   static final class MyToolWindowManagerListener implements ToolWindowManagerListener {
@@ -892,6 +910,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
       myUninitializedPaneState.put(idToRemove, oldPaneState);
     }
     uninitializedPanes.remove(pane);
+    mySelectInTargets.remove(idToRemove);
 
     if (isBackendMode) {
       idToPane.remove(idToRemove);
@@ -907,7 +926,6 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
       }
     }
     idToPane.remove(idToRemove);
-    mySelectInTargets.remove(idToRemove);
     viewSelectionChanged();
   }
 
@@ -1157,7 +1175,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
     MessageBusConnection connection = project.getMessageBus().connect();
     var loadStatisticsReporter = new ProjectViewInitReporter(connection);
     connection.subscribe(ProjectViewListener.TOPIC, loadStatisticsReporter);
-    project.getService(ProjectViewInitNotifier.class).initStarted();
+    ProjectViewInitNotifier.getInstance(project).initStarted();
 
     actionGroup = new DefaultActionGroup();
 
@@ -1173,7 +1191,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
     GuiUtils.replaceJSplitPaneWithIDEASplitter(panel);
     SwingUtilities.invokeLater(() -> splitterProportions.restoreSplitterProportions(panel));
 
-    if (loadPaneExtensions) {
+    if (loadPaneExtensions && !addDefaultPaneOfWelcomeProject()) {
       ensurePanesLoaded();
     }
     isInitialized = true;
@@ -1217,6 +1235,15 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
         }
       }, project);
     }
+    ApplicationManager.getApplication().getMessageBus().connect(project).subscribe(ViewInplaceCommentsListener.TOPIC, new ViewInplaceCommentsListener() {
+      @Override
+      public void settingChanged() {
+        var pane = getCurrentProjectViewPane();
+        if (pane != null) {
+          pane.updateFromRoot(true);
+        }
+      }
+    });
   }
   
   @ApiStatus.Internal
@@ -1262,8 +1289,9 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
     idToPane.forEach((id, pane) -> oldPanes.put(pane, pane == newPanes.get(id)));
     oldPanes.forEach((pane, exists) -> {
       if (Boolean.FALSE.equals(exists)) {
+        // detached, not disposed: a pane of a disabled tech is given back by the point when the tech is enabled again,
+        // and a pane that left the point is disposed by the extension point listener
         removeProjectPane(pane);
-        Disposer.dispose(pane);
       }
     });
     for (AbstractProjectViewPane pane : newPanes.values()) {
@@ -1293,7 +1321,8 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
     try {
       for (AbstractProjectViewPane pane : loadPanes().values()) {
         try {
-          if (pane.isInitiallyVisible()) {
+          // the default pane of a welcome-experience project can be added already
+          if (pane.isInitiallyVisible() && idToPane.get(pane.getId()) != pane && !uninitializedPanes.contains(pane)) {
             addProjectPane(pane);
           }
         }
@@ -1308,9 +1337,47 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
     }
   }
 
+  /**
+   * Adds only the default pane of a welcome-experience project, so its frame does not wait for every pane extension.
+   * The other panes are added once the frame content has painted or after a timeout,
+   * and earlier when a pane that is not added yet or a select-in target is asked for.
+   * The paint or the dispose of the project cancels the timeout.
+   *
+   * @return false when the project is not a welcome-experience one or has no initially visible default pane
+   */
+  private boolean addDefaultPaneOfWelcomeProject() {
+    checkLock();
+    if (!ApplicationManager.getApplication().getService(ProjectFrameCapabilitiesService.class)
+      .has(project, ProjectFrameCapability.WELCOME_EXPERIENCE)) {
+      return false;
+    }
+
+    AbstractProjectViewPane defaultPane = TECH_AWARE_PANES.findFirstSafe(project, pane -> pane.isDefaultPane(project));
+    if (defaultPane == null || !defaultPane.isInitiallyVisible()) {
+      return false;
+    }
+
+    applyUninitializedPaneState(defaultPane);
+    doAddProjectPane(defaultPane, false);
+
+    Runnable addOtherPanes = () -> ApplicationManager.getApplication().invokeLater(this::ensurePanesLoaded, project.getDisposed());
+    ScheduledFuture<?> timeout =
+      AppExecutorUtil.getAppScheduledExecutorService().schedule(addOtherPanes, OTHER_PANES_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    // the deferred is cancelled when the project is disposed
+    ProjectFrameAllocatorKt.getOrCreateFrameContentPaintedDeferred(project).invokeOnCompletion(cause -> {
+      timeout.cancel(false);
+      if (cause == null) {
+        addOtherPanes.run();
+      }
+      return Unit.INSTANCE;
+    });
+    return true;
+  }
+
   private @NotNull Map<String, AbstractProjectViewPane> loadPanes() {
     Map<String, AbstractProjectViewPane> map = new LinkedHashMap<>();
-    List<AbstractProjectViewPane> toSort = new ArrayList<>(AbstractProjectViewPane.EP.getExtensions(project));
+    // the panes applicable to the project: the ones whose techs the project has enabled
+    List<AbstractProjectViewPane> toSort = new ArrayList<>(TECH_AWARE_PANES.extensionList(project));
     toSort.sort(PANE_WEIGHT_COMPARATOR);
     isExtensionsLoaded = true; // safe code starts here, must not throw exceptions or the project view will be empty forever
     for (AbstractProjectViewPane pane : toSort) {
@@ -1387,7 +1454,10 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
 
   protected void createTabActions(@NotNull List<? super AnAction> tabActions) {
     AnAction action = ActionManager.getInstance().getAction("ProjectViewTabToolbar");
-    if (action != null) tabActions.add(action);
+    // An empty group gets no toolbar: the first update of a new toolbar can block the EDT for the fast-track timeout.
+    if (action != null && !(action instanceof DefaultActionGroup group && group.getChildrenCount() == 0)) {
+      tabActions.add(action);
+    }
   }
 
   protected boolean isShowMembersOptionSupported() {
@@ -1401,12 +1471,18 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
       return null;
     }
 
-    if (!ApplicationManager.getApplication().isUnitTestMode()) {
-      // most tests don't need all panes to be loaded
-      ensurePanesLoaded();
+    AbstractProjectViewPane pane = findAddedPane(id);
+    // most tests don't need all panes to be loaded
+    if (pane != null || ApplicationManager.getApplication().isUnitTestMode()) {
+      return pane;
     }
 
-    final AbstractProjectViewPane pane = idToPane.get(id);
+    ensurePanesLoaded();
+    return findAddedPane(id);
+  }
+
+  private @Nullable AbstractProjectViewPane findAddedPane(@NotNull String id) {
+    AbstractProjectViewPane pane = idToPane.get(id);
     if (pane != null) {
       return pane;
     }
@@ -1432,17 +1508,11 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
 
   @Override
   public void refresh() {
-    refresh(guessProjectViewUpdateCauseByCaller(ProjectViewImpl.class));
-  }
-
-  @ApiStatus.Internal
-  @Override
-  public void refresh(@NotNull ProjectViewUpdateCause cause) {
     AbstractProjectViewPane currentProjectViewPane = getCurrentProjectViewPane();
     if (currentProjectViewPane != null) {
       // may be null for e.g. default project
       IconDeferrer.getInstance().clearCache(); // icons may have changed
-      currentProjectViewPane.updateFromRoot(false, cause);
+      currentProjectViewPane.updateFromRoot(false);
     }
   }
 
@@ -1681,12 +1751,9 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
 
   @Override
   public @NotNull String getDefaultViewId() {
-    for (AbstractProjectViewPane extension : AbstractProjectViewPane.EP.getExtensions(project)) {
-      if (extension.isDefaultPane(project)) {
-        return extension.getId();
-      }
-    }
-    return ProjectViewPane.ID;
+    // instantiates the panes only up to the default one
+    AbstractProjectViewPane defaultPane = TECH_AWARE_PANES.findFirstSafe(project, pane -> pane.isDefaultPane(project));
+    return defaultPane == null ? ProjectViewPane.ID : defaultPane.getId();
   }
 
   private void readPaneState(@NotNull Element panesElement) {
@@ -2197,7 +2264,7 @@ public class ProjectViewImpl extends ProjectView implements PersistentStateCompo
         if (withComparator) {
           pane.installComparator();
         }
-        pane.updateFromRoot(false, ProjectViewUpdateCause.SETTINGS);
+        pane.updateFromRoot(false);
         if (info != null) {
           info.apply(pane);
         }

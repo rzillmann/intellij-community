@@ -21,17 +21,23 @@ import com.intellij.lang.Language
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationListener
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.remoting.ActionRemoteBehaviorSpecification
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.editor.impl.ImaginaryEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
@@ -82,7 +88,7 @@ private fun showParameterHintsDialog(e: AnActionEvent, getPattern: (HintInfo?) -
   val editor = e.getData(CommonDataKeys.EDITOR) ?: return
 
   val fileLanguage = file.language
-  val fileLanguageProvider = InlayParameterHintsExtension.forLanguage(fileLanguage) ?: return
+  val fileLanguageProvider = InlayParameterHintsExtension.forLanguage(fileLanguage, file.project) ?: return
 
   val offset = editor.caretModel.offset
   val info = getHintInfoFromProvider(offset, file, editor)
@@ -119,7 +125,7 @@ class AddToExcludeListCurrentMethodIntention : IntentionAction, LowPriorityActio
 
   override fun isAvailable(project: Project, editor: Editor, psiFile: PsiFile): Boolean {
     val language = psiFile.language
-    val hintsProvider = InlayParameterHintsExtension.forLanguage(language) ?: return false
+    val hintsProvider = InlayParameterHintsExtension.forLanguage(language, project) ?: return false
     return hintsProvider.isBlackListSupported
            && hasEditorParameterHintAtOffset(editor, psiFile)
            && isMethodHintAtOffset(editor, psiFile)
@@ -204,7 +210,7 @@ class DisableCustomHintsOption: IntentionAction, LowPriorityAction {
   override fun getFamilyName(): String = CodeInsightBundle.message("inlay.hints.intention.family.name")
 
   override fun isAvailable(project: Project, editor: Editor, psiFile: PsiFile): Boolean {
-    InlayParameterHintsExtension.forLanguage(psiFile.language) ?: return false
+    InlayParameterHintsExtension.forLanguage(psiFile.language, project) ?: return false
     if (!hasEditorParameterHintAtOffset(editor, psiFile)) return false
 
     val option = getOptionHintAtOffset(editor, psiFile) ?: return false
@@ -248,7 +254,7 @@ class EnableCustomHintsOption: IntentionAction, HighPriorityAction {
     if(!isParameterHintsEnabledForLanguage(language)) return false
     if (editor !is EditorImpl) return false
 
-    InlayParameterHintsExtension.forLanguage(psiFile.language) ?: return false
+    InlayParameterHintsExtension.forLanguage(psiFile.language, project) ?: return false
 
     val option = getDisabledOptionInfoAtCaretOffset(editor, psiFile) ?: return false
     lastOptionName = option.optionName
@@ -260,7 +266,7 @@ class EnableCustomHintsOption: IntentionAction, HighPriorityAction {
     val offset = editor.caretModel.offset
 
     val element = file.findElementAt(offset) ?: return null
-    val provider = InlayParameterHintsExtension.forLanguage(file.language) ?: return null
+    val provider = InlayParameterHintsExtension.forLanguage(file.language, file.project) ?: return null
 
     val target = PsiTreeUtil.findFirstParent(element) { it is PsiFile
                                                         || provider.hasDisabledOptionHintInfo(it, file) }
@@ -358,7 +364,7 @@ private fun getHintInfoFromProvider(offset: Int, file: PsiFile, editor: Editor):
 private fun getInfoForElement(file: PsiFile,
                               element: PsiElement?,
                               editor: Editor): HintInfo? {
-  val provider = InlayParameterHintsExtension.forLanguage(file.language) ?: return null
+  val provider = InlayParameterHintsExtension.forLanguage(file.language, file.project) ?: return null
 
   val method = PsiTreeUtil.findFirstParent(element) {
     it is PsiFile
@@ -370,3 +376,31 @@ private fun getInfoForElement(file: PsiFile,
 }
 
 private fun MethodInfo.toPattern(): String = this.fullyQualifiedName + '(' + this.paramNames.joinToString(",") + ')'
+
+@ApiStatus.Internal
+fun parameterHintContextMenuGroup(inlay: Inlay<*>): ActionGroup? {
+
+  val base: ActionGroup? = (ActionManager.getInstance().getAction("ParameterNameHints") as? ActionGroup)
+
+  if (InlayContextMenuContributor.EP_NAME.extensionList.isEmpty()) return base
+
+  val editor = inlay.editor
+  val project = editor.project ?: return base
+  val language = runReadActionBlocking {
+    PsiDocumentManager.getInstance(project).getCachedPsiFile(editor.document)?.language
+  }?.let { getLanguageForSettingKey(it) } ?: return base
+
+  val key = runReadActionBlocking {
+    val psiFile = PsiDocumentManager.getInstance(project).getCachedPsiFile(editor.document) ?: return@runReadActionBlocking null
+    val optionInfo = getHintInfoFromProvider(inlay.offset, psiFile, editor) as? HintInfo.OptionInfo ?: return@runReadActionBlocking null
+    ParameterHintSettingsKey(language = language, optionId = optionInfo.optionId)
+  } ?: return base
+
+  val extra = InlayContextMenuContributor.EP_NAME.extensionList.firstNotNullOfOrNull { it.contribute(key) } ?: return base
+
+  return DefaultActionGroup().apply {
+    add(extra)
+    addSeparator()
+    base?.let { add(it) }
+  }
+}

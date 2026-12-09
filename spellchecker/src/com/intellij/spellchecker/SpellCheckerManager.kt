@@ -7,6 +7,7 @@ import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.command.undo.BasicUndoableAction
@@ -15,7 +16,9 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.fileEditor.FileEditorComposite
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.Project
@@ -61,8 +64,11 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.io.computeDetached
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus.Internal
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.function.Consumer
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -99,12 +105,19 @@ class SpellCheckerManager @Internal constructor(@Internal val project: Project, 
   init {
     fullConfigurationReload()
 
-    StandardFileSystems.local().addVirtualFileListener(CustomDictFileListener(project = project, manager = this), this)
-    StandardFileSystems.local().addVirtualFileListener(ProjectDictFileListener(this), this)
     BUNDLED_EP_NAME.addChangeListener(coroutineScope) { fillEngineDictionary(spellChecker) }
     RuntimeDictionaryProvider.EP_NAME.addChangeListener(coroutineScope) { fillEngineDictionary(spellChecker) }
     CustomDictionaryProvider.EP_NAME.addChangeListener(coroutineScope) { fillEngineDictionary(spellChecker) }
-    addUserDictionaryChangedListener({ DictionaryModificationTracker.getInstance(project).incModificationCount() }, this)
+    coroutineScope.launch(Dispatchers.EDT) {
+      if (project.isDisposed) {
+        return@launch
+      }
+      val manager = this@SpellCheckerManager
+      StandardFileSystems.local().addVirtualFileListener(CustomDictFileListener(project = project, manager = manager), manager)
+      StandardFileSystems.local().addVirtualFileListener(ProjectDictFileListener(manager), manager)
+      AppDictionaryState.getInstance().addAppDictListener({ restartInspections("SpellCheckerManager.addAppDictListener") }, manager)
+      addUserDictionaryChangedListener({ DictionaryModificationTracker.getInstance(project).incModificationCount() }, manager)
+    }
   }
 
   companion object {
@@ -147,7 +160,7 @@ class SpellCheckerManager @Internal constructor(@Internal val project: Project, 
     fillEngineDictionary(spellChecker)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun removeDictionaries(removedDictionaries: List<String>) {
     if (removedDictionaries.isEmpty()) return
     val spellChecker = spellChecker ?: return
@@ -221,7 +234,6 @@ class SpellCheckerManager @Internal constructor(@Internal val project: Project, 
 
   private fun initUserDictionaries(spellChecker: SpellCheckerEngine) {
     val appDictionaryState = AppDictionaryState.getInstance()
-    appDictionaryState.addAppDictListener({ restartInspections("SpellCheckerManager.addAppDictListener") }, this)
     if (appDictionaryState.dictionary == null) {
       appDictionaryState.dictionary = UserDictionary(AppDictionaryState.DEFAULT_NAME)
     }
@@ -352,15 +364,15 @@ class SpellCheckerManager @Internal constructor(@Internal val project: Project, 
   override fun dispose() {
   }
 
-  fun openDictionaryInEditor(dictPath: String) {
+  fun requestOpenDictionaryInEditor(dictPath: String): CompletableFuture<FileEditorComposite>? {
     val file = if (dictPath.isEmpty()) null else StandardFileSystems.local().refreshAndFindFileByPath(dictPath)
     if (file == null) {
       val title = SpellCheckerBundle.message("dictionary.not.found.title")
       val message = SpellCheckerBundle.message("dictionary.not.found", dictPath)
       Messages.showMessageDialog(project, message, title, Messages.getWarningIcon())
-      return
+      return null
     }
-    FileEditorManager.getInstance(project)?.openFile(file, true)
+    return FileEditorManager.getInstance(project)?.requestOpenFile(file, FileEditorOpenRequest.withFocus(true))
   }
 
   @Suppress("unused") // used in Rider

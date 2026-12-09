@@ -1,16 +1,20 @@
 package com.intellij.ide.starter.driver.engine
 
 import com.intellij.driver.client.Driver
+import com.intellij.driver.sdk.step
+import com.intellij.driver.sdk.ui.syncVfs
 import com.intellij.driver.sdk.waitFor
 import com.intellij.ide.starter.driver.nextRestartLaunchNameOf
 import com.intellij.ide.starter.models.IDEStartResult
+import com.intellij.ide.starter.process.collectJavaThreadDumpSuspendable
 import com.intellij.ide.starter.report.DetailsOnCI
+import com.intellij.ide.starter.testContextCache.TestContextCache
 import com.intellij.ide.starter.runner.IDEHandle
 import com.intellij.ide.starter.runner.IDERunContext
 import com.intellij.ide.starter.utils.catchAll
-import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.tools.ide.util.common.logError
 import com.intellij.tools.ide.util.common.logOutput
+import com.intellij.tools.ide.util.common.timeoutRunBlocking
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,6 +36,8 @@ open class BackgroundRun(
    */
   @ApiStatus.Internal
   var restarter: ((launchName: String) -> BackgroundRun)? = null
+
+  internal open val ownedProcesses: List<IDEHandle> get() = listOf(process)
 
   val driver: Driver by lazy {
     if (!driverWithoutAwaitedConnection.isConnected) {
@@ -69,7 +75,10 @@ open class BackgroundRun(
     shutdownHook: Driver.() -> Unit = {},
     block: Driver.() -> R,
   ): IDEStartResult {
-    val testError = runCatching { driver.withContext { block(this) } }.exceptionOrNull()
+    val testError = runCatching {
+      syncVfsAfterProjectFilesRestore()
+      driver.withContext { block(this) }
+    }.exceptionOrNull()
     catchAll { shutdownHook(driver) }
     val closeResult = runCatching { driver.closeIdeAndWait(closeIdeTimeout, takeScreenshot) }
     if (testError == null) return closeResult.getOrThrow()
@@ -85,6 +94,7 @@ open class BackgroundRun(
   open fun <R> useDriverAndWaitIdeIsClosed(closeIdeTimeout: Duration = 1.minutes, block: Driver.() -> R): IDEStartResult {
     lateinit var ideStartResult: IDEStartResult
     runCatching {
+      syncVfsAfterProjectFilesRestore()
       driver.withContext {
         block(this)
         if (isConnected) takeScreenshot("beforeIdeClosed")
@@ -113,16 +123,28 @@ open class BackgroundRun(
   }
 
   /**
-   * Closes this run, waits for its result, and starts a replacement from the same launch recipe.
+   * Closes this run with [close], and starts a replacement from the same launch recipe.
    *
-   * The replacement takes [launchName], or else [nextRestartLaunchNameOf] the current one. A failed run fails the
-   * restart. In split mode, this closes and waits for the frontend and the backend.
+   * The replacement takes [launchName], or else [nextRestartLaunchNameOf] the current one. The default [close] waits
+   * for the result, so a failed run fails the restart. In split mode, it closes the frontend and the backend.
    */
-  fun restart(launchName: String? = null): BackgroundRun {
+  fun restart(
+    launchName: String? = null,
+    close: BackgroundRun.() -> Unit = { closeIdeAndWait() },
+  ): BackgroundRun {
     val restarter = restarter
                     ?: error("This ${this::class.simpleName} cannot restart. Only a run that runIdeWithDriver started can restart.")
-    closeIdeAndWait()
+    close()
     return restarter(launchName ?: nextRestartLaunchNameOf(runContext.launchName))
+  }
+
+  @ApiStatus.Internal
+  suspend fun collectJavaThreadDump(artifactFileName: String) {
+    val ideReportingData = runContext.lastIdeReportingData
+    collectJavaThreadDumpSuspendable(runContext.testContext.ide.resolveAndDownloadTheSameJDKOrFallback(),
+                                     ideReportingData.logsDir,
+                                     process.id.toLong(),
+                                     ideReportingData.logsDir.resolve(artifactFileName))
   }
 
   protected fun Driver.closeIdeAndWait(closeIdeTimeout: Duration, takeScreenshot: Boolean = true): IDEStartResult {
@@ -189,7 +211,6 @@ open class BackgroundRun(
       throw exitError?.also { it.addSuppressed(processError) } ?: processError
     }
 
-    @Suppress("TestOnlyProblems")
     val result = runCatching { timeoutRunBlocking(5.minutes) { startResult.await() } }
     if (exitError == null) return result.getOrThrow()
     result.exceptionOrNull()?.let(exitError::addSuppressed)
@@ -197,7 +218,6 @@ open class BackgroundRun(
   }
 
   private fun ideStateDetails(): String = runCatching {
-    @Suppress("TestOnlyProblems")
     val connected = runCatching {
       timeoutRunBlocking(10.seconds) { withContext(Dispatchers.IO) { driverWithoutAwaitedConnection.isConnected } }
     }.fold({ it.toString() }, { "unknown" })
@@ -217,9 +237,35 @@ open class BackgroundRun(
   }
 }
 
+/**
+ * Refreshes the VFS when a restore of [com.intellij.ide.starter.testContextCache.newTestContextFromCache] still owes one, and takes that need.
+ *
+ * `ProjectFilesRestorer` rewinds the project directory with plain file-system calls, so the IDE does not see them.
+ * The restore runs before the test starts an IDE, so the cache entry carries the need across.
+ * The first caller with a live IDE discharges it.
+ * A reusable session holds its IDE, so it calls [syncVfsWithRestoredProjectFiles] itself after its restore.
+ *
+ * Only a restore that wrote to the project owes a refresh. A context over no cached project owes nothing, and
+ * neither does the baseline capture of the first test over one, which only reads the project files.
+ *
+ * A test that changes a file outside the IDE still calls [syncVfs] itself. No restore reports such a change.
+ * See https://youtrack.jetbrains.com/issue/AT-4588.
+ */
+internal fun BackgroundRun.syncVfsAfterProjectFilesRestore() {
+  if (TestContextCache.consumeProjectFilesVfsRefresh(runContext.testContext)) {
+    syncVfsWithRestoredProjectFiles()
+  }
+}
+
+/** Refreshes the VFS after a restore that wrote to the project files. */
+internal fun BackgroundRun.syncVfsWithRestoredProjectFiles() {
+  step("Sync the VFS with the restored project files") {
+    driver.syncVfs()
+  }
+}
+
 internal fun throwIdeStartFailure(startResult: Deferred<IDEStartResult>, processId: String): Nothing {
   // Need to wait for startResult as it carries JVM startup failures with captured stderr, so propagate it rather than reporting a generic Driver connection error.
-  @Suppress("TestOnlyProblems")
   val result = timeoutRunBlocking(5.minutes) {
     startResult.await()
   }

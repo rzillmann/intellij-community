@@ -10,33 +10,32 @@ import com.intellij.collaboration.ui.codereview.diff.UnifiedCodeReviewItemPositi
 import com.intellij.collaboration.ui.icon.IconsProvider
 import com.intellij.collaboration.util.ComputedResult
 import com.intellij.collaboration.util.RefComparisonChange
-import com.intellij.collaboration.util.filePath
-import com.intellij.diff.util.Side
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.platform.util.coroutines.childScope
+import git4idea.changes.GitBranchComparisonResult
 import git4idea.changes.GitTextFilePatchWithHistory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import org.jetbrains.plugins.gitlab.api.dto.GitLabUserDTO
 import org.jetbrains.plugins.gitlab.data.GitLabImageLoader
+import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabLocalRepository
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequest
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestNewDiscussionPosition
+import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabNewDiscussionPositionFactory
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabNoteLocation
-import org.jetbrains.plugins.gitlab.mergerequest.data.mapToLocation
 import org.jetbrains.plugins.gitlab.mergerequest.diff.GitLabMergeRequestDiffViewModel
+import org.jetbrains.plugins.gitlab.mergerequest.ui.GitLabInlayDiffDataUtil
 import org.jetbrains.plugins.gitlab.mergerequest.ui.details.model.GitLabPersistentMergeRequestChangesViewedState
-import org.jetbrains.plugins.gitlab.mergerequest.ui.filterInFile
 import org.jetbrains.plugins.gitlab.mergerequest.ui.review.GitLabMergeRequestDiscussionsViewModels
-import org.jetbrains.plugins.gitlab.mergerequest.ui.review.mapToLocation
 import org.jetbrains.plugins.gitlab.mergerequest.util.GitLabMergeRequestDiscussionUtil
 import org.jetbrains.plugins.gitlab.mergerequest.util.toLocations
 
 interface GitLabMergeRequestDiffReviewViewModel {
   val isCumulativeChange: Boolean
   val canAddMultilinePositionalNotes: Boolean
+  val canAddMultilineNotesInThisChange: Boolean
 
   val discussions: StateFlow<ComputedResult<Collection<GitLabMergeRequestDiffDiscussionViewModel>>>
   val draftDiscussions: StateFlow<ComputedResult<Collection<GitLabMergeRequestDiffDraftNoteViewModel>>>
@@ -65,6 +64,8 @@ internal class GitLabMergeRequestDiffReviewViewModelImpl(
   project: Project,
   parentCs: CoroutineScope,
   private val mergeRequest: GitLabMergeRequest,
+  private val localRepository: GitLabLocalRepository,
+  private val parsedChanges: GitBranchComparisonResult,
   private val diffData: GitTextFilePatchWithHistory,
   private val change: RefComparisonChange,
   private val diffVm: GitLabMergeRequestDiffViewModel,
@@ -79,49 +80,47 @@ internal class GitLabMergeRequestDiffReviewViewModelImpl(
 
   override val isCumulativeChange: Boolean = diffData.isCumulative
   override val canAddMultilinePositionalNotes: Boolean = mergeRequest.canAddMultilinePositionalNotes
+  override val canAddMultilineNotesInThisChange: Boolean = isCumulativeChange || mergeRequest.canAddMultilinePositionalNotesInCommits
 
   override val discussions: StateFlow<ComputedResult<Collection<GitLabMergeRequestDiffDiscussionViewModel>>> =
     diffVm.discussions
-      .transformConsecutiveSuccesses { filterInFile(change) }
+      .transformConsecutiveSuccesses { GitLabInlayDiffDataUtil.filterInFile(this, change) }
       .stateInNow(cs, ComputedResult.loading())
   override val draftDiscussions: StateFlow<ComputedResult<Collection<GitLabMergeRequestDiffDraftNoteViewModel>>> =
     diffVm.draftDiscussions
-      .transformConsecutiveSuccesses { filterInFile(change) }
+      .transformConsecutiveSuccesses { GitLabInlayDiffDataUtil.filterInFile(this, change) }
       .stateInNow(cs, ComputedResult.loading())
   override val newDiscussions: StateFlow<Collection<GitLabMergeRequestDiffNewDiscussionViewModel>> =
-    diffVm.newDiscussions.filterInFile(change).stateInNow(cs, emptyList())
+    GitLabInlayDiffDataUtil.filterInFile(diffVm.newDiscussions, change).stateInNow(cs, emptyList())
 
   override val locationsWithDiscussions: StateFlow<Set<DiffLineLocation>> = GitLabMergeRequestDiscussionUtil
-    .createDiscussionsPositionsFlow(mergeRequest, discussionsViewOption).toLocations {
-      it.mapToLocation(diffData, Side.LEFT)?.let { DiffLineLocation(it.side, it.lineIdx) }
-    }.stateInNow(cs, emptySet())
+    .createDiscussionsPositionsFlow(mergeRequest, discussionsViewOption)
+    .toLocations { it.mapToDiffLineLocation(diffData) }
+    .stateInNow(cs, emptySet())
 
   override val locationsWithNewDiscussions: StateFlow<Set<DiffLineLocation>> =
     discussionsContainer.newDiscussions
-      .flatMapLatestEach {
-        it.position.mapNotNull { pos -> pos.mapToLocation(diffData)?.let { DiffLineLocation(it.side, it.lineIdx) } }
-      }.map { locations -> locations.toSet() }
+      .flatMapLatestEach { noteVm ->
+        noteVm.position.map { it.position.mapToDiffLineLocation(diffData) }
+      }.map { locations -> locations.filterNotNullTo(mutableSetOf()) }
       .stateInNow(cs, emptySet())
 
   override fun requestNewDiscussion(location: GitLabNoteLocation, focus: Boolean) {
-    val position = GitLabMergeRequestNewDiscussionPosition.calcFor(diffData, location).let {
+    val position = GitLabNewDiscussionPositionFactory.calcFor(diffData, location).let {
       GitLabMergeRequestDiscussionsViewModels.NewDiscussionPosition(it, location.side)
     }
     discussionsContainer.requestNewDiscussion(position, focus)
   }
 
   override fun cancelNewDiscussion(lineLocation: DiffLineLocation) {
-    discussionsContainer.cancelNewDiscussion(lineLocation)
+    val vm = discussionsContainer.newDiscussions.value.find { vm ->
+      vm.position.value.position.mapToDiffLineLocation(diffData) == lineLocation
+    } ?: return
+    discussionsContainer.cancelNewDiscussion(vm)
   }
 
   override fun markViewed() {
-    val sha = mergeRequest.details.value.diffRefs?.headSha ?: return
-    persistentChangesViewedState.markViewed(
-      mergeRequest.serverPath, mergeRequest.projectId, mergeRequest.iid,
-      mergeRequest.gitRemote.repository,
-      listOf(change.filePath to sha),
-      true
-    )
+    persistentChangesViewedState.markViewed(mergeRequest, localRepository, parsedChanges, listOf(change), true)
   }
 
   override fun showDiffAtComment(commentId: String) {

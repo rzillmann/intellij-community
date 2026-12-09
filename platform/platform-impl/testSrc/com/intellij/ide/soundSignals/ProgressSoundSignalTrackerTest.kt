@@ -7,9 +7,12 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.progress.ProgressIndicatorModel
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.ProgressModel
 import com.intellij.openapi.progress.TaskInfo
+import com.intellij.openapi.progress.impl.ProgressSuspender
 import com.intellij.openapi.progress.impl.taskInfo
+import com.intellij.openapi.progress.util.ProgressIndicatorBase
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.platform.ide.progress.TaskCancellation
@@ -196,7 +199,7 @@ class ProgressSoundSignalTrackerTest {
     player.awaitPlayOf(STAGE_1)
 
     progress.setFraction(0.9)
-    player.awaitPlayOf(STAGE_3)
+    player.awaitPlayOf(STAGE_4)
   }
 
   @Test
@@ -208,15 +211,55 @@ class ProgressSoundSignalTrackerTest {
   }
 
   @Test
-  fun `the fraction picks the stage by thirds`() {
-    assertThat(progressSoundSignal(indeterminate = true, fraction = 0.5)).isSameAs(INDETERMINATE)
-    assertThat(progressSoundSignal(indeterminate = true, fraction = 1.0)).isSameAs(INDETERMINATE)
-    assertThat(progressSoundSignal(indeterminate = false, fraction = 0.0)).isSameAs(STAGE_1)
-    assertThat(progressSoundSignal(indeterminate = false, fraction = 0.33)).isSameAs(STAGE_1)
-    assertThat(progressSoundSignal(indeterminate = false, fraction = 1.0 / 3)).isSameAs(STAGE_2)
-    assertThat(progressSoundSignal(indeterminate = false, fraction = 0.5)).isSameAs(STAGE_2)
-    assertThat(progressSoundSignal(indeterminate = false, fraction = 2.0 / 3)).isSameAs(STAGE_3)
-    assertThat(progressSoundSignal(indeterminate = false, fraction = 1.0)).isSameAs(STAGE_3)
+  fun `the fraction picks the stage by quarters`() {
+    assertThat(progressSound(indeterminate = true, fraction = 0.5)).isEqualTo(INDETERMINATE)
+    assertThat(progressSound(indeterminate = true, fraction = 1.0)).isEqualTo(INDETERMINATE)
+    assertThat(progressSound(indeterminate = false, fraction = 0.0)).isEqualTo(STAGE_1)
+    assertThat(progressSound(indeterminate = false, fraction = 0.24)).isEqualTo(STAGE_1)
+    assertThat(progressSound(indeterminate = false, fraction = 0.25)).isEqualTo(STAGE_2)
+    assertThat(progressSound(indeterminate = false, fraction = 0.49)).isEqualTo(STAGE_2)
+    assertThat(progressSound(indeterminate = false, fraction = 0.5)).isEqualTo(STAGE_3)
+    assertThat(progressSound(indeterminate = false, fraction = 0.74)).isEqualTo(STAGE_3)
+    assertThat(progressSound(indeterminate = false, fraction = 0.75)).isEqualTo(STAGE_4)
+    assertThat(progressSound(indeterminate = false, fraction = 1.0)).isEqualTo(STAGE_4)
+  }
+
+  @Test
+  fun `a progress hidden from the status bar is silent`() = trackerTest { tracker, player ->
+    tracker.track(TestProgress(visibleInStatusBar = false))
+
+    delay(INITIAL_DELAY + REPEAT_DELAY * 3)
+
+    assertThat(player.recorded).isEmpty()
+    assertThat(tracker.isTimerRunning).isFalse()
+  }
+
+  @Test
+  fun `a paused progress is silent and keeps the timer`() = trackerTest { tracker, player ->
+    val progress = TestProgress()
+    tracker.track(progress)
+    player.awaitPlay()
+
+    progress.pause(disposable)
+
+    player.assertStopped()
+    assertThat(tracker.isTimerRunning).isTrue()
+
+    progress.resume()
+
+    assertThat(player.awaitPlay()).containsExactly(INDETERMINATE)
+  }
+
+  @Test
+  fun `a paused progress yields to a running one`() = trackerTest { tracker, player ->
+    val paused = TestProgress(fraction = 0.1)
+    tracker.track(paused)
+    tracker.track(TestProgress(fraction = 0.9))
+
+    paused.pause(disposable)
+
+    player.awaitPlayOf(STAGE_4)
+    repeat(2) { assertThat(player.awaitPlay()).containsExactly(STAGE_4) }
   }
 
   @Test
@@ -234,7 +277,7 @@ class ProgressSoundSignalTrackerTest {
     tracker.track(TestProgress())
     player.awaitPlay()
 
-    for (signal in PROGRESS_SIGNALS) service<AccessibilitySettings>().setSignal(signal, false)
+    service<AccessibilitySettings>().setSignal(IdeSoundSignals.PROGRESS, false)
     delay(REPEAT_DELAY * 2)
 
     assertThat(tracker.isTimerRunning).isFalse()
@@ -248,7 +291,7 @@ class ProgressSoundSignalTrackerTest {
   }
 
   @Test
-  fun `no tracker while every Progress signal is off`() = trackerTest(muteProgress = true) { _, _ ->
+  fun `no tracker while the Progress signal is off`() = trackerTest(muteProgress = true) { _, _ ->
     assertThat(ProgressSoundSignalTracker.getInstanceIfEnabled()).isNull()
   }
 
@@ -267,7 +310,7 @@ class ProgressSoundSignalTrackerTest {
     withSoundSignalsSettings { settings ->
       val trackerScope = childScope("ProgressSoundSignalTracker under test")
       try {
-        for (signal in PROGRESS_SIGNALS) settings.setSignal(signal, !muteProgress)
+        settings.setSignal(IdeSoundSignals.PROGRESS, !muteProgress)
         ApplicationManager.getApplication().replaceService(SoundSignalPlayer::class.java, player, disposable)
 
         body(ProgressSoundSignalTracker(trackerScope), player)
@@ -285,27 +328,29 @@ class ProgressSoundSignalTrackerTest {
   }
 
   private class RecordingPlayer : SoundSignalPlayer() {
-    private val all = CopyOnWriteArrayList<List<SoundSignal>>()
-    private val batches = Channel<Pair<List<SoundSignal>, Long>>(Channel.UNLIMITED)
+    private val all = CopyOnWriteArrayList<List<String>>()
+    private val batches = Channel<Pair<List<String>, Long>>(Channel.UNLIMITED)
 
-    override fun playEnabled(signals: Collection<SoundSignal>) {
-      val batch = signals.toList()
+    override fun playEnabled(sounds: Map<SoundSignal, String>) {
+      val batch = sounds.values.toList()
       all += batch
       batches.trySend(batch to System.nanoTime())
     }
 
-    val recorded: List<List<SoundSignal>> get() = all.toList()
+    override fun playPreview(sounds: List<Pair<SoundSignal, String>>) {}
 
-    suspend fun awaitPlay(): List<SoundSignal> = awaitTimedPlay().first
+    val recorded: List<List<String>> get() = all.toList()
 
-    suspend fun awaitTimedPlay(): Pair<List<SoundSignal>, Long> = batches.receive()
+    suspend fun awaitPlay(): List<String> = awaitTimedPlay().first
+
+    suspend fun awaitTimedPlay(): Pair<List<String>, Long> = batches.receive()
 
     /** Skips the ticks that ran before a progress change. */
-    suspend fun awaitPlayOf(signal: SoundSignal) {
+    suspend fun awaitPlayOf(sound: String) {
       do {
         val batch = awaitPlay()
       }
-      while (signal !in batch)
+      while (sound !in batch)
     }
 
     suspend fun assertStopped() {
@@ -320,8 +365,9 @@ class ProgressSoundSignalTrackerTest {
     val project: Project? = null,
     fraction: Double? = null,
     dropsFinishActions: Boolean = false,
+    visibleInStatusBar: Boolean = true,
   ) {
-    private val indicatorModel = ProgressIndicatorModel(TITLE, TaskCancellation.nonCancellable()) {}
+    private val indicatorModel = ProgressIndicatorModel(TITLE, TaskCancellation.nonCancellable(), visibleInStatusBar) {}
 
     val model: ProgressModel =
       if (dropsFinishActions) object : ProgressModel by indicatorModel {
@@ -344,6 +390,26 @@ class ProgressSoundSignalTrackerTest {
     fun finish() {
       indicatorModel.finish(info)
     }
+
+    private var suspender: ProgressSuspender? = null
+
+    /** Attaches a suspender the way `TaskInfoEntityCollector` does, since `markSuspendable` needs a running indicator. */
+    fun pause(parentDisposable: Disposable) {
+      val suspender = suspender ?: run {
+        val temp = ProgressIndicatorBase()
+        ProgressManager.getInstance().runProcess<ProgressSuspender>({ ProgressSuspender.markSuspendable(temp, TITLE) }, temp)
+          .also {
+            Disposer.register(parentDisposable) { it.close() }
+            it.attachToProgress(model.getProgressIndicator())
+            suspender = it
+          }
+      }
+      suspender.suspendProcess(null)
+    }
+
+    fun resume() {
+      suspender!!.resumeProcess()
+    }
   }
 
   private companion object {
@@ -356,10 +422,10 @@ class ProgressSoundSignalTrackerTest {
 
     const val TITLE = "Test progress"
 
-    val INDETERMINATE = IdeSoundSignals.PROGRESS_INDETERMINATE
-    val STAGE_1 = IdeSoundSignals.PROGRESS_DETERMINATE_STAGE_1
-    val STAGE_2 = IdeSoundSignals.PROGRESS_DETERMINATE_STAGE_2
-    val STAGE_3 = IdeSoundSignals.PROGRESS_DETERMINATE_STAGE_3
-    val PROGRESS_SIGNALS = listOf(INDETERMINATE, STAGE_1, STAGE_2, STAGE_3)
+    const val INDETERMINATE = IdeSounds.PROGRESS_INDETERMINATE
+    const val STAGE_1 = IdeSounds.PROGRESS_DETERMINATE_STAGE_1
+    const val STAGE_2 = IdeSounds.PROGRESS_DETERMINATE_STAGE_2
+    const val STAGE_3 = IdeSounds.PROGRESS_DETERMINATE_STAGE_3
+    const val STAGE_4 = IdeSounds.PROGRESS_DETERMINATE_STAGE_4
   }
 }

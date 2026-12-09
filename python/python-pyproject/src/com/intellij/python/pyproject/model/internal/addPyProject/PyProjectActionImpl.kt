@@ -5,12 +5,12 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
-import com.intellij.openapi.actionSystem.LangDataKeys
 import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
 import com.intellij.openapi.components.service
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.python.pyproject.icons.PythonPyprojectIcons
-import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
+import com.intellij.python.pyproject.model.api.PyProjectDataKeys
+import com.intellij.python.pyproject.model.evolution.getInterpreterIfReady
 import com.intellij.python.pyproject.model.internal.PyProjectScopeService
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -19,6 +19,7 @@ import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyErrorDetail
 import kotlinx.coroutines.launch
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
 
 /**
@@ -29,14 +30,15 @@ import org.jetbrains.annotations.VisibleForTesting
  * The action is hidden until the first [com.intellij.python.pyproject.model.evolution.EvoPyProjectModel] snapshot is
  * ready, because the tool it offers comes from the interpreter the snapshot holds.
  */
-internal abstract class PyProjectActionImpl protected constructor(private val forNewProject: Boolean) : AnAction() {
+@ApiStatus.Internal
+abstract class PyProjectActionImpl protected constructor(private val forNewProject: Boolean) : AnAction() {
   init {
     templatePresentation.isRWLockRequired = true
     templatePresentation.icon = PythonPyprojectIcons.Model.PyProjectModule
   }
 
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project ?: return
     val presenter = e.projectCreationPresenter(forNewProject) ?: return
@@ -65,7 +67,8 @@ internal abstract class PyProjectActionImpl protected constructor(private val fo
 
 @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
 @VisibleForTesting
-internal fun AnActionEvent.projectCreationPresenter(forNewProject: Boolean): PyProjectPresenter? {
+@ApiStatus.Internal
+fun AnActionEvent.projectCreationPresenter(forNewProject: Boolean): PyProjectPresenter? {
   if (project == null) {
     return null // Without project, no need to bother with model
   }
@@ -73,10 +76,9 @@ internal fun AnActionEvent.projectCreationPresenter(forNewProject: Boolean): PyP
                ?: CommonDataKeys.VIRTUAL_FILE.getData(dataContext))
               ?: return null
 
-  val module = LangDataKeys.MODULE.getData(dataContext) ?: return null
+  val pyProject = PyProjectDataKeys.PY_PROJECT.getData(dataContext) ?: return null
   // The action's update cannot suspend, so it peeks at the snapshot. Before the first one, the action stays hidden.
-  val snapshot = EvoPyProjectModel.getInstance(module.project).snapshotOrNull() ?: return null
-  val interpreter = snapshot.evoPyProjects.firstOrNull { it.pyProject.residesOnModule == module }?.interpreter ?: return null
+  val interpreter = pyProject.getInterpreterIfReady() ?: return null
   return PyProjectPresenter.create(where = vPath, interpreter = interpreter, forNewProject = forNewProject)
 }
 

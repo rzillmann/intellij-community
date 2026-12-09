@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -36,38 +37,12 @@ jvm_library(
         "//java/java-psi-api:psi",
     ],
 )
-
-jvm_library(
-    name = "mcp-inspections_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.devkit.mcp.inspections",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":mcp-inspections",
-        "//plugins/devkit/devkit-core:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/analysis-impl:analysis-impl_test_lib",
-        "//uast/uast-common:uast_test_lib",
-        "//jvm/jvm-analysis-api:analysis_test_lib",
-        "//java/java-analysis-api:analysis_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.devkit.mcp.inspections` end
 
 ### auto-generated section `iml intellij.devkit.mcp.inspections` start
-exports_files(
-    [
-        "intellij.devkit.mcp.inspections.iml",
-        "resources/intellij.devkit.mcp.inspections.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.devkit.mcp.inspections",
+    descriptors = ["resources/intellij.devkit.mcp.inspections.xml"],
+    target = "mcp-inspections",
 )
 ### auto-generated section `iml intellij.devkit.mcp.inspections` end

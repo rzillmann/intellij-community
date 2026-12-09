@@ -81,9 +81,14 @@
     <!--suppress PluginXmlValidity -->
     <extensionPoint name="projectService" beanClass="com.intellij.openapi.components.ServiceDescriptor" dynamic="true"/>
     <!--suppress PluginXmlValidity -->
+    <extensionPoint name="workspaceService" beanClass="com.intellij.openapi.components.ServiceDescriptor" dynamic="true"/>
+    <!--suppress PluginXmlValidity -->
     <extensionPoint name="moduleService" beanClass="com.intellij.openapi.components.ServiceDescriptor" dynamic="true"/>
     <extensionPoint name="vfs.asyncListener" interface="com.intellij.openapi.vfs.AsyncFileListener" dynamic="true"/>
     <extensionPoint name="vfs.asyncListenerBackgroundable" interface="com.intellij.openapi.vfs.AsyncFileListener" dynamic="true"/>
+    <extensionPoint name="vfs.projectBulkListener"
+                    interface="com.intellij.openapi.vfs.ProjectBulkFileListener"
+                    dynamic="true"/>
 
     <!-- only bundled plugin can define initProjectActivity -->
     <extensionPoint name="initProjectActivity" interface="com.intellij.openapi.startup.InitProjectActivity" dynamic="false"/>
@@ -119,6 +124,9 @@
     <applicationService serviceInterface="com.intellij.util.messages.MessageBusFactory"
                         serviceImplementation="com.intellij.util.messages.impl.MessageBusFactoryImpl"/>
     <applicationService serviceImplementation="com.intellij.ide.debug.ApplicationStateDebugSupport" preload="true"/>
+    <applicationService serviceInterface="com.intellij.openapi.extensions.TechnologyFilter"
+                        serviceImplementation="com.intellij.openapi.extensions.NoRestriction"
+                        open="true"/>
   </extensions>
   <applicationListeners>
     <listener class="com.intellij.openapi.util.registry.EarlyAccessRegistryManagerListener" activeInTestMode="false"

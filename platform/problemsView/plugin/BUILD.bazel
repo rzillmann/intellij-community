@@ -1,30 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.platform.problemView.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.platform.problemView.core",
-        "intellij.platform.problemView.collector",
-        "intellij.platform.problemView.shared",
-        "intellij.platform.problemView.ui",
-        "intellij.platform.problemView.backend",
-        "intellij.platform.problemView.frontend",
-        "intellij.platform.problemView.security",
-        "intellij.platform.problemView.security.frontend",
-    ],
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/platform-problemView-plugin.jar": ["intellij.platform.problemView.plugin"],
-    },
-    main_module = "intellij.platform.problemView.plugin",
-    mode_refused_content_modules = {
-        "frontend": ["intellij.platform.problemView.backend"],
-    },
-)
-### auto-generated section `dev intellij.platform.problemView.plugin` end
 
 ### auto-generated section `build intellij.platform.problemView.plugin` start
 jvm_library(
@@ -40,19 +16,9 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
+### auto-generated section `build intellij.platform.problemView.plugin` end
 
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.problemView.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
-
+### auto-generated section `plugin intellij.platform.problemView.plugin` start
 ij_plugin(
     name = "plugin_plugin",
     descriptor_module = ":plugin",
@@ -63,20 +29,20 @@ ij_plugin(
         "//platform/problemsView/shared",
         "//platform/problemsView/ui",
         "//platform/problemsView/backend",
+        "//platform/problemsView/rpc.backend",
         "//platform/problemsView/frontend",
         "//platform/problemsView/security",
-        "//platform/problemsView/security/frontend",
+        "//platform/problemsView/security/backend",
     ],
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.platform.problemView.plugin` end
+### auto-generated section `plugin intellij.platform.problemView.plugin` end
 
 ### auto-generated section `iml intellij.platform.problemView.plugin` start
-exports_files(
-    [
-        "intellij.platform.problemView.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.problemView.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.platform.problemView.plugin` end

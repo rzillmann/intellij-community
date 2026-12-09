@@ -15,6 +15,7 @@ import com.intellij.ide.plugins.marketplace.MarketplaceRequests
 import com.intellij.ide.plugins.marketplace.utils.MarketplaceCustomizationService
 import com.intellij.ide.plugins.newui.PluginUiModel
 import com.intellij.ide.plugins.newui.UiPluginManager
+import com.intellij.ide.plugins.newui.publishPluginUpdates
 import com.intellij.ide.plugins.updateBrokenPlugins
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.notification.Notification
@@ -44,6 +45,13 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.updateSettings.impl.PluginUpdateCandidateDecision.AcceptUpdateToHigherVersion
 import com.intellij.openapi.updateSettings.impl.PluginUpdateCandidateDecision.KeepExistingPlugin
+import com.intellij.openapi.updateSettings.impl.productMigration.MigrationOfferResult
+import com.intellij.openapi.updateSettings.impl.productMigration.decidePlatformUpdate
+import com.intellij.openapi.updateSettings.impl.productMigration.isMigrationInstallRunning
+import com.intellij.openapi.updateSettings.impl.productMigration.loadMigrationOffer
+import com.intellij.openapi.updateSettings.impl.productMigration.migrationStateStore
+import com.intellij.openapi.updateSettings.impl.productMigration.showMigrationOffer
+import com.intellij.openapi.updateSettings.impl.productMigration.showMigrationReady
 import com.intellij.openapi.util.ActionCallback
 import com.intellij.openapi.util.BuildNumber
 import com.intellij.openapi.util.JDOMUtil
@@ -213,6 +221,10 @@ object UpdateChecker {
   @JvmStatic
   @JvmOverloads
   fun updateAndShowResult(project: Project?, customSettings: UpdateSettings? = null) {
+    updateAndShowResult(project, customSettings, whenFinished = {})
+  }
+
+  internal fun updateAndShowResult(project: Project?, customSettings: UpdateSettings?, whenFinished: () -> Unit) {
     ProgressManager.getInstance().run(object : Task.Backgroundable(project, IdeBundle.message("updates.checking.progress"), true) {
       override fun run(indicator: ProgressIndicator) {
         runBlockingCancellable {
@@ -230,6 +242,10 @@ object UpdateChecker {
             }
           }
         }
+      }
+
+      override fun onFinished() {
+        whenFinished()
       }
 
       override fun isConditionalModal(): Boolean = customSettings != null
@@ -311,7 +327,8 @@ object UpdateChecker {
     }
   }
 
-  internal fun getPluginUpdates(
+  @ApiStatus.Internal
+  fun getPluginUpdates(
     plugins: Collection<PluginId>,
     indicator: ProgressIndicator? = null,
     buildNumber: BuildNumber? = null,
@@ -363,12 +380,13 @@ object UpdateChecker {
       }
     }
 
-    if (plugins.isEmpty()) {
+    val requestedPlugins = plugins.filter { PluginUpdateExclusionService.getInstance().allowedUpdate(it) }
+    if (requestedPlugins.isEmpty()) {
       return InternalPluginResults(PluginUpdates())
     }
 
     val updateable = mutableMapOf<PluginId, IdeaPluginDescriptor?>()
-    for (id in plugins) {
+    for (id in requestedPlugins) {
       updateable[id] = UpdateCheckerPluginsFacade.getInstance().getPlugin(id)
     }
 
@@ -415,6 +433,7 @@ object UpdateChecker {
       }
     }
 
+    updateable.keys.removeAll(categorizedDownloaders.getAllPluginIds())
     val incompatible = findPluginsWillBecomeIncompatible(buildNumber, updateable)
 
     val updates = PluginUpdates(categorizedDownloaders.getDownloadersForAllEnabledPlugins(),
@@ -748,17 +767,21 @@ private suspend fun doUpdateAndShowResult(
     return null
   }
 
-  // The check has completed and there is no platform update.
+  val decision = decidePlatformUpdate(platformUpdates, userInitiated, IdeUpdateWidgetState.isRemindLaterActive(),
+                                      migrationStateStore().get()?.status, isMigrationInstallRunning)
+
+  // The check has completed and there is no usual platform update: a migration build is not one, unless the check announces it.
   // Custom settings are a probe with another channel, and its answer is not about the real state
-  if (platformUpdates !is PlatformUpdates.Loaded && customSettings == null) {
+  val isUsualUpdate = platformUpdates is PlatformUpdates.Loaded && platformUpdates.newBuild.distribution == null
+  if (!isUsualUpdate && decision.migrationAnnounced == null && decision.migration == null && customSettings == null) {
     UpdateSettingsEntryPointActionProvider.clearPlatformUpdateInfo()
   }
 
-  // "Remind Me Later" mutes the IDE announcement
-  val announcedUpdate = if (userInitiated || !IdeUpdateWidgetState.isRemindLaterActive()) platformUpdates as? PlatformUpdates.Loaded
-  else null
+  val announcedUpdate = decision.announced
+  val migrationOffer = decision.migration?.takeIf { showResults }?.let { loadMigrationOffer(it, indicator) }
   val apiVersion = announcedUpdate?.newBuild?.apiVersion
   val updatesModel = PluginUpdateHandler.getInstance().loadAndStorePluginUpdates(apiVersion?.asString(), indicator = indicator)
+  publishPluginUpdates(apiVersion?.asString(), updatesModel)
   val updatesForPlugins = updatesModel.pluginUpdates
   val incompatiblePluginNames = updatesModel.incompatiblePluginNames
   val customRepoPlugins = updatesModel.updatesFromCustomRepositories
@@ -807,8 +830,9 @@ private suspend fun doUpdateAndShowResult(
   }
 
   if (!showResults) {
-    if (announcedUpdate != null) {
-      UpdateSettingsEntryPointActionProvider.newPlatformUpdate(announcedUpdate,
+    val platformUpdate = announcedUpdate ?: decision.migrationAnnounced
+    if (platformUpdate != null) {
+      UpdateSettingsEntryPointActionProvider.newPlatformUpdate(platformUpdate,
                                                                updatesForPlugins,
                                                                incompatiblePluginNames,
                                                                notIgnoredDownloaders)
@@ -821,6 +845,31 @@ private suspend fun doUpdateAndShowResult(
   }
   return {
     val forceDialog = preferDialog || userInitiated && !notificationsEnabled()
+
+    when (migrationOffer) {
+      is MigrationOfferResult.Loaded -> showMigrationOffer(project, migrationOffer.content)
+      is MigrationOfferResult.Failed -> if (userInitiated) {
+        val error = migrationOffer.error
+        if (error != null) {
+          showErrors(project, IdeBundle.message("updates.error.connection.failed", error.message ?: error.toString()), preferDialog)
+        }
+        else {
+          showErrors(project, IdeBundle.message("updates.migration.content.invalid"), preferDialog, IdeBundle.message("find.ide.update.title"))
+        }
+      }
+      null -> {}
+    }
+    // a clear before the modal dialog leaves the widget button with no text
+    if (decision.migration != null && customSettings == null) {
+      UpdateSettingsEntryPointActionProvider.clearPlatformUpdateInfo()
+    }
+    if (decision.migrationReady) {
+      showMigrationReady(project, ready = null, forceNotification = true)
+    }
+    decision.migrationAnnounced?.let {
+      announceMigration(project, it, updatesForPlugins, incompatiblePluginNames, notIgnoredDownloaders,
+                        showNotification = WelcomeFrame.getInstance() != null)
+    }
 
     if (announcedUpdate != null) {
       showResults(
@@ -842,23 +891,29 @@ private suspend fun doUpdateAndShowResult(
         externalUpdates = externalUpdates,
         userInitiated = userInitiated,
         forceDialog = forceDialog,
-        showSettingsLink = showSettingsLink
+        showSettingsLink = showSettingsLink,
+        platformOffered = migrationOffer != null || decision.migrationReady || decision.migrationInstalling,
       )
     }
     callback?.setDone()
   }
 }
 
-private fun showErrors(project: Project?, @NlsContexts.DialogMessage message: String, preferDialog: Boolean) {
+private fun showErrors(
+  project: Project?,
+  @NlsContexts.DialogMessage message: String,
+  preferDialog: Boolean,
+  @NlsContexts.DialogTitle title: String = IdeBundle.message("updates.error.connection.title"),
+) {
   if (preferDialog) {
-    UIUtil.invokeLaterIfNeeded { Messages.showErrorDialog(project, message, IdeBundle.message("updates.error.connection.title")) }
+    UIUtil.invokeLaterIfNeeded { Messages.showErrorDialog(project, message, title) }
   }
   else {
     UpdateChecker.getNotificationGroup().createNotification(message, NotificationType.WARNING).notify(project)
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private suspend fun showResults(
   project: Project?,
   downloaders: List<PluginDownloader>,
@@ -868,6 +923,7 @@ private suspend fun showResults(
   userInitiated: Boolean,
   forceDialog: Boolean,
   showSettingsLink: Boolean,
+  platformOffered: Boolean,
 ) {
   if (pluginUpdates.isNotEmpty()) {
     if (userInitiated) {
@@ -924,7 +980,7 @@ private suspend fun showResults(
       }
     }
   }
-  else if (pluginUpdates.isEmpty()) {
+  else if (pluginUpdates.isEmpty() && !platformOffered) {
     if (forceDialog) {
       NoUpdatesDialog(showSettingsLink).show()
       PluginsMissingUpdateSourceNotifier.notify(project)
@@ -1010,23 +1066,57 @@ private fun showResults(
                                                              incompatiblePluginNames,
                                                              updatesForPlugins)
 
-    // Disable notification when IdeUpdateWidgetState
-    if (showNotification && !IdeUpdateWidgetState.isWidgetShown()) {
-      IdeUpdateUsageTriggerCollector.NOTIFICATION_SHOWN.log(project)
-      val message = IdeBundle.message(
-        "updates.new.build.notification.title",
-        ApplicationNamesInfo.getInstance().fullProductName,
-        platformUpdates.newBuild.version,
-      )
+    // the widget announces the update, so the notification shows only when the user does not see the widget
+    if (showNotification) {
+      IdeUpdateWidgetState.getInstance().runIfWidgetNotShown {
+        IdeUpdateUsageTriggerCollector.NOTIFICATION_SHOWN.log(project)
+        val message = IdeBundle.message(
+          "updates.new.build.notification.title",
+          ApplicationNamesInfo.getInstance().fullProductName,
+          platformUpdates.newBuild.version,
+        )
+        showNotification(
+          project = project,
+          kind = NotificationKind.PLATFORM,
+          displayId = "ide.update.available",
+          title = "",
+          message = message,
+          actions = listOf(NotificationAction.createSimpleExpiring(IdeBundle.message("updates.notification.update.action")) {
+            IdeUpdateUsageTriggerCollector.NOTIFICATION_CLICKED.log(project)
+            showUpdateDialog()
+          }))
+      }
+    }
+  }
+}
+
+/**
+ * A background check announces the migration build as a usual update: the widget, the settings menu, and the notification.
+ * A click opens the migration dialog, not [PlatformUpdateDialog].
+ */
+@RequiresEdt
+private fun announceMigration(
+  project: Project?,
+  update: PlatformUpdates.Loaded,
+  updatesForPlugins: List<PluginUiModel>,
+  incompatiblePluginNames: List<String>,
+  downloaders: List<PluginDownloader>,
+  showNotification: Boolean,
+) {
+  if (showNotification) {
+    shownNotifications.remove(NotificationKind.PLATFORM)?.forEach { it.expire() }
+  }
+  UpdateSettingsEntryPointActionProvider.newPlatformUpdate(update, updatesForPlugins, incompatiblePluginNames, downloaders)
+  if (showNotification) {
+    IdeUpdateWidgetState.getInstance().runIfWidgetNotShown {
       showNotification(
         project = project,
         kind = NotificationKind.PLATFORM,
-        displayId = "ide.update.available",
+        displayId = "ide.migration.available",
         title = "",
-        message = message,
+        message = IdeBundle.message("updates.migration.available"),
         actions = listOf(NotificationAction.createSimpleExpiring(IdeBundle.message("updates.notification.update.action")) {
-          IdeUpdateUsageTriggerCollector.NOTIFICATION_CLICKED.log(project)
-          showUpdateDialog()
+          UpdateChecker.updateAndShowResult(project)
         }))
     }
   }

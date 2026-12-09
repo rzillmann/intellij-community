@@ -16,10 +16,6 @@ import com.intellij.testFramework.junit5.TestDisposable
 import com.jetbrains.fus.reporting.model.lion3.LogEvent
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
-import java.io.ByteArrayInputStream
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
-import java.util.zip.GZIPInputStream
 
 /**
  * An [UnhandledException] must not reach a report, but its kind must. See IJPL-254578 and IJPL-100.
@@ -65,12 +61,12 @@ internal class UnhandledExceptionReportingTest {
   fun `a report of a wrapped error carries the real cause`() {
     val cause = TestCause("boom")
 
-    val decoupled = checkNotNull(clusterOf(UnhandledException(cause, true)).decouple()) {
+    [val message, val throwable] = checkNotNull(clusterOf(UnhandledException(cause, true)).decouple()) {
       "`decouple` must not fail on a wrapped throwable"
     }
 
-    assertThat(decoupled.first).isEqualTo("message")
-    assertThat(IdeaLoggingEvent(decoupled.first, decoupled.second).throwableText)
+    assertThat(message).isEqualTo("message")
+    assertThat(IdeaLoggingEvent(message, throwable).throwableText)
       .describedAs("The report must show the real cause")
       .startsWith(TestCause::class.java.name)
   }
@@ -86,10 +82,10 @@ internal class UnhandledExceptionReportingTest {
     val shortenedStack = IdeaLogRecordFormatter.formatThrowable(cause).trim().lines().dropLast(1).joinToString("\n")
     cluster.detailsText = "A comment a user typed\n$shortenedStack"
 
-    val decoupled = checkNotNull(cluster.decouple()) { "`decouple` must recover an edited text" }
+    [val message, val throwable] = checkNotNull(cluster.decouple()) { "`decouple` must recover an edited text" }
 
-    assertThat(decoupled.first).isEqualTo("A comment a user typed")
-    assertThat(decoupled.second).isInstanceOf(RecoveredThrowable::class.java)
+    assertThat(message).isEqualTo("A comment a user typed")
+    assertThat(throwable).isInstanceOf(RecoveredThrowable::class.java)
   }
 
   /**
@@ -160,14 +156,7 @@ internal class UnhandledExceptionReportingTest {
 
   private fun reportForm(event: IdeaLoggingEvent): Map<String, String> {
     val bean = ITNProxy.ErrorBean(event, null, null, null, null, null, false)
-    val body = ITNProxy.createRequest(event, bean)
-    val text = GZIPInputStream(ByteArrayInputStream(body.internalBuffer, 0, body.size()))
-      .readBytes()
-      .toString(StandardCharsets.UTF_8)
-    return text.split("&").associate { pair ->
-      URLDecoder.decode(pair.substringBefore('='), StandardCharsets.UTF_8) to
-        URLDecoder.decode(pair.substringAfter('=', ""), StandardCharsets.UTF_8)
-    }
+    return parseReportForm(unpackReportForm(ITNProxy.createRequest(event, bean))).toMap()
   }
 
   private fun collect(action: () -> Unit): List<LogEvent> =

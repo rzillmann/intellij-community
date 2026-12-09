@@ -120,8 +120,8 @@ object AllIconDescriptors {
     /** 16x16 */ @JvmStatic val MoveToRightBottom: IconDescriptor = imageIconDescriptor("expui/actions/moveToRightBottom.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val MoveToRightSideBySide: IconDescriptor = imageIconDescriptor("expui/actions/moveToRightSideBySide.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val MoveToRightTop: IconDescriptor = imageIconDescriptor("expui/actions/moveToRightTop.svg", AllIconDescriptors::class.java.classLoader)
-    /** 16x16 */ @JvmStatic val MoveToTopLeft: IconDescriptor = imageIconDescriptor("actions/moveToTopLeft.svg", AllIconDescriptors::class.java.classLoader)
-    /** 16x16 */ @JvmStatic val MoveToTopRight: IconDescriptor = imageIconDescriptor("actions/moveToTopRight.svg", AllIconDescriptors::class.java.classLoader)
+    /** 16x16 */ @JvmStatic val MoveToTopLeft: IconDescriptor = imageIconDescriptor("expui/actions/moveToTopLeft.svg", AllIconDescriptors::class.java.classLoader)
+    /** 16x16 */ @JvmStatic val MoveToTopRight: IconDescriptor = imageIconDescriptor("expui/actions/moveToTopRight.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val MoveToWindow: IconDescriptor = imageIconDescriptor("expui/actions/moveToWindow.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val MoveUp: IconDescriptor = imageIconDescriptor("expui/general/moveUp.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val New: IconDescriptor = imageIconDescriptor("actions/new.svg", AllIconDescriptors::class.java.classLoader)
@@ -139,6 +139,7 @@ object AllIconDescriptors {
     /** 16x16 */ @JvmStatic val Play_first: IconDescriptor = imageIconDescriptor("expui/actions/playFirst.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val Play_forward: IconDescriptor = imageIconDescriptor("expui/actions/playForward.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val Play_last: IconDescriptor = imageIconDescriptor("expui/actions/playLast.svg", AllIconDescriptors::class.java.classLoader)
+    /** 16x16 */ @JvmStatic val PlaySound: IconDescriptor = imageIconDescriptor("expui/actions/playSound.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val PopFrame: IconDescriptor = imageIconDescriptor("expui/actions/popFrame.svg", AllIconDescriptors::class.java.classLoader)
     /** 26x26 */ @JvmStatic val PresentationAssistantSettings: IconDescriptor = imageIconDescriptor("actions/presentationAssistantSettings.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val PreserveCase: IconDescriptor = imageIconDescriptor("expui/inline/preserveCase.svg", AllIconDescriptors::class.java.classLoader)
@@ -227,6 +228,10 @@ object AllIconDescriptors {
     /** 16x16 */ @JvmStatic val Words: IconDescriptor = imageIconDescriptor("expui/inline/exactWords.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val WordsHovered: IconDescriptor = imageIconDescriptor("expui/inline/exactWords.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val WordsSelected: IconDescriptor = imageIconDescriptor("expui/inline/exactWords.svg", AllIconDescriptors::class.java.classLoader)
+
+    @Deprecated("to be removed without replacement")
+    @ApiStatus.ScheduledForRemoval
+    /** 16x16 */ @JvmStatic val EnableNewUi: IconDescriptor = imageIconDescriptor("actions/enableNewUi.svg", AllIconDescriptors::class.java.classLoader)
   }
 
   object Breakpoints {
@@ -538,6 +543,7 @@ object AllIconDescriptors {
     /** 16x16 */ @JvmStatic val Close: IconDescriptor = imageIconDescriptor("expui/general/close.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val CloseSmall: IconDescriptor = imageIconDescriptor("expui/general/closeSmall.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val CloseSmallHovered: IconDescriptor = imageIconDescriptor("expui/general/closeSmallHovered.svg", AllIconDescriptors::class.java.classLoader)
+    /** 16x16 */ @JvmStatic val CodeBrackets: IconDescriptor = imageIconDescriptor("expui/general/codeBrackets.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val CollapseComponent: IconDescriptor = imageIconDescriptor("expui/inline/collapse.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val CollapseComponentHover: IconDescriptor = imageIconDescriptor("expui/inline/collapse.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val ContextHelp: IconDescriptor = imageIconDescriptor("expui/general/questionMark.svg", AllIconDescriptors::class.java.classLoader)
@@ -569,6 +575,7 @@ object AllIconDescriptors {
     /** 16x16 */ @JvmStatic val Hashtag: IconDescriptor = imageIconDescriptor("expui/general/hashtag.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val HideToolWindow: IconDescriptor = imageIconDescriptor("expui/general/hide.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val History: IconDescriptor = imageIconDescriptor("expui/general/history.svg", AllIconDescriptors::class.java.classLoader)
+    /** 16x16 */ @JvmStatic val Home: IconDescriptor = imageIconDescriptor("expui/general/home.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val ImplementingMethod: IconDescriptor = imageIconDescriptor("expui/general/showToImplement.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val IndentDetected: IconDescriptor = imageIconDescriptor("expui/general/indentDetected.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val Information: IconDescriptor = imageIconDescriptor("expui/status/info.svg", AllIconDescriptors::class.java.classLoader)
@@ -668,6 +675,14 @@ object AllIconDescriptors {
     /** 20x20 */ @JvmStatic val WindowsMenu_20x20: IconDescriptor = imageIconDescriptor("expui/general/windowsMenu@20x20.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val ZoomIn: IconDescriptor = imageIconDescriptor("general/zoomIn.svg", AllIconDescriptors::class.java.classLoader)
     /** 16x16 */ @JvmStatic val ZoomOut: IconDescriptor = imageIconDescriptor("general/zoomOut.svg", AllIconDescriptors::class.java.classLoader)
+
+    @Deprecated("to be removed, use Badge.beta instead")
+    @ApiStatus.ScheduledForRemoval
+    /** 32x15 */ @JvmStatic val Beta: IconDescriptor = imageIconDescriptor("general/beta.svg", AllIconDescriptors::class.java.classLoader)
+
+    @Deprecated("to be removed, use Badge.new/Badge.newBadge instead")
+    @ApiStatus.ScheduledForRemoval
+    /** 38x16 */ @JvmStatic val New_badge: IconDescriptor = imageIconDescriptor("general/new_badge.svg", AllIconDescriptors::class.java.classLoader)
   }
 
   object Graph {
@@ -1626,4 +1641,6 @@ object AllIconDescriptors {
     /** 16x16 */ @JvmStatic val Html_id: IconDescriptor = imageIconDescriptor("expui/xml/id.svg", AllIconDescriptors::class.java.classLoader)
   }
 
+  @Deprecated("use ProductIcons.getInstance().getProductIcon() instead")
+  @JvmStatic val Icon: IconDescriptor = imageIconDescriptor("icon.png", AllIconDescriptors::class.java.classLoader)
 }

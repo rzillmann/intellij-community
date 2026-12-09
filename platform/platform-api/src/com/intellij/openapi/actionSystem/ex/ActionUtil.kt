@@ -28,6 +28,8 @@ import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.ShortcutSet
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.extensions.PluginDescriptor
+import com.intellij.openapi.extensions.TechnologyFilter
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
@@ -199,6 +201,17 @@ object ActionUtil {
   @JvmField
   val POPUP_AD_TEXT: Key<@NlsContexts.PopupAdvertisement String?> = Key.create("POPUP_AD_TEXT")
 
+  /**
+   * Set this key to `true` in the presentation of a popup action group.
+   * The popup of the group then shows the description of the selected action as the ad text.
+   * When the selected action has no description, the popup shows the [TOOLTIP_TEXT] of the action.
+   * When the action has no description and no tooltip, the popup shows the [POPUP_AD_TEXT] of the group.
+   * The submenus of the popup show the descriptions too.
+   */
+  @ApiStatus.Internal
+  @JvmField
+  val POPUP_AD_TEXT_FROM_DESCRIPTION: Key<Boolean> = Key.create("POPUP_AD_TEXT_FROM_DESCRIPTION")
+
   @JvmField
   val COMPONENT_PROVIDER: Key<CustomComponentAction> = Key.create("COMPONENT_PROVIDER")
 
@@ -208,6 +221,10 @@ object ActionUtil {
   @ApiStatus.Internal
   @JvmField
   val ACTION_GROUP_POPUP_CAPTION: Key<ActionGroupPopupCaption> = Key.create("ACTION_GROUP_POPUP_CAPTION")
+
+  @ApiStatus.Internal
+  @JvmField
+  val ACTION_PLUGIN_DESCRIPTOR: Key<PluginDescriptor> = Key.create("ACTION_PLUGIN_DESCRIPTOR")
 
   @ApiStatus.Internal
   enum class ActionGroupPopupCaption {
@@ -332,6 +349,12 @@ object ActionUtil {
       presentation.putClientProperty(WOULD_BE_VISIBLE_IF_NOT_DUMB_MODE, false)
       return AnActionResult.PERFORMED
     }
+    if (isDisabledByTech(action, e.project)) {
+      presentation.isEnabledAndVisible = false
+      presentation.putClientProperty(WOULD_BE_ENABLED_IF_NOT_DUMB_MODE, false)
+      presentation.putClientProperty(WOULD_BE_VISIBLE_IF_NOT_DUMB_MODE, false)
+      return AnActionResult.PERFORMED
+    }
     val wasEnabledBefore = presentation.getClientProperty(WAS_ENABLED_BEFORE_DUMB)
     val dumbMode = isDumbMode(e.project)
     if (wasEnabledBefore != null && !dumbMode) {
@@ -405,6 +428,11 @@ object ActionUtil {
    * @throws ProcessCanceledException if the user has canceled the progress. If the action can be safely stopped at this point
    * without leaving inconsistent data behind, this exception doesn't need to be caught and processed.
    */
+  @Deprecated("Holds a blocking read lock under the modal progress: a pending write action waits for the computation, " +
+              "and the EDT freezes with it. For an idempotent computation use " +
+              "`runWithModalProgressBlocking(project, title) { readAction { blockingContextToIndicator { ... } } }` (Kotlin, EDT only) or " +
+              "`ProgressManager.runProcessWithProgressSynchronously` with `ReadAction.nonBlocking(...).executeSynchronously()` (Java, any thread). " +
+              "A computation with side effects needs `ReadAction.computeBlocking` under the progress and must stay short.")
   @Throws(ProcessCanceledException::class)
   @JvmStatic
   fun <T> underModalProgress(
@@ -736,6 +764,20 @@ object ActionUtil {
       delegate = delegate.delegate
     }
     return delegate
+  }
+
+  /**
+   * Tells if the module that declares [action] does not apply to [project], see [TechnologyFilter.isApplicable].
+   * An action that code registers has no module, and it always applies.
+   */
+  @ApiStatus.Internal
+  @JvmStatic
+  fun isDisabledByTech(action: AnAction, project: Project?): Boolean {
+    if (project == null) return false
+    val technologyFilter = TechnologyFilter.getInstance()
+    if (!technologyFilter.isRestricted(project)) return false
+    val pluginDescriptor = getDelegateChainRootAction(action).templatePresentation.getClientProperty(ACTION_PLUGIN_DESCRIPTOR) ?: return false
+    return !technologyFilter.isApplicable(pluginDescriptor, project)
   }
 
   @JvmStatic

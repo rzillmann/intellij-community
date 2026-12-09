@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.roots
 
-import com.intellij.java.roots.ModuleRootManagerTestCase.assertRoots
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.application.runWriteActionAndWait
 import com.intellij.openapi.module.Module
@@ -16,31 +16,39 @@ import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.OrderRootsEnumerator
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.roots.libraries.Library
+import com.intellij.openapi.vfs.JarFileSystem
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.testFramework.ApplicationRule
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.impl.jar.JarFileSystemImpl
 import com.intellij.testFramework.PsiTestUtil
-import com.intellij.testFramework.UsefulTestCase.assertEmpty
-import com.intellij.testFramework.UsefulTestCase.assertEquals
-import com.intellij.testFramework.UsefulTestCase.assertOrderedEquals
-import com.intellij.testFramework.UsefulTestCase.assertSame
-import com.intellij.testFramework.UsefulTestCase.assertSameElements
-import com.intellij.testFramework.rules.ProjectModelRule
+import com.intellij.testFramework.addProjectLevelLibrary
+import com.intellij.testFramework.addSdk
+import com.intellij.testFramework.addSourceRoot
+import com.intellij.testFramework.createModule
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.junit5.fixture.projectFixture
+import com.intellij.testFramework.junit5.fixture.vfsDeletedTempPathFixture
+import com.intellij.testFramework.newVirtualDirectory
+import com.intellij.util.io.jarFile
+import org.assertj.core.api.Assertions.assertThat
 import org.jetbrains.jps.model.java.JavaSourceRootType
-import org.junit.Before
-import org.junit.ClassRule
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import kotlin.io.path.exists
 
+@TestApplication
 class OrderEnumeratorTest {
-  companion object {
-    @JvmField
-    @ClassRule
-    val appRule = ApplicationRule()
-  }
+  private val projectDirFixture = vfsDeletedTempPathFixture()
+  private val projectFixture = projectFixture(projectDirFixture, openAfterCreation = true)
+  private val project by projectFixture
+  private val projectDir by projectDirFixture
 
-  @Rule
-  @JvmField
-  val projectModel = ProjectModelRule()
+  @TestDisposable
+  lateinit var disposable: Disposable
 
   private lateinit var module: Module
   private lateinit var library: Library
@@ -49,20 +57,25 @@ class OrderEnumeratorTest {
   private lateinit var librarySourcesZip: VirtualFile
   private lateinit var sdk: Sdk
 
-  @Before
+  @BeforeEach
   fun setUp() {
-    module = projectModel.createModule()
-    libraryJar = projectModel.baseProjectDir.newEmptyVirtualJarFile("foo.jar")
-    librarySourcesZip = projectModel.baseProjectDir.newEmptyVirtualJarFile("foo.zip")
-    library = projectModel.addProjectLevelLibrary("foo") {
+    module = project.createModule()
+    libraryJar = newEmptyVirtualJarFile("foo.jar")
+    librarySourcesZip = newEmptyVirtualJarFile("foo.zip")
+    library = project.addProjectLevelLibrary("foo") {
       it.addRoot(libraryJar, OrderRootType.CLASSES)
       it.addRoot(librarySourcesZip, OrderRootType.SOURCES)
     }
-    jdkJar = projectModel.baseProjectDir.newEmptyVirtualJarFile("jdk.jar")
-    sdk = projectModel.addSdk("my-jdk") {
+    jdkJar = newEmptyVirtualJarFile("jdk.jar")
+    sdk = project.addSdk("my-jdk", disposable) {
       it.addRoot(jdkJar, OrderRootType.CLASSES)
     }
     ModuleRootModificationUtil.setModuleSdk(module, sdk)
+  }
+
+  @AfterEach
+  fun tearDown() {
+    JarFileSystemImpl.cleanupForNextTest()
   }
 
   @Test
@@ -102,7 +115,7 @@ class OrderEnumeratorTest {
 
   @Test
   fun testModuleDependency() {
-    val dep = projectModel.createModule("dep")
+    val dep = project.createModule("dep")
     val depSrcRoot = addSourceRoot(dep, false)
     val depTestRoot = addSourceRoot(dep, true)
     val depOutput = setModuleOutput(dep, false)
@@ -144,12 +157,12 @@ class OrderEnumeratorTest {
       OrderEnumerator.orderEntries(module).withoutSdk().withoutDepModules().withoutModuleSourceEntries())
     assertEnumeratorRoots(
       OrderEnumerator.orderEntries(module).productionOnly().withoutModuleSourceEntries().withoutSdk().withoutDepModules().classes())
-    assertOrderedEquals(OrderEnumerator.orderEntries(module).allLibrariesAndSdkClassesRoots, jdkJar, libraryJar)
+    assertThat(OrderEnumerator.orderEntries(module).allLibrariesAndSdkClassesRoots).containsExactly(jdkJar, libraryJar)
   }
 
   @Test
   fun testModuleDependencyScope() {
-    val dep = projectModel.createModule("dep")
+    val dep = project.createModule("dep")
     ModuleRootModificationUtil.addDependency(dep, library, DependencyScope.COMPILE, true)
     ModuleRootModificationUtil.addDependency(module, dep, DependencyScope.TEST, true)
     assertClassRoots(OrderEnumerator.orderEntries(module).withoutSdk())
@@ -157,16 +170,16 @@ class OrderEnumeratorTest {
     assertClassRoots(OrderEnumerator.orderEntries(module).withoutSdk().exportedOnly().recursively(),
                      libraryJar)
     assertClassRoots(OrderEnumerator.orderEntries(module).withoutSdk().productionOnly().recursively())
-    assertClassRoots(ProjectRootManager.getInstance(projectModel.project).orderEntries().withoutSdk(), libraryJar)
-    assertClassRoots(ProjectRootManager.getInstance(projectModel.project).orderEntries().withoutSdk().productionOnly(),
+    assertClassRoots(ProjectRootManager.getInstance(project).orderEntries().withoutSdk(), libraryJar)
+    assertClassRoots(ProjectRootManager.getInstance(project).orderEntries().withoutSdk().productionOnly(),
                      libraryJar)
   }
 
   @Test
   fun testNotExportedLibrary() {
-    val dep = projectModel.createModule("dep")
-    val library2Jar = projectModel.baseProjectDir.newEmptyVirtualJarFile("bar.jar")
-    val library2 = projectModel.addProjectLevelLibrary("bar") {
+    val dep = project.createModule("dep")
+    val library2Jar = newEmptyVirtualJarFile("bar.jar")
+    val library2 = project.addProjectLevelLibrary("bar") {
       it.addRoot(library2Jar, OrderRootType.CLASSES)
     }
 
@@ -188,31 +201,31 @@ class OrderEnumeratorTest {
   @Test
   fun testCaching() {
     val roots = OrderEnumerator.orderEntries(module).classes().usingCache().roots
-    assertOrderedEquals(roots, jdkJar)
+    assertThat(roots).containsExactly(jdkJar)
     assertEquals(roots, OrderEnumerator.orderEntries(module).classes().usingCache().roots)
     val rootsWithoutSdk = OrderEnumerator.orderEntries(module).withoutSdk().classes().usingCache().roots
-    assertEmpty(rootsWithoutSdk)
+    assertThat(rootsWithoutSdk).isEmpty()
     assertEquals(roots, OrderEnumerator.orderEntries(module).classes().usingCache().roots)
     assertEquals(rootsWithoutSdk, OrderEnumerator.orderEntries(module).withoutSdk().classes().usingCache().roots)
     ModuleRootModificationUtil.addDependency(module, library)
-    assertRoots(OrderEnumerator.orderEntries(module).classes().usingCache().pathsList, jdkJar, libraryJar)
-    assertRoots(OrderEnumerator.orderEntries(module).withoutSdk().classes().usingCache().pathsList, libraryJar)
+    assertThat(OrderEnumerator.orderEntries(module).classes().usingCache().pathsList.rootDirs).containsExactly(jdkJar, libraryJar)
+    assertThat(OrderEnumerator.orderEntries(module).withoutSdk().classes().usingCache().pathsList.rootDirs).containsExactly(libraryJar)
   }
 
   @Test
   fun testCachingUrls() {
     val computedUrls = OrderEnumerator.orderEntries(module).classes().usingCache().roots.map { it.url }
     val urls = OrderEnumerator.orderEntries(module).classes().usingCache().urls
-    assertOrderedEquals(computedUrls, *urls)
-    assertOrderedEquals(urls, jdkJar.url)
+    assertThat(computedUrls).containsExactly(*urls)
+    assertThat(urls).containsExactly(jdkJar.url)
     assertSame(urls, OrderEnumerator.orderEntries(module).classes().usingCache().urls)
     val sourceUrls = OrderEnumerator.orderEntries(module).sources().usingCache().urls
-    assertEmpty(sourceUrls)
+    assertThat(sourceUrls).isEmpty()
     assertSame(urls, OrderEnumerator.orderEntries(module).classes().usingCache().urls)
     assertSame(sourceUrls, OrderEnumerator.orderEntries(module).sources().usingCache().urls)
     ModuleRootModificationUtil.addDependency(module, library)
-    assertOrderedEquals(OrderEnumerator.orderEntries(module).classes().usingCache().urls, jdkJar.url, libraryJar.url)
-    assertOrderedEquals(OrderEnumerator.orderEntries(module).sources().usingCache().urls, librarySourcesZip.url)
+    assertThat(OrderEnumerator.orderEntries(module).classes().usingCache().urls).containsExactly(jdkJar.url, libraryJar.url)
+    assertThat(OrderEnumerator.orderEntries(module).sources().usingCache().urls).containsExactly(librarySourcesZip.url)
   }
 
   @Test
@@ -222,11 +235,11 @@ class OrderEnumeratorTest {
     val testRoot = addSourceRoot(module, true)
     val output = setModuleOutput(module, false)
     val testOutput = setModuleOutput(module, true)
-    assertClassRoots(OrderEnumerator.orderEntries(projectModel.project).withoutSdk(), testOutput, output, libraryJar)
-    assertSourceRoots(OrderEnumerator.orderEntries(projectModel.project).withoutSdk(), srcRoot, testRoot, librarySourcesZip)
+    assertClassRoots(OrderEnumerator.orderEntries(project).withoutSdk(), testOutput, output, libraryJar)
+    assertSourceRoots(OrderEnumerator.orderEntries(project).withoutSdk(), srcRoot, testRoot, librarySourcesZip)
     val modules = ArrayList<Module>()
-    runReadAction { OrderEnumerator.orderEntries(projectModel.project).forEachModule { modules.add(it) } }
-    assertSameElements(modules, module)
+    runReadAction { OrderEnumerator.orderEntries(project).forEachModule { modules.add(it) } }
+    assertThat(modules).containsExactlyInAnyOrder(module)
   }
 
   @Test
@@ -243,15 +256,15 @@ class OrderEnumeratorTest {
   }
 
   private fun orderEntriesForModulesList(module: Module): OrderEnumerator {
-    return ProjectRootManager.getInstance(projectModel.project).orderEntries(listOf(module))
+    return ProjectRootManager.getInstance(project).orderEntries(listOf(module))
   }
 
   @Test
   fun testDoNotAddJdkRootFromModuleDependency() {
-    val dep = projectModel.createModule("dep")
+    val dep = project.createModule("dep")
     ModuleRootModificationUtil.addDependency(module, dep)
-    val jdk2Jar = projectModel.baseProjectDir.newEmptyVirtualJarFile("jdk2.jar")
-    val sdk2 = projectModel.addSdk("my-jdk2") {
+    val jdk2Jar = newEmptyVirtualJarFile("jdk2.jar")
+    val sdk2 = project.addSdk("my-jdk2", disposable) {
       it.addRoot(jdk2Jar, OrderRootType.CLASSES)
     }
     ModuleRootModificationUtil.setModuleSdk(dep, sdk2)
@@ -266,7 +279,7 @@ class OrderEnumeratorTest {
   }
 
   private fun assertClassUrls(vararg expectedUrls: String) {
-    assertSameElements(OrderEnumerator.orderEntries(module).classes().usingCache().urls, *expectedUrls)
+    assertThat(OrderEnumerator.orderEntries(module).classes().usingCache().urls).containsExactlyInAnyOrder(*expectedUrls)
   }
 
   @Test
@@ -288,9 +301,9 @@ class OrderEnumeratorTest {
   }
 
   private fun addModuleRoots(addSources: Boolean, addTests: Boolean) {
-    val contentRoot = projectModel.baseProjectDir.newVirtualDirectory("content")
-    val outDir = projectModel.baseProjectDir.newVirtualDirectory("out")
-    CompilerProjectExtension.getInstance(projectModel.project)!!.apply {
+    val contentRoot = projectDir.newVirtualDirectory("content")
+    val outDir = projectDir.newVirtualDirectory("out")
+    CompilerProjectExtension.getInstance(project)!!.apply {
       runWriteActionAndWait {
         compilerOutputUrl = outDir.url
       }
@@ -307,18 +320,26 @@ class OrderEnumeratorTest {
     }
   }
 
+  private fun newEmptyVirtualJarFile(relativePath: String): VirtualFile {
+    val jarFile = projectDir.resolve(relativePath)
+    require(!jarFile.exists()) { "Already exists: $jarFile" }
+    jarFile { }.generate(jarFile)
+    val localFile = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(jarFile)!!
+    return JarFileSystem.getInstance().getJarRootForLocalFile(localFile)!!
+  }
+
   private fun outputUrl(isTest: Boolean): String {
-    return CompilerProjectExtension.getInstance(projectModel.project)!!.compilerOutputUrl + "/" + (if (isTest) "test" else "production") + "/" + module.name
+    return CompilerProjectExtension.getInstance(project)!!.compilerOutputUrl + "/" + (if (isTest) "test" else "production") + "/" + module.name
   }
 
   private fun addSourceRoot(module: Module, test: Boolean): VirtualFile {
     val path = if (test) "test" else "src"
     val type = if (test) JavaSourceRootType.TEST_SOURCE else JavaSourceRootType.SOURCE
-    return projectModel.addSourceRoot(module, path, type)
+    return module.addSourceRoot(path, type)
   }
 
   private fun setModuleOutput(module: Module, test: Boolean): VirtualFile {
-    val output = projectModel.baseProjectDir.newVirtualDirectory("${module.name}/out/${if (test) "tests" else "production"}")
+    val output = projectDir.newVirtualDirectory("${module.name}/out/${if (test) "tests" else "production"}")
     PsiTestUtil.setCompilerOutputPath(module, output.url, test)
     return output
   }
@@ -332,7 +353,7 @@ class OrderEnumeratorTest {
   }
 
   private fun assertEnumeratorRoots(rootsEnumerator: OrderRootsEnumerator, vararg files: VirtualFile) {
-    assertOrderedEquals(runReadAction { rootsEnumerator.roots }, *files)
-    assertOrderedEquals(runReadAction { rootsEnumerator.urls }, *files.map { it.url }.toTypedArray())
+    assertThat(runReadAction { rootsEnumerator.roots }).containsExactly(*files)
+    assertThat(runReadAction { rootsEnumerator.urls }).containsExactly(*files.map { it.url }.toTypedArray())
   }
 }

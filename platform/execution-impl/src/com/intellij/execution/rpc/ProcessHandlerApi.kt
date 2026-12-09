@@ -32,7 +32,6 @@ interface ProcessHandlerApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): ProcessHandlerApi {
-      // TODO: IJPL-252054
       return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<ProcessHandlerApi>())
     }
   }

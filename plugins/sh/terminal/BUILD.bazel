@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//libraries/jediterm-ui",
+        "//libraries/jediterm-core",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -31,49 +37,17 @@ jvm_library(
         "//plugins/terminal",
         "//platform/platform-api:ide",
         "//platform/ide-core",
-        "//platform/execution-impl",
         "//platform/core-ui",
-        "//libraries/jediterm-ui",
         "//plugins/sh/core",
-        "//libraries/jediterm-core",
         "//platform/core-api:core",
-    ],
-)
-
-jvm_library(
-    name = "terminal_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.sh.terminal",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":terminal",
-        "//platform/remote-topics/shared:rpc-topics_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//plugins/terminal:terminal_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//libraries/jediterm-ui:jediterm-ui_test_lib",
-        "//plugins/sh/core:core_test_lib",
-        "//libraries/jediterm-core:jediterm-core_test_lib",
-        "//platform/core-api:core_test_lib",
     ],
 )
 ### auto-generated section `build intellij.sh.terminal` end
 
 ### auto-generated section `iml intellij.sh.terminal` start
-exports_files(
-    [
-        "intellij.sh.terminal.iml",
-        "resources/intellij.sh.terminal.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.sh.terminal",
+    descriptors = ["resources/intellij.sh.terminal.xml"],
+    target = "terminal",
 )
 ### auto-generated section `iml intellij.sh.terminal` end

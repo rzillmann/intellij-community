@@ -2,6 +2,7 @@
 @file:JvmName("LocalFileSystemEelUtil")
 package com.intellij.openapi.vfs.impl.local
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.util.io.FileAttributes
 import com.intellij.openapi.util.io.FileSystemUtil
 import com.intellij.openapi.util.io.FileTooBigException
@@ -9,6 +10,9 @@ import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.limits.FileSizeLimit
+import com.intellij.openapi.vfs.newvfs.FileStateUnknownException
+import com.intellij.openapi.vfs.newvfs.FileSystemUnavailableException
+import com.intellij.platform.eel.EelUnavailableException
 import com.intellij.platform.eel.channels.EelDelicateApi
 import com.intellij.platform.eel.fs.EelFileInfo
 import com.intellij.platform.eel.fs.EelFileSystemApi
@@ -27,7 +31,6 @@ import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.provider.EelMountProvider
 import com.intellij.platform.eel.provider.EelMountRoot
 import com.intellij.platform.eel.provider.LocalEelDescriptor
-import com.intellij.platform.eel.provider.PrefetchContextBuilder
 import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.canReadPermissionsDirectly
@@ -35,6 +38,7 @@ import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.getResolvedEelMachine
 import com.intellij.platform.eel.provider.toEelApi
 import com.intellij.platform.eel.provider.transformPath
+import com.intellij.platform.eel.provider.withPrefetchedTrees
 import com.intellij.platform.eel.provider.utils.EelPathUtils
 import com.intellij.platform.eel.provider.utils.getOrThrowFileSystemException
 import com.intellij.platform.ijent.community.impl.nio.fsBlocking
@@ -84,8 +88,8 @@ fun readAttributesUsingEel(nioPath: Path): FileAttributes {
     return eelPath.fsBlocking {
       // stale persisted descriptor (machine deregistered) - surface as not-found (IJPL-245202)
       val machine = eelPath.descriptor.getResolvedEelMachine() ?: throw NoSuchFileException(nioPath.toString())
-      val eelFsApi = machine.toEelApi(eelPath.descriptor).fs
-      val fileInfo = eelFsApi.stat(eelPath).eelIt().getOrThrowFileSystemException()
+      val eelFsApi = connectOrThrowUnavailable { machine.toEelApi(eelPath.descriptor) }.fs
+      val fileInfo = throwUnavailableOnEelFailure { eelFsApi.stat(eelPath).eelIt() }.getOrThrowFileSystemException()
       toVfs(eelPath, fileInfo, eelFsApi)
     }
   }
@@ -123,9 +127,13 @@ fun listWithAttributesUsingEel(eelPath: EelPath, filter: Set<String>?): Map<Stri
       val childAttributes = toVfs(file, attributes, eelFsApi)
       childrenWithAttributes[file.fileName] = amendAttributes(childAttributes) { file.asNioPath() }
     }
+    catch (e: FileStateUnknownException) {
+      throw e
+    }
     catch (e: Exception) {
-      @Suppress("removal", "DEPRECATION")
-      LocalFileSystemBase.LOG.debug(e)
+      rethrowControlFlowException(e)
+      // as in LocalFileSystemImpl.listWithAttributesLocal(): without the entry, the map says that it is absent, and the refresh deletes it
+      throw FileStateUnknownException(e)
     }
     true
   }
@@ -134,63 +142,12 @@ fun listWithAttributesUsingEel(eelPath: EelPath, filter: Set<String>?): Map<Stri
 }
 
 /**
- * Prefetches remote directory trees for VFS refresh and runs [block] with the
- * prefetch cache installed in the thread context. The cache propagates automatically
- * to child threads via [com.intellij.concurrency.IntelliJContextElement] (through context-propagating executors).
- *
- * If no remote roots are found among [roots], [block] is called directly without prefetching.
+ * Prefetches the remote directory trees under [roots] for a VFS refresh or a scan and runs [block] with the cache
+ * in the thread context. See [withPrefetchedTrees].
  */
 @ApiStatus.Internal
 fun withPrefetchForRemoteRoots(roots: Collection<@JvmWildcard VirtualFile>, block: () -> Unit) {
-  if (!Registry.`is`("vfs.eel.scanning.prefetch.enabled", true)) {
-    block()
-    return
-  }
-  val remoteRoots = roots.mapNotNull { root ->
-    try {
-      val nioPath = root.fileSystem.getNioPath(root) ?: return@mapNotNull null
-      val descriptor = nioPath.getEelDescriptor()
-      if (descriptor === LocalEelDescriptor) return@mapNotNull null
-        @OptIn(EelDelicateApi::class)
-      val eelPath = nioPath.asEelPath()
-      // skip FS root — prefetching entire remote filesystem is wasteful; VFS refresh from root only checks cached children anyway
-      if (eelPath.parent == null) return@mapNotNull null
-      // skip paths with direct local mount — they bypass gRPC entirely
-      if ((nioPath.fileSystem as? EelMountProvider)?.getMountRoot(eelPath) != null) return@mapNotNull null
-      descriptor to eelPath
-    }
-    catch (_: Exception) {
-      null
-    }
-  }
-  if (remoteRoots.isEmpty()) {
-    block()
-    return
-  }
-
-  val element = try {
-    PrefetchContextBuilder(remoteRoots).apply {
-      rootsByDescriptor.keys.forEach { descriptor ->
-        descriptor.fsBlocking {
-          prefetchForDescriptor(descriptor)
-        }
-      }
-    }.toElement()
-  }
-  catch (e: Exception) {
-    @Suppress("removal", "DEPRECATION")
-    LocalFileSystemBase.LOG.warn("Failed to prefetch remote roots for VFS refresh", e)
-    null
-  }
-  if (element != null) {
-    @Suppress("removal", "DEPRECATION")
-    LocalFileSystemBase.LOG.info("VFS refresh prefetch: ${element.size} directories cached for ${remoteRoots.size} remote roots")
-    val context = com.intellij.concurrency.currentThreadContext() + element
-    com.intellij.concurrency.installThreadContext(context, replace = true, block)
-  }
-  else {
-    block()
-  }
+  withPrefetchedTrees(roots.mapNotNull { root -> root.fileSystem.getNioPath(root) }, block)
 }
 
 /**
@@ -288,10 +245,12 @@ internal fun fetchCaseSensitivityUsingEel(eelPath: EelPath): FileAttributes.Case
 
 private suspend fun toVfs(eelPath: EelPath, eelFileInfo: EelFileInfo, eelFsApi: EelFileSystemApi): FileAttributes {
   val resolvedFileInfo = if (eelFileInfo.type is EelPosixFileInfo.Type.Symlink) {
-    eelFsApi
-      .stat(eelPath)
-      .symlinkPolicy(EelFileSystemApi.SymlinkPolicy.RESOLVE_AND_FOLLOW)
-      .eelIt().getOrNull() ?: return FileAttributes.BROKEN_SYMLINK
+    throwUnavailableOnEelFailure {
+      eelFsApi
+        .stat(eelPath)
+        .symlinkPolicy(EelFileSystemApi.SymlinkPolicy.RESOLVE_AND_FOLLOW)
+        .eelIt()
+    }.getOrNull() ?: return FileAttributes.BROKEN_SYMLINK
   }
   else {
     eelFileInfo
@@ -333,10 +292,10 @@ private fun visitDirectory(
     return  //nothing to read
   }
   directory.fsBlocking {
-    val eelFsApi = directory.descriptor.toEelApi().fs
-    val directoryList =
+    val eelFsApi = connectOrThrowUnavailable { directory.descriptor.toEelApi() }.fs
+    val directoryList = throwUnavailableOnEelFailure {
       eelFsApi.listDirectoryWithAttrs(directory).symlinkPolicy(EelFileSystemApi.SymlinkPolicy.DO_NOT_RESOLVE).eelIt()
-        .getOrThrowFileSystemException()
+    }.getOrThrowFileSystemException()
     for ((childName, childStat) in directoryList) {
       val childIjentPath = directory.getChild(childName)
       if (filter != null && !filter.contains(childIjentPath.fileName)) {
@@ -348,6 +307,24 @@ private fun visitDirectory(
     }
   }
 }
+
+/** A failed connect says nothing about the file, so any failure that is not a control-flow exception means "unavailable". */
+private inline fun <T> connectOrThrowUnavailable(connect: () -> T): T =
+  try {
+    connect()
+  }
+  catch (e: Exception) {
+    rethrowControlFlowException(e)
+    throw FileSystemUnavailableException(e)
+  }
+
+private inline fun <T> throwUnavailableOnEelFailure(operation: () -> T): T =
+  try {
+    operation()
+  }
+  catch (e: EelUnavailableException) {
+    throw FileSystemUnavailableException(e)
+  }
 
 private fun EelPosixFileInfo.isWritable(eelFsApi: EelFileSystemPosixApi): Boolean {
   return EelPathUtils.checkAccess(eelFsApi.user, this, AccessMode.WRITE) == null

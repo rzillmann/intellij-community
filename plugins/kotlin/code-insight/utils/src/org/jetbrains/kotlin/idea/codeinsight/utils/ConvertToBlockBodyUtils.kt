@@ -5,14 +5,16 @@ import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
-import org.jetbrains.kotlin.analysis.api.renderer.render
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
+import org.jetbrains.kotlin.analysis.api.types.isMarkedNullable
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
 import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.approximateToDenotableSupertypeOrSelf
 import org.jetbrains.kotlin.analysis.api.types.classId
-import org.jetbrains.kotlin.analysis.api.types.isMarkedNullable
+import org.jetbrains.kotlin.analysis.api.rendering.KaRenderer
+import org.jetbrains.kotlin.analysis.api.rendering.renderToString
+import org.jetbrains.kotlin.idea.util.withQualifiedDenotableSupertypes
 import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtDeclarationWithReturnType
@@ -27,7 +29,6 @@ import org.jetbrains.kotlin.psi.createExpressionByPattern
 import org.jetbrains.kotlin.psi.psiUtil.endOffset
 import org.jetbrains.kotlin.psi.psiUtil.siblings
 import org.jetbrains.kotlin.psi.psiUtil.startOffset
-import org.jetbrains.kotlin.types.Variance
 
 data class ConvertToBlockBodyContext(
     val returnTypeIsUnit: Boolean,
@@ -67,14 +68,14 @@ object ConvertToBlockBodyUtils {
         return ConvertToBlockBodyContext(
             returnTypeIsUnit = returnTypeClassId == KaStandardTypeClassIds.UNIT,
             returnTypeIsNothing = returnTypeClassId == KaStandardTypeClassIds.NOTHING && !returnType.isMarkedNullable,
-            returnTypeString = returnType.render(position = Variance.OUT_VARIANCE),
+            returnTypeString = KaRenderer.withQualifiedDenotableSupertypes.renderToString(returnType),
             bodyTypeIsUnit = bodyTypeClassId == KaStandardTypeClassIds.UNIT,
             bodyTypeIsNothing = bodyTypeClassId == KaStandardTypeClassIds.NOTHING && !bodyType.isMarkedNullable,
             reformat = reformat
         )
     }
 
-    fun convert(element: KtDeclarationWithBody, context: ConvertToBlockBodyContext) {
+    fun convert(element: KtDeclarationWithBody, context: ConvertToBlockBodyContext, pullUpExpressionAnnotations: Boolean = true) {
         val body = element.bodyExpression ?: return
 
         element.setTypeReferenceIfNeeded(context)
@@ -82,7 +83,7 @@ object ConvertToBlockBodyUtils {
         val prevComments = body.comments(next = false)
         val nextComments = body.comments(next = true)
         val returnsValue = element.returnsValue(context)
-        val newBody = generateBody(body, prevComments, nextComments, context, returnsValue)
+        val newBody = generateBody(body, prevComments, nextComments, context, returnsValue, pullUpExpressionAnnotations)
 
         element.equalsToken?.delete()
         prevComments.filterIsInstance<PsiComment>().forEach { it.delete() }
@@ -166,6 +167,7 @@ object ConvertToBlockBodyUtils {
         nextComments: List<PsiElement>,
         context: ConvertToBlockBodyContext,
         returnsValue: Boolean,
+        pullUpExpressionAnnotations: Boolean
     ): KtExpression {
         val factory = KtPsiFactory(body.project)
         if (context.bodyTypeIsUnit && body is KtNameReferenceExpression) return factory.createEmptyBody()
@@ -177,20 +179,22 @@ object ConvertToBlockBodyUtils {
             when {
                 annotatedExpr != null -> {
                     val returnedExpr = annotatedExpr.baseExpression ?: body
-                    val block = factory.createSingleStatementBlock(factory.createExpressionByPattern("return $0", returnedExpr))
-                    val statement = block.firstStatement
-                    annotatedExpr.annotationEntries.forEach {
-                        block.addBefore(it, statement)
-                        block.addBefore(factory.createNewLine(), statement)
-                    }
-                    block
+                    val annotations = annotatedExpr.annotationEntries.joinToString("\n") { it.text }
+                    factory.createSingleStatementBlock(factory.createExpressionByPattern("$0\nreturn $1", annotations, returnedExpr))
                 }
 
-                firstChildAnnotatedExpr != null -> {
-                    val baseExpr = firstChildAnnotatedExpr.baseExpression!!
-                    val exprWithoutAnnotation = body.text.replace(firstChildAnnotatedExpr.text, baseExpr.text)
+                pullUpExpressionAnnotations && firstChildAnnotatedExpr != null -> {
+                    val expressionWithoutAnnotation = body.copy() as KtExpression
+                    val annotatedOperand = expressionWithoutAnnotation.firstChild as KtAnnotatedExpression
+                    annotatedOperand.replace(annotatedOperand.baseExpression!!)
                     val annotations = firstChildAnnotatedExpr.annotationEntries.joinToString("\n") { it.text }
-                    factory.createBlock("$annotations\nreturn $exprWithoutAnnotation")
+                    factory.createSingleStatementBlock(
+                        factory.createExpressionByPattern(
+                            "$0\nreturn $1",
+                            annotations,
+                            expressionWithoutAnnotation
+                        )
+                    )
                 }
 
                 else -> {

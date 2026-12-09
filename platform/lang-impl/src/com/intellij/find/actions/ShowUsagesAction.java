@@ -19,7 +19,7 @@ import com.intellij.find.findUsages.PersistentFindUsagesOptions;
 import com.intellij.find.impl.FindManagerImpl;
 import com.intellij.find.impl.UsageAdaptersKt;
 import com.intellij.find.usages.api.SearchTarget;
-import com.intellij.find.usages.impl.Psi2UsageInfo2UsageAdapter;
+import com.intellij.find.usages.impl.PsiUsage2UsageInfo;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.DataManager;
 import com.intellij.ide.actions.searcheverywhere.ExtendedInfo;
@@ -51,6 +51,7 @@ import com.intellij.openapi.actionSystem.PopupAction;
 import com.intellij.openapi.actionSystem.Presentation;
 import com.intellij.openapi.actionSystem.Separator;
 import com.intellij.openapi.actionSystem.ToggleAction;
+import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.actionSystem.ex.CustomComponentAction;
 import com.intellij.openapi.actionSystem.impl.ActionButton;
 import com.intellij.openapi.actionSystem.impl.ActionToolbarImpl;
@@ -66,7 +67,7 @@ import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorLocation;
 import com.intellij.openapi.fileEditor.TextEditor;
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager;
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager;
 import com.intellij.openapi.fileEditor.impl.text.AsyncEditorLoader;
 import com.intellij.openapi.keymap.KeymapUtil;
 import com.intellij.openapi.options.advanced.AdvancedSettings;
@@ -274,6 +275,11 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
   }
 
   @Override
+  public boolean isDumbAware() {
+    return true;
+  }
+
+  @Override
   public void update(@NotNull AnActionEvent e) {
     FindUsagesInFileAction.updateFindUsagesAction(e);
 
@@ -315,7 +321,13 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
                                   : popupFactory.guessBestPopupLocation(dataContext);
     SearchScope searchScope = FindUsagesOptions.findScopeByName(project, dataContext, FindUsagesSettings.getInstance().getDefaultScopeName());
     ReadAction.nonBlocking(() -> ResolverKt.allTargets(dataContext))
-      .expireWith(project).finishOnUiThread(ModalityState.nonModal(), variants -> showUsages(project, variants, popupPosition, editor, searchScope))
+      .expireWith(project).finishOnUiThread(ModalityState.nonModal(), variants -> {
+        if (variants.isEmpty() && DumbService.isDumb(project)) {
+          ActionUtil.showDumbModeWarning(project, ActionManager.getInstance().getAction(ID), e);
+          return;
+        }
+        showUsages(project, variants, popupPosition, editor, searchScope);
+      })
       .submit(AppExecutorUtil.getAppExecutorService());
   }
 
@@ -679,6 +691,7 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
     table.getAccessibleContext().setAccessibleName(UsageViewBundle.message("show.usages.table.accessible.name"));
 
     AbstractPopup popup = createUsagePopup(usageView, showUsagesPopupData, itemChosenCallback, tableResizer);
+    cancelOnProjectDispose(project, popup);
     popup.addResizeListener(() -> manuallyResized.set(true), popup);
     Ref<Long> popupShownTimeRef = new Ref<>();
     popup.addListener(new JBPopupListener() {
@@ -711,8 +724,7 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
 
       // show popup only if find usages takes more than 300ms, otherwise it would flicker needlessly
       EdtScheduler.getInstance().schedule(ourPopupDelayTimeout, () -> {
-        if (!usageView.isDisposed()) {
-          showPopupIfNeedTo(popup, parameters.popupPosition, popupShownTimeRef);
+        if (!usageView.isDisposed() && showPopupIfNeedTo(popup, parameters.popupPosition, popupShownTimeRef)) {
           popupSpan.end();
         }
       });
@@ -728,8 +740,11 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
       List<Usage> copy;
       synchronized (usages) {
         // open up popup as soon as the first usage has been found
-        if (!popup.isVisible() && (usages.isEmpty() || !showPopupIfNeedTo(popup, parameters.popupPosition, popupShownTimeRef))) {
-          return;
+        if (!popup.isVisible()) {
+          if (usages.isEmpty() || !showPopupIfNeedTo(popup, parameters.popupPosition, popupShownTimeRef)) {
+            return;
+          }
+          popupSpan.end();
         }
         addUsageNodes(usageView.getRoot(), nodes);
         copy = new ArrayList<>(usages);
@@ -805,32 +820,35 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
         }
         return true;
       }
-      synchronized (usages) {
-        firstUsageSpan.end();
-        if (visibleUsages.size() >= parameters.maxUsages) {
-          tooManyResults.set(true);
-          return false;
-        }
 
-        UsageNode nodes = ReadAction.computeBlocking(() -> usageView.doAppendUsage(usage));
-        usages.add(usage);
-        firstUsageAddedTS.compareAndSet(0, System.nanoTime()); // Successes only once - at first assignment
-
-        if (nodes != null) {
-          visibleUsages.add(nodes.getUsage());
-          boolean continueSearch = true;
-          if (visibleUsages.size() == parameters.maxUsages) {
-            visibleUsages.add(MORE_USAGES_SEPARATOR_NODE.getUsage());
-            usages.add(table.MORE_USAGES_SEPARATOR);
-            continueSearch = false;
+      return ReadAction.computeBlocking(() ->{
+        synchronized (usages) {
+          firstUsageSpan.end();
+          if (visibleUsages.size() >= parameters.maxUsages) {
+            tooManyResults.set(true);
+            return false;
           }
-          pingEDT.ping();
 
-          return continueSearch;
+          UsageNode nodes = usageView.doAppendUsage(usage);
+          usages.add(usage);
+          firstUsageAddedTS.compareAndSet(0, System.nanoTime()); // Successes only once - at first assignment
+
+          if (nodes != null) {
+            visibleUsages.add(nodes.getUsage());
+            boolean continueSearch = true;
+            if (visibleUsages.size() == parameters.maxUsages) {
+              visibleUsages.add(MORE_USAGES_SEPARATOR_NODE.getUsage());
+              usages.add(table.MORE_USAGES_SEPARATOR);
+              continueSearch = false;
+            }
+            pingEDT.ping();
+
+            return continueSearch;
+          }
         }
-      }
 
-      return true;
+        return true;
+      });
     };
 
     UsageSearcher usageSearcher = actionHandler.createUsageSearcher();
@@ -943,7 +961,7 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
 
       int line = editor.getDocument().getLineNumber(offset);
       return usage -> {
-        if (usage instanceof Psi2UsageInfo2UsageAdapter adapter) {
+        if (usage instanceof UsageInfo2UsageAdapter adapter && adapter.getUsageInfo() instanceof PsiUsage2UsageInfo) {
           if (line != adapter.getLine() || !file.equals(adapter.getFile())) {
             return false;
           }
@@ -1353,6 +1371,19 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
     return actionToolbar;
   }
 
+  /**
+   * Cancels {@code popup} when {@code project} is disposed.
+   * In a headless environment, {@link AbstractPopup#show} does not tie the popup to the project.
+   */
+  private static void cancelOnProjectDispose(@NotNull Project project, @NotNull AbstractPopup popup) {
+    Disposable projectDisposeListener = Disposer.newDisposable("ShowUsagesAction.cancelOnProjectDispose");
+    Disposer.register(projectDisposeListener, () -> cancel(popup));
+    if (!Disposer.tryRegister(project, projectDisposeListener) ||
+        !Disposer.tryRegister(popup, () -> Disposer.dispose(projectDisposeListener))) {
+      Disposer.dispose(projectDisposeListener);
+    }
+  }
+
   static void cancel(@Nullable AbstractPopup popup) {
     cancel(popup, null, null);
   }
@@ -1640,14 +1671,19 @@ public final class ShowUsagesAction extends AnAction implements PopupAction, Hin
                                         @NotNull ShowUsagesActionHandler actionHandler) {
     Project project = parameters.project;
     Editor editor = parameters.editor;
+    if (project.isDisposed()) {
+      cancel(popupToCancel);
+      return;
+    }
 
     Runnable runnable = () -> {
-      if (!actionHandler.isValid()) {
+      if (project.isDisposed() || !actionHandler.isValid()) {
         cancel(popupToCancel);
         return;
       }
 
       ReadAction.nonBlocking(() -> getSecondInvocationHint(actionHandler))
+        .expireWith(project)
         .finishOnUiThread(ModalityState.nonModal(), (@NlsContexts.HintText String restartHint) -> {
           HtmlBuilder builder = new HtmlBuilder().append(hint);
           if (restartHint != null) {

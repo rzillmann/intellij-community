@@ -3,12 +3,16 @@ package com.intellij.diff.tools.simple
 
 import com.intellij.diff.DiffContentFactoryImpl
 import com.intellij.diff.DiffContext
-import com.intellij.diff.HeavyDiffTestCase
+import com.intellij.diff.DiffTestUtil.assertEquals
+import com.intellij.diff.DiffTestUtil.assertFalse
+import com.intellij.diff.DiffTestUtil.assertTrue
 import com.intellij.diff.contents.DocumentContent
+import com.intellij.diff.diffTestFixture
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.diff.tools.util.base.TextDiffSettingsHolder.TextDiffSettings
 import com.intellij.diff.util.Side
 import com.intellij.idea.TestFor
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.EditorCustomElementRenderer
 import com.intellij.openapi.editor.Inlay
@@ -20,13 +24,21 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.EditorTestUtil
 import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.ui.ComponentUtil
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.withForcedRespectIsShowingClientProperty
 import com.intellij.util.ui.withShowingChanged
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import javax.swing.JComponent
 import javax.swing.JPanel
+import kotlin.io.path.readText
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * Editing in an aligned side-by-side diff must not move the viewport away from the caret.
@@ -41,10 +53,14 @@ import javax.swing.JPanel
  * [test queued realign keeps the scroll position] fails without the fix.
  */
 @TestFor(issues = ["IJPL-101212"])
-class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
+@TestApplication
+class SimpleDiffViewerScrollTest {
+  private val project by projectFixture(openAfterCreation = true)
+  private val diff by diffTestFixture()
 
   private val visibleLines = 26
 
+  @Test
   fun `test typing on the last line keeps the caret visible`() {
     doTestTyping(currentSide = Side.RIGHT)
   }
@@ -53,6 +69,7 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
    * The same edit while the *left* editor is the current side, which is the path
    * `SimpleDiffViewer.runPreservingScrollingPosition` picks its single keeper from.
    */
+  @Test
   fun `test typing on the last line keeps the caret visible with left as current side`() {
     doTestTyping(currentSide = Side.LEFT)
   }
@@ -66,7 +83,7 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
 
       val lastLine = rightEditor.document.lineCount - 1
       parkCaretAtBottom(rightEditor, lastLine)
-      assertTrue("caret should start out visible", isCaretVisible(rightEditor))
+      assertTrue(isCaretVisible(rightEditor), "caret should start out visible")
       assertAligned(viewer, "before typing")
 
       val offset = rightEditor.document.getLineEndOffset(lastLine)
@@ -76,10 +93,10 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
       viewer.rediff(true)
       waitForRediff(viewer)
 
-      assertTrue("typing scrolled the caret line off screen, ${describe(rightEditor)}", isCaretVisible(rightEditor))
+      assertTrue(isCaretVisible(rightEditor), "typing scrolled the caret line off screen, ${describe(rightEditor)}")
       assertAligned(viewer, "after typing")
-      assertFalse("the left editor must not be left at the top of the file, ${describe(leftEditor)}",
-                  leftEditor.scrollingModel.verticalScrollOffset == 0)
+      assertFalse(leftEditor.scrollingModel.verticalScrollOffset == 0,
+                  "the left editor must not be left at the top of the file, ${describe(leftEditor)}")
     }
   }
 
@@ -89,6 +106,7 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
    * clamps the vertical scroll offset. Scheduled from the model's own queue it runs outside
    * `SimpleDiffViewer.runPreservingScrollingPosition`, so nothing else restores it.
    */
+  @Test
   fun `test queued realign keeps the scroll position`() {
     // The realign queue only runs while the viewer component shows - see
     // DebouncedUpdates.forComponent(). A headless test has no window, so the component is marked as
@@ -108,7 +126,7 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
       parkCaretAtBottom(rightEditor, rightEditor.document.lineCount - 1)
       val rightBefore = rightEditor.scrollingModel.verticalScrollOffset
       val leftBefore = leftEditor.scrollingModel.verticalScrollOffset
-      assertTrue("expected to be scrolled away from the top", rightBefore > 0)
+      assertTrue(rightBefore > 0, "expected to be scrolled away from the top")
 
       // The alignment inlays are rebuilt as new instances, so identity tells us the realign ran.
       val alignInlaysBefore = blockInlays(leftEditor)
@@ -129,10 +147,8 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
         "realignChanges() did not run", { blockInlays(leftEditor) != alignInlaysBefore }, 10
       )
 
-      assertEquals("queued realign moved the right viewport", rightBefore,
-                   rightEditor.scrollingModel.verticalScrollOffset)
-      assertEquals("queued realign moved the left viewport", leftBefore,
-                   leftEditor.scrollingModel.verticalScrollOffset)
+      assertEquals(rightBefore, rightEditor.scrollingModel.verticalScrollOffset, "queued realign moved the right viewport")
+      assertEquals(leftBefore, leftEditor.scrollingModel.verticalScrollOffset, "queued realign moved the left viewport")
     }
   }
 
@@ -149,6 +165,115 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
     ComponentUtil.forceMarkAsShowing(container, true)
     withShowingChanged { container.add(component) }
     UIUtil.dispatchAllInvocationEvents()
+  }
+
+  @Test
+  fun `test same inlay on both sides gets no extra space`() {
+    val inlayText = "a\nb\nc\nd\n"
+    withViewer(inlayText, inlayText, expandByDefault = true) { viewer ->
+      addInlay(viewer.getEditor(Side.LEFT), 1, 50)
+      addInlay(viewer.getEditor(Side.RIGHT), 1, 50)
+      viewer.rediff(true)
+      waitForRediff(viewer)
+
+      assertTotalInlayHeight(viewer, 50)
+    }
+  }
+
+  @Test
+  fun `test one-sided inlay is mirrored`() {
+    val inlayText = "a\nb\nc\nd\n"
+    withViewer(inlayText, inlayText, expandByDefault = true) { viewer ->
+      addInlay(viewer.getEditor(Side.LEFT), 1, 50)
+      viewer.rediff(true)
+      waitForRediff(viewer)
+
+      assertTotalInlayHeight(viewer, 50)
+    }
+  }
+
+  @Test
+  fun `test inlays inside a change are aligned by the change`() {
+    val inlayText = "a\nb\nc\nd\n"
+    withViewer(inlayText, "a\nB\nC\nd\n", expandByDefault = true) { viewer ->
+      val left = viewer.getEditor(Side.LEFT)
+      val right = viewer.getEditor(Side.RIGHT)
+      addInlay(left, 2, 30)
+      addInlay(right, 2, 80)
+      viewer.rediff(true)
+      waitForRediff(viewer)
+
+      assertTotalInlayHeight(viewer, 80)
+      assertEquals(1, left.inlayModel.getBlockElementsForVisualLine(2, false).size)
+      assertEquals(1, right.inlayModel.getBlockElementsForVisualLine(2, false).size)
+    }
+  }
+
+  @Test
+  fun `test inlay above the first line of a change is mirrored to the left`() {
+    doTestWithInlayAbove(Side.RIGHT)
+  }
+
+  @Test
+  fun `test inlay above the first line of a change is mirrored to the right`() {
+    doTestWithInlayAbove(Side.LEFT)
+  }
+
+  @Test
+  fun `test inlays above the first line of a change on both sides get no extra space`() {
+    doTestWithInlayAbove(Side.LEFT, Side.RIGHT)
+  }
+
+  @Test
+  fun `test inlay above the first inserted line is mirrored`() {
+    withViewer("a\nb\n", "a\nx\nb\n", expandByDefault = true) { viewer ->
+      val left = viewer.getEditor(Side.LEFT)
+      addInlay(viewer.getEditor(Side.RIGHT), 1, 50, above = true)
+      viewer.rediff(true)
+      waitForRediff(viewer)
+
+      assertLinesAligned(viewer, 1 to 2)
+      val heights = left.inlayModel.getBlockElementsForVisualLine(1, true).map { it.heightInPixels }.filter { it > 0 }
+      assertEquals(listOf(50, left.lineHeight).sorted(), heights.sorted())
+    }
+  }
+
+  private fun doTestWithInlayAbove(vararg inlaySides: Side) {
+    withViewer("a\nb\nc\n", "x\na\nB\nc\n", expandByDefault = true) { viewer ->
+      for (side in inlaySides) {
+        addInlay(viewer.getEditor(side), side.select(1, 2), 50, above = true)
+      }
+      viewer.rediff(true)
+      waitForRediff(viewer)
+
+      assertLinesAligned(viewer, 1 to 2, 2 to 3)
+      assertTotalInlayHeight(viewer, 50 + viewer.getEditor(Side.LEFT).lineHeight, 50)
+    }
+  }
+
+  private fun addInlay(editor: EditorEx, line: Int, height: Int, above: Boolean = false): Inlay<*> {
+    val renderer = object : EditorCustomElementRenderer {
+      override fun calcWidthInPixels(inlay: Inlay<*>): Int = 10
+      override fun calcHeightInPixels(inlay: Inlay<*>): Int = height
+    }
+    val document = editor.document
+    val offset = if (above) document.getLineStartOffset(line) else document.getLineEndOffset(line)
+    return editor.inlayModel.addBlockElement(offset, InlayProperties().showAbove(above), renderer)!!
+  }
+
+  private fun assertTotalInlayHeight(viewer: SimpleDiffViewer, expectedLeft: Int, expectedRight: Int = expectedLeft) {
+    for (side in Side.entries) {
+      val total = blockInlays(viewer.getEditor(side)).sumOf { it.heightInPixels }
+      assertEquals(side.select(expectedLeft, expectedRight), total, "block inlay height of the $side editor")
+    }
+  }
+
+  private fun assertLinesAligned(viewer: SimpleDiffViewer, vararg pairs: Pair<Int, Int>) {
+    val left = viewer.getEditor(Side.LEFT)
+    val right = viewer.getEditor(Side.RIGHT)
+    for ((leftLine, rightLine) in pairs) {
+      assertEquals(left.visualLineToY(leftLine), right.visualLineToY(rightLine), "left line $leftLine and right line $rightLine")
+    }
   }
 
   private fun blockInlays(editor: EditorEx): List<Inlay<*>> =
@@ -173,7 +298,7 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
   private fun assertAligned(viewer: SimpleDiffViewer, phase: String) {
     val left = viewer.getEditor(Side.LEFT).scrollingModel.verticalScrollOffset
     val right = viewer.getEditor(Side.RIGHT).scrollingModel.verticalScrollOffset
-    assertEquals("editors are not aligned $phase", left, right)
+    assertEquals(left, right, "editors are not aligned $phase")
   }
 
   private fun describe(editor: EditorEx): String {
@@ -183,35 +308,47 @@ class SimpleDiffViewerScrollTest : HeavyDiffTestCase() {
 
   private fun withViewer(body: (SimpleDiffViewer) -> Unit) {
     val dir = Path.of(PlatformTestUtil.getCommunityPath(), "platform/diff-impl/tests/testData/diff/scroll")
-    val contentFactory = DiffContentFactoryImpl()
-    val leftContent: DocumentContent = contentFactory.create(project, dir.resolve("ijpl101212_before.md").toFile().readText())
-    val rightContent: DocumentContent = contentFactory.create(project, dir.resolve("ijpl101212_after.md").toFile().readText())
-    rightContent.document.setReadOnly(false)
+    withViewer(
+      dir.resolve("ijpl101212_before.md").readText(),
+      dir.resolve("ijpl101212_after.md").readText(),
+      expandByDefault = false, body
+    )
+  }
 
-    val context = MockDiffContext(project)
-    // Mirror the commit diff: unchanged ranges collapsed, changes aligned.
-    val settings = TextDiffSettings()
-    settings.isExpandByDefault = false
-    settings.contextRange = 4
-    settings.isEnableAligningChangesMode = true
-    context.putUserData(TextDiffSettings.KEY, settings)
+  private fun withViewer(leftText: String, rightText: String, expandByDefault: Boolean, body: (SimpleDiffViewer) -> Unit) {
+    timeoutRunBlocking(timeout = 1.minutes) {
+      withContext(Dispatchers.EDT) {
+        val contentFactory = DiffContentFactoryImpl()
+        val leftContent: DocumentContent = contentFactory.create(project, leftText)
+        val rightContent: DocumentContent = contentFactory.create(project, rightText)
+        rightContent.document.setReadOnly(false)
 
-    val viewer = SimpleDiffViewer(context, SimpleDiffRequest(null, leftContent, rightContent, null, null))
-    try {
-      viewer.init()
-      // Give the editors their size before the first rediff, so the initial fold install and
-      // realign already run against a real viewport.
-      for (side in listOf(Side.LEFT, Side.RIGHT)) {
-        EditorTestUtil.setEditorVisibleSize(viewer.getEditor(side), 100, visibleLines)
+        val context = MockDiffContext(project)
+        // Mirror the commit diff: unchanged ranges collapsed, changes aligned.
+        val settings = TextDiffSettings()
+        settings.isExpandByDefault = expandByDefault
+        settings.contextRange = 4
+        settings.isEnableAligningChangesMode = true
+        context.putUserData(TextDiffSettings.KEY, settings)
+
+        val viewer = SimpleDiffViewer(context, SimpleDiffRequest(null, leftContent, rightContent, null, null))
+        try {
+          viewer.init()
+          // Give the editors their size before the first rediff, so the initial fold install and
+          // realign already run against a real viewport.
+          for (side in listOf(Side.LEFT, Side.RIGHT)) {
+            EditorTestUtil.setEditorVisibleSize(viewer.getEditor(side), 100, visibleLines)
+          }
+          viewer.rediff(true)
+          waitForRediff(viewer)
+          UIUtil.dispatchAllInvocationEvents()
+
+          body(viewer)
+        }
+        finally {
+          Disposer.dispose(viewer)
+        }
       }
-      viewer.rediff(true)
-      waitForRediff(viewer)
-      UIUtil.dispatchAllInvocationEvents()
-
-      body(viewer)
-    }
-    finally {
-      Disposer.dispose(viewer)
     }
   }
 

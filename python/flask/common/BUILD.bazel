@@ -1,4 +1,5 @@
 load("@community//build:compiler-options.bzl", "create_kotlinc_options")
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -31,6 +32,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/core-ui"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -38,42 +40,19 @@ jvm_library(
         "//platform/util",
         "//libraries/jetbrains/annotations",
         "//platform/util:util-ui",
-        "//platform/core-ui",
         "//platform/execution",
+        "//platform/platform-impl:ide-impl",
+        "//platform/core-impl",
+        "//python/common",
         "//python:python-community-impl",
-    ],
-)
-
-jvm_library(
-    name = "common_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_common",
-    module_name = "intellij.python.flask.common",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":common",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//python:python-community-impl_test_lib",
     ],
 )
 ### auto-generated section `build intellij.python.flask.common` end
 
 ### auto-generated section `iml intellij.python.flask.common` start
-exports_files(
-    [
-        "intellij.python.flask.common.iml",
-        "resources/intellij.python.flask.common.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.flask.common",
+    descriptors = ["resources/intellij.python.flask.common.xml"],
+    target = "common",
 )
 ### auto-generated section `iml intellij.python.flask.common` end

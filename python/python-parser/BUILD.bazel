@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -30,11 +31,13 @@ jvm_library(
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
+        allow_empty = True,
         exclude = ["resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//platform/ide-core",
         "//platform/platform-impl:ide-impl",
     ],
@@ -47,42 +50,14 @@ jvm_library(
         "//platform/util/base",
         "//libraries/fastutil",
         "//platform/core-impl",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-    ],
-)
-
-jvm_library(
-    name = "parser_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_parser",
-    module_name = "intellij.python.parser",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":parser",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
     ],
 )
 ### auto-generated section `build intellij.python.parser` end
 
 ### auto-generated section `iml intellij.python.parser` start
-exports_files(
-    [
-        "intellij.python.parser.iml",
-        "resources/intellij.python.parser.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.parser",
+    descriptors = ["resources/intellij.python.parser.xml"],
+    target = "parser",
 )
 ### auto-generated section `iml intellij.python.parser` end

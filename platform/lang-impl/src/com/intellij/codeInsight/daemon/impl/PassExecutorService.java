@@ -9,7 +9,6 @@ import com.intellij.codeHighlighting.TextEditorHighlightingPassRegistrar;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.codeInsight.multiverse.CodeInsightContext;
 import com.intellij.codeWithMe.ClientId;
-import com.intellij.concurrency.IdeaForkJoinWorkerThreadFactory;
 import com.intellij.concurrency.Job;
 import com.intellij.concurrency.JobLauncher;
 import com.intellij.concurrency.JobLauncherImpl;
@@ -21,7 +20,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
 import com.intellij.openapi.application.ex.ApplicationUtil;
 import com.intellij.openapi.application.impl.ApplicationImpl;
-import com.intellij.openapi.diagnostic.ControlFlowException;
+import com.intellij.openapi.diagnostic.ControlFlowExceptionKt;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
@@ -378,7 +377,7 @@ public final class PassExecutorService implements Disposable {
         }
         catch (ExecutionException e) {
           Throwable cause = e.getCause();
-          if (!(cause instanceof ControlFlowException || cause instanceof CancellationException)) {
+          if (!ControlFlowExceptionKt.isControlFlowException(cause)) {
             LOG.error(cause);
           }
         }
@@ -561,7 +560,10 @@ public final class PassExecutorService implements Disposable {
           return;
         }
         try (AccessToken ignored = ClientId.withClientId(ClientFileEditorManager.getClientId(fileEditor))) {
-          if (UIUtil.isShowing(fileEditor.getComponent())) {
+          var shouldApply = pass instanceof ProgressableTextEditorHighlightingPass progressable
+                            ? progressable.isOwnedBy(updateProgress)
+                            : UIUtil.isShowing(fileEditor.getComponent());
+          if (shouldApply) {
             pass.applyInformationToEditor();
             repaintErrorStripeAndIcon(fileEditor);
             if (pass instanceof TextEditorHighlightingPass text) {
@@ -637,7 +639,7 @@ public final class PassExecutorService implements Disposable {
     if (LOG.isDebugEnabled()) {
       Document document = pass instanceof TextEditorHighlightingPass text ? text.getDocument() : null;
       CharSequence docText = document == null ? "" : ": '" + StringUtil.first(document.getCharsSequence(), 10, true)+ "'";
-      String message = StringUtil.repeatSymbol(' ', IdeaForkJoinWorkerThreadFactory.getThreadNum() * 4)
+      String message = "[" + Thread.currentThread().getName() + "] "
                        + (pass == null ? "" : pass + " ")
                        + StringUtil.join(info, Functions.TO_STRING(), "")
                        + "; progress=" + progressIndicator

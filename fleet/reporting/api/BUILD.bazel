@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -8,10 +9,8 @@ fleet_wasmjs_module(
     kotlinc_opts = ":custom_api",
     module_name = "fleet.reporting.api",
     visibility = ["//visibility:public"],
-    deps = [
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-    ],
+    runtime_deps = ["@kmp_deps_wasmjs//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core"],
+    deps = ["@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib"],
 )
 
 ### auto-generated section `dev fleet.reporting.api` start
@@ -44,37 +43,15 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    deps = [
-        # do not sort,
-        "@lib//:kotlin-stdlib",
-        "//libraries/kotlinx/coroutines/core",
-    ],
-)
-
-jvm_library(
-    name = "api_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_api",
-    module_name = "fleet.reporting.api",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":api",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-    ],
+    runtime_deps = ["//libraries/kotlinx/coroutines/core"],
+    deps = ["@lib//:kotlin-stdlib"],
 )
 ### auto-generated section `build fleet.reporting.api` end
 
 ### auto-generated section `iml fleet.reporting.api` start
-exports_files(
-    [
-        "fleet.reporting.api.iml",
-        "resources/fleet.reporting.api.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.reporting.api",
+    descriptors = ["resources/fleet.reporting.api.xml"],
+    target = "api",
 )
 ### auto-generated section `iml fleet.reporting.api` end

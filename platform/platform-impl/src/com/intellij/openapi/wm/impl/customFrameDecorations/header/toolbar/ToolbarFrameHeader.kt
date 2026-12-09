@@ -2,7 +2,6 @@
 package com.intellij.openapi.wm.impl.customFrameDecorations.header.toolbar
 
 import com.intellij.ide.ProjectWindowCustomizerService
-import com.intellij.ide.repaintWhenProjectGradientOffsetChanged
 import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.openapi.actionSystem.ActionToolbar
@@ -210,7 +209,6 @@ internal class ToolbarFrameHeader(
         }
       }
     }
-    repaintWhenProjectGradientOffsetChanged(this)
 
     getAccessibleContext().accessibleName = "" // The main toolbar will provide the accessible name instead
   }
@@ -333,7 +331,13 @@ internal class ToolbarFrameHeader(
       toolbarPlaceholder.removeAll()
       MainToolbar(coroutineScope = coroutineScope.childScope("MainToolbar"), frame = frame, isFullScreen = isFullScreen)
     }
-    newToolbar.init(customTitleBar)
+    // a compact header shows its title instead of the toolbar and adds the title after the fill, so it fills at once
+    if (compactHeader) {
+      newToolbar.init(customTitleBar)
+    }
+    else {
+      newToolbar.initInHeader(customTitleBar)
+    }
 
     withContext(Dispatchers.EDT) {
       newToolbar.addComponentListener(resizeListener)

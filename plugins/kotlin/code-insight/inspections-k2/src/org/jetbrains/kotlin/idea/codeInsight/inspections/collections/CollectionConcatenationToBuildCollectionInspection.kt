@@ -10,15 +10,27 @@ import com.intellij.codeInspection.util.IntentionFamilyName
 import com.intellij.modcommand.ModPsiUpdater
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
+import com.intellij.psi.PsiComment
+import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.createSmartPointer
+import com.intellij.psi.util.isAncestor
 import com.intellij.psi.util.parents
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.components.compositeScope
+import org.jetbrains.kotlin.analysis.api.components.resolveToSymbol
+import org.jetbrains.kotlin.analysis.api.components.scopeContext
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
 import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulSymbol
+import org.jetbrains.kotlin.analysis.api.scopes.memberScope
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.findClass
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.api.types.expandedSymbol
 import org.jetbrains.kotlin.analysis.api.types.isSubtypeOf
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.idea.base.psi.EditCommaSeparatedListHelper
@@ -30,12 +42,16 @@ import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.codeinsight.api.applicable.inspections.KotlinApplicableInspectionBase
 import org.jetbrains.kotlin.idea.codeinsight.api.applicable.inspections.KotlinModCommandQuickFix
 import org.jetbrains.kotlin.idea.codeinsight.utils.ThisRebinderForAddingNewReceiver
+import org.jetbrains.kotlin.idea.codeinsight.utils.getImplicitReceiverInfo
 import org.jetbrains.kotlin.idea.codeinsight.utils.getTopmostParenthesizedExpressionOrSelf
+import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -47,8 +63,11 @@ import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
+import org.jetbrains.kotlin.psi.KtValueArgumentList
 import org.jetbrains.kotlin.psi.KtVisitorVoid
 import org.jetbrains.kotlin.psi.expressionVisitor
+import org.jetbrains.kotlin.psi.psiUtil.allChildren
+import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
 
 /**
  * Applicable to a topmost [KtBinaryExpression] possibly wrapped into `()`
@@ -147,21 +166,72 @@ class CollectionConcatenationToBuildCollectionInspection :
             else -> listOf(expressionToConvert.toOperationForStandalone() ?: return null)
         }
 
+        if (expressionToConvert.hasReferenceCapturedByBuilderReceiver(collectionType)) return null
+
         val rebinderContext = ThisRebinderForAddingNewReceiver.createContext(expressionToConvert)
         return Context(collectionType, operations, rebinderContext)
+    }
+
+    /**
+     * Whether a name without a receiver in this expression refers to a declaration outside of this expression,
+     * and a member or an extension of the builder receiver with the same name takes precedence inside the builder lambda.
+     * For example, `::add` of a top-level function becomes `MutableList.add` inside `buildList { }`.
+     */
+    context(_: KaSession)
+    private fun KtExpression.hasReferenceCapturedByBuilderReceiver(collectionType: Context.CollectionType): Boolean {
+        val builderReceiverClass = findClass(collectionType.builderReceiverClassId) ?: return false
+        val scope = containingKtFile.scopeContext(this).compositeScope()
+        val builderReceiverSupertypes = collectionType.builderReceiverSupertypeClassIds
+
+        fun KaCallableSymbol.isExtensionOfBuilderReceiver(): Boolean {
+            val receiverType = receiverParameter?.returnType ?: return false
+            return receiverType.expandedSymbol?.classId in builderReceiverSupertypes
+        }
+
+        val element = this
+        return anyDescendantOfType<KtNameReferenceExpression> { reference ->
+            val parent = reference.parent
+            val isCallee = (parent as? KtCallExpression)?.calleeExpression == reference
+            val referenceOrCall = if (isCallee) parent else reference
+            if ((referenceOrCall.parent as? KtQualifiedExpression)?.selectorExpression == referenceOrCall) return@anyDescendantOfType false
+            val callableReference = parent as? KtCallableReferenceExpression
+            if (callableReference != null && (callableReference.callableReference != reference || callableReference.receiverExpression != null)) {
+                return@anyDescendantOfType false
+            }
+            val argumentCount = (parent as? KtCallExpression)?.valueArguments?.size ?: 0
+            fun KaCallableSymbol.hasKindOfReference(): Boolean = when {
+                callableReference != null -> true
+                isCallee -> this is KaFunctionSymbol && acceptsArgumentCount(argumentCount)
+                else -> this is KaVariableSymbol
+            }
+
+            val name = reference.getReferencedNameAsName()
+            val builderHasName = builderReceiverClass.memberScope.callables(name).any { it.hasKindOfReference() }
+                    || scope.callables(name).any { it.hasKindOfReference() && it.isExtensionOfBuilderReceiver() }
+            if (!builderHasName) return@anyDescendantOfType false
+
+            val target = reference.mainReference.resolveToSymbol() ?: return@anyDescendantOfType false
+            if (target.psi?.let { element.isAncestor(it, strict = false) } == true) return@anyDescendantOfType false
+            reference.getImplicitReceiverInfo() == null
+        }
+    }
+
+    private fun KaFunctionSymbol.acceptsArgumentCount(argumentCount: Int): Boolean {
+        val requiredCount = valueParameters.count { !it.hasDefaultValue && !it.isVararg }
+        return argumentCount >= requiredCount && (argumentCount <= valueParameters.size || valueParameters.any { it.isVararg })
     }
 
     context(_: KaSession)
     private fun createInitialOperation(element: KtBinaryExpression): Context.Operation? {
         val expression = nestedBinaryExpressionSequence(element).lastOrNull()?.left ?: return null
         val type = expression.expressionType ?: return null
-        return expression.toOperationForPlus(isIterableOrSequence(type))
+        return expression.toOperationForPlus(isIterableSequenceOrArray(type))
     }
 
     context(_: KaSession)
     private fun KtExpression.toOperationForStandalone(): Context.Operation? {
         val type = expressionType ?: return null
-        return toOperationForPlus(isIterableOrSequence(type))
+        return toOperationForPlus(isIterableSequenceOrArray(type))
     }
 
     context(_: KaSession)
@@ -177,7 +247,7 @@ class CollectionConcatenationToBuildCollectionInspection :
         val rhs = right ?: return null
         val rhsType = rhs.expressionType ?: return null
 
-        val isCollectionOrSequence = isIterableOrSequence(rhsType)
+        val isCollectionOrSequence = isIterableSequenceOrArray(rhsType)
         return when (operationToken) {
             KtTokens.MINUS -> when {
                 isCollectionOrSequence -> Context.Operation.AddRemoveOperation(
@@ -198,16 +268,17 @@ class CollectionConcatenationToBuildCollectionInspection :
     }
 
     context(_: KaSession)
-    private fun isIterableOrSequence(rhsType: KaType): Boolean {
-        return rhsType.isSubtypeOf(StandardClassIds.Iterable) || rhsType.isSubtypeOf(StandardClassIds.Sequence)
+    private fun isIterableSequenceOrArray(rhsType: KaType): Boolean {
+        return rhsType.isSubtypeOf(StandardClassIds.Iterable)
+                || rhsType.isSubtypeOf(StandardClassIds.Sequence)
+                || rhsType.isSubtypeOf(StandardClassIds.Array)
     }
 
     context(_: KaSession)
     private fun KtExpression.toOperationForPlus(isCollectionOrSequence: Boolean): Context.Operation {
-        toTransformingOperation()?.let { return it }
         return when {
-            isCollectionOrSequence ->
-                Context.Operation.AddRemoveOperation(createSmartPointer(), Context.Operation.AddRemoveOperation.Kind.AddAll)
+            isCollectionOrSequence -> toTransformingOperation()
+                ?: Context.Operation.AddRemoveOperation(createSmartPointer(), Context.Operation.AddRemoveOperation.Kind.AddAll)
 
             else ->
                 Context.Operation.AddRemoveOperation(createSmartPointer(), Context.Operation.AddRemoveOperation.Kind.Add)
@@ -267,6 +338,8 @@ class CollectionConcatenationToBuildCollectionInspection :
         val expression = writableElement.safeDeparenthesize()
         val expressionToConvert = expression.expressionToConvert()
         val replacementTarget = expressionToConvert.getTopmostParenthesizedExpressionOrSelf()
+        val commentsBeforeOperations = commentsBeforeOperations(expressionToConvert)
+        val operationExpressions = writableOperations.map { operation -> operation.expression.element ?: return }
         val replacements = ThisRebinderForAddingNewReceiver.apply(writableRebinderContext)
 
         val ktPsiFactory = KtPsiFactory(project)
@@ -280,22 +353,23 @@ class CollectionConcatenationToBuildCollectionInspection :
             replacements[this] ?: this
 
         val collectionType = elementContext.collectionType
-        for (operation in writableOperations) {
+        for (index in writableOperations.indices) {
+            val operation = writableOperations[index]
+            val expression = operationExpressions[index].elementOrReplacement()
+            for (comment in commentsBeforeOperations.getOrNull(index).orEmpty()) {
+                bodyExpression.addStatement(ktPsiFactory, comment)
+            }
             when (operation) {
                 is Context.Operation.AddRemoveOperation -> {
-                    val expression = operation.expression.element?.elementOrReplacement()
-                        ?: error("Element is invalid for operation: $operation")
                     bodyExpression.addOperation(ktPsiFactory, collectionType.operationNames.getValue(operation.kind), expression)
                 }
 
                 is Context.Operation.TransformingOperation -> {
-                    val expression = operation.expression.element?.elementOrReplacement()
-                        ?: error("Element is invalid for operation: $operation")
                     val callExpression = expression.transformingCallExpression() ?: return
                     val nameReferenceExpression = callExpression.calleeExpression as? KtNameReferenceExpression ?: return
                     val identifier = nameReferenceExpression.getIdentifier() ?: return
                     val valueArgumentList = callExpression.getOrCreateValueArgumentList()
-                    valueArgumentList.appendValueArgument(ktPsiFactory.createArgument(ktPsiFactory.createThisExpression()))
+                    valueArgumentList.insertThisArgumentFirst(ktPsiFactory)
                     identifier.replace(ktPsiFactory.createIdentifier(operation.kind.toCallShortName))
 
                     val typeArgumentsList = callExpression.typeArgumentList
@@ -323,6 +397,24 @@ class CollectionConcatenationToBuildCollectionInspection :
             }
         }
         replacementTarget.replace(buildCall) as KtExpression
+    }
+
+    /**
+     * Inserts `this` as the first value argument of this list.
+     * The comments and the line breaks before the old first argument stay before that argument.
+     */
+    private fun KtValueArgumentList.insertThisArgumentFirst(ktPsiFactory: KtPsiFactory) {
+        val thisArgument = ktPsiFactory.createArgument(ktPsiFactory.createThisExpression())
+        val leftParenthesis = leftParenthesis
+        if (arguments.isEmpty() || leftParenthesis == null) {
+            appendValueArgument(thisArgument)
+            return
+        }
+        val whiteSpace = leftParenthesis.nextSibling as? PsiWhiteSpace
+        val firstItem = whiteSpace?.nextSibling ?: leftParenthesis.nextSibling
+        val addedArgument = addBefore(thisArgument, firstItem)
+        val comma = addAfter(ktPsiFactory.createComma(), addedArgument)
+        addAfter(whiteSpace?.copy() ?: ktPsiFactory.createWhiteSpace(" "), comma)
     }
 
     private fun Context.Operation.toWritable(updater: ModPsiUpdater): Context.Operation? {
@@ -398,15 +490,25 @@ class CollectionConcatenationToBuildCollectionInspection :
             }
     }
 
+    /**
+     * A binary parent extends the chain only if it is a `+` or `-` operation,
+     * and the chain is not a receiver of a qualified expression, as in `1 + (a + b).size`.
+     */
     private fun KtExpression.expressionToConvert(): KtExpression {
         var currentExpression: KtExpression = this
         var topmostBinaryExpression: KtBinaryExpression? = currentExpression as? KtBinaryExpression
+        var isChainEnded = false
         while (true) {
             val parent = currentExpression.parent
             currentExpression = when (parent) {
                 is KtParenthesizedExpression -> parent
-                is KtQualifiedExpression -> parent
+                is KtQualifiedExpression -> {
+                    if (topmostBinaryExpression != null) isChainEnded = true
+                    parent
+                }
+
                 is KtBinaryExpression -> {
+                    if (isChainEnded || !parent.hasApplicableToken()) break
                     topmostBinaryExpression = parent
                     parent
                 }
@@ -434,7 +536,18 @@ class CollectionConcatenationToBuildCollectionInspection :
     }
 
 
-    private fun KtBlockExpression.addStatement(ktPsiFactory: KtPsiFactory, statement: KtExpression) {
+    /**
+     * Returns the comments between the operands of [expression], grouped by the index of the operation that follows them.
+     */
+    private fun commentsBeforeOperations(expression: KtExpression): List<List<PsiComment>> {
+        if (expression !is KtBinaryExpression) return emptyList()
+        val binaryExpressions = nestedBinaryExpressionSequence(expression).toList().reversed()
+        return listOf(emptyList<PsiComment>()) + binaryExpressions.map { binaryExpression ->
+            binaryExpression.allChildren.filterIsInstance<PsiComment>().toList()
+        }
+    }
+
+    private fun KtBlockExpression.addStatement(ktPsiFactory: KtPsiFactory, statement: PsiElement) {
         addBefore(statement, rBrace)
         addBefore(ktPsiFactory.createNewLine(), rBrace)
     }
@@ -452,10 +565,17 @@ class CollectionConcatenationToBuildCollectionInspection :
 
         enum class CollectionType(
             val buildCallFqName: String,
+            val builderReceiverClassId: ClassId,
+            val builderReceiverSupertypeClassIds: kotlin.collections.Set<ClassId>,
             val operationNames: Map<Operation.AddRemoveOperation.Kind, String>,
         ) {
             List(
                 buildCallFqName = "kotlin.collections.buildList",
+                builderReceiverClassId = StandardClassIds.MutableList,
+                builderReceiverSupertypeClassIds = setOf(
+                    StandardClassIds.MutableList, StandardClassIds.List, StandardClassIds.MutableCollection, StandardClassIds.Collection,
+                    StandardClassIds.MutableIterable, StandardClassIds.Iterable, StandardClassIds.Any,
+                ),
                 operationNames = mapOf(
                     Operation.AddRemoveOperation.Kind.Add to "add",
                     Operation.AddRemoveOperation.Kind.Remove to "remove",
@@ -465,6 +585,11 @@ class CollectionConcatenationToBuildCollectionInspection :
             ),
             Set(
                 buildCallFqName = "kotlin.collections.buildSet",
+                builderReceiverClassId = StandardClassIds.MutableSet,
+                builderReceiverSupertypeClassIds = setOf(
+                    StandardClassIds.MutableSet, StandardClassIds.Set, StandardClassIds.MutableCollection, StandardClassIds.Collection,
+                    StandardClassIds.MutableIterable, StandardClassIds.Iterable, StandardClassIds.Any,
+                ),
                 operationNames = mapOf(
                     Operation.AddRemoveOperation.Kind.Add to "add",
                     Operation.AddRemoveOperation.Kind.Remove to "remove",

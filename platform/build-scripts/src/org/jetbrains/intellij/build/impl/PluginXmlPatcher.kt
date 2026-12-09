@@ -15,6 +15,8 @@ import org.jetbrains.intellij.build.classPath.XIncludeElementResolverImpl
 import org.jetbrains.intellij.build.classPath.descriptorResolveContext
 import org.jetbrains.intellij.build.classPath.embedContentModule
 import org.jetbrains.intellij.build.classPath.resolveIncludes
+import org.jetbrains.intellij.build.dev.syntheticTestPluginModuleName
+import org.jetbrains.intellij.build.dev.syntheticTestPluginXml
 import org.jetbrains.intellij.build.getUnprocessedPluginXmlContent
 
 private val buildNumberRegex = Regex("""(\d+\.)+\d+""")
@@ -47,7 +49,7 @@ fun getCompatiblePlatformVersionRange(compatibleBuildRange: CompatibleBuildRange
 /**
  * Every fact [applyPluginDescriptorPatch] needs, as data.
  *
- * The assembly builds this request from the product layout. The descriptor writer of `dev_dist_plugin_descriptor` is a port of
+ * The assembly builds this request from the product layout. The descriptor writer of `dist_plugin_descriptor` is a port of
  * the same patch. It reads a generated plan, with no JPS project model and no product layout. So the type holds no
  * build context, no plugin layout and no platform layout, and the body cannot reach one through it.
  */
@@ -72,8 +74,8 @@ internal class PluginDescriptorPatchRequest(
 /**
  * Applies the descriptor patch and returns the text the plugin's main jar receives.
  *
- * This body has one caller, the assembly. The descriptor writer of `dev_dist_plugin_descriptor` is a port of it and produces
- * the same text for the dev distribution.
+ * This body has one caller, the assembly. The descriptor writer of `dist_plugin_descriptor` is a port of it and produces
+ * the same text for the distribution.
  *
  * @param embedContentModules the content-module stage. It is not data: it runs over the element this body parsed, and
  *   the assembly decides which `<module/>` survives with a filter that reads the JPS project model.
@@ -129,8 +131,14 @@ internal fun patchPluginXml(
   pluginDescriptorCache: ScopedCachedDescriptorContainer,
   context: BuildContext,
 ) {
-  val pluginModule = context.outputProvider.findRequiredModule(pluginLayout.mainModule)
-  val sourceContent = getUnprocessedPluginXmlContent(pluginModule, context.outputProvider).decodeToString()
+  // the synthetic test plugin has no plugin.xml in the sources
+  val sourceContent = if (pluginLayout.mainModule == syntheticTestPluginModuleName()) {
+    syntheticTestPluginXml(pluginModuleName = pluginLayout.mainModule, platformLayout = platformLayout, context = context)
+  }
+  else {
+    val pluginModule = context.outputProvider.findRequiredModule(pluginLayout.mainModule)
+    getUnprocessedPluginXmlContent(pluginModule, context.outputProvider).decodeToString()
+  }
   val descriptorContent = pluginLayout.rawPluginXmlPatcher(sourceContent, context)
 
   val compatibleBuildRange = context.productProperties.customCompatibleBuildRange ?: when {
@@ -171,7 +179,6 @@ internal fun patchPluginXml(
     xIncludeResolver = xIncludeResolver,
     embedContentModules = { element ->
       val dependencyHelper = (context as BuildContextImpl).jarPackagerDependencyHelper
-      val frontendModuleFilter = context.getFrontendModuleFilter()
       filterAndProcessContentModules(rootElement = element, pluginMainModuleName = pluginLayout.mainModule, context = context) { moduleElement, moduleName, _, refused ->
         // A refused module has no jar in the distribution, so the run time reads its descriptor here to exclude it.
         if (!embedsContentModules && !refused) {
@@ -185,7 +192,6 @@ internal fun patchPluginXml(
           moduleName = moduleName,
           dependencyHelper = dependencyHelper,
           pluginLayout = pluginLayout,
-          frontendModuleFilter = frontendModuleFilter,
           outputProvider = context.outputProvider,
         )
       }

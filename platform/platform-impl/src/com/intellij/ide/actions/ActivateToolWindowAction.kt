@@ -17,6 +17,7 @@ import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.ScalableIcon
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.openapi.wm.impl.ToolWindowManagerImpl
 import com.intellij.toolWindow.ToolWindowEventSource
 import com.intellij.ui.ExperimentalUI.Companion.isNewUI
@@ -115,7 +116,7 @@ open class ActivateToolWindowAction protected constructor(val toolWindowId: Stri
 
   override fun update(e: AnActionEvent) {
     e.presentation.putClientProperty(ActionUtil.SHOW_ICON_IN_MAIN_MENU, true)
-    val project = getEventProject(e)?.takeIf { !it.isDisposed }
+    val project = IdeFrameGuests.frameOwnerOf(e)
     val presentation = e.presentation
     if (project == null) {
       presentation.isEnabledAndVisible = false
@@ -143,7 +144,7 @@ open class ActivateToolWindowAction protected constructor(val toolWindowId: Stri
   protected open fun hasEmptyState(project: Project): Boolean = false
 
   override fun actionPerformed(e: AnActionEvent) {
-    val project = getEventProject(e) ?: return
+    val project = IdeFrameGuests.frameOwnerOf(e) ?: return
 
     val toolWindowManager = ToolWindowManager.getInstance(project)
     val source = when {
@@ -155,19 +156,21 @@ open class ActivateToolWindowAction protected constructor(val toolWindowId: Stri
 
     if (toolWindowManager.isEditorComponentActive || toolWindowId != toolWindowManager.activeToolWindowId) {
       val toolWindow = toolWindowManager.getToolWindow(toolWindowId)
-      if (toolWindow != null) {
-        if (hasEmptyState(project) && !toolWindow.isAvailable) {
-          toolWindow.isAvailable = true
-        }
-        if (toolWindowManager is ToolWindowManagerImpl) {
-          toolWindowManager.activateToolWindow(id = toolWindowId, runnable = null, autoFocusContents = true, source = source)
+      if (hasEmptyState(project) && (toolWindow == null || !toolWindow.isAvailable)) {
+        // The tool window has no content to show. In a frame with frame guests, the empty state is for the project where the user works.
+        // The frame owner shows the empty state of a tool window of the whole frame.
+        val emptyStateProject = if (toolWindowManager is ToolWindowManagerImpl) {
+          toolWindowManager.presentation.emptyStateProject(toolWindowId)
         }
         else {
-          toolWindow.activate(null)
+          project
+        }
+        if (emptyStateProject != null) {
+          showEmptyState(emptyStateProject, source)
         }
       }
-      else if (hasEmptyState(project)) {
-        createEmptyState(project)
+      else if (toolWindow != null) {
+        activate(toolWindowManager, toolWindow, source)
       }
     }
     else if (toolWindowManager is ToolWindowManagerImpl) {
@@ -175,6 +178,27 @@ open class ActivateToolWindowAction protected constructor(val toolWindowId: Stri
     }
     else {
       toolWindowManager.getToolWindow(toolWindowId)?.hide(null)
+    }
+  }
+
+  /** Shows the tool window of [project], which has no content, with its empty state. [project] is a project of the frame of the action. */
+  private fun showEmptyState(project: Project, source: ToolWindowEventSource) {
+    val toolWindowManager = ToolWindowManager.getInstance(project)
+    val toolWindow = toolWindowManager.getToolWindow(toolWindowId)
+    if (toolWindow == null) {
+      createEmptyState(project)
+      return
+    }
+    toolWindow.isAvailable = true
+    activate(toolWindowManager, toolWindow, source)
+  }
+
+  private fun activate(toolWindowManager: ToolWindowManager, toolWindow: ToolWindow, source: ToolWindowEventSource) {
+    if (toolWindowManager is ToolWindowManagerImpl) {
+      toolWindowManager.activateToolWindow(id = toolWindowId, runnable = null, autoFocusContents = true, source = source)
+    }
+    else {
+      toolWindow.activate(null)
     }
   }
 

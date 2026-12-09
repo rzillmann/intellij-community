@@ -14,11 +14,13 @@ import com.jetbrains.python.psi.PyParenthesizedExpression;
 import com.jetbrains.python.psi.PySequenceExpression;
 import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PyTargetExpression;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import static com.intellij.patterns.PlatformPatterns.psiElement;
 
 
+@ApiStatus.Internal
 public final class PyStdReferenceContributor extends PsiReferenceContributor {
   private static class Holder {
     private static final PatternCondition<PsiElement> IN_OPTIONAL_PARENTHESIS_INSIDE_ASSIGNMENT =
@@ -30,6 +32,14 @@ public final class PyStdReferenceContributor extends PsiReferenceContributor {
             parent = parent.getParent();
           }
           return parent instanceof PyAssignmentStatement;
+        }
+      };
+
+    private static final PatternCondition<PyTargetExpression> UNQUALIFIED =
+      new PatternCondition<>("unqualified") {
+        @Override
+        public boolean accepts(@NotNull PyTargetExpression target, ProcessingContext context) {
+          return !target.isQualified();
         }
       };
   }
@@ -68,6 +78,7 @@ public final class PyStdReferenceContributor extends PsiReferenceContributor {
                                           .withParent(psiElement(PySequenceExpression.class)
                                                         .with(Holder.IN_OPTIONAL_PARENTHESIS_INSIDE_ASSIGNMENT)
                                                         .inside(true, psiElement(PyAssignmentStatement.class)
-                                                          .withFirstChild(psiElement(PyTargetExpression.class).withName(name)))), provider);
+                                                          .withFirstChild(psiElement(PyTargetExpression.class).withName(name)
+                                                                            .with(Holder.UNQUALIFIED)))), provider);
   }
 }

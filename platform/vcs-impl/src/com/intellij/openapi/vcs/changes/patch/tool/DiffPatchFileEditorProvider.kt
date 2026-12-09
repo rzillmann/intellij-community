@@ -28,6 +28,7 @@ import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
@@ -54,18 +55,11 @@ import com.intellij.util.ui.update.Update
 import com.intellij.util.ui.update.queueTracked
 import com.intellij.vcsUtil.VcsUtil
 import org.jetbrains.annotations.Nls
+import org.jetbrains.annotations.VisibleForTesting
 import javax.swing.event.HyperlinkEvent
 
 internal class DiffPatchFileEditorProvider : FileEditorProvider, StructureViewFileEditorProvider, DumbAware {
-  /**
-   * See [com.intellij.openapi.fileEditor.impl.text.TextEditorProvider.accept]
-   */
-  override fun accept(project: Project, file: VirtualFile): Boolean {
-    if (!Registry.`is`("enable.patch.file.diff.viewer")) return false
-    return PatchFileType.isPatchFile(file) &&
-           TextEditorProvider.isTextFile(file) &&
-           !SingleRootFileViewProvider.isTooLargeForContentLoading(file)
-  }
+  override fun accept(project: Project, file: VirtualFile): Boolean = isPatchDiffViewAvailable(file)
 
   override fun createEditor(project: Project, file: VirtualFile): FileEditor {
     val document = FileDocumentManager.getInstance().getDocument(file)
@@ -103,7 +97,7 @@ internal class DiffPatchFileEditorProvider : FileEditorProvider, StructureViewFi
   }
 
   override fun getEditorTypeId(): String {
-    return "DiffPatchFileEditorProvider"
+    return PATCH_DIFF_EDITOR_TYPE_ID
   }
 
   override fun getPolicy(): FileEditorPolicy {
@@ -115,8 +109,25 @@ internal class DiffPatchFileEditorProvider : FileEditorProvider, StructureViewFi
   }
 }
 
+/** The editor type id of [DiffPatchFileEditorProvider]. */
+internal const val PATCH_DIFF_EDITOR_TYPE_ID: String = "DiffPatchFileEditorProvider"
+
+/**
+ * Returns true if [DiffPatchFileEditorProvider] opens a diff view of [file].
+ * See [com.intellij.openapi.fileEditor.impl.text.TextEditorProvider.accept]
+ */
+internal fun isPatchDiffViewAvailable(file: VirtualFile): Boolean {
+  if (!Registry.`is`("enable.patch.file.diff.viewer")) return false
+  return PatchFileType.isPatchFile(file) &&
+         TextEditorProvider.isTextFile(file) &&
+         !SingleRootFileViewProvider.isTooLargeForContentLoading(file)
+}
+
 private fun switchToEditableView(project: Project, file: VirtualFile) {
-  FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file), true)
+  val fileEditorManager = FileEditorManager.getInstance(project)
+  val openDescriptor = OpenFileDescriptor(project, file)
+  fileEditorManager.requestOpenTextEditor(openDescriptor, FileEditorOpenRequest.fromDescriptor(openDescriptor)
+    .withRequestFocus(true))
 }
 
 private fun buildCombinedDiffModel(document: Document): List<CombinedBlockProducer> {
@@ -177,14 +188,15 @@ private class PatchDiffRequestChain(val document: Document) : ChangeDiffRequestC
   }
 }
 
-private class PatchDiffRequestProducer(private val patch: FilePatch) : ChangeDiffRequestChain.Producer {
+@VisibleForTesting
+internal class PatchDiffRequestProducer(private val patch: FilePatch) : ChangeDiffRequestChain.Producer {
   override fun getName(): @Nls String = patch.afterName ?: patch.beforeName ?: "patch"
   override fun getFilePath(): FilePath = VcsUtil.getFilePath(name, false)
 
   override fun getFileStatus(): FileStatus {
     if (patch.beforeName == null && patch.afterName == null) return FileStatus.MERGED_WITH_CONFLICTS
-    if (patch.beforeName == null) return FileStatus.ADDED
-    if (patch.afterName == null) return FileStatus.DELETED
+    if (patch.isNewFile) return FileStatus.ADDED
+    if (patch.isDeletedFile) return FileStatus.DELETED
     return FileStatus.MODIFIED
   }
 

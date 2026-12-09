@@ -54,6 +54,7 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -88,6 +89,7 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 import kotlin.io.path.useDirectoryEntries
 import kotlin.math.min
+import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.DurationUnit
 import kotlin.time.toDuration
@@ -169,6 +171,7 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
       override fun modalityPushed(ev: ModalityEvent) {}
 
       override fun modalityPopped(ev: ModalityEvent) {
+        if (SuvorovProgress.isOnStack()) return
         stopCurrentTaskAndReEmit(FreezeCheckerTask(System.nanoTime()))
       }
     })
@@ -180,6 +183,7 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
     }
 
     startEdtSampling()
+    startProcessStallWatcher()
 
     if (Registry.`is`("performance.watcher.pooled.enabled", true)) {
       CoroutineDispatcherWatcher(Dispatchers.Default, coroutineScope, ::calculatePooledUnresponsiveInterval, pooledCompensationInterval)
@@ -207,6 +211,18 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
       finally {
         LOG.debug("EDT sampling stopped")
       }
+    }
+  }
+
+  private fun startProcessStallWatcher() {
+    val watcher = ProcessStallWatcher(
+      sliceMs = Registry.intValue("performance.watcher.stall.slice.ms", 250).toLong().coerceAtLeast(10),
+      slicesPerTick = Registry.intValue("performance.watcher.stall.slices.per.tick", 4).coerceAtLeast(1),
+      reportThresholdMs = Registry.intValue("performance.watcher.stall.report.threshold.ms", 1000).toLong().coerceAtLeast(1),
+    )
+    @OptIn(DelicateCoroutinesApi::class)
+    coroutineScope.launchWithSafeContext(CoroutineName("Process stall watcher") + blockingDispatcher) {
+      watcher.run()
     }
   }
 
@@ -305,7 +321,12 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
 
   /** for dump files on disk and in EA reports (ms)  */
   override val dumpInterval: Int
-    get() = 5000.coerceIn(500, unresponsiveInterval)
+    get() {
+      val defaultDumpInterval = 5000
+      val unresponsive = unresponsiveInterval
+      if (unresponsive <= 0) return defaultDumpInterval
+      return min(defaultDumpInterval, unresponsive)
+    }
 
   /** to limit the number of dumps and the size of performance snapshot  */
   override val maxDumpDuration: Int
@@ -393,6 +414,9 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
   }
 
   private fun shouldSkipCurrentEdtEvent(): Boolean {
+    // the EDT pumps events while it waits for a lock permit; they are not progress of the frozen event
+    if (SuvorovProgress.isOnStack()) return true
+
     if (smokeAndMirrorsModalities.isEmpty()) return false
 
     // we do not want to report DialogWrapper opened inside 'smokeAndMirrors' frame as a UI freeze
@@ -483,7 +507,8 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
         return
       }
 
-      val dumpTask = startFreezeReporting()
+      // the report start must finish even when a new EDT event cancels this coroutine
+      val dumpTask = withContext(NonCancellable) { startFreezeReporting() }
 
       if (!state.compareAndSet(CheckerState.FREEZE_DETECTED, CheckerState.FREEZE_LOGGING(dumpTask))) {
         stopFreezeReporting(dumpTask)
@@ -503,14 +528,20 @@ internal class PerformanceWatcherImpl(providedScope: CoroutineScope) : Performan
       val reportDir = logDir.resolve(freezeFolder)
       Files.createDirectories(reportDir)
 
-      EP_NAME.forEachExtensionSafeAsync {
-        it.uiFreezeStarted(reportDir, coroutineScope)
+      try {
+        EP_NAME.forEachExtensionSafeAsync {
+          it.uiFreezeStarted(reportDir, coroutineScope)
+        }
+
+        val dumpTask = PerformanceWatcherSamplingTask(freezeFolder, taskStart)
+        publisher?.uiFreezeStarted(reportDir)
+
+        return dumpTask
       }
-
-      val dumpTask = PerformanceWatcherSamplingTask(freezeFolder, taskStart)
-      publisher?.uiFreezeStarted(reportDir)
-
-      return dumpTask
+      catch (e: Throwable) {
+        deleteEmptyDirectory(reportDir)
+        throw e
+      }
     }
 
     private fun stopFreezeReporting(task: PerformanceWatcherSamplingTask) {
@@ -643,14 +674,14 @@ private class CoroutineDispatcherWatcher(
   compensationIntervalMs: Int,
 ) {
   @Volatile
-  private var lastSampleNs = System.nanoTime()
+  private var lastSample: ComparableTimeMark = SystemClock.now()
 
   private val threadDumper = PooledThreadDumper(dispatcher, getUnresponsiveIntervalMs)
 
   private val parallelismCompensator = ParallelismCompensator(
     pool = DefaultCompensatablePool(
       dispatcher = dispatcher,
-      getLastSampleNs = { lastSampleNs },
+      getLastSample = { lastSample },
       unresponsiveIntervalMs = compensationIntervalMs.toLong(),
     ),
     maxGrantsAllowed = Registry.intValue("performance.watcher.pooled.compensation.max.grants", 100).coerceAtLeast(1),
@@ -677,8 +708,8 @@ private class CoroutineDispatcherWatcher(
     return coroutineScope.launchWithSafeContext(CoroutineName("$dispatcher sampling") + dispatcher) {
       try {
         while (true) {
-          delay(pooledSamplingInterval.milliseconds)
-          lastSampleNs = System.nanoTime()
+          SystemClock.delay(pooledSamplingInterval.milliseconds)
+          lastSample = SystemClock.now()
         }
       }
       finally {
@@ -693,8 +724,14 @@ private class CoroutineDispatcherWatcher(
     return coroutineScope.launchWithSafeContext(CoroutineName("$dispatcher watcher") + blockingDispatcher) {
       try {
         while (true) {
-          delay(pooledSamplingInterval.milliseconds)
-          threadDumper.dumpThreadsIfNeeded(lastSampleNs)
+          val beforeSleep = SystemClock.now()
+          SystemClock.delay(pooledSamplingInterval.milliseconds)
+          val oversleptMs = ((SystemClock.now() - beforeSleep).inWholeMilliseconds - pooledSamplingInterval).coerceAtLeast(0)
+          // Skip the check if the thread overslept too much to avoid false positives when the host is overloaded.
+          // This check provides an estimate, not 100% accuracy.
+          if (oversleptMs <= pooledSamplingInterval / 2) {
+            threadDumper.dumpThreadsIfNeeded(lastSample, oversleptMs)
+          }
         }
       }
       finally {
@@ -702,43 +739,55 @@ private class CoroutineDispatcherWatcher(
       }
     }
   }
+}
 
-  private fun CoroutineScope.launchWithSafeContext(context: CoroutineContext, block: suspend () -> Unit): Job {
-    // See IJPL-234553
-    // We keep the Job from application scope to get cancellation, but strip everything else that might influence the coroutine execution
-    val effectiveContext = context + coroutineContext[Job]!!
-    @Suppress("OPT_IN_USAGE")
-    return GlobalScope.launch(effectiveContext) {
-      block()
-    }
+private fun CoroutineScope.launchWithSafeContext(context: CoroutineContext, block: suspend () -> Unit): Job {
+  // See IJPL-234553
+  // We keep the Job from application scope to get cancellation, but strip everything else that might influence the coroutine execution
+  val effectiveContext = context + coroutineContext[Job]!!
+  @Suppress("OPT_IN_USAGE")
+  return GlobalScope.launch(effectiveContext) {
+    block()
   }
 }
 
-private class PooledThreadDumper(
+/**
+ * @param clock the time sources used to measure unresponsiveness; tests replace it with a fake clock to simulate a stall
+ * @param maxDumps reads the dump limit; tests replace it to avoid the registry
+ * @param dumpThreads saves a thread dump and returns its path; tests replace it to record the call
+ * @param warn writes the exhaustion warning; tests replace it to capture the message
+ */
+internal class PooledThreadDumper(
   private val dispatcher: CoroutineDispatcher,
   private val getUnresponsiveIntervalMs: (dumpCount: Int) -> Int,
+  private val clock: ProcessClock = SystemClock,
+  private val maxDumps: () -> Int = { Registry.intValue("performance.watcher.pooled.maximum.dumps", 10) },
+  private val dumpThreads: () -> Path? = { PerformanceWatcher.getInstance().dumpThreads("$dispatcher", true, true) },
+  private val warn: (String) -> Unit = { LOG.warn(it) },
 ) {
   private var reportedDumpsCount = 0
-  private var lastReportedNs = System.nanoTime()
+  private var lastReported = clock.now()
 
-  fun dumpThreadsIfNeeded(lastSampleNs: Long) {
-    val unresponsiveIntervalMs = getUnresponsiveIntervalMs(reportedDumpsCount)
-
-    if (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastSampleNs) <= unresponsiveIntervalMs ||
-        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastReportedNs) <= unresponsiveIntervalMs) {
+  fun dumpThreadsIfNeeded(lastSample: ComparableTimeMark, oversleptMs: Long) {
+    // Add the overslept time to the unresponsiveness threshold to handle stalled processes.
+    val unresponsiveIntervalMs = getUnresponsiveIntervalMs(reportedDumpsCount) + oversleptMs
+    val unresponsiveMs = (clock.now() - lastSample).inWholeMilliseconds
+    if (unresponsiveMs <= unresponsiveIntervalMs ||
+        (clock.now() - lastReported).inWholeMilliseconds <= unresponsiveIntervalMs) {
       return
     }
 
-    val maxDumps = Registry.intValue("performance.watcher.pooled.maximum.dumps", 10)
+    val message = "Thread pool exhaustion: $dispatcher is not responding for $unresponsiveMs ms (threshold: $unresponsiveIntervalMs ms)."
+    val maxDumps = maxDumps()
     if (reportedDumpsCount < maxDumps || maxDumps == -1) {
-      val file = PerformanceWatcher.getInstance().dumpThreads("$dispatcher", true, true)
-      LOG.warn("Thread pool exhaustion: $dispatcher is not responding for $unresponsiveIntervalMs ms." + if (file == null) "" else "; thread dump is saved to '$file'")
+      val file = dumpThreads()
+      warn(message + if (file == null) "" else " Thread dump is saved to '$file'")
     }
     else {
-      LOG.warn("Thread pool exhaustion: $dispatcher is not responding for $unresponsiveIntervalMs ms.")
+      warn(message)
     }
 
-    lastReportedNs = System.nanoTime()
+    lastReported = clock.now()
     reportedDumpsCount++
   }
 }
@@ -751,6 +800,13 @@ private suspend fun postProcessReportFolder(durationMs: Long, task: PerformanceW
 
   LOG.debug { "Awaiting the $dir dumping tasks to finish" }
   task.waitDumpProcessing()
+
+  if (task.threadInfos.asIterable().none()) {
+    // the freeze ended before the first thread dump; a report without a dump is misleading
+    NioFiles.deleteRecursively(dir)
+    LOG.info("UI was frozen for ${durationMs}ms, the freeze ended before the first thread dump, $dir is deleted")
+    return null
+  }
 
   cleanup(dir)
   var reportDir = logDir.resolve("${dir.name}${getFreezePlaceSuffix(task)}-${TimeUnit.MILLISECONDS.toSeconds(durationMs)}sec")
@@ -823,27 +879,39 @@ internal interface CompensatablePool {
  *
  *
  * @param dispatcher the dispatcher whose pool is monitored
- * @param getLastSampleNs returns the timestamp, in nanoseconds, of the latest successful dispatcher health check.
+ * @param getLastSample returns the point of [clock] at the latest successful dispatcher health check.
  * This reuses the existing health check coroutine managed by [CoroutineDispatcherWatcher] instead of submitting
  * a separate probe coroutine.
  * @param unresponsiveIntervalMs the interval, in milliseconds, after which the pool is considered unresponsive
+ * @param clock the time sources used to measure the wait; tests replace it with a fake clock to simulate a stall
  */
 internal class DefaultCompensatablePool(
   private val dispatcher: CoroutineDispatcher,
-  private val getLastSampleNs: () -> Long,
+  private val getLastSample: () -> ComparableTimeMark,
   private val unresponsiveIntervalMs: Long,
+  private val clock: ProcessClock = SystemClock,
 ) : CompensatablePool {
   override fun waitForStatus(timeMs: Long): Boolean {
-    // This function checks the pool's health using `getLastSampleNs`. The health check coroutine is managed by
+    // This function checks the pool's health using `getLastSample`. The health check coroutine is managed by
     // [CoroutineDispatcherWatcher].
     //
     // Using an empty coroutine as a probe would cause canceled probe coroutines to accumulate in a starved pool's queue.
     // Cancelling a coroutine before it starts does not remove it from the queue; it is removed only when a worker dequeues it.
     // When the pool is starved, no worker is available to drain these canceled probes.
 
-    Thread.sleep(timeMs)
-    val now = System.nanoTime()
-    return TimeUnit.NANOSECONDS.toMillis(now - getLastSampleNs()) < unresponsiveIntervalMs
+    while (true) {
+      val beforeSleep = clock.now()
+      clock.sleep(timeMs.milliseconds)
+      val now = clock.now()
+      val overslept = ((now - beforeSleep).inWholeMilliseconds - timeMs).coerceAtLeast(0)
+      if (overslept <= timeMs / 2) {
+        // Avoid granting parallelism when the host is overloaded:
+        // * Skip the check if the thread overslept too much.
+        // * Add the overslept time to the unresponsiveness threshold to handle stalled processes.
+        // This check provides an estimate, not 100% accuracy.
+        return (now - getLastSample()).inWholeMilliseconds < unresponsiveIntervalMs + overslept
+      }
+    }
   }
 
   override fun withGrantedParallelism(block: () -> Unit) {
@@ -1156,6 +1224,15 @@ private fun formatTime(time: ZonedDateTime): String = dateFormat.format(time)
 
 private fun cleanup(dir: Path) {
   Files.deleteIfExists(dir.resolve(DURATION_FILE_NAME))
+}
+
+/** Deletes [dir] when it is empty. A non-empty directory stays, because a freeze profiler can already have written to it. */
+private fun deleteEmptyDirectory(dir: Path) {
+  try {
+    Files.deleteIfExists(dir)
+  }
+  catch (_: IOException) {
+  }
 }
 
 internal fun getStacktraceCommonPart(commonPart: List<StackTraceElement>, stackTraceElements: Array<StackTraceElement>): List<StackTraceElement> {

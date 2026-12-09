@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.highlighting
 
 import com.intellij.codeInsight.daemon.HighlightDisplayKey
@@ -7,20 +7,18 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfoType
 import com.intellij.codeInsight.daemon.impl.UnusedSymbolUtil
 import com.intellij.codeInsight.daemon.impl.analysis.HighlightInfoHolder
 import com.intellij.codeInspection.LocalInspectionTool
-import com.intellij.codeInspection.LocalQuickFixAndIntentionActionOnPsiElement
 import com.intellij.codeInspection.SuppressionUtil
 import com.intellij.codeInspection.deadCode.UnusedDeclarationInspectionBase
 import com.intellij.codeInspection.ex.InspectionProfileWrapper
 import com.intellij.codeInspection.util.IntentionName
 import com.intellij.concurrency.JobLauncher
-import com.intellij.openapi.editor.Editor
-import com.intellij.openapi.project.Project
+import com.intellij.modcommand.ModCommandAction
 import com.intellij.openapi.util.Predicates
 import com.intellij.profile.codeInspection.InspectionProjectProfileManager
 import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiFile
-import com.intellij.refactoring.safeDelete.SafeDeleteHandler
-import org.jetbrains.annotations.Nls
+import com.intellij.refactoring.modplan.ModPlanOptionValues
+import com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteFix
+import com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteOptions
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.javaInterop.asPsiClass
 import org.jetbrains.kotlin.analysis.api.javaInterop.asPsiField
@@ -29,22 +27,21 @@ import org.jetbrains.kotlin.analysis.api.resolution.KaCompoundAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitInvokeCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitReceiverValue
+import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleCall
+import org.jetbrains.kotlin.analysis.api.resolution.collectCallCandidates
 import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulCall
 import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulSymbol
 import org.jetbrains.kotlin.analysis.api.resolution.simple
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.session.analyze
-import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassifierSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaContextParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaKotlinPropertySymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaLocalVariableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.classSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
+import org.jetbrains.kotlin.idea.base.codeInsight.KotlinCallProcessor
 import org.jetbrains.kotlin.idea.codeinsights.impl.base.isExplicitlyIgnoredByName
 import org.jetbrains.kotlin.idea.highlighting.analyzers.isCalleeExpression
 import org.jetbrains.kotlin.idea.highlighting.analyzers.isConstructorCallReference
@@ -62,8 +59,11 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtConstructor
 import org.jetbrains.kotlin.psi.KtContextParameterList
 import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtForExpression
+import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtInstanceExpressionWithLabel
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtModifierListOwner
@@ -77,6 +77,7 @@ import org.jetbrains.kotlin.psi.KtSecondaryConstructor
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.KtVisitorVoid
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.resolution.KtResolvableCall
 import org.jetbrains.kotlin.resolve.DataClassResolver
 
@@ -134,10 +135,11 @@ internal class KotlinUnusedHighlightingProcessor(private val ktFile: KtFile) {
                     // usage of parameter in form of named argument is not counted
                     return
                 }
-                val singleCall = expression.resolveSuccessfulExpressionCall()?.simple
-                singleCall?.contextArguments?.forEach {
-                    refHolder.registerLocalRef(((it as? KaImplicitReceiverValue)?.symbol as? KaContextParameterSymbol)?.psi)
+                if (expression.getQualifiedExpressionForSelector()?.parent is KtImportDirective) {
+                    return
                 }
+                val singleCall = expression.resolveSuccessfulExpressionCall()?.simple
+                registerImplicitContextArguments(singleCall)
 
                 val symbol = singleCall?.symbol ?: expression.resolveSuccessfulSymbol()
 //                if ((symbol as? KaClassSymbol)?.classKind?.isObject == true ||
@@ -181,21 +183,46 @@ internal class KotlinUnusedHighlightingProcessor(private val ktFile: KtFile) {
 
             override fun visitCallExpression(expression: KtCallExpression) {
                 val callee = expression.calleeExpression ?: return
-                val call = expression.resolveSuccessfulCall() ?: return
                 if (callee is KtLambdaExpression || callee is KtCallExpression /* KT-16159 */) return
+                val call = expression.resolveSuccessfulCall()
+                if (call == null) {
+                    expression.collectCallCandidates().forEach {
+                        refHolder.registerLocalRef((it.candidate as? KaFunctionCall<*>)?.symbol?.psi)
+                    }
+                    return
+                }
                 refHolder.registerLocalRef(call.symbol.psi)
                 if (call is KaImplicitInvokeCall) {
-                    call.contextArguments.forEach {
-                        refHolder.registerLocalRef(((it as? KaImplicitReceiverValue)?.symbol as? KaContextParameterSymbol)?.psi)
-                    }
+                    registerImplicitContextArguments(call)
                 }
             }
 
             override fun visitArrayAccessExpression(expression: KtArrayAccessExpression) {
+                registerImplicitContextArguments(expression)
                 expression.references.forEach { reference ->
                     reference.resolve()?.let {
                         refHolder.registerLocalRef(it)
                     }
+                }
+            }
+
+            override fun visitForExpression(expression: KtForExpression) {
+                registerImplicitContextArguments(expression)
+            }
+
+            override fun visitDestructuringDeclarationEntry(multiDeclarationEntry: KtDestructuringDeclarationEntry) {
+                registerImplicitContextArguments(multiDeclarationEntry)
+            }
+
+            private fun registerImplicitContextArguments(element: PsiElement) {
+                KotlinCallProcessor.process(element) { target ->
+                    registerImplicitContextArguments(target.call?.simple)
+                }
+            }
+
+            private fun registerImplicitContextArguments(simple: KaSimpleCall<*, *>?) {
+                simple?.contextArguments?.forEach {
+                    refHolder.registerLocalRef(((it as? KaImplicitReceiverValue)?.symbol as? KaContextParameterSymbol)?.psi)
                 }
             }
         }
@@ -297,36 +324,16 @@ class KotlinRefsHolder(val containingFile: KtFile) {
     }
 }
 
-internal class SafeDeleteFix(declaration: KtNamedDeclaration) : LocalQuickFixAndIntentionActionOnPsiElement(declaration) {
-    @Nls
-    private val name: String =
-        K2HighlightingBundle.message(declaration.toNameKey(), declaration.name ?: declaration.text)
+/** @return the safe delete of [declaration] alone, on the ModPlan engine. Every safe delete fix of a Kotlin declaration is created here. */
+internal fun createSafeDeleteFix(declaration: KtNamedDeclaration): ModCommandAction =
+    ModPlanSafeDeleteFix(declaration, ModPlanOptionValues.EMPTY.with(ModPlanSafeDeleteOptions.SEARCH_RELATED, false), declaration.safeDeleteText())
 
-    private fun KtNamedDeclaration.toNameKey(): String =
-        when (this) {
-            is KtPrimaryConstructor -> "safe.delete.primary.ctor.text.0"
-            is KtSecondaryConstructor -> "safe.delete.secondary.ctor.text.0"
-            is KtParameter -> "safe.delete.parameter.text.0"
-            else -> "safe.delete.text.0"
-        }
-
-    override fun getText(): @IntentionName String {
-       return name
+internal fun KtNamedDeclaration.safeDeleteText(): @IntentionName String {
+    val key = when (this) {
+        is KtPrimaryConstructor -> "safe.delete.primary.ctor.text.0"
+        is KtSecondaryConstructor -> "safe.delete.secondary.ctor.text.0"
+        is KtParameter -> "safe.delete.parameter.text.0"
+        else -> "safe.delete.text.0"
     }
-
-    override fun getFamilyName(): String = K2HighlightingBundle.message("safe.delete.family")
-
-    override fun startInWriteAction(): Boolean = false
-
-    override fun invoke(
-        project: Project,
-        file: PsiFile,
-        editor: Editor?,
-        startElement: PsiElement,
-        endElement: PsiElement
-    ) {
-        val element = startElement as? KtDeclaration ?: return
-
-        SafeDeleteHandler.invoke(project, arrayOf(element), false)
-    }
+    return K2HighlightingBundle.message(key, name ?: text)
 }

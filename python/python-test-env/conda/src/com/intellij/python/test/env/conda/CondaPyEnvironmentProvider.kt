@@ -2,32 +2,33 @@
 package com.intellij.python.test.env.conda
 
 import com.intellij.execution.processTools.getResultStdout
-import com.intellij.openapi.diagnostic.Logger
+import com.intellij.python.sdk.backend.addTestInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.python.community.execService.Args
 import com.intellij.python.community.execService.BinOnEel
 import com.intellij.python.community.execService.ExecService
 import com.intellij.python.community.execService.execGetStdout
 import com.intellij.python.sdk.backend.PythonInterpreter
-import com.jetbrains.python.project.PyProject
-import com.jetbrains.python.project.project
 import com.intellij.python.test.env.core.CacheKey
-import com.intellij.python.test.env.core.PyEnvDownloadCache
 import com.intellij.python.test.env.core.PyEnvironment
 import com.intellij.python.test.env.core.PyEnvironmentProvider
 import com.intellij.python.test.env.core.PyEnvironmentSpec
+import com.intellij.python.test.env.core.defaultPyEnvDownloadCache
 import com.intellij.python.test.env.core.executeProcess
-import com.intellij.python.test.env.core.extractIfNecessary
 import com.intellij.python.test.env.core.markExecutable
+import com.intellij.python.test.env.core.useExtractionWithRetries
 import com.intellij.util.io.awaitExit
 import com.intellij.util.system.CpuArch
 import com.intellij.util.system.OS
+import com.jetbrains.python.PyInternalExecApi
 import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.Result
 import com.jetbrains.python.getOrThrow
-import com.jetbrains.python.packaging.PyCondaPackageService
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.conda.execution.CondaExecutor
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnv
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnvIdentity
@@ -38,13 +39,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
-import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.exists
 import kotlin.io.path.pathString
 
 /**
  * Specification for Conda Python environment with mandatory version pinning.
- * 
+ *
  * @property condaVersion Specific Miniconda version (e.g., "py312_26.7.1-1")
  */
 @ApiStatus.Internal
@@ -59,9 +59,9 @@ class CondaPyEnvironmentSpec(
 
 /**
  * DSL entry point for creating Conda environment specifications.
- * 
+ *
  * Version must be specified explicitly - no default or "latest" option.
- * 
+ *
  * Example:
  * ```kotlin
  * val env = condaEnvironment("py312_26.7.1-1") {
@@ -91,7 +91,7 @@ fun condaEnvironment(condaVersion: String, block: CondaPyEnvironmentSpec.() -> U
  *
  */
 @ApiStatus.Internal
-class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>("conda") {
+class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>("conda", CondaPyEnvironmentSpec::class.java) {
 
   private companion object {
     const val MINICONDA_BASE_URL = "https://cache-redirector.jetbrains.com/repo.anaconda.com/miniconda"
@@ -99,8 +99,12 @@ class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>
     /** The architecture names that the Miniconda installer file names use. */
     const val ARCH_ARM64 = "arm64"
     const val ARCH_X86_64 = "x86_64"
+
+    /** The maximum number of attempts to create an environment. Each failed attempt installs conda again. */
+    const val MAX_ATTEMPTS = 5
   }
 
+  @OptIn(PyInternalExecApi::class)
   override suspend fun setupEnvironment(context: Context, spec: CondaPyEnvironmentSpec): PyEnvironment {
     val logger = thisLogger()
     val targetPath = nextEnvPath(context.workingDir)
@@ -109,64 +113,80 @@ class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>
     logger.info("Conda version: ${spec.condaVersion}")
     logger.info("Python version: ${spec.pythonVersion}")
 
-    val condaExecutable = downloadAndSetupConda(spec.condaVersion)
+    val condaDir = getCondaDir(spec.condaVersion)
+    val condaExecutable = getCondaExecutablePath(condaDir)
     logger.info("Conda executable: $condaExecutable")
 
-    // conda 25+ refuses to create envs from the default Anaconda channels until their ToS is
-    // accepted. The `conda tos` plugin doesn't exist on older conda releases, so we run the
-    // accept commands best-effort and ignore non-zero exit codes.
-    acceptAnacondaToSBestEffort(logger, condaExecutable)
+    // Sometimes the conda installation is broken. Then `conda create` fails, and useExtractionWithRetries installs
+    // conda again and tries again.
+    //
+    // useExtractionWithRetries also runs the block with the lock of the conda installation. conda keeps one package
+    // cache in its installation directory, and that cache is not safe for a concurrent writer. Two `conda create`
+    // runs download the same package into the same `<package>.conda.partial` file and then rename it. The loser
+    // stops with "No such file or directory". The lock gives one process at a time the right to write to this conda
+    // installation. See PY-91298.
+    val env = useExtractionWithRetries(
+      target = condaDir,
+      logger = logger,
+      maxAttempts = MAX_ATTEMPTS,
+      unpack = { installConda(spec.condaVersion, it) },
+    ) {
+      // conda 25+ refuses to create envs from the default Anaconda channels until their ToS is
+      // accepted. The `conda tos` plugin doesn't exist on older conda releases, so we run the
+      // accept commands best-effort and ignore non-zero exit codes.
+      acceptAnacondaToSBestEffort(logger, condaExecutable)
 
-    val fullPythonVersion = spec.pythonVersion.toString()
+      val fullPythonVersion = spec.pythonVersion.toString()
 
-    logger.info("Creating Conda environment")
-    val binaryToExec = BinOnEel(condaExecutable)
-    CondaExecutor.createUnnamedEnv(binaryToExec, targetPath.pathString, fullPythonVersion).getOrThrow()
-    logger.info("Conda environment created")
+      logger.info("Creating Conda environment")
+      val binaryToExec = BinOnEel(condaExecutable)
+      CondaExecutor.createUnnamedEnv(binaryToExec, targetPath.pathString, fullPythonVersion).getOr { return@useExtractionWithRetries it }
+      logger.info("Conda environment created")
 
-    val pythonPath = findPythonInCondaEnv(targetPath)
-    logger.info("Conda Python path: $pythonPath")
+      val pythonPath = findPythonInCondaEnv(targetPath)
+      logger.info("Conda Python path: $pythonPath")
 
-    if (spec.libraries.isNotEmpty()) {
-      logger.info("Installing libraries: ${spec.libraries.joinToString(", ")}")
-      installLibraries(targetPath, condaExecutable, spec.libraries)
-      logger.info("Libraries installed successfully")
+      if (spec.libraries.isNotEmpty()) {
+        logger.info("Installing libraries: ${spec.libraries.joinToString(", ")}")
+        installLibraries(targetPath, condaExecutable, spec.libraries)
+        logger.info("Libraries installed successfully")
+      }
+
+      logger.info("Conda environment setup completed at: $targetPath")
+      Result.success(CondaPyEnvironment(pythonPath, targetPath, condaExecutable))
     }
-    
-    logger.info("Conda environment setup completed at: $targetPath")
-    return CondaPyEnvironment(pythonPath, targetPath, condaExecutable)
+    return env.orThrow { AssertionError("Failed to set up the Conda environment after $MAX_ATTEMPTS attempts: ${it.message}") }
   }
 
   /**
-   * Downloads and sets up Miniconda in the cache directory.
-   * Directory name includes installer name to handle different OS/architecture variants.
-   * @return Path to conda executable
+   * The Miniconda installation directory in the cache directory.
+   * The directory name includes the installer name, because each OS and architecture has a different installer.
    */
-  @OptIn(ExperimentalPathApi::class)
-  private suspend fun downloadAndSetupConda(condaVersion: String): Path = withContext(Dispatchers.IO) {
+  private fun getCondaDir(condaVersion: String): Path {
+    val installerBaseName = getMinicondaInstallerName(condaVersion).substringBeforeLast('.')
+    return defaultPyEnvDownloadCache.cacheDirectory().resolve("conda").resolve(installerBaseName)
+  }
+
+  /**
+   * Downloads the Miniconda installer and installs Miniconda to [condaDir].
+   */
+  private suspend fun installConda(condaVersion: String, condaDir: Path) {
     val logger = thisLogger()
     val installerName = getMinicondaInstallerName(condaVersion)
-    val installerBaseName = installerName.substringBeforeLast('.')
-    val condaDir = PyEnvDownloadCache.cacheDirectory().resolve("conda").resolve(installerBaseName)
+    val downloadUrl = "$MINICONDA_BASE_URL/$installerName"
+    logger.info("Downloading Miniconda installer: $installerName")
+    val cachedInstaller = defaultPyEnvDownloadCache.getOrDownload(downloadUrl, installerName)
+    logger.info("Miniconda installer downloaded: $cachedInstaller")
+
+    logger.info("Installing Miniconda to: $condaDir")
+    installMiniconda(logger, cachedInstaller, condaDir)
+    logger.info("Miniconda installation completed")
+
     val condaExecutable = getCondaExecutablePath(condaDir)
-
-    extractIfNecessary(condaDir, logger) {
-      val downloadUrl = "$MINICONDA_BASE_URL/$installerName"
-      logger.info("Downloading Miniconda installer: $installerName")
-      val cachedInstaller = PyEnvDownloadCache.getOrDownload(downloadUrl, installerName)
-      logger.info("Miniconda installer downloaded: $cachedInstaller")
-
-      logger.info("Installing Miniconda to: $condaDir")
-      installMiniconda(logger, cachedInstaller, condaDir)
-      logger.info("Miniconda installation completed")
-
-      if (!condaExecutable.exists()) {
-        error("Conda executable not found after installation: $condaExecutable")
-      }
-      logger.info("Conda setup completed")
+    if (!condaExecutable.exists()) {
+      error("Conda executable not found after installation: $condaExecutable")
     }
-
-    condaExecutable
+    logger.info("Conda setup completed")
   }
 
   /**
@@ -191,7 +211,7 @@ class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>
             "Miniconda $version has no MacOSX-$arch installer. " +
             "Anaconda publishes a macOS build for arm64 only, since py313_25.7.0-2. " +
             "Run the conda env tests on an arm64 Mac, on Linux, or on Windows. " +
-            "PredefinedPyEnvironments in the intellij.python.test.env.common module holds the pinned versions."
+            "PredefinedPyEnvironments in the intellij.python.testFramework.common module holds the pinned versions."
           )
         }
         "Miniconda3-$version-MacOSX-$arch.sh"
@@ -226,7 +246,7 @@ class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>
         "-p", targetDir.pathString  // Install prefix
       )
     }
-    
+
     executeProcess(command, thisLogger(), "miniconda installer")
   }
 
@@ -300,15 +320,15 @@ class CondaPyEnvironmentProvider : PyEnvironmentProvider<CondaPyEnvironmentSpec>
     }
   }
 }
-  
+
 /**
  * Conda Python environment implementation
  */
 @ApiStatus.Internal
 class CondaPyEnvironment(
-    override val pythonPath: PythonBinary,
-    override val envPath: Path,
-    val condaExecutable: Path,
+  override val pythonPath: PythonBinary,
+  override val envPath: Path,
+  val condaExecutable: Path,
 ) : PyEnvironment {
   override fun close() {
     runBlocking(Dispatchers.IO) {
@@ -329,18 +349,19 @@ class CondaPyEnvironment(
     }
   }
 
-  // The conda SDK creation takes no PyProject yet, so a conda interpreter is shared.
-  override suspend fun prepareSdk(pyProject: PyProject): PythonInterpreter = prepareSharedSdk(pyProject.project)
+  /** The conda interpreter of this environment for [pyProject]. It is not registered yet: set it on [pyProject]. */
+  override suspend fun prepareSdk(pyProject: PyProject): PythonInterpreter =
+    condaEnv().createSdkFromThisEnv(ModuleOrProject.ModuleAndProject(pyProject), null, pyProject.baseDir).getOrThrow()
 
-  override suspend fun prepareSharedSdk(project: Project): PythonInterpreter {
-    // Save a path to conda because some legacy code might use it instead of a full conda path from additional data
-    PyCondaPackageService.onCondaEnvCreated(condaExecutable.pathString)
+  /** The conda interpreter of this environment in [project], for a test without a `PyProject`. The env dir owns it. */
+  override suspend fun prepareInterpreter(project: Project): PythonInterpreter =
+    PythonInterpreterRegistry.getInstance(project)
+      .addTestInterpreter(condaEnv().createSdkFromThisEnv(ModuleOrProject.ProjectOnly(project), null, envPath).getOrThrow())
+
+  private suspend fun condaEnv(): PyCondaEnv {
     return PyCondaEnv(
-      envIdentity = PyCondaEnvIdentity.UnnamedEnv(envPath.pathString, isBase = true),
+      envIdentity = PyCondaEnvIdentity.UnnamedEnv(envPath, isBase = true),
       fullCondaPathOnTarget = condaExecutable.toString(),
-    ).createSdkFromThisEnv(project, null, envPath).getOrThrow()
+    )
   }
-
-  // The old fixtures have no project. The SDK table is global, so the default project adds the SDK.
-  override suspend fun prepareSdk(): PythonInterpreter = prepareSharedSdk(ProjectManager.getInstance().defaultProject)
 }

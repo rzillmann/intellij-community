@@ -31,7 +31,7 @@ import org.jetbrains.annotations.ApiStatus
  *
  * A fence also suppresses the background of its injection. That background follows the injected ranges,
  * which leave out the indent, so it does not make a rectangle.
- * `CodeFenceBackgroundHighlightingPassFactory` paints the background of a fence instead.
+ * `MarkdownBackgroundHighlightingPassFactory` paints the background of a fence instead.
  */
 @Suppress("DEPRECATION")
 class MarkdownCodeFence(elementType: IElementType): MarkdownCodeFenceImpl(elementType), InjectionBackgroundSuppressor {
@@ -125,13 +125,8 @@ class MarkdownCodeFence(elementType: IElementType): MarkdownCodeFenceImpl(elemen
         } else null
       }
       val contentRange = obtainContentTextRange(element)
-      val indent = MarkdownCodeFenceUtils.getIndent(element) ?: ""
       val openingIndent = MarkdownCodeFenceUtils.getOpeningIndent(element)
-      val contentIndent = when {
-        MarkdownCodeFenceUtils.getIndentationInfo(openingIndent).columns >= 4 -> indent
-        indent.isEmpty() -> ""
-        else -> indent + openingIndent
-      }
+      val contentIndent = MarkdownCodeFenceUtils.getContentIndent(element)
       val text = collectText(element)
       val updatedText = when {
         text.isNullOrEmpty() || range.startOffset < contentRange.startOffset -> appendIndent(content, contentIndent)

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -28,32 +29,12 @@ jvm_library(
         "@lib//:libraries-proxy-vole-proxy-vole",
     ],
 )
-
-jvm_library(
-    name = "proxy-vole_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.proxy.vole",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-proxy-vole-proxy-vole"],
-    runtime_deps = [
-        # do not sort,
-        ":proxy-vole",
-        "//libraries/rhino:rhino_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.libraries.proxy.vole` end
 
 ### auto-generated section `iml intellij.libraries.proxy.vole` start
-exports_files(
-    [
-        "intellij.libraries.proxy.vole.iml",
-        "resources/intellij.libraries.proxy.vole.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.proxy.vole",
+    descriptors = ["resources/intellij.libraries.proxy.vole.xml"],
+    target = "proxy-vole",
 )
 ### auto-generated section `iml intellij.libraries.proxy.vole` end

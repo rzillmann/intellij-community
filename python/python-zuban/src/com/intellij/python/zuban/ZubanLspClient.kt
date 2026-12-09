@@ -1,41 +1,36 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.zuban
 
-import com.intellij.codeInsight.intention.IntentionAction
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
-import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ModuleRootEvent
-import com.intellij.openapi.roots.ModuleRootListener
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
-import com.intellij.openapi.util.TextRange
 import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
 import com.intellij.python.lsp.core.PyLspService
 import com.intellij.python.lsp.core.PyLspTool
-import com.intellij.python.lsp.core.PyLspToolCustomization
 import com.intellij.python.lsp.core.PyLspToolDescriptor
 import com.intellij.python.lsp.core.PyLspToolIntegrationProvider
 import com.intellij.python.lsp.core.PyLspToolSettings
 import com.intellij.python.lsp.core.isUsable
 import com.intellij.python.lsp.core.pyLspAttachedDescriptor
-import com.intellij.python.lsp.core.pyLspModulesToServeWith
-import com.intellij.python.lsp.core.pyServedModules
-import com.intellij.python.lsp.core.typeEngine.PyTypeEngineUtils
+import com.intellij.python.lsp.core.pyLspInterpreterOf
+import com.intellij.python.lsp.core.pyLspProjectsToServeWith
+import com.intellij.python.lsp.core.pyServedProjects
 import com.intellij.python.sdk.backend.PythonInterpreter
-import com.intellij.python.sdk.backend.isFor
+import com.intellij.python.sdk.backend.detectedEnvironment
 import com.intellij.python.zuban.common.ZubanTypeCheckingMode
 import com.intellij.util.EnvironmentUtil
+import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.jetbrains.python.packaging.common.PythonPackageManagementListener
 import com.jetbrains.python.packaging.management.PythonPackageManager
-import com.jetbrains.python.sdk.findPythonSdk
+import com.jetbrains.python.project.PyProject
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-import org.eclipse.lsp4j.Diagnostic
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
 import java.nio.file.Path
@@ -56,8 +51,8 @@ private const val MYPYPATH = "MYPYPATH"
  * needs a new server, which the base provider starts.
  */
 class ZubanLspIntegrationProvider : PyLspToolIntegrationProvider() {
-  override fun getDescriptor(module: Module): PyLspToolDescriptor {
-    val served = pyLspModulesToServeWith(module, zubanPyTool())
+  override fun getDescriptor(pyProject: PyProject): PyLspToolDescriptor {
+    val served = pyLspProjectsToServeWith(pyProject, zubanPyTool())
     val descriptor = ZubanLspClientDescriptor(served.first(), served)
     // A descriptor that `fileOpened` did not build must still reach this provider, see `attach`.
     pyLspAttachedDescriptor(descriptor, ZubanLspIntegrationProvider::class.java)
@@ -70,8 +65,8 @@ class ZubanLspIntegrationProvider : PyLspToolIntegrationProvider() {
 
   override fun subscribeOnChanges(pyTool: PyLspTool<*>, project: Project, parentDisposable: Disposable) {
     super.subscribeOnChanges(pyTool, project, parentDisposable)
+    watchSourceRoots(project, parentDisposable)
     val connection = project.messageBus.connect(parentDisposable)
-    connection.subscribe(ModuleRootListener.TOPIC, ZubanSourceRootListener(project))
     connection.subscribe(PythonPackageManager.PACKAGE_MANAGEMENT_TOPIC, ZubanPackageListener(project))
   }
 }
@@ -79,26 +74,27 @@ class ZubanLspIntegrationProvider : PyLspToolIntegrationProvider() {
 /**
  * Restarts the zuban servers when the source roots of a served module change.
  *
- * The source roots reach zuban through [MYPYPATH], which a running process cannot read again.
+ * The source roots reach zuban through [MYPYPATH], which a running process cannot read again. The current state comes
+ * first. A descriptor compares the roots with the roots it applied last, so a state without a change restarts nothing.
  */
-private class ZubanSourceRootListener(private val project: Project) : ModuleRootListener {
-  override fun rootsChanged(event: ModuleRootEvent) {
-    val manager = LspClientManager.getInstance(project)
-    if (manager.getClients(ZubanLspIntegrationProvider::class.java).isEmpty()) return
-    // `rootsChanged` runs inside a write action, and the roots are read after it.
-    project.service<PyLspService>().cs.launch {
+private fun watchSourceRoots(project: Project, parentDisposable: Disposable) {
+  val job = project.service<PyLspService>().cs.launch {
+    EvoPyProjectModel.getInstance(project).snapshotFlow().collect {
+      val manager = LspClientManager.getInstance(project)
+      if (manager.getClients(ZubanLspIntegrationProvider::class.java).isEmpty()) return@collect
       val changed = readAction {
         manager.getClients(ZubanLspIntegrationProvider::class.java)
           .mapNotNull { it.descriptor as? ZubanLspClientDescriptor }
-          .filter { it.refreshModuleRoots() }
+          .filter { it.refreshAppliedModuleRoots() }
       }
-      if (changed.isEmpty()) return@launch
+      if (changed.isEmpty()) return@collect
       project.service<PyLspService>().restartMutex.withLock {
         thisLogger().info("The source roots of a zuban module changed. Restarting the zuban servers.")
         manager.stopAndRestartClientsIfNeeded(ZubanLspIntegrationProvider::class.java)
       }
     }
   }
+  Disposer.register(parentDisposable) { job.cancel() }
 }
 
 /**
@@ -114,7 +110,7 @@ private class ZubanPackageListener(private val project: Project) : PythonPackage
     if (clients.isEmpty()) return
     project.service<PyLspService>().cs.launch {
       for (client in clients) {
-        if (client.isUsable && client.pyServedModules.any { !it.isDisposed && it.findPythonSdk()?.let(interpreter::isFor) == true }) {
+        if (client.isUsable && client.pyServedProjects.any { !it.residesOnModule.isDisposed && pyLspInterpreterOf(it) == interpreter }) {
           client.invalidateServerResults()
         }
       }
@@ -123,8 +119,8 @@ private class ZubanPackageListener(private val project: Project) : PythonPackage
 }
 
 /**
- * The descriptor of one zuban server, see [ZubanLspIntegrationProvider]. All [servedModules] share the
- * interpreter of [module], which goes to zuban as `pythonExecutable`.
+ * The descriptor of one zuban server, see [ZubanLspIntegrationProvider]. All [servedProjects] share the
+ * interpreter of [pyProject], which goes to zuban as `pythonExecutable`.
  *
  * The excluded roots do not go to zuban, so `usesExcludedRoots` stays `false`. Zuban reads excludes only
  * from the `exclude` setting of its configuration file. No initialization option and no environment
@@ -133,9 +129,9 @@ private class ZubanPackageListener(private val project: Project) : PythonPackage
  * [zubanInitializationOptions], zuban would also check the excluded directories.
  */
 class ZubanLspClientDescriptor(
-  module: Module,
-  servedModules: List<Module> = listOf(module),
-) : PyLspToolDescriptor(module, zubanPyTool(), servedModules) {
+  pyProject: PyProject,
+  servedProjects: List<PyProject> = listOf(pyProject),
+) : PyLspToolDescriptor(pyProject, zubanPyTool(), servedProjects) {
   override val toolConfig: PyLspToolSettings
     get() = project.service<ZubanConfiguration>()
 
@@ -143,16 +139,29 @@ class ZubanLspClientDescriptor(
 
   override val usesSourceRoots: Boolean get() = true
 
+  /** Whether [resolveCommandLine] applied the source roots. Until then, the server has no roots to compare with. */
+  @Volatile
+  private var rootsApplied: Boolean = false
+
+  /**
+   * [refreshModuleRoots] for a server that applied its source roots. A server that did not resolve its command line
+   * yet reads the current roots then, so this reports no change and keeps the cache.
+   */
+  @RequiresReadLock
+  internal fun refreshAppliedModuleRoots(): Boolean = rootsApplied && refreshModuleRoots()
+
   /** The `pythonExecutable` of the initialization options, as [resolveCommandLine] last read it. */
   @Volatile
   private var pythonExecutable: String? = null
 
   override suspend fun resolveCommandLine(): GeneralCommandLine {
     val commandLine = super.resolveCommandLine()
-    val sdk = module.findPythonSdk()?.takeIf { PyTypeEngineUtils.isLocalSdk(it) }
-    pythonExecutable = sdk?.homePath?.let { zubanPythonExecutable(Path.of(it)) }
+    // Only a native interpreter runs on this machine.
+    pythonExecutable = pyLspInterpreterOf(pyProject)?.detectedEnvironment?.pythonBinaryPath?.let { zubanPythonExecutable(it) }
     val firstRoot = readAction {
       refreshModuleRoots()
+      // In the same read action, so a root change after this read finds the flag set.
+      rootsApplied = true
       roots.firstOrNull()?.let { it.fileSystem.getNioPath(it) }
     }
     val mypyPath = firstRoot?.let { zubanMypyPath(it, sourceRoots().map(Path::of), EnvironmentUtil.getValue(MYPYPATH)) }
@@ -163,20 +172,6 @@ class ZubanLspClientDescriptor(
   /** The platform builds these options after the command line, so [pythonExecutable] is known here. */
   override fun createInitializationOptions(): Map<String, Any> =
     zubanInitializationOptions(pythonExecutable, project.service<ZubanConfiguration>().typeCheckingMode)
-
-  override val lspCustomization: PyLspToolCustomization = object : PyLspToolCustomization(toolConfig, pyTool, project) {
-    override val diagnosticsSupport: PyLspToolDiagnosticsSupport = object : PyLspToolDiagnosticsSupport() {
-      override fun createAnnotation(
-        holder: AnnotationHolder,
-        diagnostic: Diagnostic,
-        textRange: TextRange,
-        quickFixes: List<IntentionAction>,
-      ) {
-        val file = holder.currentAnnotationSession.file
-        super.createAnnotation(holder, diagnostic, textRange, zubanQuickFixes(file, diagnostic, textRange) + quickFixes)
-      }
-    }
-  }
 }
 
 /**

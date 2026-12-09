@@ -1,16 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.color.scheme.github` start
-dev_dist_plugin(
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/color-scheme-github.jar": ["intellij.color.scheme.github"],
-    },
-    main_module = "intellij.color.scheme.github",
-)
-### auto-generated section `dev intellij.color.scheme.github` end
 
 ### auto-generated section `build intellij.color.scheme.github` start
 jvm_library(
@@ -27,37 +17,22 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//platform/projectModel-impl"],
 )
+### auto-generated section `build intellij.color.scheme.github` end
 
-jvm_library(
-    name = "color-scheme-github_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.color.scheme.github",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":color-scheme-github",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-    ],
-)
-
+### auto-generated section `plugin intellij.color.scheme.github` start
 ij_plugin(
     name = "color-scheme-github_plugin",
     descriptor_module = ":color-scheme-github",
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.color.scheme.github` end
+### auto-generated section `plugin intellij.color.scheme.github` end
 
 ### auto-generated section `iml intellij.color.scheme.github` start
-exports_files(
-    [
-        "intellij.color.scheme.github.iml",
-        "resources/META-INF/plugin.xml",
-        "resources/colorSchemes/github.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.color.scheme.github",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "color-scheme-github",
+    exports = ["resources/colorSchemes/github.xml"],
 )
 ### auto-generated section `iml intellij.color.scheme.github` end

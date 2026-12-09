@@ -30,9 +30,14 @@ interface TransferredWriteActionService {
    * It is used for invocation of EDT-dependent code synchronously from a background write action.
    * Its use should be limited to background write action only.
    */
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
-  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
+  @RequiresBackgroundThread
   fun runOnEdtWithTransferredWriteActionAndWait(@RequiresEdt @RequiresWriteLock action: Runnable)
+
+  /**
+   * A diagnostic check that can be used to detect top-level write actions
+   */
+  fun isInTransferredWriteAction(): Boolean
 
   /**
    * Executes [action] synchronously on a background thread under write action.
@@ -43,7 +48,7 @@ interface TransferredWriteActionService {
    * This is useful for invocation of backgroundable listeners (such as [com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable])
    * from EDT write actions.
    */
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
+  @RequiresEdt
   fun runOnBackgroundThreadWithTransferredWriteActionAndWait(@RequiresBackgroundThread @RequiresWriteLock action: Runnable)
 }

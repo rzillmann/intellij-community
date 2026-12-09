@@ -5,15 +5,15 @@ import com.intellij.openapi.util.text.HtmlChunk;
 import com.intellij.openapi.util.text.MarkupText;
 import com.intellij.openapi.util.text.MarkupText.Fragment;
 import org.jetbrains.annotations.NotNull;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public final class MarkupTextTest {
   @Test
@@ -36,6 +36,22 @@ public final class MarkupTextTest {
     assertNotEquals(markupText1.concat("1", MarkupText.Kind.NORMAL), markupText2);
   }
   
+  @Test
+  public void testCompareTo() {
+    assertEquals(0, buildLong().compareTo(buildLong()));
+    assertTrue(MarkupText.empty().compareTo(MarkupText.plainText("a")) < 0);
+    assertTrue(MarkupText.plainText("b").compareTo(MarkupText.plainText("a")) > 0);
+    // The kind is compared only when the text is equal
+    assertTrue(MarkupText.plainText("a").compareTo(MarkupText.plainText("b").highlightAll(MarkupText.Kind.GRAYED)) < 0);
+    assertTrue(MarkupText.plainText("a").compareTo(MarkupText.plainText("a").highlightAll(MarkupText.Kind.GRAYED)) < 0);
+    // The first fragment is compared completely before the second one
+    MarkupText longFirst = MarkupText.builder().append("ab").append("c", MarkupText.Kind.GRAYED).build();
+    MarkupText shortFirst = MarkupText.builder().append("a").append("z", MarkupText.Kind.GRAYED).build();
+    assertTrue(longFirst.compareTo(shortFirst) > 0);
+    // With equal common fragments, more fragments is greater
+    assertTrue(buildLong().concat("x", MarkupText.Kind.NORMAL).compareTo(buildLong()) > 0);
+  }
+
   @Test
   public void testConcat() {
     MarkupText markupText = buildLong();

@@ -12,10 +12,11 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.PcdPar
 
 @GeneratedCodeApiVersion(3)
 interface PcdParent2EntityBuilder : WorkspaceEntityBuilder<PcdParent2Entity> {
-  override var entitySource: EntitySource
   var name: String
   var version: Int
   var children: List<PcdChildEntityBuilder>
+  val symbolicId: PCDId2
+    get() = PCDId2(version)
 }
 
 internal object PcdParent2EntityType : EntityType<PcdParent2Entity, PcdParent2EntityBuilder>() {

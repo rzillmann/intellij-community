@@ -6,10 +6,7 @@ import com.intellij.ide.actions.searcheverywhere.FoundItemDescriptor
 import com.intellij.ide.actions.searcheverywhere.GotoLimitedRuns
 import com.intellij.ide.actions.searcheverywhere.PSIPresentationBgRendererWrapper
 import com.intellij.ide.actions.searcheverywhere.PersistentSearchEverywhereContributorFilter
-import com.intellij.ide.actions.searcheverywhere.SearchEverywhereContributor
-import com.intellij.ide.actions.searcheverywhere.SearchEverywhereContributorWrapper
 import com.intellij.ide.actions.searcheverywhere.SearchEverywherePreviewFetcher
-import com.intellij.ide.actions.searcheverywhere.SemanticSearchEverywhereContributor
 import com.intellij.ide.ui.icons.rpcId
 import com.intellij.ide.util.PsiElementListCellRenderer.ItemMatchers
 import com.intellij.ide.util.gotoByName.ChooseByNameInScopeItemProvider
@@ -34,7 +31,6 @@ import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.DataProvider
 import com.intellij.openapi.actionSystem.DataSink
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
@@ -61,6 +57,7 @@ import com.intellij.platform.searchEverywhere.SePreviewInfo
 import com.intellij.platform.searchEverywhere.SePreviewInfoFactory
 import com.intellij.platform.searchEverywhere.providers.SeEverywhereFilterImpl
 import com.intellij.platform.searchEverywhere.providers.SeLog
+import com.intellij.platform.searchEverywhere.providers.SeSearchProjectContext
 import com.intellij.platform.searchEverywhere.providers.target.presentation.SeTargetPresentationProvider
 import com.intellij.platform.searchEverywhere.providers.target.selection.SeTargetItemSelectionProcessor
 import com.intellij.platform.searchEverywhere.utils.SuspendLazyProperty
@@ -77,20 +74,25 @@ import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.PsiAwareObject
 import com.intellij.util.indexing.FindSymbolParameters
 import com.intellij.util.text.matching.MatchingMode
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.flatMapMerge
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
+import org.jetbrains.annotations.TestOnly
 import java.awt.event.InputEvent
 import java.util.IdentityHashMap
 import java.util.UUID
@@ -98,6 +100,11 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.time.toKotlinDuration
 
 @ApiStatus.Experimental
 class SeTargetItemsProvider<T> private constructor(
@@ -127,10 +134,12 @@ class SeTargetItemsProvider<T> private constructor(
     val inputQueryHasNoExtension = !inputQuery.contains('.')
 
     val runs = GotoLimitedRuns(FIRST_RUN_LIMIT)
+    // The runs share one index, so an item of a later run goes after the items of the earlier runs.
+    val nextIndex = AtomicInteger(0)
     runs.collect { limit ->
       LOG.debug { "$label: run ${runs.runNumber}, limit=$limit" }
       var accepted = true
-      getItemsFlow(rawItemsFlow(params, runs), presentationProvider = { fetchPresentation(it, inputQuery, inputQueryHasNoExtension) })
+      getItemsFlow(rawItemsFlow(params, runs, nextIndex), presentationProvider = { fetchPresentation(it, inputQuery, inputQueryHasNoExtension) })
         .buffer(capacity = 0, onBufferOverflow = BufferOverflow.SUSPEND)
         .takeWhile {
           collector.put(it).also { accepted = it }
@@ -151,7 +160,7 @@ class SeTargetItemsProvider<T> private constructor(
     return SeTargetPresentableItemImpl(
       rawItem = item.rawItem,
       matchers = item.matchers,
-      composedWeight = item.composedWeight,
+      composedWeight = withDeprecationComponent(item.composedWeight, presentation),
       presentation = presentation,
       extendedInfo = getExtendedInfo(item),
       isMultiSelectionSupported = true, // AbstractGotoSEContributor supports it for every goto model
@@ -163,15 +172,15 @@ class SeTargetItemsProvider<T> private constructor(
         isFile = isFileProvider,
         inputQueryHasNoExtension = inputQueryHasNoExtension,
         isDirectory = PSIPresentationBgRendererWrapper.toPsi(item.rawItem) is PsiDirectory,
-      )
+      ),
+      index = item.index,
     )
   }
 
   /** Runs the search of [params] without a result limit and computes the presentation of every result. */
   fun getItemsFlow(params: SeParams, presentationProvider: suspend (SeTargetRawItem) -> SeTargetPresentableItem): Flow<SeTargetPresentableItem> =
-    getItemsFlow(rawItemsFlow(params, runs = null), presentationProvider)
+    getItemsFlow(rawItemsFlow(params, runs = null, nextIndex = AtomicInteger(0)), presentationProvider)
 
-  @OptIn(ExperimentalCoroutinesApi::class)
   private fun getItemsFlow(
     rawItems: Flow<SeTargetRawItemImpl>,
     presentationProvider: suspend (SeTargetRawItemImpl) -> SeTargetPresentableItem,
@@ -183,12 +192,10 @@ class SeTargetItemsProvider<T> private constructor(
 
     return rawItems
       .buffer(capacity = RAW_ITEMS_BUFFER)              // let the search run ahead
-      .flatMapMerge(concurrency = PRESENTATION_CONCURRENCY) { rawItem ->
-        flow {
-          val item = stats.measure(presentationNanos) { presentationProvider(rawItem) }
-          presentedCount.incrementAndGet()
-          emit(item)
-        }
+      .mapConcurrentlyInOrder(PRESENTATION_CONCURRENCY, presentationOrderTimeout) { rawItem ->
+        val item = stats.measure(presentationNanos) { presentationProvider(rawItem) }
+        presentedCount.incrementAndGet()
+        item
       }
       .onCompletion {
         LOG.debug {
@@ -200,15 +207,85 @@ class SeTargetItemsProvider<T> private constructor(
       }
   }
 
+  /**
+   * Runs [transform] for up to [concurrency] items at once, and emits the results in the order of the items.
+   *
+   * The goto model sends the items with an equal weight in its own order, such as the nearer file first.
+   * The result list keeps the order of such items, so this flow must keep it too. See IJPL-259830.
+   *
+   * A slow transform does not hold back the next results for longer than [orderTimeout] after its start.
+   * After that time, its result comes as soon as it is ready, out of the order of the items.
+   *
+   * A transform that throws a [CancellationException] drops only its own result. Another exception fails the flow.
+   */
+  private fun <T, R> Flow<T>.mapConcurrentlyInOrder(
+    concurrency: Int,
+    orderTimeout: Duration,
+    transform: suspend (T) -> R,
+  ): Flow<R> {
+    require(concurrency >= 1) { "The concurrency must be positive: $concurrency" }
+    val upstream = this
+    return channelFlow {
+      // A transform keeps its permit until it ends, also after it went out of the order.
+      val permits = Semaphore(concurrency)
+      val startedTransforms = Channel<StartedTransform<R>>(capacity = concurrency)
+      launch {
+        try {
+          upstream.collect { value ->
+            permits.acquire()
+            val deadline = TimeSource.Monotonic.markNow() + orderTimeout
+            val result = this@channelFlow.async {
+              try {
+                transform(value)
+              }
+              finally {
+                permits.release()
+              }
+            }
+            startedTransforms.send(StartedTransform(result, deadline))
+          }
+        }
+        finally {
+          startedTransforms.close()
+        }
+      }
+
+      // `join` does not throw the exception of the transform. A failed `async` cancels this flow before `join` returns.
+      suspend fun sendResult(result: Deferred<R>) {
+        result.join()
+        if (result.isCancelled) {
+          LOG.debug { "$label: a presentation was cancelled, so its item is dropped" }
+        }
+        else {
+          send(result.await())
+        }
+      }
+
+      for (started in startedTransforms) {
+        val result = started.result
+        val isInOrder = result.isCompleted || withTimeoutOrNull(-started.deadline.elapsedNow()) { result.join() } != null
+        if (isInOrder) {
+          sendResult(result)
+        }
+        else {
+          LOG.debug { "$label: a presentation takes longer than $orderTimeout, so it goes out of the order" }
+          launch { sendResult(result) }
+        }
+      }
+    }.buffer(Channel.RENDEZVOUS)
+  }
+
   /** Runs the search of [params] without a result limit. */
-  fun getItemsFlow(params: SeParams): Flow<SeTargetRawItem> = rawItemsFlow(params, runs = null)
+  fun getItemsFlow(params: SeParams): Flow<SeTargetRawItem> = rawItemsFlow(params, runs = null, nextIndex = AtomicInteger(0))
 
   /**
    * Runs the search of [params]. With [runs], the search asks for [GotoLimitedRuns.limit] items and skips the items that
    * were sent already: by an earlier run, an earlier attempt of this run, or another contributor. Without it, the search
    * has no limit.
+   *
+   * [nextIndex] numbers the sent items in the order of the model. See [SeTargetRawItemImpl.index].
    */
-  private fun rawItemsFlow(params: SeParams, runs: GotoLimitedRuns?): Flow<SeTargetRawItemImpl> = channelFlow {
+  private fun rawItemsFlow(params: SeParams, runs: GotoLimitedRuns?, nextIndex: AtomicInteger): Flow<SeTargetRawItemImpl> = channelFlow {
     // The counters live outside the read action, because `readAction` restarts the block after a write action.
     val attemptCount = AtomicInteger(0)
     val stats = SeFetchStats(LOG.isDebugEnabled)
@@ -220,7 +297,8 @@ class SeTargetItemsProvider<T> private constructor(
     // The first search of a session builds the scope list here, so this can dominate its latency.
     val (scopeDescriptor, hiddenTypes) = stats.measure(stats.scopeResolveNanos) {
       SeEverywhereFilterImpl.isEverywhere(params.filter)?.let { isEverywhere ->
-        scopeOf(isEverywhere) to null
+        // The filter of the All tab holds no types. A filter that holds the flag and the types keeps the types.
+        scopeOf(isEverywhere) to SeTargetsFilter.from(params.filter).hiddenTypes.takeIf { it.isNotEmpty() }
       } ?: run {
         val targetsFilter = SeTargetsFilter.from(params.filter)
 
@@ -232,7 +310,8 @@ class SeTargetItemsProvider<T> private constructor(
 
     val scope = scopeDescriptor?.scope as? GlobalSearchScope ?: GlobalSearchScope.projectScope(project)
 
-    persistHiddenTypes(hiddenTypes)
+    // The search of another search project applies the filter of the popup, and keeps the saved filter of that project.
+    if (!SeSearchProjectContext.isSearchOfOtherProject(currentCoroutineContext())) persistHiddenTypes(hiddenTypes)
 
     val hiddenNamesByFilter = hiddenTypes ?: emptyMap()
     val hiddenTypeRefs = typeFilters.getValue().mapValues { (key, filter) ->
@@ -288,20 +367,20 @@ class SeTargetItemsProvider<T> private constructor(
                 provider.filterElementsWithWeights(viewModel, parameters, progressIndicator
                 ) { item: FoundItemDescriptor<*> ->
                   fromModelCount.incrementAndGet()
-                  processElement(progressIndicator, model, item.item, item.composedWeight, defaultMatchers, runs, stats, startedAtNano)
+                  processElement(progressIndicator, model, item.item, item.composedWeight, defaultMatchers, runs, nextIndex, stats, startedAtNano)
                 }
               }
               is ChooseByNameWeightedItemProvider -> {
                 provider.filterElementsWithWeights(viewModel, pattern, isEverywhere, progressIndicator
                 ) { item: FoundItemDescriptor<*> ->
                   fromModelCount.incrementAndGet()
-                  processElement(progressIndicator, model, item.item, item.composedWeight, defaultMatchers, runs, stats, startedAtNano)
+                  processElement(progressIndicator, model, item.item, item.composedWeight, defaultMatchers, runs, nextIndex, stats, startedAtNano)
                 }
               }
               else -> {
                 provider.filterElements(viewModel, pattern, isEverywhere, progressIndicator) { element: Any ->
                   fromModelCount.incrementAndGet()
-                  processElement(progressIndicator, model, element, SeComposedWeight(0), defaultMatchers, runs, stats, startedAtNano)
+                  processElement(progressIndicator, model, element, SeComposedWeight(0), defaultMatchers, runs, nextIndex, stats, startedAtNano)
                 }
               }
             }
@@ -329,6 +408,7 @@ class SeTargetItemsProvider<T> private constructor(
     weight: SeComposedWeight,
     defaultMatchers: ItemMatchers,
     runs: GotoLimitedRuns?,
+    nextIndex: AtomicInteger,
     stats: SeFetchStats,
     startedAtNano: Long,
   ): Boolean {
@@ -346,7 +426,7 @@ class SeTargetItemsProvider<T> private constructor(
     val sentWeight = weight.first
     if (runs != null && !runs.accept(element, sentWeight)) return true
 
-    val fullWeight = withDeprecationComponent(weight, element)
+    val index = nextIndex.getAndIncrement()
 
     // A write action cancels a `send` that waits for the consumer, and the read action restarts: that attempt must send the item.
     var delivered = false
@@ -357,7 +437,7 @@ class SeTargetItemsProvider<T> private constructor(
         }
         // `send` waits for the consumer while the read lock is held, so the wait goes into the log.
         stats.measure(stats.blockedInSendNanos) {
-          send(SeTargetRawItemImpl(element, fullWeight, itemMatchers(defaultMatchers, model, element)))
+          send(SeTargetRawItemImpl(element, weight, itemMatchers(defaultMatchers, model, element), index))
         }
         delivered = true
       }
@@ -407,6 +487,7 @@ class SeTargetItemsProvider<T> private constructor(
    * A provider that exposes this must resolve the same scope ids back in [getItemsFlow]. Both sides
    * read one [SeTargetScopes], so the ids always agree.
    */
+  @ApiStatus.Internal
   suspend fun getSearchScopesInfo(): SearchScopesInfo? = if (supportsScopes) scopes.getValue().info else null
 
   /** The scope of the everywhere toggle, or null when this provider offers no scope. */
@@ -417,74 +498,7 @@ class SeTargetItemsProvider<T> private constructor(
   private suspend fun scopeOf(scopeId: String): ScopeDescriptor? =
     if (supportsScopes) scopes.getValue().byId[scopeId] else null
 
-  private suspend fun createScopes(): SeTargetScopes {
-    val descriptors = readAction {
-      collectScopesWithSeparators(scopesProvider.createDescriptors(project, psiContext))
-    }
-    if (descriptors.isEmpty()) return SeTargetScopes(null, SeScopeByIdMap(emptyMap(), null, null))
-
-    val descriptorByScopeId = mutableMapOf<String, ScopeDescriptor>()
-    val scopeIdByDescriptor = IdentityHashMap<ScopeDescriptor, String>()
-
-    val scopeDataList = descriptors.mapNotNull { descriptor ->
-      val name = descriptor.displayName ?: return@mapNotNull null
-      val scopeId = SeScopeById.generateScopeId(name)
-
-      SearchScopeData.from(descriptor, scopeId)?.also {
-        descriptorByScopeId[scopeId] = descriptor
-        scopeIdByDescriptor[descriptor] = scopeId
-      }
-    }
-
-    val everywhereScope = scopesProvider.findEverywhereScope(project, descriptors)
-    val projectScope = scopesProvider.findProjectScope(project, descriptors, everywhereScope)
-    val everywhereScopeId = everywhereScope?.let { scopeIdByDescriptor[it] }
-    val projectScopeId = projectScope?.let { scopeIdByDescriptor[it] }
-
-    // The scope chooser can auto toggle to the everywhere scope only when both ids resolve and differ.
-    // See SeScopeChooserActionProvider.canToggleEverywhere. A null id disables the auto toggle silently.
-    if (projectScopeId == null || everywhereScopeId == null) {
-      SeLog.warn("$label: the auto toggle is off, because a scope id is missing. " +
-                 "project='${projectScope?.displayName}' -> $projectScopeId, " +
-                 "everywhere='${everywhereScope?.displayName}' -> $everywhereScopeId. " +
-                 "Known scopes: ${scopeDataList.joinToString { it.name }}")
-    }
-    else {
-      SeLog.log(SeLog.SCOPE) {
-        "$label: scopes=${scopeDataList.size}, project='${projectScope.displayName}', " +
-        "everywhere='${everywhereScope.displayName}'"
-      }
-    }
-
-    return SeTargetScopes(
-      info = SearchScopesInfo(scopeDataList, projectScopeId, projectScopeId, everywhereScopeId),
-      byId = SeScopeByIdMap(descriptorByScopeId, everywhereScopeId = everywhereScopeId, projectScopeId = projectScopeId),
-    )
-  }
-
-  /**
-   * Keeps the scopes that the scope chooser can show, in the shape that
-   * `ScopeChooserAction.collectScopesAndSeparators` produces.
-   */
-  private fun collectScopesWithSeparators(descriptors: List<ScopeDescriptor>): List<ScopeDescriptor> {
-    val items = mutableListOf<ScopeDescriptor>()
-    var pendingSeparator: ScopeSeparator? = null
-
-    for (descriptor in descriptors) {
-      if (descriptor is ScopeSeparator) {
-        if (items.isNotEmpty()) pendingSeparator = descriptor
-        continue
-      }
-      if (descriptor.scopeEquals(null) || descriptor.scope !is GlobalSearchScope) continue
-
-      pendingSeparator?.let {
-        items.add(it)
-        pendingSeparator = null
-      }
-      items.add(descriptor)
-    }
-    return items
-  }
+  private suspend fun createScopes(): SeTargetScopes = createTargetScopes(project, psiContext, scopesProvider, label)
 
   //endregion
 
@@ -500,6 +514,7 @@ class SeTargetItemsProvider<T> private constructor(
   /**
    * The type list that the filter which [key] names shows, or an empty list when there is no such filter.
    */
+  @ApiStatus.Internal
   suspend fun getTypeVisibilityStates(key: String): List<SeTypeVisibilityStatePresentation> =
     typeFilters.getValue()[key]?.let {
       typeVisibilityStates(it)
@@ -634,20 +649,29 @@ class SeTargetItemsProvider<T> private constructor(
     /** How many presentations compute at once. */
     private const val PRESENTATION_CONCURRENCY = 10
 
+    /**
+     * How long a slow presentation can hold back the next items. After that time, the item comes out of the order.
+     * A test changes it with [setPresentationOrderTimeoutForTests].
+     */
+    @Volatile
+    private var presentationOrderTimeout: Duration = 100.milliseconds
+
     /** The limit of the first run of [collectItems]: the frontend asks for 50 items at a time. */
     private const val FIRST_RUN_LIMIT = 50
 
-    suspend fun isCoroutineBasedGotoEnabled(legacyContributor: SearchEverywhereContributor<Any>, providerId: String): Boolean {
-      if (!RegistryManager.getInstanceAsync().`is`(COROUTINE_BASED_GOTO_KEY)) return false
+    suspend fun isCoroutineBasedGotoEnabled(): Boolean = RegistryManager.getInstanceAsync().`is`(COROUTINE_BASED_GOTO_KEY)
 
-      val effectiveContributor = (legacyContributor as? SearchEverywhereContributorWrapper)?.getEffectiveContributor()
-                                 ?: legacyContributor
-      if (effectiveContributor is SemanticSearchEverywhereContributor && !ApplicationManager.getApplication().isInternal) {
-        SeLog.log(SeLog.LIFE_CYCLE) { "$providerId: the semantic contributor is on, keeping the legacy provider" }
-        return false
-      }
-
-      return true
+    /**
+     * Sets how long a slow presentation can hold back the next items. The previous timeout comes back when
+     * [parentDisposable] goes away.
+     */
+    @TestOnly
+    @ApiStatus.Internal
+    @JvmStatic
+    fun setPresentationOrderTimeoutForTests(timeout: java.time.Duration, parentDisposable: Disposable) {
+      val previous = presentationOrderTimeout
+      presentationOrderTimeout = timeout.toKotlinDuration()
+      Disposer.register(parentDisposable) { presentationOrderTimeout = previous }
     }
 
     /**
@@ -760,6 +784,9 @@ class SeTargetItemsProvider<T> private constructor(
   }
 }
 
+/** A started transform of `mapConcurrentlyInOrder`. After [deadline], it does not hold back the next results. */
+private class StartedTransform<R>(val result: Deferred<R>, val deadline: TimeMark)
+
 /**
  * The counters and the timings of one search, for the performance log.
  *
@@ -845,6 +872,85 @@ private class MyViewModel(
  */
 @ApiStatus.Internal
 class SeTargetScopes(val info: SearchScopesInfo?, val byId: SeScopeById)
+
+/**
+ * Builds the scope list that the scope chooser shows, from the scopes of [scopesProvider].
+ *
+ * The selected scope of the result is the project scope. [label] names the provider in the log.
+ */
+internal suspend fun createTargetScopes(
+  project: Project,
+  psiContext: SmartPsiElementPointer<PsiElement?>?,
+  scopesProvider: SeTargetScopesProvider,
+  label: String,
+): SeTargetScopes {
+  val descriptors = readAction {
+    collectScopesWithSeparators(scopesProvider.createDescriptors(project, psiContext))
+  }
+  if (descriptors.isEmpty()) return SeTargetScopes(null, SeScopeByIdMap(emptyMap(), null, null))
+
+  val descriptorByScopeId = mutableMapOf<String, ScopeDescriptor>()
+  val scopeIdByDescriptor = IdentityHashMap<ScopeDescriptor, String>()
+
+  val scopeDataList = descriptors.mapNotNull { descriptor ->
+    val name = descriptor.displayName ?: return@mapNotNull null
+    val scopeId = SeScopeById.generateScopeId(name)
+
+    SearchScopeData.from(descriptor, scopeId)?.also {
+      descriptorByScopeId[scopeId] = descriptor
+      scopeIdByDescriptor[descriptor] = scopeId
+    }
+  }
+
+  val everywhereScope = scopesProvider.findEverywhereScope(project, descriptors)
+  val projectScope = scopesProvider.findProjectScope(project, descriptors, everywhereScope)
+  val everywhereScopeId = everywhereScope?.let { scopeIdByDescriptor[it] }
+  val projectScopeId = projectScope?.let { scopeIdByDescriptor[it] }
+
+  // The scope chooser can auto toggle to the everywhere scope only when both ids resolve and differ.
+  // See SeScopeChooserActionProvider.canToggleEverywhere. A null id disables the auto toggle silently.
+  if (projectScopeId == null || everywhereScopeId == null) {
+    SeLog.warn("$label: the auto toggle is off, because a scope id is missing. " +
+               "project='${projectScope?.displayName}' -> $projectScopeId, " +
+               "everywhere='${everywhereScope?.displayName}' -> $everywhereScopeId. " +
+               "Known scopes: ${scopeDataList.joinToString { it.name }}")
+  }
+  else {
+    SeLog.log(SeLog.SCOPE) {
+      "$label: scopes=${scopeDataList.size}, project='${projectScope.displayName}', " +
+      "everywhere='${everywhereScope.displayName}'"
+    }
+  }
+
+  return SeTargetScopes(
+    info = SearchScopesInfo(scopeDataList, projectScopeId, projectScopeId, everywhereScopeId),
+    byId = SeScopeByIdMap(descriptorByScopeId, everywhereScopeId = everywhereScopeId, projectScopeId = projectScopeId),
+  )
+}
+
+/**
+ * Keeps the scopes that the scope chooser can show, in the shape that
+ * `ScopeChooserAction.collectScopesAndSeparators` produces.
+ */
+private fun collectScopesWithSeparators(descriptors: List<ScopeDescriptor>): List<ScopeDescriptor> {
+  val items = mutableListOf<ScopeDescriptor>()
+  var pendingSeparator: ScopeSeparator? = null
+
+  for (descriptor in descriptors) {
+    if (descriptor is ScopeSeparator) {
+      if (items.isNotEmpty()) pendingSeparator = descriptor
+      continue
+    }
+    if (descriptor.scopeEquals(null) || descriptor.scope !is GlobalSearchScope) continue
+
+    pendingSeparator?.let {
+      items.add(it)
+      pendingSeparator = null
+    }
+    items.add(descriptor)
+  }
+  return items
+}
 
 @ApiStatus.Internal
 interface SeScopeById {

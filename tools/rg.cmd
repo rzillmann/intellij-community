@@ -16,23 +16,23 @@ set -eu
 
 # ripgrep configuration
 export TOOL_NAME="rg"
-export TOOL_VERSION="15.1.0"
+export TOOL_VERSION="16.0.0"
 
 # SHA-256 checksums for each platform
-export TOOL_CHECKSUM_LINUX_X64="1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599"
-export TOOL_CHECKSUM_LINUX_ARM64="2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e"
-export TOOL_CHECKSUM_WINDOWS_X64="124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a"
-export TOOL_CHECKSUM_WINDOWS_ARM64="00d931fb5237c9696ca49308818edb76d8eb6fc132761cb2a1bd616b2df02f8e"
-export TOOL_CHECKSUM_MACOS_X64="64811cb24e77cac3057d6c40b63ac9becf9082eedd54ca411b475b755d334882"
-export TOOL_CHECKSUM_MACOS_ARM64="378e973289176ca0c6054054ee7f631a065874a352bf43f0fa60ef079b6ba715"
+export TOOL_CHECKSUM_LINUX_X64="54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+export TOOL_CHECKSUM_LINUX_ARM64="0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740"
+export TOOL_CHECKSUM_WINDOWS_X64="f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"
+export TOOL_CHECKSUM_WINDOWS_ARM64="3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a"
+export TOOL_CHECKSUM_MACOS_X64="aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa"
+export TOOL_CHECKSUM_MACOS_ARM64="5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1"
 
-# Download URLs (direct GitHub releases)
-export TOOL_URL_LINUX_X64="https://github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-export TOOL_URL_LINUX_ARM64="https://github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-aarch64-unknown-linux-gnu.tar.gz"
-export TOOL_URL_WINDOWS_X64="https://github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-x86_64-pc-windows-msvc.zip"
-export TOOL_URL_WINDOWS_ARM64="https://github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-aarch64-pc-windows-msvc.zip"
-export TOOL_URL_MACOS_X64="https://github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-x86_64-apple-darwin.tar.gz"
-export TOOL_URL_MACOS_ARM64="https://github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-aarch64-apple-darwin.tar.gz"
+# Download URLs (GitHub releases through the cache redirector)
+export TOOL_URL_LINUX_X64="https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+export TOOL_URL_LINUX_ARM64="https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-aarch64-unknown-linux-gnu.tar.gz"
+export TOOL_URL_WINDOWS_X64="https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-x86_64-pc-windows-msvc.zip"
+export TOOL_URL_WINDOWS_ARM64="https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-aarch64-pc-windows-msvc.zip"
+export TOOL_URL_MACOS_X64="https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-x86_64-apple-darwin.tar.gz"
+export TOOL_URL_MACOS_ARM64="https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/${TOOL_VERSION}/ripgrep-${TOOL_VERSION}-aarch64-apple-darwin.tar.gz"
 
 # Binary path within extracted archive
 export TOOL_BINARY_UNIX="rg"
@@ -61,23 +61,23 @@ REM to verify all platform checksums before committing.
 
 REM ripgrep configuration
 set "TOOL_NAME=rg"
-set "TOOL_VERSION=15.1.0"
+set "TOOL_VERSION=16.0.0"
 
 REM SHA-256 checksums for each platform
-set "TOOL_CHECKSUM_LINUX_X64=1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599"
-set "TOOL_CHECKSUM_LINUX_ARM64=2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e"
-set "TOOL_CHECKSUM_WINDOWS_X64=124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a"
-set "TOOL_CHECKSUM_WINDOWS_ARM64=00d931fb5237c9696ca49308818edb76d8eb6fc132761cb2a1bd616b2df02f8e"
-set "TOOL_CHECKSUM_MACOS_X64=64811cb24e77cac3057d6c40b63ac9becf9082eedd54ca411b475b755d334882"
-set "TOOL_CHECKSUM_MACOS_ARM64=378e973289176ca0c6054054ee7f631a065874a352bf43f0fa60ef079b6ba715"
+set "TOOL_CHECKSUM_LINUX_X64=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+set "TOOL_CHECKSUM_LINUX_ARM64=0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740"
+set "TOOL_CHECKSUM_WINDOWS_X64=f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"
+set "TOOL_CHECKSUM_WINDOWS_ARM64=3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a"
+set "TOOL_CHECKSUM_MACOS_X64=aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa"
+set "TOOL_CHECKSUM_MACOS_ARM64=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1"
 
-REM Download URLs (direct GitHub releases)
-set "TOOL_URL_LINUX_X64=https://github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-x86_64-unknown-linux-musl.tar.gz"
-set "TOOL_URL_LINUX_ARM64=https://github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-aarch64-unknown-linux-gnu.tar.gz"
-set "TOOL_URL_WINDOWS_X64=https://github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-x86_64-pc-windows-msvc.zip"
-set "TOOL_URL_WINDOWS_ARM64=https://github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-aarch64-pc-windows-msvc.zip"
-set "TOOL_URL_MACOS_X64=https://github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-x86_64-apple-darwin.tar.gz"
-set "TOOL_URL_MACOS_ARM64=https://github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-aarch64-apple-darwin.tar.gz"
+REM Download URLs (GitHub releases through the cache redirector)
+set "TOOL_URL_LINUX_X64=https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-x86_64-unknown-linux-musl.tar.gz"
+set "TOOL_URL_LINUX_ARM64=https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-aarch64-unknown-linux-gnu.tar.gz"
+set "TOOL_URL_WINDOWS_X64=https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-x86_64-pc-windows-msvc.zip"
+set "TOOL_URL_WINDOWS_ARM64=https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-aarch64-pc-windows-msvc.zip"
+set "TOOL_URL_MACOS_X64=https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-x86_64-apple-darwin.tar.gz"
+set "TOOL_URL_MACOS_ARM64=https://cache-redirector.jetbrains.com/github.com/BurntSushi/ripgrep/releases/download/%TOOL_VERSION%/ripgrep-%TOOL_VERSION%-aarch64-apple-darwin.tar.gz"
 
 REM Binary path within extracted archive
 set "TOOL_BINARY_UNIX=rg"

@@ -39,6 +39,7 @@ import javax.swing.BoxLayout;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JTree;
 import javax.swing.SwingUtilities;
 import javax.swing.ToolTipManager;
 import javax.swing.tree.DefaultMutableTreeNode;
@@ -48,10 +49,8 @@ import java.awt.Color;
 import java.awt.event.FocusEvent;
 import java.awt.event.FocusListener;
 import java.util.Comparator;
-import java.util.List;
 
 import static com.intellij.ide.projectView.ProjectViewSelectionTopicKt.PROJECT_VIEW_SELECTION_TOPIC;
-import static com.intellij.ui.tree.project.ProjectViewUpdateCauseUtilKt.guessProjectViewUpdateCauseByCaller;
 
 public abstract class AbstractProjectViewPaneWithAsyncSupport extends AbstractProjectViewPane
   implements AbstractProjectViewPane.ProjectViewPaneWithAsyncSelect {
@@ -98,8 +97,7 @@ public abstract class AbstractProjectViewPaneWithAsyncSupport extends AbstractPr
       });
     }
     myTreeStructure = createStructure();
-    myAsyncSupport = myProject.getService(ProjectViewPaneSupportService.class)
-      .createProjectViewPaneSupport(this, myTreeStructure, createComparator());
+    myAsyncSupport = new AsyncProjectViewSupport(this, myProject, myTreeStructure, createComparator());
     configureAsyncSupport(myAsyncSupport);
     myAsyncSupport.setModelTo(myTree);
 
@@ -129,6 +127,15 @@ public abstract class AbstractProjectViewPaneWithAsyncSupport extends AbstractPr
 
   @ApiStatus.Internal
   protected void configureAsyncSupport(@NotNull ProjectViewPaneSupport support) {
+  }
+
+  /**
+   * Updates the presentation of each node from the root to the node of {@code file}. A pane that shows the files of
+   * another project calls it on a change that the listeners of its own project do not hear.
+   */
+  @ApiStatus.Internal
+  protected void updatePresentationsFromRootTo(@NotNull VirtualFile file) {
+    if (myAsyncSupport != null) myAsyncSupport.updatePresentationsFromRootTo(file);
   }
 
   @Override
@@ -177,7 +184,16 @@ public abstract class AbstractProjectViewPaneWithAsyncSupport extends AbstractPr
     TreeUIHelper.getInstance().installTreeSpeedSearch(myTree);
 
     myTree.addKeyListener(new PsiCopyPasteManager.EscapeHandler());
-    CustomizationUtil.installPopupHandler(myTree, IdeActions.GROUP_PROJECT_VIEW_POPUP, ActionPlaces.PROJECT_VIEW_POPUP);
+    installPopupHandler(myTree);
+  }
+
+  /**
+   * Installs the handler that shows the context menu of {@code tree}. A pane overrides it to show another menu for a
+   * part of its tree.
+   */
+  @ApiStatus.Internal
+  protected void installPopupHandler(@NotNull JTree tree) {
+    CustomizationUtil.installPopupHandler(tree, IdeActions.GROUP_PROJECT_VIEW_POPUP, ActionPlaces.PROJECT_VIEW_POPUP);
   }
 
   protected void onSelectionChanged() {
@@ -198,10 +214,7 @@ public abstract class AbstractProjectViewPaneWithAsyncSupport extends AbstractPr
     afterUpdate = cb.createSetDoneRunnable();
     if (myAsyncSupport != null) {
       myProject.getMessageBus().syncPublisher(ProjectViewListener.TOPIC).paneUpdateScheduled(this);
-      var cause = updateFromRootCause != null
-                  ? updateFromRootCause
-                  : guessProjectViewUpdateCauseByCaller(AbstractProjectViewPaneWithAsyncSupport.class);
-      myAsyncSupport.updateAll(afterUpdate, List.of(cause));
+      myAsyncSupport.updateAll(afterUpdate);
     }
     else {
       return ActionCallback.REJECTED;

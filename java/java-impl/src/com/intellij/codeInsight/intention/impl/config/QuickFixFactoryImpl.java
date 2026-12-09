@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.intention.impl.config;
 
 import com.intellij.codeInsight.CodeInsightWorkspaceSettings;
@@ -56,8 +56,6 @@ import com.intellij.codeInsight.daemon.impl.quickfix.DeleteReturnFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.DeleteSideEffectsAwareFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.EnableOptimizeImportsOnTheFlyFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ExtendsListModCommandFix;
-import com.intellij.codeInsight.daemon.impl.quickfix.ImplementAbstractClassMethodsFix;
-import com.intellij.codeInsight.daemon.impl.quickfix.ImplementMethodsFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ImplementOrExtendFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.InitializeFinalFieldInConstructorFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.InsertMethodCallFix;
@@ -65,6 +63,7 @@ import com.intellij.codeInsight.daemon.impl.quickfix.InsertNewFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.InsertSuperFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.InsertThisFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.IterateOverIterableIntention;
+import com.intellij.codeInsight.daemon.impl.quickfix.JavaModPlanSafeDeleteFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.LiftThrowOutOfSwitchExpressionFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.MakeReceiverParameterFirstFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.MakeVarargParameterLastFix;
@@ -72,6 +71,7 @@ import com.intellij.codeInsight.daemon.impl.quickfix.MergeDuplicateAttributesFix
 import com.intellij.codeInsight.daemon.impl.quickfix.MethodParameterFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.MethodReturnTypeFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.MethodThrowsFix;
+import com.intellij.codeInsight.daemon.impl.quickfix.ModPlanRenameFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ModifierFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.MoveAnonymousOrLocalToInnerFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.MoveBoundClassToFrontFix;
@@ -91,7 +91,6 @@ import com.intellij.codeInsight.daemon.impl.quickfix.RemoveParameterListFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.RemoveQualifierFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.RemoveUnusedParameterFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.RemoveUnusedVariableFix;
-import com.intellij.codeInsight.daemon.impl.quickfix.RenameElementFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.RenameFileModCommand;
 import com.intellij.codeInsight.daemon.impl.quickfix.RenameToIgnoredFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.RenameWrongRefFix;
@@ -102,7 +101,6 @@ import com.intellij.codeInsight.daemon.impl.quickfix.ReplaceTypeWithWrongImportF
 import com.intellij.codeInsight.daemon.impl.quickfix.ReplaceWithListAccessFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ReplaceWithTypePatternFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ReuseVariableDeclarationFix;
-import com.intellij.codeInsight.daemon.impl.quickfix.SafeDeleteFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.SetVariableTypeFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ShowDuplicateElementsFix;
 import com.intellij.codeInsight.daemon.impl.quickfix.ShowModulePropertiesFix;
@@ -119,6 +117,7 @@ import com.intellij.codeInsight.daemon.impl.quickfix.WrapWithAdapterMethodCallFi
 import com.intellij.codeInsight.daemon.impl.quickfix.makefinal.MakeVarEffectivelyFinalFix;
 import com.intellij.codeInsight.daemon.quickFix.CreateClassOrPackageFix;
 import com.intellij.codeInsight.daemon.quickFix.CreateFieldOrPropertyFix;
+import com.intellij.codeInsight.generation.OverrideImplementMethodsModCommandAction;
 import com.intellij.codeInsight.intention.IntentionAction;
 import com.intellij.codeInsight.intention.QuickFixFactory;
 import com.intellij.codeInsight.intention.impl.AddMainMethodFix;
@@ -161,6 +160,7 @@ import com.intellij.lang.java.request.CreateMethodFromUsage;
 import com.intellij.modcommand.ActionContext;
 import com.intellij.modcommand.ModCommand;
 import com.intellij.modcommand.ModCommandAction;
+import com.intellij.modcommand.ModCommandService;
 import com.intellij.modcommand.ModPsiUpdater;
 import com.intellij.modcommand.Presentation;
 import com.intellij.modcommand.PsiBasedModCommandAction;
@@ -313,13 +313,13 @@ public final class QuickFixFactoryImpl extends QuickFixFactory {
   }
 
   @Override
-  public @NotNull LocalQuickFixAndIntentionActionOnPsiElement createImplementMethodsFix(@NotNull PsiClass aClass) {
-    return new ImplementMethodsFix(aClass);
+  public @NotNull ModCommandAction createImplementMethodsFix(@NotNull PsiClass aClass) {
+    return OverrideImplementMethodsModCommandAction.implement(aClass);
   }
 
   @Override
-  public @NotNull LocalQuickFixAndIntentionActionOnPsiElement createImplementMethodsFix(@NotNull PsiElement psiElement) {
-    return new ImplementMethodsFix(psiElement);
+  public @NotNull ModCommandAction createImplementMethodsFix(@NotNull PsiElement psiElement) {
+    return OverrideImplementMethodsModCommandAction.implement(psiElement);
   }
 
   @Override
@@ -553,8 +553,8 @@ public final class QuickFixFactoryImpl extends QuickFixFactory {
   }
 
   @Override
-  public @NotNull IntentionAction createImplementAbstractClassMethodsFix(@NotNull PsiElement elementToHighlight) {
-    return new ImplementAbstractClassMethodsFix(elementToHighlight);
+  public @NotNull ModCommandAction createImplementAbstractClassMethodsFix(@NotNull PsiElement elementToHighlight) {
+    return OverrideImplementMethodsModCommandAction.implement(elementToHighlight);
   }
 
   @Override
@@ -585,13 +585,18 @@ public final class QuickFixFactoryImpl extends QuickFixFactory {
   }
 
   @Override
-  public @NotNull LocalQuickFixAndIntentionActionOnPsiElement createRenameElementFix(@NotNull PsiNamedElement element) {
-    return new RenameElementFix(element);
+  public @NotNull ModCommandAction createRenameElementFix(@NotNull PsiNamedElement element) {
+    return new ModPlanRenameFix(element);
   }
 
   @Override
   public @NotNull LocalQuickFixAndIntentionActionOnPsiElement createRenameElementFix(@NotNull PsiNamedElement element, @NotNull String newName) {
-    return new RenameElementFix(element, newName);
+    return ModCommandService.getInstance().wrapToLocalQuickFixAndIntentionActionOnPsiElement(new ModPlanRenameFix(element, newName), element);
+  }
+
+  @Override
+  public @NotNull ModCommandAction createModCommandRenameFix(@NotNull PsiNamedElement element, @NotNull String newName) {
+    return new ModPlanRenameFix(element, newName);
   }
 
   @Override
@@ -601,7 +606,7 @@ public final class QuickFixFactoryImpl extends QuickFixFactory {
 
   @Override
   public @NotNull IntentionAction createCreateConstructorMatchingSuperFix(@NotNull PsiClass aClass) {
-    return new CreateConstructorMatchingSuperFix(aClass);
+    return new CreateConstructorMatchingSuperFix(aClass).asIntention();
   }
 
   @Override
@@ -862,7 +867,7 @@ public final class QuickFixFactoryImpl extends QuickFixFactory {
         JavaErrorBundle.message("parameter.excluding.hierarchy.disable.text"), false).asIntention();
     }
     else {
-      return new SafeDeleteFix(parameter);
+      return createSafeDeleteFix(parameter).asIntention();
     }
   }
 
@@ -917,8 +922,8 @@ public final class QuickFixFactoryImpl extends QuickFixFactory {
   }
 
   @Override
-  public @NotNull IntentionAction createSafeDeleteFix(@NotNull PsiElement element) {
-    return new SafeDeleteFix(element);
+  public @NotNull ModCommandAction createSafeDeleteFix(@NotNull PsiElement element) {
+    return new JavaModPlanSafeDeleteFix(element);
   }
 
   @Override

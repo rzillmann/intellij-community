@@ -23,9 +23,19 @@ public class K2CodeFragmentCompletionHandlerTestGenerated extends AbstractK2Code
         KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
     }
 
+    @TestMetadata("CastDefinitelyNonNullTypeParameter.kt")
+    public void testCastDefinitelyNonNullTypeParameter() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastDefinitelyNonNullTypeParameter.kt");
+    }
+
     @TestMetadata("CastFunctionWithParams.kt")
     public void testCastFunctionWithParams() throws Exception {
         runTest("../../completion/testData/handlers/runtimeCast/CastFunctionWithParams.kt");
+    }
+
+    @TestMetadata("CastJavaClassWithInferredTypeArgument.kt")
+    public void testCastJavaClassWithInferredTypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastJavaClassWithInferredTypeArgument.kt");
     }
 
     @TestMetadata("CastPrivateFun.kt")
@@ -51,6 +61,61 @@ public class K2CodeFragmentCompletionHandlerTestGenerated extends AbstractK2Code
     @TestMetadata("CastToIntersectionConjunct.kt")
     public void testCastToIntersectionConjunct() throws Exception {
         runTest("../../completion/testData/handlers/runtimeCast/CastToIntersectionConjunct.kt");
+    }
+
+    @TestMetadata("CastTypeParameterWithInferredTypeArgument.kt")
+    public void testCastTypeParameterWithInferredTypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastTypeParameterWithInferredTypeArgument.kt");
+    }
+
+    @TestMetadata("CastTypeParameterWithTransitiveBound.kt")
+    public void testCastTypeParameterWithTransitiveBound() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastTypeParameterWithTransitiveBound.kt");
+    }
+
+    @TestMetadata("CastWithAnonymousTypeArgument.kt")
+    public void testCastWithAnonymousTypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithAnonymousTypeArgument.kt");
+    }
+
+    @TestMetadata("CastWithCovariantBaseClass.kt")
+    public void testCastWithCovariantBaseClass() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithCovariantBaseClass.kt");
+    }
+
+    @TestMetadata("CastWithFlexibleTypeArgument.kt")
+    public void testCastWithFlexibleTypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithFlexibleTypeArgument.kt");
+    }
+
+    @TestMetadata("CastWithInferredTypeArgument.kt")
+    public void testCastWithInferredTypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithInferredTypeArgument.kt");
+    }
+
+    @TestMetadata("CastWithInferredTypeArgumentThroughIntermediateClass.kt")
+    public void testCastWithInferredTypeArgumentThroughIntermediateClass() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithInferredTypeArgumentThroughIntermediateClass.kt");
+    }
+
+    @TestMetadata("CastWithNestedFlexibleTypeArgument.kt")
+    public void testCastWithNestedFlexibleTypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithNestedFlexibleTypeArgument.kt");
+    }
+
+    @TestMetadata("CastWithNullableSupertypeArgument.kt")
+    public void testCastWithNullableSupertypeArgument() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithNullableSupertypeArgument.kt");
+    }
+
+    @TestMetadata("CastWithPartlyInferredTypeArguments.kt")
+    public void testCastWithPartlyInferredTypeArguments() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithPartlyInferredTypeArguments.kt");
+    }
+
+    @TestMetadata("CastWithSwappedTypeArguments.kt")
+    public void testCastWithSwappedTypeArguments() throws Exception {
+        runTest("../../completion/testData/handlers/runtimeCast/CastWithSwappedTypeArguments.kt");
     }
 
     @TestMetadata("InsertExtFunction.kt")

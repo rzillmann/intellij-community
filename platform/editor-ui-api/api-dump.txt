@@ -309,6 +309,10 @@ f:com.intellij.ide.ui.UISettings
 - sf:TABS_NONE:I
 - <init>():V
 - <init>(com.intellij.ide.ui.NotRoamableUiSettings):V
+- f:addEditorAntialiasingListener(kotlinx.coroutines.CoroutineScope,kotlin.jvm.functions.Function1):V
+- f:addIdeAntialiasingListener(kotlinx.coroutines.CoroutineScope,kotlin.jvm.functions.Function1):V
+- f:addIdeScaleListener(com.intellij.openapi.Disposable,kotlin.jvm.functions.Function1):V
+- f:addPresentationModeIdeScaleListener(com.intellij.openapi.Disposable,kotlin.jvm.functions.Function1):V
 - f:addUISettingsListener(com.intellij.ide.ui.UISettingsListener,com.intellij.openapi.Disposable):V
 - f:fireUISettingsChanged():V
 - f:getActiveRightEditorOnClose():Z
@@ -554,6 +558,7 @@ a:com.intellij.ide.util.treeView.AbstractTreeNode
 - apply(java.util.Map):V
 - canRepresent(java.lang.Object):Z
 - p:computeBackgroundColor():java.awt.Color
+- p:createAnchor(java.lang.Object):java.lang.Object
 - equals(java.lang.Object):Z
 - getChildToHighlightAt(I):com.intellij.ide.util.treeView.PresentableNodeDescriptor
 - a:getChildren():java.util.Collection
@@ -1471,6 +1476,7 @@ e:com.intellij.openapi.editor.EditorKind
 - s:valueOf(java.lang.String):com.intellij.openapi.editor.EditorKind
 - s:values():com.intellij.openapi.editor.EditorKind[]
 com.intellij.openapi.editor.EditorSettings
+- a:addCaretsOnDoubleCtrl():Z
 - a:areGutterIconsShown():Z
 - a:areStickyLinesShown():Z
 - a:getAdditionalColumnsCount():I
@@ -1498,7 +1504,9 @@ com.intellij.openapi.editor.EditorSettings
 - a:isCaretInsideTabs():Z
 - a:isCaretRowShown():Z
 - a:isDndEnabled():Z
+- a:isFoldingEndingsShown():Z
 - a:isFoldingOutlineShown():Z
+- a:isFoldingOutlineShownOnlyOnHover():Z
 - a:isFullLineHeightCursor():Z
 - a:isHighlightSelectionOccurrences():Z
 - a:isIndentGuidesShown():Z
@@ -1514,19 +1522,23 @@ com.intellij.openapi.editor.EditorSettings
 - a:isRefrainFromScrolling():Z
 - a:isRightMarginShown():Z
 - a:isSelectionWhitespaceShown():Z
+- a:isShowInspectionWidget():Z
 - a:isShowIntentionBulb():Z
 - a:isShowingSpecialChars():Z
 - a:isSmartHome():Z
 - a:isTrailingWhitespaceShown():Z
 - a:isUseCustomSoftWrapIndent():Z
+- a:isUseEditorFontInInlays():Z
 - a:isUseSoftWraps():Z
 - a:isUseTabCharacter(com.intellij.openapi.project.Project):Z
 - a:isVariableInplaceRenameEnabled():Z
 - a:isVirtualSpace():Z
 - a:isWheelFontChangeEnabled():Z
+- a:isWheelFontChangePersistent():Z
 - a:isWhitespacesShown():Z
 - a:isWrapWhenTypingReachesRightMargin(com.intellij.openapi.project.Project):Z
 - a:resetCamelWords():V
+- a:resetRefrainFromScrolling():V
 - a:resetWheelFontChangeEnabled():V
 - a:setAdditionalColumnsCount(I):V
 - a:setAdditionalLinesCount(I):V
@@ -1890,6 +1902,7 @@ com.intellij.openapi.editor.colors.EditorColors
 - sf:DELETED_LINES_COLOR:com.intellij.openapi.editor.colors.ColorKey
 - sf:DELETED_TEXT_ATTRIBUTES:com.intellij.openapi.editor.colors.TextAttributesKey
 - sf:DIFF_BLOCK_AREA_HIGHLIGHT_MARKER:com.intellij.openapi.editor.colors.ColorKey
+- sf:DIFF_LINE_NUMBERS_COLOR:com.intellij.openapi.editor.colors.ColorKey
 - sf:DOCUMENTATION_COLOR:com.intellij.openapi.editor.colors.ColorKey
 - sf:EDITOR_GUTTER_BACKGROUND:com.intellij.openapi.editor.colors.ColorKey
 - sf:FOLDED_TEXT_ATTRIBUTES:com.intellij.openapi.editor.colors.TextAttributesKey
@@ -2058,7 +2071,6 @@ c:com.intellij.openapi.editor.colors.FontPreferences
 - copyTo(com.intellij.openapi.editor.colors.FontPreferences):V
 - getBoldSubFamily():java.lang.String
 - getCharacterVariants():java.util.Set
-- s:getDefaultFontName():java.lang.String
 - getEffectiveFontFamilies():java.util.List
 - getFontFamily():java.lang.String
 - getLineSpacing():F

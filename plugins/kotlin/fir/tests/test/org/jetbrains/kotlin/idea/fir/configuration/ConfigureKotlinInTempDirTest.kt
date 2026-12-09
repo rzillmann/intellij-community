@@ -6,6 +6,7 @@ import com.intellij.configurationStore.saveProjectsAndApp
 import com.intellij.facet.FacetManager
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.application.runWriteActionAndWait
+import com.intellij.openapi.components.PathMacroManager
 import com.intellij.openapi.project.RootsChangeRescanningInfo
 import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.util.JDOMUtil
@@ -33,6 +34,7 @@ import org.junit.internal.runners.JUnit38ClassRunner
 import org.junit.runner.RunWith
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -65,6 +67,19 @@ class ConfigureKotlinInTempDirTest : AbstractConfigureKotlinInTempDirTest() {
         }
     }
 
+    /**
+     * Checks `kotlinc.xml` of a project with no explicit JPS version after a save.
+     * [KotlinJpsPluginSettings.validateSettings] writes the bundled JPS version only when that version has no build number.
+     */
+    private fun checkBundledJpsVersionPresence() {
+        if (KotlinJpsPluginSettings.bundledVersion.buildNumber == null) {
+            checkKotlincPresence(jpsVersionOnly = true)
+            assertEquals(KotlinJpsPluginSettings.rawBundledVersion, KotlinJpsPluginSettings.getInstance(project).settings.version)
+        } else {
+            checkKotlincPresence(false)
+        }
+    }
+
     private fun moduleFileContent() = String(module.moduleFile!!.contentsToByteArray(), StandardCharsets.UTF_8)
 
     fun testNoKotlincExistsNoSettingsRuntime10() {
@@ -75,7 +90,7 @@ class ConfigureKotlinInTempDirTest : AbstractConfigureKotlinInTempDirTest() {
                 saveProjectsAndApp(forceSavingAllSettings = true, onlyProject = myProject)
             }
         }
-        checkKotlincPresence(false) // TODO: replace to "jpsVersionOnly = true" after KTI-724
+        checkBundledJpsVersionPresence()
     }
 
     fun testKotlinBundledAdded() {
@@ -189,7 +204,7 @@ class ConfigureKotlinInTempDirTest : AbstractConfigureKotlinInTempDirTest() {
                 saveProjectsAndApp(forceSavingAllSettings = true, onlyProject = myProject)
             }
         }
-        checkKotlincPresence(false) // TODO: replace to "jpsVersionOnly = true" after KTI-724
+        checkBundledJpsVersionPresence()
     }
 
     fun testKotlincExistsNoSettingsLatestRuntimeNoVersionAutoAdvance() {
@@ -219,7 +234,7 @@ class ConfigureKotlinInTempDirTest : AbstractConfigureKotlinInTempDirTest() {
                 saveProjectsAndApp(forceSavingAllSettings = true, onlyProject = myProject)
             }
         }
-        checkKotlincPresence(false) // TODO: replace to "jpsVersionOnly = true" after KTI-724
+        checkBundledJpsVersionPresence()
     }
 
     fun testProject107InconsistentVersionInConfig() {
@@ -282,6 +297,11 @@ class ConfigureKotlinInTempDirTest : AbstractConfigureKotlinInTempDirTest() {
         Assert.assertEquals(ApiVersion.KOTLIN_1_1, settings.apiVersion)
     }
 
+    fun testUnparsableJpsVersion() {
+        val kotlinBundled = PathMacroManager.getInstance(project).expandPathNonNull($$"$KOTLIN_BUNDLED$")
+        Assert.assertEquals(KotlinPluginLayout.kotlincPath.toRealPath(), Path.of(kotlinBundled).toRealPath())
+    }
+
     fun testNoKotlincExistsNoSettingsLatestRuntimeNullizeEmptyStrings() {
         runInEdtAndGet {
             Kotlin2JsCompilerArgumentsHolder.getInstance(project).update {
@@ -292,7 +312,7 @@ class ConfigureKotlinInTempDirTest : AbstractConfigureKotlinInTempDirTest() {
                 saveProjectsAndApp(forceSavingAllSettings = true, onlyProject = myProject)
             }
         }
-        checkKotlincPresence(false) // TODO: replace to "jpsVersionOnly = true" after KTI-724
+        checkBundledJpsVersionPresence()
     }
 
     private fun doTestLoadAndSaveProjectWithFacetConfig(valueBefore: String, valueAfter: String) {

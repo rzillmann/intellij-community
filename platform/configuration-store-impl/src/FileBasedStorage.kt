@@ -13,18 +13,23 @@ import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.util.buildNsUnawareJdom
 import com.intellij.openapi.util.io.FileAttributes
 import com.intellij.openapi.util.io.NioFiles
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.FileNavigator
+import com.intellij.openapi.vfs.newvfs.NewVirtualFile
+import com.intellij.openapi.vfs.newvfs.RefreshQueue
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.util.LineSeparator
+import com.intellij.util.ui.EDT
 import org.jdom.Element
 import org.jdom.JDOMException
 import org.jetbrains.annotations.ApiStatus
 import java.io.IOException
 import java.io.StringReader
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
@@ -33,6 +38,8 @@ import javax.xml.stream.XMLStreamException
 
 @JvmField
 internal val XML_PROLOG: ByteArray = """<?xml version="1.0" encoding="UTF-8"?>""".toByteArray()
+
+private val isForceLoadingStateOnEdtError: Boolean = java.lang.Boolean.getBoolean("ide.loading.state.on.edt.error")
 
 @ApiStatus.Internal
 abstract class FileBasedStorage internal constructor(
@@ -103,12 +110,21 @@ abstract class FileBasedStorage internal constructor(
     override fun saveLocally(dataWriter: DataWriter, events: MutableList<VFileEvent>?) {
       val lineSeparator = getOrCacheLineSeparator()
 
+      if (events != null && storage.cachedVirtualFile == null) {
+        NioFiles.createDirectories(storage.file.parent)
+      }
       val virtualFile = if (events == null) null else storage.getVirtualFile()
+      val parentVirtualFile = if (events != null && virtualFile == null) {
+        findFileByNioPathRefreshIfNeeded(storage.file.parent, requestor = this)
+      }
+      else {
+        null
+      }
       writeFile(file = storage.file, requestor = this, dataWriter = dataWriter, lineSeparator = lineSeparator, prependXmlProlog = storage.isUseXmlProlog)
       if (events != null) {
         if (virtualFile == null) {
-          VirtualFileManager.getInstance().refreshAndFindFileByNioPath(storage.file.parent)?.let { dir ->
-            events.add(creationEvent(storage.file, dir))
+          if (parentVirtualFile != null) {
+            events.add(creationEvent(storage.file, parentVirtualFile))
           }
         }
         else {
@@ -130,9 +146,9 @@ abstract class FileBasedStorage internal constructor(
   fun getVirtualFile(): VirtualFile? {
     var result = cachedVirtualFile
     if (result == null) {
-      result = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(file)
+      result = findFileByNioPathRefreshIfNeeded(file, requestor = RELOADING_STORAGE_WRITE_REQUESTOR)
       if (result != null && result.isValid) {
-        // otherwise virtualFile.contentsToByteArray() will query expensive FileTypeManager.getInstance()).getByFile()
+        // otherwise virtualFile.contentsToByteArray() will query expensive FileTypeManager.getInstance().getByFile()
         result.setCharset(Charsets.UTF_8, null, false)
         cachedVirtualFile = result
       }
@@ -151,6 +167,16 @@ abstract class FileBasedStorage internal constructor(
 
   override fun loadLocalData(): Element? {
     blockSaving = null
+
+    val app = ApplicationManager.getApplication()
+    if (EDT.isCurrentThreadEdt() && app != null && !app.isHeadlessEnvironment && !app.isUnitTestMode) {
+      if (isForceLoadingStateOnEdtError) {
+        LOG.error(Throwable("Loading persistent state ${fileSpec} on UI Thread (EDT)"))
+      }
+      else {
+        LOG.warnWithDebug("Loading persistent state ${fileSpec} on UI Thread (EDT)", Throwable())
+      }
+    }
 
     try {
       val attributes: BasicFileAttributes?
@@ -223,6 +249,25 @@ abstract class FileBasedStorage internal constructor(
   }
 
   override fun toString(): String = "FileBasedStorage(file=$file, fileSpec=$fileSpec, isBlockSavingTheContent=$blockSaving)"
+}
+
+internal fun findFileByNioPathRefreshIfNeeded(path: Path, requestor: Any?): VirtualFile? {
+  if (path.fileSystem != FileSystems.getDefault()) {
+    return null
+  }
+  val navigator = object : FileNavigator<NewVirtualFile> by FileNavigator.POSIX_LIGHT {
+    override fun childOf(parent: NewVirtualFile, childName: String): NewVirtualFile? {
+      val child = parent.findChild(childName)
+      if (child != null) {
+        return child
+      }
+      val session = RefreshQueue.getInstance().createSession(async = false, recursive = false, finishRunnable = null)
+      session.addNewChildren(parent, listOf(childName), requestor)
+      session.launch()
+      return parent.findChild(childName)
+    }
+  }
+  return FileNavigator.navigate(LocalFileSystem.getInstance(), path.toAbsolutePath().toString(), navigator).resolvedFileOr(null)
 }
 
 internal fun writeFile(

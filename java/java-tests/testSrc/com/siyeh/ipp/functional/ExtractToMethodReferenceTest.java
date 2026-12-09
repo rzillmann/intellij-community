@@ -1,115 +1,121 @@
-/*
- * Copyright 2000-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.siyeh.ipp.functional;
 
 import com.intellij.pom.java.JavaFeature;
 import com.intellij.testFramework.IdeaTestUtil;
-import com.intellij.testFramework.LightProjectDescriptor;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.LightJavaCodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import com.siyeh.IntentionPowerPackBundle;
-import com.siyeh.ipp.IPPTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.siyeh.ipp.IPPFixture;
+import org.junit.jupiter.api.Test;
 
-public class ExtractToMethodReferenceTest extends IPPTestCase {
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static com.siyeh.ipp.IPPFixtureKt.ippFixture;
 
+@TestApplication
+public class ExtractToMethodReferenceTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture(JavaLightProjectDescriptors.JAVA_11);
+  private final TestFixture<IPPFixture> ipp =
+    ippFixture(projectFixture, "functional/extractToMethodReference", IntentionPowerPackBundle.message("extract.to.method.reference.intention.name"));
+
+  @Test
   public void testUnusedParameterToConfirmSignature() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testOverloadedMethodSameName() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testSameSignatureMethodExists() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testUnableToCreateStatic() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testRequiredTypeParameter() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testFieldsUsedInsideLambda() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testConvertableToMethodReference() {
-    assertIntentionNotAvailable();
+    ipp.get().assertIntentionNotAvailable();
   }
 
+  @Test
   public void testNonDenotableParameterTypes() {
-    assertIntentionNotAvailable();
+    ipp.get().assertIntentionNotAvailable();
   }
 
+  @Test
   public void testEmptyCodeBlock() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testAnonymousClassArgument() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
   public void testUsedLocalVariables() {
-    assertIntentionNotAvailable();
+    ipp.get().assertIntentionNotAvailable();
   }
-  
+
+  @Test
   public void testAnnotatedLambdaParameter() {
-    doTest();
+    ipp.get().doTest();
   }
-  
+
+  @Test
   public void testAnnotatedLambdaParameterType() {
-    doTest();
+    ipp.get().doTest();
   }
-  
+
+  @Test
   public void testAnnotatedLambdaParameterType2() {
-    doTest();
+    ipp.get().doTest();
   }
-  
+
+  @Test
   public void testAnnotatedLambdaParameterTypeWildcard() {
-    doTest();
+    ipp.get().doTest();
   }
-  
+
+  @Test
   public void testAnnotatedLambdaParameterVar() {
-    doTest();
+    ipp.get().doTest();
   }
 
+  @Test
+  public void testUnnamedParameter() {
+    ipp.get().doTest();
+  }
+
+  @Test
   public void testLambdaInImplicitClass() {
-    IdeaTestUtil.withLevel(getModule(), JavaFeature.IMPLICIT_CLASSES.getStandardLevel(), this::doTest);
+    LightJavaCodeInsightTestFixture myFixture = ipp.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), JavaFeature.IMPLICIT_CLASSES.getStandardLevel(), ipp.get()::doTest);
   }
 
+  @Test
   public void testStaticLambdaInImplicitClass() {
-    IdeaTestUtil.withLevel(getModule(), JavaFeature.IMPLICIT_CLASSES.getStandardLevel(), this::assertIntentionNotAvailable);
-  }
-
-  @Override
-  protected String getIntentionName() {
-    return IntentionPowerPackBundle.message("extract.to.method.reference.intention.name");
-  }
-
-  @Override
-  protected String getRelativePath() {
-    return "functional/extractToMethodReference";
-  }
-
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_11;
+    LightJavaCodeInsightTestFixture myFixture = ipp.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), JavaFeature.IMPLICIT_CLASSES.getStandardLevel(), ipp.get()::assertIntentionNotAvailable);
   }
 }
 

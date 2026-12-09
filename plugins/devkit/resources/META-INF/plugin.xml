@@ -1,3 +1,5 @@
+<!-- BUILD_USING_BAZEL_MARKER: this plugin is also packaged by the `ij_plugin` Bazel rule, and IjPluginDistributionEquivalenceTest
+     checks that the result matches the distribution produced by the build scripts. See MRI-4743. -->
 <idea-plugin>
   <id>DevKit</id>
   <!--suppress PluginXmlValidity -->
@@ -23,7 +25,7 @@
   ]]></description>
 
   <dependencies>
-    <module name="intellij.java.backend"/>
+    <plugin id="com.intellij.java.basic"/>
     <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
     <module name="intellij.platform.ide.impl"/>
     <!-- endregion -->
@@ -56,8 +58,11 @@
     <module name="intellij.devkit.qodana"/>
     <module name="intellij.devkit.threading"/>
     <module name="intellij.devkit.smartupdate"/>
+    <module name="intellij.devkit.jps" loading="on-demand"/>
+    <module name="intellij.devkit.ide"/>
 
     <module name="intellij.platform.jewel.samples.showcase"/>
+    <module name="intellij.devkit.updateFromSources"/>
   </content>
 
   <!-- Not embedded: intellij.devkit.workspaceModel is a regular content module, and CodegenJarLoader gives the

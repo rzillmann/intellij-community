@@ -7,31 +7,33 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.CaretModel;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.HighlighterColors;
+import com.intellij.openapi.editor.RangeMarker;
 import com.intellij.openapi.editor.SelectionModel;
-import com.intellij.openapi.editor.SoftWrapModel;
 import com.intellij.openapi.editor.colors.EditorColors;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.ex.DocumentEx;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.ex.FoldingModelEx;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
 import com.intellij.openapi.editor.ex.RangeHighlighterEx;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
+import com.intellij.openapi.editor.ex.util.LexerEditorHighlighter;
 import com.intellij.openapi.editor.highlighter.EditorHighlighter;
 import com.intellij.openapi.editor.highlighter.HighlighterIterator;
 import com.intellij.openapi.editor.impl.EditorImpl;
 import com.intellij.openapi.editor.markup.EffectType;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.HighlighterLayer;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.editor.markup.TextAttributesEffectsBuilder;
 import com.intellij.util.CommonProcessors;
-import com.intellij.util.DocumentUtil;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.EDT;
-import com.intellij.util.ui.JdkConstants;
+import com.intellij.util.ui.JdkConstants.FontStyle;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
@@ -41,6 +43,7 @@ import java.awt.Color;
 import java.awt.Font;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
@@ -91,12 +94,16 @@ public final class IterationState {
   private final int myInitialStartOffset;
   private final int myEnd;
   private final EditorColorsScheme myColorsScheme;
-  private final int myDefaultFontType;
+  private final @FontStyle int myDefaultFontType;
   private final @Nullable HighlighterIterator myHighlighterIterator;
+  /**
+   * The {@link #myHighlighterIterator} of a forward iteration over a lexer highlighter, which moves over a syntax run at once.
+   * It is null for a backward iteration and for another highlighter.
+   */
+  private final @Nullable LexerEditorHighlighter.HighlighterIteratorImpl myLexerIterator;
   private final HighlighterSweep myEditorHighlighters;
   private final HighlighterSweep myDocumentHighlighters;
   private final FoldingModelEx myFoldingModel;
-  private final SoftWrapModel mySoftWrapModel;
   private final TextAttributes myFoldTextAttributes;
   private final TextAttributes mySelectionAttributes;
   private final TextAttributes myCaretRowAttributes;
@@ -104,25 +111,64 @@ public final class IterationState {
   private final Color myDefaultBackground;
   private final Color myDefaultForeground;
   private final Color myReadOnlyColor;
-  private final DocumentEx myDocument;
+  private final DocumentText myDocument;
+  private final CharSequence myChars;
   private final CaretData myCaretData;
   private final boolean myUseOnlyFullLineHighlighters;
   private final boolean myUseOnlyFontOrForegroundAffectingHighlighters;
   private final boolean myStickyLinesPainting;
   private final boolean myEditorRightAligned;
+  private final boolean myRoundedHighlighting;
+  private final boolean myHuggingHighlighting;
   private final boolean myReverseIteration;
   private final List<RangeHighlighterEx> myCurrentHighlighters = new ArrayList<>();
   private final List<TextAttributes> myCachedAttributesList = new ArrayList<>(5);
+  private final List<BackgroundLayer> myStepLayers = new ArrayList<>(5);
+  private final List<BackgroundLayer> myStepLayersView = Collections.unmodifiableList(myStepLayers);
+  private final List<BackgroundLayer> myBreakLayers = new ArrayList<>(5);
+  private final List<BackgroundLayer> myBreakLayersView = Collections.unmodifiableList(myBreakLayers);
+  private final TextAttributes myBreakAttributes = new TextAttributes();
   private final GuardedBlocksIndex myGuardedBlocks;
+  private final @Nullable AttributesCache myAttributesCache;
 
   private int myStartOffset;
   private int myEndOffset;
   private int myCurrentSelectionIndex;
-  private Color myCurrentBackgroundColor;
-  private Color myLastBackgroundColor;
+  private List<BackgroundLayer> myBackgroundLayers;
+  private List<BackgroundLayer> myLastBackgroundLayers;
+  private BackgroundLayer mySelectionLayer;
+  private BackgroundLayer myFoldLayer;
+  private BackgroundLayer myGuardLayer;
+  private BackgroundLayer myCaretRowLayer;
+  private BackgroundLayer mySyntaxLayer;
+  private TextAttributes myGuardAttributes;
+  private TextAttributes mySyntaxAttributes;
   private FoldRegion myCurrentFold;
   private boolean myNextIsFoldRegion;
-  private final boolean myShouldUseNewSelection;
+  /**
+   * Says that {@link #myBreakAttributes} and {@link #myBreakLayers} hold the values at a line break of the current step,
+   * for the argument {@link #myBreakComputedBeforeBreak}. {@link #advance()} clears it.
+   */
+  private boolean myBreakComputed;
+  private boolean myBreakComputedBeforeBreak;
+  /**
+   * Says that {@link #myMergedAttributes} and {@link #myBackgroundLayers} hold the values of the current step.
+   * {@link #advance()} clears it, and the first read of a value computes both. A step that nobody reads merges nothing.
+   * A right-aligned editor computes each step in {@link #advance()}, because it keeps the layers of the previous step.
+   */
+  private boolean myStepComputed;
+  /**
+   * The start of the syntax run that holds the current step, see {@link #getHighlighterEnd(int)}.
+   */
+  private int mySyntaxRunStart;
+  /**
+   * The end of the syntax run that holds the current step.
+   */
+  private int mySyntaxRunEnd;
+  /**
+   * The lexer attributes of the syntax run that holds the current step, or null when the step has no lexer attributes.
+   */
+  private @Nullable TextAttributes mySyntaxRunAttributes;
 
   @ApiStatus.Internal
   public IterationState(
@@ -135,14 +181,85 @@ public final class IterationState {
     boolean useFoldRegions,
     boolean iterateBackwards
   ) {
+    this(
+      editor,
+      getDocument(editor).getDocumentText(),
+      getHighlighter(editor),
+      start,
+      end,
+      caretData,
+      useOnlyFullLineHighlighters,
+      useOnlyFontOrForegroundAffectingHighlighters,
+      useFoldRegions,
+      iterateBackwards
+    );
+  }
+
+  /**
+   * Iterates over the text of {@code document} with the syntax highlighting of {@code highlighter}.
+   * The markup, the guarded blocks, the folding, the soft wraps, the selection and the carets come from {@code editor}.
+   * So they must belong to {@code document}.
+   */
+  @ApiStatus.Internal
+  public IterationState(
+    @NotNull EditorEx editor,
+    @NotNull DocumentText document,
+    @NotNull EditorHighlighter highlighter,
+    int start,
+    int end,
+    @Nullable CaretData caretData,
+    boolean useOnlyFullLineHighlighters,
+    boolean useOnlyFontOrForegroundAffectingHighlighters,
+    boolean useFoldRegions,
+    boolean iterateBackwards
+  ) {
+    this(
+      editor,
+      document,
+      highlighter,
+      start,
+      end,
+      caretData,
+      useOnlyFullLineHighlighters,
+      useOnlyFontOrForegroundAffectingHighlighters,
+      useFoldRegions,
+      iterateBackwards,
+      Appearance.of(editor),
+      null
+    );
+  }
+
+  /**
+   * Creates an iteration that takes the values of {@code appearance}, and does not read them from the editor.
+   * The other arguments are the same as in the constructor without {@code appearance}.
+   * A painter that creates several iterations in one paint computes {@code appearance} once for all of them.
+   * With {@code attributesCache}, the steps with equal attributes share them, also across the iterations of the cache.
+   * Without it, each step gets new attributes.
+   */
+  @ApiStatus.Internal
+  public IterationState(
+    @NotNull EditorEx editor,
+    @NotNull DocumentText document,
+    @NotNull EditorHighlighter highlighter,
+    int start,
+    int end,
+    @Nullable CaretData caretData,
+    boolean useOnlyFullLineHighlighters,
+    boolean useOnlyFontOrForegroundAffectingHighlighters,
+    boolean useFoldRegions,
+    boolean iterateBackwards,
+    @NotNull Appearance appearance,
+    @Nullable AttributesCache attributesCache
+  ) {
     if (!EDT.isCurrentThreadEdt()) {
       ThreadingAssertions.assertReadAccess();
     }
     LOG.assertTrue(iterateBackwards ? start >= end : start <= end);
 
-    myDocument = getDocument(editor);
-    assert !DocumentUtil.isInsideSurrogatePair(myDocument, start);
-    assert !DocumentUtil.isInsideSurrogatePair(myDocument, end);
+    myDocument = document;
+    myChars = myDocument.luckyChars();
+    assert !isInsideSurrogatePair(start);
+    assert !isInsideSurrogatePair(end);
 
     myColorsScheme = editor.getColorsScheme();
     myInitialStartOffset = start;
@@ -152,25 +269,159 @@ public final class IterationState {
     myUseOnlyFontOrForegroundAffectingHighlighters = useOnlyFontOrForegroundAffectingHighlighters;
     myStickyLinesPainting = editor instanceof EditorImpl impl && impl.isStickyLinePainting();
     myEditorRightAligned = editor instanceof EditorImpl impl && impl.isRightAligned();
+    myRoundedHighlighting = appearance.roundedHighlighting();
+    myHuggingHighlighting = appearance.huggingHighlighting();
     myReverseIteration = iterateBackwards;
-    myHighlighterIterator = useOnlyFullLineHighlighters ? null : getHighlighter(editor).createIterator(start);
+    myHighlighterIterator = useOnlyFullLineHighlighters ? null : highlighter.createIterator(start);
+    myLexerIterator = !iterateBackwards && myHighlighterIterator instanceof LexerEditorHighlighter.HighlighterIteratorImpl lexerIterator
+                      ? lexerIterator
+                      : null;
     myCaretData = ObjectUtils.notNull(caretData, CaretData.getNullCaret());
     myFoldingModel = !useFoldRegions ? null : getFoldingModel(editor);
-    mySoftWrapModel = getSoftWrapModel(editor);
     myFoldTextAttributes = useFoldRegions ? myFoldingModel.getPlaceholderAttributes() : null;
-    mySelectionAttributes = getSelectionModel(editor).getTextAttributes();
-    myReadOnlyColor = myColorsScheme.getColor(EditorColors.READONLY_FRAGMENT_BACKGROUND_COLOR);
-    myCaretRowAttributes = editor.isRendererMode() ? null : getCaretModel(editor).getTextAttributes();
-    myDefaultBackground = myColorsScheme.getDefaultBackground();
-    myDefaultForeground = myColorsScheme.getDefaultForeground();
-    TextAttributes defaultAttributes = myColorsScheme.getAttributes(HighlighterColors.TEXT);
-    myDefaultFontType = defaultAttributes == null ? Font.PLAIN : defaultAttributes.getFontType();
+    mySelectionAttributes = appearance.selectionAttributes();
+    myReadOnlyColor = appearance.readOnlyColor();
+    myCaretRowAttributes = appearance.caretRowAttributes();
+    myDefaultBackground = appearance.defaultBackground();
+    myDefaultForeground = appearance.defaultForeground();
+    myDefaultFontType = appearance.defaultFontType();
+    myAttributesCache = attributesCache;
     myEditorHighlighters = createSweep(getEditorMarkupModel(editor));
     myDocumentHighlighters = createSweep(getDocumentMarkupModel(editor));
-    myGuardedBlocks =  buildGuardedBlocks(start, end);
+    myGuardedBlocks = useOnlyFullLineHighlighters ? null : buildGuardedBlocks(getDocument(editor).getGuardedBlocks(), start, end);
     myEndOffset = myStartOffset;
-    myShouldUseNewSelection = editor instanceof EditorImpl impl && impl.shouldUseNewSelection();
     advance();
+  }
+
+  /**
+   * The values of the editor that an iteration reads for its attributes and its layers. They stay the same during one paint.
+   *
+   * @param roundedHighlighting says that the editor rounds the corners of the highlighting and of the selection
+   * @param huggingHighlighting says that the selection stops at the text, and that it does not fill the line
+   * @param selectionAttributes gives the attributes of the selection
+   * @param caretRowAttributes gives the attributes of the caret row, or null in the renderer mode
+   * @param readOnlyColor gives the background of a guarded block
+   * @param defaultBackground gives the background of the text without attributes
+   * @param defaultForeground gives the foreground of the text without attributes
+   * @param defaultFontType gives the font type of the text without attributes
+   */
+  @ApiStatus.Internal
+  public record Appearance(
+    boolean roundedHighlighting,
+    boolean huggingHighlighting,
+    @Nullable TextAttributes selectionAttributes,
+    @Nullable TextAttributes caretRowAttributes,
+    @Nullable Color readOnlyColor,
+    @NotNull Color defaultBackground,
+    @NotNull Color defaultForeground,
+    @FontStyle int defaultFontType
+  ) {
+    /**
+     * Reads the values that an iteration without a caret needs.
+     * Its caller must read only the font type, the foreground and the font families of the steps.
+     * The other values stay empty.
+     */
+    public static @NotNull Appearance ofFonts(@NotNull EditorEx editor) {
+      EditorColorsScheme scheme = editor.getColorsScheme();
+      TextAttributes defaultAttributes = scheme.getAttributes(HighlighterColors.TEXT);
+      return new Appearance(
+        false,
+        false,
+        null,
+        null,
+        null,
+        scheme.getDefaultBackground(),
+        scheme.getDefaultForeground(),
+        defaultAttributes == null ? Font.PLAIN : defaultAttributes.getFontType()
+      );
+    }
+
+    /**
+     * Reads the values from {@code editor}.
+     */
+    public static @NotNull Appearance of(@NotNull EditorEx editor) {
+      EditorImpl editorImpl = editor instanceof EditorImpl impl ? impl : null;
+      EditorColorsScheme scheme = editor.getColorsScheme();
+      TextAttributes defaultAttributes = scheme.getAttributes(HighlighterColors.TEXT);
+      return new Appearance(
+        editorImpl != null && editorImpl.isRoundedHighlighting(),
+        editorImpl != null && editorImpl.isHuggingHighlighting(),
+        getSelectionModel(editor).getTextAttributes(),
+        editor.isRendererMode() ? null : getCaretModel(editor).getTextAttributes(),
+        scheme.getColor(EditorColors.READONLY_FRAGMENT_BACKGROUND_COLOR),
+        scheme.getDefaultBackground(),
+        scheme.getDefaultForeground(),
+        defaultAttributes == null ? Font.PLAIN : defaultAttributes.getFontType()
+      );
+    }
+  }
+
+  /**
+   * Keeps the attributes of the steps without effects, so that the steps with the same colors, font type and font families
+   * share one flyweight. The colors and the font families match by identity, so a lookup needs no {@code equals}.
+   * The iterations of one paint share one cache, on one thread. The editor painter keeps one cache for each editor,
+   * and it clears the cache at the end of each paint. So a paint allocates no cache, and no attributes stay between paints.
+   * <p>
+   * The attributes of a step go to the first free slot of {@link #PROBES} slots from the slot of their hash. When these slots
+   * are full, they replace the attributes in the slot of their hash.
+   */
+  @ApiStatus.Internal
+  public static final class AttributesCache {
+    private static final int SLOTS = 64; // a power of two
+    private static final int PROBES = 4;
+
+    private TextAttributes @Nullable [] myAttributes; // the first apply creates it
+    private boolean myEmpty = true;
+
+    /**
+     * Drops all attributes. The array of the slots stays for the next paint.
+     */
+    public void clear() {
+      TextAttributes[] attributes = myAttributes;
+      if (!myEmpty && attributes != null) {
+        Arrays.fill(attributes, null);
+        myEmpty = true;
+      }
+    }
+
+    /**
+     * Gives {@code target} the attributes without effects of the arguments. It takes them from the cache when the cache has them.
+     */
+    private void apply(
+      @NotNull TextAttributes target,
+      @Nullable Color foreground,
+      @Nullable Color background,
+      @FontStyle int fontType,
+      @Nullable FontFamilies fontFamilies
+    ) {
+      TextAttributes[] attributes = myAttributes;
+      if (attributes == null) {
+        attributes = new TextAttributes[SLOTS];
+        myAttributes = attributes;
+      }
+      int hash = ((System.identityHashCode(foreground) * 31 + System.identityHashCode(background)) * 31 +
+                  System.identityHashCode(fontFamilies)) * 31 + fontType;
+      int home = (hash ^ (hash >>> 16)) & (SLOTS - 1);
+      int free = -1;
+      for (int probe = 0; probe < PROBES; probe++) {
+        int slot = (home + probe) & (SLOTS - 1);
+        TextAttributes cached = attributes[slot];
+        if (cached == null) {
+          free = slot;
+          break;
+        }
+        if (cached.getForegroundColor() == foreground &&
+            cached.getBackgroundColor() == background &&
+            cached.getFontType() == fontType &&
+            cached.getFontFamilies() == fontFamilies) {
+          target.copyFrom(cached);
+          return;
+        }
+      }
+      target.setAttributesNoCache(foreground, background, null, null, null, fontType, fontFamilies);
+      attributes[free >= 0 ? free : home] = target.clone();
+      myEmpty = false;
+    }
   }
 
   @ApiStatus.Internal
@@ -179,12 +430,13 @@ public final class IterationState {
            myCaretData == CaretData.getNullCaret() &&
            offset >= myInitialStartOffset &&
            offset <= myStartOffset &&
-           !DocumentUtil.isInsideSurrogatePair(myDocument, offset);
+           !isInsideSurrogatePair(offset);
     if (offset == myStartOffset) return;
     if (myHighlighterIterator != null) {
       while (myHighlighterIterator.getStart() > offset) {
         myHighlighterIterator.retreat();
       }
+      mySyntaxRunAttributes = null;
     }
     myCurrentHighlighters.clear();
     myDocumentHighlighters.retreat(offset);
@@ -193,9 +445,26 @@ public final class IterationState {
     advance();
   }
 
+  /**
+   * Moves the iteration forward to the offset. The offset must not be inside a collapsed fold region.
+   * The highlighters collected at the start stay in use, so a jump costs no new markup search.
+   */
+  @ApiStatus.Internal
+  public void advanceTo(int offset) {
+    assert !myReverseIteration &&
+           myCaretData == CaretData.getNullCaret() &&
+           offset >= myStartOffset &&
+           offset <= myEnd &&
+           !isInsideSurrogatePair(offset);
+    if (offset == myStartOffset) return;
+    myEndOffset = offset;
+    advance();
+  }
+
   @ApiStatus.Internal
   public void advance() {
     myNextIsFoldRegion = false;
+    myBreakComputed = false;
     myStartOffset = myEndOffset;
     advanceSegmentHighlighters();
     advanceCurrentSelectionIndex();
@@ -207,7 +476,7 @@ public final class IterationState {
     }
     if (myCurrentFold != null) {
       myEndOffset = myReverseIteration ? myCurrentFold.getStartOffset() : myCurrentFold.getEndOffset();
-      assert !DocumentUtil.isInsideSurrogatePair(myDocument, myEndOffset);
+      assert !isInsideSurrogatePair(myEndOffset);
     }
     else {
       int highlighterEnd = getHighlighterEnd(myStartOffset);
@@ -226,16 +495,21 @@ public final class IterationState {
 
       myNextIsFoldRegion = myEndOffset == foldRangesEnd && myEndOffset < myEnd;
 
-      assert !DocumentUtil.isInsideSurrogatePair(myDocument, myEndOffset) :
-        "caret: " + DocumentUtil.isInsideSurrogatePair(myDocument, caretEnd) +
-        ", selection: " + DocumentUtil.isInsideSurrogatePair(myDocument, selectionEnd) +
-        ", guarded block: " + DocumentUtil.isInsideSurrogatePair(myDocument, guardedBlockEnd) +
-        ", folding: " + DocumentUtil.isInsideSurrogatePair(myDocument, foldRangesEnd) +
-        ", lexer: " + DocumentUtil.isInsideSurrogatePair(myDocument, highlighterEnd) +
-        ", highlighters: " + DocumentUtil.isInsideSurrogatePair(myDocument, minSegmentHighlightersEnd);
+      assert !isInsideSurrogatePair(myEndOffset) :
+        "caret: " + isInsideSurrogatePair(caretEnd) +
+        ", selection: " + isInsideSurrogatePair(selectionEnd) +
+        ", guarded block: " + isInsideSurrogatePair(guardedBlockEnd) +
+        ", folding: " + isInsideSurrogatePair(foldRangesEnd) +
+        ", lexer: " + isInsideSurrogatePair(highlighterEnd) +
+        ", highlighters: " + isInsideSurrogatePair(minSegmentHighlightersEnd);
     }
 
-    reinit();
+    if (myEditorRightAligned) {
+      // a right-aligned editor keeps the layers of the previous step, so it computes every step
+      reinit();
+    } else {
+      myStepComputed = false;
+    }
   }
 
   @ApiStatus.Internal
@@ -243,16 +517,57 @@ public final class IterationState {
     return getBreakAttributes(false);
   }
 
+  /**
+   * Gives the attributes at a line break.
+   * The attributes are read-only, and they are valid as long as the list of {@link #getBreakBackgroundLayers(boolean)}.
+   */
   @ApiStatus.Internal
   public @NotNull TextAttributes getBreakAttributes(boolean beforeBreak) {
-    TextAttributes attributes = new TextAttributes();
-    setAttributes(attributes, true, beforeBreak);
-    return attributes;
+    computeAtBreak(beforeBreak);
+    return myBreakAttributes;
   }
 
+  /**
+   * Gives the merged attributes of the current step. The object is valid until the next {@link #advance()}.
+   */
   @ApiStatus.Internal
   public @NotNull TextAttributes getMergedAttributes() {
+    computeStep();
     return myMergedAttributes;
+  }
+
+  /**
+   * Gives the background layers of the current step, from the top layer down.
+   * The list is read-only, and it is valid until the next {@link #advance()}. A caller that keeps it longer must copy it.
+   */
+  @ApiStatus.Internal
+  public @NotNull List<BackgroundLayer> getBackgroundLayers() {
+    computeStep();
+    return myBackgroundLayers;
+  }
+
+  /**
+   * Gives the background layers at a line break, from the top layer down.
+   * The list is read-only. It is valid until the next {@link #advance()}, or until a call of this method or of
+   * {@link #getBreakAttributes(boolean)} with the other argument.
+   */
+  @ApiStatus.Internal
+  public @NotNull List<BackgroundLayer> getBreakBackgroundLayers(boolean beforeBreak) {
+    computeAtBreak(beforeBreak);
+    return myBreakLayers.isEmpty() ? Collections.emptyList() : myBreakLayersView;
+  }
+
+  /**
+   * Computes the attributes and the layers at a line break, once for each step and argument.
+   * Only the result of the last argument stays.
+   */
+  private void computeAtBreak(boolean beforeBreak) {
+    if (myBreakComputed && myBreakComputedBeforeBreak == beforeBreak) {
+      return;
+    }
+    setAttributes(myBreakAttributes, true, beforeBreak);
+    myBreakComputed = true;
+    myBreakComputedBeforeBreak = beforeBreak;
   }
 
   @ApiStatus.Internal
@@ -280,28 +595,64 @@ public final class IterationState {
     return myNextIsFoldRegion;
   }
 
+  /**
+   * Gives the attributes after the line end, with the background of these
+   * {@link #getPastLineEndBackgroundLayers(boolean)}.
+   */
   @ApiStatus.Internal
-  public @NotNull TextAttributes getPastLineEndBackgroundAttributes() {
-    myMergedAttributes.setBackgroundColor(
-      hasSoftWrap()
-      ? getBreakBackgroundColor(true)
-      : myEditorRightAligned && myLastBackgroundColor != null
-        ? myLastBackgroundColor
-        : myCurrentBackgroundColor
-    );
+  public @NotNull TextAttributes getPastLineEndBackgroundAttributes(@NotNull List<BackgroundLayer> layers) {
+    BackgroundLayer layer = null;
+    for (int i = 0; i < layers.size() && layer == null; i++) {
+      if (layers.get(i).getForcesBackground()) {
+        layer = layers.get(i);
+      }
+    }
+    if (layer == null && !layers.isEmpty()) {
+      layer = layers.getFirst();
+    }
+    computeStep();
+    myMergedAttributes.setBackgroundColor(layer == null ? myDefaultBackground : layer.getColor());
     return myMergedAttributes;
   }
 
+  /**
+   * Gives the layers that fill the editor after the line end. A hugging layer is absent, because it stops at the text.
+   * {@code endsWithSoftWrap} says that the visual line ends at a soft wrap.
+   */
   @ApiStatus.Internal
-  public boolean hasPastLineEndExtension() {
-    return isInSelection(hasSoftWrap());
+  public @NotNull List<BackgroundLayer> getPastLineEndBackgroundLayers(boolean endsWithSoftWrap) {
+    return getFillingLayers(getLineBreakLayers(endsWithSoftWrap));
   }
 
+  /**
+   * Gives every layer of the line break at the end of the visual line, the hugging ones included.
+   * {@code endsWithSoftWrap} says that the visual line ends at a soft wrap. Then the break is the soft wrap.
+   * In a right-aligned editor without a soft wrap, it gives the layers of the last step before the break.
+   */
   @ApiStatus.Internal
-  public @NotNull TextAttributes getBeforeLineStartBackgroundAttributes() {
-    return myEditorRightAligned && !hasSoftWrap()
-           ? getBreakAttributes()
-           : new TextAttributes(null, getBreakBackgroundColor(false), null, null, Font.PLAIN);
+  public @NotNull List<BackgroundLayer> getLineBreakLayers(boolean endsWithSoftWrap) {
+    if (endsWithSoftWrap) {
+      return getBreakBackgroundLayers(true);
+    } else if (myEditorRightAligned && myLastBackgroundLayers != null) {
+      return myLastBackgroundLayers;
+    } else {
+      computeStep();
+      return myBackgroundLayers;
+    }
+  }
+
+  /**
+   * Gives the layers without the hugging ones, in the same order.
+   * A hugging layer stops at the text, so it never fills the editor.
+   * When no layer hugs, the result is the given list, and it is valid as long as the given list.
+   */
+  static @NotNull List<BackgroundLayer> getFillingLayers(@NotNull List<BackgroundLayer> layers) {
+    for (int i = 0; i < layers.size(); i++) {
+      if (layers.get(i).getHugs()) {
+        return ContainerUtil.filter(layers, layer -> !layer.getHugs());
+      }
+    }
+    return layers;
   }
 
   private @NotNull HighlighterSweep createSweep(MarkupModelEx markupModel) {
@@ -321,23 +672,102 @@ public final class IterationState {
     }
   }
 
+  /**
+   * Gives the offset after the start where the lexer attributes can change, and keeps the attributes of the step.
+   * A syntax run is one lexer token, or adjacent lexer tokens whose attributes add nothing to a step.
+   * Only the ends of the syntax runs limit the steps.
+   */
   private int getHighlighterEnd(int start) {
-    if (myHighlighterIterator == null) {
+    HighlighterIterator iterator = myHighlighterIterator;
+    if (iterator == null) {
       return myEnd;
     }
-    while (!myHighlighterIterator.atEnd()) {
-      int end = alignOffset(myReverseIteration ? myHighlighterIterator.getStart() : myHighlighterIterator.getEnd());
-      if (myReverseIteration ? end < start : end > start) {
-        return end;
+    if (mySyntaxRunAttributes != null && isAhead(mySyntaxRunEnd, start)) {
+      return mySyntaxRunEnd;
+    }
+    mySyntaxRunAttributes = null;
+    while (!iterator.atEnd()) {
+      int end = alignOffset(tokenEnd(iterator));
+      if (isAhead(end, start)) {
+        mySyntaxRunStart = tokenStart(iterator);
+        mySyntaxRunAttributes = iterator.getTextAttributes();
+        mySyntaxRunEnd = addsNothing(mySyntaxRunAttributes) ? extendSyntaxRun(iterator, end, mySyntaxRunAttributes) : end;
+        return mySyntaxRunEnd;
       }
-      if (myReverseIteration) {
-        myHighlighterIterator.retreat();
-      }
-      else {
-        myHighlighterIterator.advance();
-      }
+      step(iterator);
     }
     return myEnd;
+  }
+
+  /**
+   * Moves the iterator over the next lexer tokens whose attributes add nothing to a step, and gives the end of the last of them.
+   * The given end is the end of the current token, and {@code tokenAttributes} are its attributes, which add nothing.
+   * The scan stops at the first token that reaches the end of the iteration.
+   * The result is not inside a surrogate pair.
+   */
+  private int extendSyntaxRun(@NotNull HighlighterIterator iterator, int end, TextAttributes tokenAttributes) {
+    int runEnd = end;
+    TextAttributes otherAttributes = tokenAttributes; // tokenAttributes or the last other attributes that add nothing, so never null
+    while (isAhead(myEnd, runEnd)) {
+      if (myLexerIterator != null) {
+        runEnd = myLexerIterator.advanceOverAttributes(tokenAttributes, otherAttributes, myEnd);
+        if (!isAhead(myEnd, runEnd)) {
+          break;
+        }
+      }
+      step(iterator);
+      if (iterator.atEnd()) {
+        break;
+      }
+      TextAttributes attributes = iterator.getTextAttributes();
+      if (attributes != tokenAttributes && attributes != otherAttributes) {
+        if (!addsNothing(attributes)) {
+          break;
+        }
+        otherAttributes = attributes;
+      }
+      runEnd = tokenEnd(iterator);
+    }
+    return alignOffset(runEnd);
+  }
+
+  /**
+   * Says whether the attributes add nothing to a merge: no color, no effect, the plain font, and no font families.
+   */
+  private static boolean addsNothing(@Nullable TextAttributes attributes) {
+    return attributes != null && attributes.isEmpty() && !attributes.hasEffects();
+  }
+
+  /**
+   * Gives the offset where the current lexer token starts in the direction of the iteration.
+   */
+  private int tokenStart(@NotNull HighlighterIterator iterator) {
+    return myReverseIteration ? iterator.getEnd() : iterator.getStart();
+  }
+
+  /**
+   * Gives the offset where the current lexer token ends in the direction of the iteration.
+   */
+  private int tokenEnd(@NotNull HighlighterIterator iterator) {
+    return myReverseIteration ? iterator.getStart() : iterator.getEnd();
+  }
+
+  /**
+   * Moves the iterator to the next lexer token in the direction of the iteration.
+   */
+  private void step(@NotNull HighlighterIterator iterator) {
+    if (myReverseIteration) {
+      iterator.retreat();
+    } else {
+      iterator.advance();
+    }
+  }
+
+  /**
+   * Says whether the offset comes after the other offset in the direction of the iteration.
+   */
+  private boolean isAhead(int offset, int other) {
+    return myReverseIteration ? offset < other : offset > other;
   }
 
   private int getCaretEnd(int start) {
@@ -365,11 +795,19 @@ public final class IterationState {
     return myEnd;
   }
 
+  private boolean isInsideSurrogatePair(int offset) {
+    CharSequence chars = myChars;
+    return 0 < offset &&
+           offset < chars.length() &&
+           Character.isHighSurrogate(chars.charAt(offset - 1)) &&
+           Character.isLowSurrogate(chars.charAt(offset));
+  }
+
   private int getGuardedBlockEnd(int start) {
     int end = myEnd;
     assert myReverseIteration && start >= end || !myReverseIteration && start <= end;
 
-    if (myUseOnlyFullLineHighlighters) {
+    if (myGuardedBlocks == null) {
       return end;
     }
 
@@ -408,24 +846,39 @@ public final class IterationState {
                                : lessThan(myCaretData.selectionStart(myCurrentSelectionIndex, false), myStartOffset, !atBreak));
   }
 
-  private GuardedBlocksIndex buildGuardedBlocks(int start, int end) {
-    if (myUseOnlyFullLineHighlighters) {
+  private @Nullable GuardedBlocksIndex buildGuardedBlocks(@NotNull List<RangeMarker> guardedBlocks, int start, int end) {
+    if (guardedBlocks.isEmpty()) {
       return null;
     }
-    var guardedBlocks = new GuardedBlocksIndex.DocumentBuilder(myDocument);
+    var guardedBlocksIndex = new GuardedBlocksIndex.DocumentBuilder(myDocument, guardedBlocks);
     return myReverseIteration
-           ? guardedBlocks.build(end, start)
-           : guardedBlocks.build(start, end);
+           ? guardedBlocksIndex.build(end, start)
+           : guardedBlocksIndex.build(start, end);
   }
 
   private boolean isInDocumentGuardedBlock(boolean atBreak, boolean beforeBreak) {
-    if (myUseOnlyFullLineHighlighters || (atBreak && beforeBreak)) {
+    if (myGuardedBlocks == null) {
+      return false;
+    }
+    if (atBreak && !myReverseIteration) {
+      return isBreakGuarded();
+    }
+    if (atBreak && beforeBreak) {
       return false;
     }
     if (myReverseIteration) {
       return myGuardedBlocks.isGuarded(myStartOffset - 1);
     }
     return myGuardedBlocks.isGuarded(myStartOffset);
+  }
+
+  /**
+   * Says that a guarded block holds both sides of the break at the current offset: a soft wrap, or a line start.
+   */
+  private boolean isBreakGuarded() {
+    return myStartOffset > 0
+           && myGuardedBlocks.isGuarded(myStartOffset - 1)
+           && myGuardedBlocks.isGuarded(myStartOffset);
   }
 
   private static boolean lessThan(int x, int y, boolean orEquals) {
@@ -436,7 +889,7 @@ public final class IterationState {
     myDocumentHighlighters.advance();
     myEditorHighlighters.advance();
 
-    boolean fileEnd = myStartOffset == myDocument.getTextLength();
+    boolean fileEnd = myStartOffset == myDocument.length();
     for (int i = myCurrentHighlighters.size() - 1; i >= 0; i--) {
       RangeHighlighterEx highlighter = myCurrentHighlighters.get(i);
       if (myReverseIteration ?
@@ -517,12 +970,161 @@ public final class IterationState {
   }
 
   private void reinit() {
-    setAttributes(myMergedAttributes, false, false);
-    myLastBackgroundColor = myCurrentBackgroundColor;
-    myCurrentBackgroundColor = myMergedAttributes.getBackgroundColor();
+    if (myEditorRightAligned && myBackgroundLayers != null) {
+      // a right-aligned editor fills after the line end with the layers of the previous step
+      myLastBackgroundLayers = List.copyOf(myBackgroundLayers);
+    }
+    myBackgroundLayers = setAttributes(myMergedAttributes, false, false);
+    myStepComputed = true;
   }
 
-  private void setAttributes(@NotNull TextAttributes attributes, boolean atBreak, boolean beforeBreak) {
+  private void computeStep() {
+    if (!myStepComputed) {
+      reinit();
+    }
+  }
+
+  private void addAttributes(
+    @NotNull List<BackgroundLayer> layers,
+    @NotNull TextAttributes attributes,
+    @Nullable BackgroundLayer layer
+  ) {
+    myCachedAttributesList.add(attributes);
+    if (layer != null) {
+      layers.add(layer);
+    }
+  }
+
+  /**
+   * Inserts the attributes at {@code index} of the merge, and the layer at {@code layerIndex} of {@code layers}.
+   * An index of -1 adds at the end.
+   */
+  private void insertAttributes(
+    List<BackgroundLayer> layers,
+    TextAttributes attributes,
+    @Nullable BackgroundLayer layer,
+    int index,
+    int layerIndex
+  ) {
+    if (index < 0) {
+      addAttributes(layers, attributes, layer);
+      return;
+    }
+    myCachedAttributesList.add(index, attributes);
+    if (layer != null) {
+      layers.add(layerIndex, layer);
+    }
+  }
+
+  /**
+   * Gives the color of a background layer, or null when the color is absent or the iteration reads no background.
+   */
+  private @Nullable Color layerColor(@Nullable Color color) {
+    if (myUseOnlyFontOrForegroundAffectingHighlighters) {
+      return null;
+    }
+    return color;
+  }
+
+  /**
+   * Gives the layer of the selection, or null when the selection sets no background.
+   */
+  private @Nullable BackgroundLayer selectionLayer(@NotNull TextAttributes selection) {
+    if (mySelectionLayer == null) {
+      Color color = layerColor(selection.getBackgroundColor());
+      if (color != null) {
+        mySelectionLayer = BackgroundLayer.selection(color, myRoundedHighlighting, myHuggingHighlighting);
+      }
+    }
+    return mySelectionLayer;
+  }
+
+  /**
+   * Gives the layer of the fold placeholder, or null when the placeholder sets no background.
+   */
+  private @Nullable BackgroundLayer foldLayer(@NotNull TextAttributes fold) {
+    if (myFoldLayer == null) {
+      Color color = layerColor(fold.getBackgroundColor());
+      if (color != null) {
+        myFoldLayer = BackgroundLayer.foldPlaceholder(color, myRoundedHighlighting);
+      }
+    }
+    return myFoldLayer;
+  }
+
+  /**
+   * Gives the layer of a guarded block, or null when the scheme sets no read-only color.
+   */
+  private @Nullable BackgroundLayer guardLayer() {
+    if (myGuardLayer == null) {
+      Color color = layerColor(myReadOnlyColor);
+      if (color != null) {
+        myGuardLayer = BackgroundLayer.guardedBlock(color, myRoundedHighlighting, myHuggingHighlighting);
+      }
+    }
+    return myGuardLayer;
+  }
+
+  /**
+   * Gives the layer of the caret row, or null when the caret row sets no background.
+   */
+  private @Nullable BackgroundLayer caretRowLayer(@NotNull TextAttributes caret) {
+    if (myCaretRowLayer == null) {
+      Color color = layerColor(caret.getBackgroundColor());
+      if (color != null) {
+        myCaretRowLayer = BackgroundLayer.caretRow(color);
+      }
+    }
+    return myCaretRowLayer;
+  }
+
+  /**
+   * Gives the layer of these syntax attributes, or null when they set no background.
+   */
+  private @Nullable BackgroundLayer syntaxLayer(@NotNull TextAttributes syntax) {
+    if (mySyntaxAttributes != syntax) {
+      mySyntaxAttributes = syntax;
+      Color color = layerColor(syntax.getBackgroundColor());
+      if (color != null) {
+        mySyntaxLayer = BackgroundLayer.syntax(color, myRoundedHighlighting, myHuggingHighlighting);
+      } else {
+        mySyntaxLayer = null;
+      }
+    }
+    return mySyntaxLayer;
+  }
+
+  /**
+   * Gives the layer of this highlighter, or null when its attributes set no background.
+   */
+  private @Nullable BackgroundLayer highlighterLayer(@NotNull RangeHighlighterEx highlighter, @NotNull TextAttributes attributes) {
+    Color color = layerColor(attributes.getBackgroundColor());
+    if (color == null) {
+      return null;
+    }
+    return BackgroundLayer.highlighter(highlighter, color, myRoundedHighlighting, myHuggingHighlighting);
+  }
+
+  /**
+   * Gives the attributes of a guarded block of this iteration.
+   */
+  private @NotNull TextAttributes guardAttributes() {
+    if (myGuardAttributes == null) {
+      myGuardAttributes = new TextAttributes(null, myReadOnlyColor, null, EffectType.BOXED, Font.PLAIN);
+    }
+    return myGuardAttributes;
+  }
+
+  private @NotNull List<BackgroundLayer> setAttributes(@NotNull TextAttributes attributes, boolean atBreak, boolean beforeBreak) {
+    List<BackgroundLayer> layers;
+    List<BackgroundLayer> layersView;
+    if (atBreak) {
+      layers = myBreakLayers;
+      layersView = myBreakLayersView;
+    } else {
+      layers = myStepLayers;
+      layersView = myStepLayersView;
+    }
     boolean isInSelection = isInSelection(atBreak);
     boolean isInCaretRow = isInCaretRow(
       !myReverseIteration && (!atBreak || !beforeBreak),
@@ -530,39 +1132,30 @@ public final class IterationState {
     );
     boolean isInGuardedBlock = isInDocumentGuardedBlock(atBreak, beforeBreak);
 
-    TextAttributes syntax = myHighlighterIterator == null || myHighlighterIterator.atEnd()
-                            ? null
-                            : (atBreak && myStartOffset == (myReverseIteration ? myHighlighterIterator.getEnd() : myHighlighterIterator.getStart()))
-                              ? null
-                              : myHighlighterIterator.getTextAttributes();
+    TextAttributes syntax = atBreak && myStartOffset == mySyntaxRunStart ? null : mySyntaxRunAttributes;
     TextAttributes selection = getSelectionAttributes(isInSelection);
-    if (myShouldUseNewSelection && selection != null) {
-      selection = selection.clone();
-      selection.setBackgroundColor(null);
-    }
     TextAttributes caret = getCaretRowAttributes(isInCaretRow);
     TextAttributes fold = myCurrentFold != null ? myFoldTextAttributes : null;
-    TextAttributes guard = isInGuardedBlock
-                           ? new TextAttributes(null, myReadOnlyColor, null, EffectType.BOXED, Font.PLAIN)
-                           : null;
+    TextAttributes guard = isInGuardedBlock ? guardAttributes() : null;
 
     int size = myCurrentHighlighters.size();
     if (size > 1) {
       ContainerUtil.quickSort(myCurrentHighlighters, createByLayerThenByAttributesComparator(myColorsScheme));
     }
 
-    for (int i = 0; i < size; i++) {
-      RangeHighlighterEx highlighter = myCurrentHighlighters.get(i);
-      if (highlighter.getTextAttributes(myColorsScheme) == TextAttributes.ERASE_MARKER) {
-        syntax = null;
-      }
-    }
-
     List<TextAttributes> cachedAttributes = myCachedAttributesList;
     if (!cachedAttributes.isEmpty()) cachedAttributes.clear();
+    if (!layers.isEmpty()) layers.clear();
 
+    boolean syntaxErased = false;
+    int syntaxIndex = -1; // the index of the syntax attributes in cachedAttributes, or -1 for the end
+    int syntaxLayerIndex = -1; // the index of the syntax layer in layers, or -1 for the end
     for (int i = 0; i < size; i++) {
       RangeHighlighterEx highlighter = myCurrentHighlighters.get(i);
+      TextAttributes textAttributes = highlighter.getTextAttributes(myColorsScheme);
+      if (textAttributes == TextAttributes.ERASE_MARKER) {
+        syntaxErased = true;
+      }
       if (atBreak &&
           highlighter.getTargetArea() == HighlighterTargetArea.EXACT_RANGE &&
           myStartOffset == (myReverseIteration ? highlighter.getEndOffset() : highlighter.getStartOffset())) {
@@ -570,46 +1163,48 @@ public final class IterationState {
       }
       if (highlighter.getLayer() < HighlighterLayer.SELECTION) {
         if (selection != null) {
-          cachedAttributes.add(selection);
+          addAttributes(layers, selection, selectionLayer(selection));
           selection = null;
         }
       }
 
       if (fold != null && highlighter.getLayer() < HighlighterLayer.GUARDED_BLOCKS) {
-        cachedAttributes.add(fold);
+        addAttributes(layers, fold, foldLayer(fold));
         fold = null;
       }
 
       if (guard != null && highlighter.getLayer() < HighlighterLayer.GUARDED_BLOCKS) {
-        cachedAttributes.add(guard);
+        addAttributes(layers, guard, guardLayer());
         guard = null;
       }
 
       if (caret != null && highlighter.getLayer() < HighlighterLayer.CARET_ROW) {
-        cachedAttributes.add(caret);
+        addAttributes(layers, caret, caretRowLayer(caret));
         caret = null;
       }
 
-      if (syntax != null && highlighter.getLayer() < HighlighterLayer.SYNTAX) {
-        cachedAttributes.add(syntax);
-        syntax = null;
+      if (syntax != null && syntaxIndex < 0 && highlighter.getLayer() < HighlighterLayer.SYNTAX) {
+        syntaxIndex = cachedAttributes.size();
+        syntaxLayerIndex = layers.size();
       }
 
-      TextAttributes textAttributes = highlighter.getTextAttributes(myColorsScheme);
       if (textAttributes != null && textAttributes != TextAttributes.ERASE_MARKER) {
-        cachedAttributes.add(textAttributes);
+        addAttributes(layers, textAttributes, highlighterLayer(highlighter, textAttributes));
       }
     }
 
-    if (selection != null) cachedAttributes.add(selection);
-    if (fold != null) cachedAttributes.add(fold);
-    if (guard != null) cachedAttributes.add(guard);
-    if (caret != null) cachedAttributes.add(caret);
-    if (syntax != null) cachedAttributes.add(syntax);
+    if (selection != null) addAttributes(layers, selection, selectionLayer(selection));
+    if (fold != null) addAttributes(layers, fold, foldLayer(fold));
+    if (guard != null) addAttributes(layers, guard, guardLayer());
+    if (caret != null) addAttributes(layers, caret, caretRowLayer(caret));
+    if (syntax != null && !syntaxErased) {
+      insertAttributes(layers, syntax, syntaxLayer(syntax), syntaxIndex, syntaxLayerIndex);
+    }
 
     Color fore = null;
     Color back = isInGuardedBlock ? myReadOnlyColor : null;
-    @JdkConstants.FontStyle int fontType = Font.PLAIN;
+    @FontStyle int fontType = Font.PLAIN;
+    FontFamilies fontFamilies = null;
 
     TextAttributesEffectsBuilder effectsBuilder = null;
     for (int i = 0; i < cachedAttributes.size(); i++) {
@@ -627,6 +1222,10 @@ public final class IterationState {
         fontType = attrs.getFontType();
       }
 
+      if (fontFamilies == null) {
+        fontFamilies = attrs.getFontFamilies();
+      }
+
       if (attrs.hasEffects()) {
         if (effectsBuilder == null) {
           effectsBuilder = TextAttributesEffectsBuilder.create();
@@ -639,10 +1238,16 @@ public final class IterationState {
     if (back == null) back = myDefaultBackground;
     if (fontType == Font.PLAIN) fontType = myDefaultFontType;
 
-    attributes.setAttributesNoCache(fore, back, null, null, null, fontType);
-    if (effectsBuilder != null) {
-      effectsBuilder.applyTo(attributes);
+    if (effectsBuilder == null && myAttributesCache != null) {
+      myAttributesCache.apply(attributes, fore, back, fontType, fontFamilies);
     }
+    else {
+      attributes.setAttributesNoCache(fore, back, null, null, null, fontType, fontFamilies);
+      if (effectsBuilder != null) {
+        effectsBuilder.applyTo(attributes);
+      }
+    }
+    return layers.isEmpty() ? Collections.emptyList() : layersView;
   }
 
   private boolean isInCaretRow(boolean includeLineStart, boolean includeLineEnd) {
@@ -663,23 +1268,15 @@ public final class IterationState {
     return isInCaretRow ? myCaretRowAttributes : null;
   }
 
-  private Color getBreakBackgroundColor(boolean lineEnd) {
-    return getBreakAttributes(lineEnd).getBackgroundColor();
-  }
-
-  private boolean hasSoftWrap() {
-    return mySoftWrapModel.getSoftWrap(myStartOffset) != null;
-  }
-
   private int alignOffset(int offset) {
-    return DocumentUtil.alignToCodePointBoundary(myDocument, offset);
+    return isInsideSurrogatePair(offset) ? offset - 1 : offset;
   }
 
-  private int getAlignedStartOffset(RangeHighlighterEx highlighter) {
+  private int getAlignedStartOffset(@NotNull RangeHighlighterEx highlighter) {
     return alignOffset(highlighter.getAffectedAreaStartOffset());
   }
 
-  private int getAlignedEndOffset(RangeHighlighterEx highlighter) {
+  private int getAlignedEndOffset(@NotNull RangeHighlighterEx highlighter) {
     return alignOffset(highlighter.getAffectedAreaEndOffset());
   }
 
@@ -728,7 +1325,7 @@ public final class IterationState {
       return highlights;
     }
 
-    private RangeHighlighterEx firstAdvance() {
+    private @Nullable RangeHighlighterEx firstAdvance() {
       while (i < highlighters.length) {
         RangeHighlighterEx highlighter = highlighters[i++];
         if (!skipHighlighter(highlighter)) {
@@ -766,7 +1363,8 @@ public final class IterationState {
     }
 
     private void retreat(int offset) {
-      for (int j = i - 2; j >= 0; j--) {
+      int lastUsed = myNextHighlighter == null ? i - 1 : i - 2;
+      for (int j = lastUsed; j >= 0; j--) {
         RangeHighlighterEx highlighter = highlighters[j];
         if (skipHighlighter(highlighter)) continue;
         if (getAlignedStartOffset(highlighter) > offset) {
@@ -852,13 +1450,6 @@ public final class IterationState {
       return editorImpl.getEditorModel().getHighlighter();
     }
     return editor.getHighlighter();
-  }
-
-  private static SoftWrapModel getSoftWrapModel(@NotNull EditorEx editor) {
-    if (editor instanceof EditorImpl editorImpl) {
-      return editorImpl.getEditorModel().getSoftWrapModel();
-    }
-    return editor.getSoftWrapModel();
   }
 
   private static SelectionModel getSelectionModel(@NotNull EditorEx editor) {

@@ -9,10 +9,12 @@ import com.jetbrains.python.psi.PyGeneratorExpression;
 import com.jetbrains.python.psi.types.PyAnyType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 
+@ApiStatus.Internal
 public class PyGeneratorExpressionImpl extends PyComprehensionElementImpl implements PyGeneratorExpression {
   public PyGeneratorExpressionImpl(ASTNode astNode) {
     super(astNode);
@@ -28,8 +30,8 @@ public class PyGeneratorExpressionImpl extends PyComprehensionElementImpl implem
     final PyExpression resultExpr = getResultExpression();
     if (resultExpr != null) {
       return PyTypingTypeProvider.wrapInGeneratorType(getResultElementType(resultExpr, context), PyAnyType.getUnknown(),
-                                                             PyBuiltinCache.getInstance(this).getNoneType(),
-                                                             this);
+                                                      PyBuiltinCache.getInstance(this).getNoneTypeOrUnknown(),
+                                                      this);
     }
     return PyAnyType.getUnknown();
   }

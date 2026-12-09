@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
@@ -11,8 +12,8 @@ fleet_wasmjs_module(
     test_deps = [
         "@community//fleet/radixTrie:wasmjs_module_lib",
         "@community//fleet/test-runtime:wasmjs_module_lib",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
     visibility = ["//visibility:public"],
 )
@@ -28,16 +29,6 @@ create_kotlinc_options(
     x_context_parameters = True,
     x_jvm_default = "all-compatibility",
     x_lambdas = "class",
-)
-
-jvm_library(
-    name = "test",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "fleet.radixTrie.test",
-    visibility = ["//visibility:public"],
 )
 
 jvm_library(
@@ -58,26 +49,20 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":test"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//fleet/test-runtime",
-        "//fleet/test-runtime:test-runtime_test_lib",
         "//libraries/kotlinx/serialization/core",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
         "//fleet/radixTrie",
-        "//fleet/radixTrie:radixTrie_test_lib",
     ],
 )
 ### auto-generated section `build fleet.radixTrie.test` end
 
 ### auto-generated section `iml fleet.radixTrie.test` start
-exports_files(
-    [
-        "fleet.radixTrie.test.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.radixTrie.test",
+    target = "test_test_lib",
 )
 ### auto-generated section `iml fleet.radixTrie.test` end
 

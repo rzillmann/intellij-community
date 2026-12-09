@@ -5,7 +5,6 @@ import com.intellij.DynamicBundle.LanguageBundleEP
 import com.intellij.ide.plugins.DynamicPluginsValidators.IssueReporter
 import com.intellij.ide.plugins.cl.PluginClassLoader
 import com.intellij.ide.ui.UIThemeProvider
-import com.intellij.openapi.actionSystem.impl.canUnloadActionGroup
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.impl.BundledColorSchemeEPName
 import com.intellij.openapi.extensions.ExtensionPointDescriptor
@@ -80,7 +79,7 @@ internal object DynamicPluginsValidators {
   }
 
   fun IssueReporter.validateProductRulesPermitUnloading(group: RuntimeModuleGroup) {
-    validateProductRulesPermitDynamicLoadOrUnload(group)
+    validateProductRulesPermitDynamicLoadOrUnload()
     if (!RegistryManager.getInstance().`is`("ide.plugins.allow.unload")) {
       // TODO in previous impl, there was a check for (!allowLoadUnloadSynchronously(module)) which basically checks that the plugin
       //  affected only UI, this is not the case anymore (bad public contract otherwise)
@@ -97,7 +96,7 @@ internal object DynamicPluginsValidators {
   }
 
   fun IssueReporter.validateProductRulesPermitLoading(group: RuntimeModuleGroup) {
-    validateProductRulesPermitDynamicLoadOrUnload(group)
+    validateProductRulesPermitDynamicLoadOrUnload()
     if (!RegistryManager.getInstance().`is`("ide.plugins.allow.load")) {
       reportIssue(DynamicReconfigurationIsNotPossibleReason.of(
         "Dynamic loading of plugins is disabled by a registry option 'ide.plugins.allow.load'",
@@ -111,17 +110,9 @@ internal object DynamicPluginsValidators {
     }
   }
 
-  private fun IssueReporter.validateProductRulesPermitDynamicLoadOrUnload(group: RuntimeModuleGroup) {
+  private fun IssueReporter.validateProductRulesPermitDynamicLoadOrUnload() {
     if (InstalledPluginsState.getInstance().isRestartRequired) { // TODO maybe drop this flag eventually, should not exist (or at least shouldn't be used by platform stuff)
       reportIssue(DynamicReconfigurationIsNotPossibleReason.of("There are pending changes that require restart", null))
-    }
-    for (descriptor in group.sortedDescriptors) {
-      if (descriptor.productCode != null && !descriptor.isBundled && !PluginManagerCore.isDevelopedByJetBrains(descriptor)) {
-        reportIssue(DynamicReconfigurationIsNotPossibleReason.of(
-          "${descriptor.shortLogDescription} is a paid plugin, dynamic loading/unloading is not supported",
-          descriptor.getMainDescriptor()
-        ))
-      }
     }
   }
 
@@ -178,11 +169,10 @@ internal object DynamicPluginsValidators {
 
   fun IssueReporter.validateActionsCanBeUnloaded(descriptor: IdeaPluginDescriptorImpl) {
     for (action in descriptor.actions) {
-      val element = action.element
       val elementName = action.name
       val canUnload = elementName == ActionElement.ActionElementName.action ||
                       elementName == ActionElement.ActionElementName.reference ||
-                      (elementName == ActionElement.ActionElementName.group && canUnloadActionGroup(element))
+                      elementName == ActionElement.ActionElementName.group
       if (!canUnload) {
         reportIssue(DynamicReconfigurationIsNotPossibleReason.of(
           "${descriptor.shortLogDescription} cannot be dynamically unloaded because of the action element $action",
@@ -314,6 +304,7 @@ internal object DynamicPluginsValidators {
     validateScope: IssueReporter.(ContainerDescriptor) -> Unit,
   ) {
     validateScope(descriptor.appContainerDescriptor)
+    validateScope(descriptor.workspaceContainerDescriptor)
     validateScope(descriptor.projectContainerDescriptor)
     validateScope(descriptor.moduleContainerDescriptor)
   }

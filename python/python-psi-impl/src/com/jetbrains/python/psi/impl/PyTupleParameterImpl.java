@@ -3,18 +3,20 @@ package com.jetbrains.python.psi.impl;
 
 import com.intellij.lang.ASTNode;
 import com.intellij.navigation.ItemPresentation;
-import com.jetbrains.python.PyStubElementTypes;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.PythonDialectsTokenSetProvider;
 import com.jetbrains.python.psi.PyElementVisitor;
 import com.jetbrains.python.psi.PyParameter;
 import com.jetbrains.python.psi.PyTupleParameter;
 import com.jetbrains.python.psi.stubs.PyTupleParameterStub;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
  * Represents a tuple parameter as stubbed element.
  */
+@ApiStatus.Internal
 public class PyTupleParameterImpl extends PyBaseElementImpl<PyTupleParameterStub> implements PyTupleParameter {
 
   public PyTupleParameterImpl(ASTNode astNode) {
@@ -22,7 +24,7 @@ public class PyTupleParameterImpl extends PyBaseElementImpl<PyTupleParameterStub
   }
 
   public PyTupleParameterImpl(PyTupleParameterStub stub) {
-    super(stub, PyStubElementTypes.TUPLE_PARAMETER);
+    super(stub, PyElementTypes.TUPLE_PARAMETER);
   }
 
   @Override

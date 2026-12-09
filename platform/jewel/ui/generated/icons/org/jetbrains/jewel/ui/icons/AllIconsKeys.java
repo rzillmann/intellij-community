@@ -344,10 +344,10 @@ public final class AllIconsKeys {
     public static final @NotNull IntelliJIconKey MoveToRightTop = new IntelliJIconKey("actions/moveToRightTop.svg", "expui/actions/moveToRightTop.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
-    public static final @NotNull IntelliJIconKey MoveToTopLeft = new IntelliJIconKey("actions/moveToTopLeft.svg", "actions/moveToTopLeft.svg", AllIconsKeys.class);
+    public static final @NotNull IntelliJIconKey MoveToTopLeft = new IntelliJIconKey("actions/moveToTopLeft.svg", "expui/actions/moveToTopLeft.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
-    public static final @NotNull IntelliJIconKey MoveToTopRight = new IntelliJIconKey("actions/moveToTopRight.svg", "actions/moveToTopRight.svg", AllIconsKeys.class);
+    public static final @NotNull IntelliJIconKey MoveToTopRight = new IntelliJIconKey("actions/moveToTopRight.svg", "expui/actions/moveToTopRight.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey MoveToWindow = new IntelliJIconKey("actions/moveToWindow.svg", "expui/actions/moveToWindow.svg", AllIconsKeys.class);
@@ -399,6 +399,9 @@ public final class AllIconsKeys {
     /** 16x16 */
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey Play_last = new IntelliJIconKey("actions/play_last.svg", "expui/actions/playLast.svg", AllIconsKeys.class);
+    /** 16x16 */
+    @GeneratedFromIntelliJSources
+    public static final @NotNull IntelliJIconKey PlaySound = new IntelliJIconKey("expui/actions/playSound.svg", "expui/actions/playSound.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey PopFrame = new IntelliJIconKey("actions/popFrame.svg", "expui/actions/popFrame.svg", AllIconsKeys.class);
@@ -1540,6 +1543,9 @@ public final class AllIconsKeys {
     public static final @NotNull IntelliJIconKey CloseSmallHovered = new IntelliJIconKey("expui/general/closeSmallHovered.svg", "expui/general/closeSmallHovered.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
+    public static final @NotNull IntelliJIconKey CodeBrackets = new IntelliJIconKey("expui/general/codeBrackets.svg", "expui/general/codeBrackets.svg", AllIconsKeys.class);
+    /** 16x16 */
+    @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey CollapseComponent = new IntelliJIconKey("general/collapseComponent.svg", "expui/inline/collapse.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
@@ -1631,6 +1637,9 @@ public final class AllIconsKeys {
     /** 16x16 */
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey History = new IntelliJIconKey("expui/general/history.svg", "expui/general/history.svg", AllIconsKeys.class);
+    /** 16x16 */
+    @GeneratedFromIntelliJSources
+    public static final @NotNull IntelliJIconKey Home = new IntelliJIconKey("expui/general/home.svg", "expui/general/home.svg", AllIconsKeys.class);
     /** 16x16 */
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey ImplementingMethod = new IntelliJIconKey("general/implementingMethod.svg", "expui/general/showToImplement.svg", AllIconsKeys.class);
@@ -1929,14 +1938,6 @@ public final class AllIconsKeys {
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey ZoomOut = new IntelliJIconKey("general/zoomOut.svg", "general/zoomOut.svg", AllIconsKeys.class);
 
-    /** @deprecated to be removed, use Badge.alpha instead */
-    @SuppressWarnings("unused")
-    @Deprecated
-    @ScheduledForRemoval
-    /** 38x15 */
-    @GeneratedFromIntelliJSources
-    public static final @NotNull IntelliJIconKey Alpha = new IntelliJIconKey("general/alpha.svg", "general/alpha.svg", AllIconsKeys.class);
-
     /** @deprecated to be removed, use Badge.beta instead */
     @SuppressWarnings("unused")
     @Deprecated
@@ -1952,14 +1953,6 @@ public final class AllIconsKeys {
     /** 38x16 */
     @GeneratedFromIntelliJSources
     public static final @NotNull IntelliJIconKey New_badge = new IntelliJIconKey("general/new_badge.svg", "general/new_badge.svg", AllIconsKeys.class);
-
-    /** @deprecated to be removed, use Badge.trial instead */
-    @SuppressWarnings("unused")
-    @Deprecated
-    @ScheduledForRemoval
-    /** 32x16 */
-    @GeneratedFromIntelliJSources
-    public static final @NotNull IntelliJIconKey TrialBadge = new IntelliJIconKey("general/trialBadge.svg", "general/trialBadge.svg", AllIconsKeys.class);
   }
 
   @GeneratedFromIntelliJSources

@@ -2,6 +2,7 @@
 package com.jetbrains.python.run;
 
 import com.intellij.diagnostic.logging.LogConfigurationPanel;
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.execution.ExecutionBundle;
 import com.intellij.execution.configuration.AbstractRunConfiguration;
 import com.intellij.execution.configuration.EnvironmentVariablesComponent;
@@ -13,14 +14,10 @@ import com.intellij.execution.configurations.RuntimeConfigurationError;
 import com.intellij.execution.configurations.RuntimeConfigurationException;
 import com.intellij.execution.testframework.sm.runner.GeneralIdBasedToSMTRunnerEventsConvertor;
 import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleManager;
-import com.intellij.openapi.module.ModuleType;
 import com.intellij.openapi.options.SettingsEditor;
 import com.intellij.openapi.options.SettingsEditorGroup;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.projectRoots.Sdk;
-import com.intellij.openapi.roots.ModuleRootManager;
-import com.intellij.openapi.roots.ProjectRootManager;
 import com.intellij.openapi.util.InvalidDataException;
 import com.intellij.openapi.util.JDOMExternalizerUtil;
 import com.intellij.openapi.util.WriteExternalException;
@@ -31,12 +28,18 @@ import com.intellij.util.PathMappingSettings;
 import com.intellij.util.PlatformUtils;
 import com.intellij.util.xmlb.annotations.Transient;
 import com.jetbrains.python.PyBundle;
-import com.jetbrains.python.PythonModuleTypeBase;
+import com.jetbrains.python.module.PyModuleServiceKt;
+import com.intellij.python.pyproject.model.evolution.PyRunConfigurationInterpreter;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
+import com.intellij.python.sdk.backend.PythonInterpreterSdkBoundaryKt;
+import com.jetbrains.python.configuration.PyModuleInterpreterReader;
 import com.jetbrains.python.debugger.settings.PyDebuggerSettings;
+import com.jetbrains.python.project.PyProject;
+import com.jetbrains.python.project.PyProjectKt;
+import com.jetbrains.python.project.PyProjectRootsKt;
 import com.jetbrains.python.run.features.PyRunToolData;
 import com.jetbrains.python.sdk.PythonEnvUtil;
 import com.jetbrains.python.sdk.PythonSdkType;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import org.jdom.Element;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
@@ -49,6 +52,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static com.jetbrains.python.run.PythonScriptCommandLineState.getExpandedWorkingDir;
 import static com.jetbrains.python.run.features.PyRunToolExtKt.activeRunToolData;
@@ -60,12 +64,26 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   implements AbstractPythonRunConfigurationParams, CommandLinePatcher, RunProfileWithCompileBeforeLaunchOption {
   private static final String RUN_TOOL = "RUN_TOOL";
   private static final String RUN_AS_SCRIPT = "RUN_AS_SCRIPT";
+  /** The interpreter, as {@link PyRunConfigurationInterpreter#interpreterTextOf} states it. An older build ignores it. */
+  private static final String INTERPRETER = "INTERPRETER";
   private @Nullable Boolean useRunTool = null;
   private @Nullable Boolean runAsScript = null;
   private String myInterpreterOptions = "";
   private String myWorkingDirectory = "";
+  /** The stored {@code SDK_HOME} field of an older build. */
   private String mySdkHome = "";
-  private Sdk mySdk = null;
+  /**
+   * The interpreter of this run configuration, as {@link PyRunConfigurationInterpreter#interpreterTextOf} states it. It is
+   * resolved each time the interpreter is needed, because the registry is not ready when the configuration loads.
+   */
+  private @Nullable String myInterpreterText = null;
+  /** The stored {@code SDK_NAME} field of an older build. */
+  private @Nullable String myLegacySdkName = null;
+  /**
+   * The interpreter that the stored fields name, resolved once. It is not saved: the fields are. A {@code null} value is
+   * not kept, so a configuration read before the registry is ready resolves later.
+   */
+  private @Nullable PythonInterpreter myPythonInterpreter = null;
   private boolean myUseModuleSdk;
   private boolean myAddContentRoots = true;
   private boolean myAddSourceRoots = true;
@@ -105,10 +123,10 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   }
 
   public static List<Module> getValidModules(Project project) {
-    final Module[] modules = ModuleManager.getInstance(project).getModules();
     List<Module> result = new ArrayList<>();
-    for (Module module : modules) {
-      if (PythonSdkUtil.findPythonSdk(module) != null) {
+    for (PyProject pyProject : PyProjectKt.getPyProjects(project)) {
+      @SuppressWarnings("deprecation") Module module = pyProject.getResidesOnModule();
+      if (PyModuleInterpreterReader.findModuleInterpreterIfReady(module) != null) {
         result.add(module);
       }
     }
@@ -194,72 +212,62 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
     }
     else {
       if (!myUseModuleSdk) {
-        if (StringUtil.isEmptyOrSpaces(getSdkHome())) {
-          final Sdk projectSdk = ProjectRootManager.getInstance(getProject()).getProjectSdk();
-          if (projectSdk == null || !PythonSdkUtil.isPythonSdk(projectSdk)) {
-            throw new RuntimeConfigurationError(PyBundle.message("runcfg.unittest.no_sdk"));
-          }
+        if (!hasStoredInterpreter()) {
+          // No interpreter and no module interpreter: an interpreter belongs to a Python project, so there is nothing to run.
+          throw new RuntimeConfigurationError(PyBundle.message("runcfg.unittest.no_sdk"));
         }
-        // Only that the SDK is a Python one, which is what the project-SDK branch above checks too. Whether the
-        // interpreter actually runs is not asked here: this method runs on every validation pass of the run
-        // configuration editor, and answering it launches a process. A broken interpreter fails at launch instead,
-        // with the error the launch itself reports.
-        else if (mySdk == null || !PythonSdkUtil.isPythonSdk(mySdk)) {
+        // Only that the interpreter resolves. Whether it actually runs is not asked here: this method runs on every
+        // validation pass of the run configuration editor, and answering it launches a process. A broken interpreter fails
+        // at launch instead, with the error the launch itself reports.
+        else if (getPythonInterpreter() == null) {
           throw new RuntimeConfigurationError(PyBundle.message("runcfg.unittest.no_valid_sdk"));
         }
       }
       else {
-        Sdk sdk = PythonSdkUtil.findPythonSdk(getModule());
-        if (sdk == null) {
+        if (PyModuleInterpreterReader.findModuleInterpreterIfReady(getModule()) == null) {
           throw new RuntimeConfigurationError(PyBundle.message("runcfg.unittest.no_module_sdk"));
         }
       }
     }
   }
 
-  @Override
-  public String getSdkHome() {
-    if (mySdk != null) {
-      return mySdk.getHomePath();
-    }
-    String sdkHome = mySdkHome;
-    if (StringUtil.isEmptyOrSpaces(mySdkHome)) {
-      final Sdk projectJdk = PythonSdkUtil.findPythonSdk(getModule());
-      if (projectJdk != null) {
-        sdkHome = projectJdk.getHomePath();
-      }
-    }
-    return sdkHome;
-  }
-
+  /** The path of the Python binary of {@link #getPythonInterpreter()}, or {@code null} without an interpreter. */
   public @Nullable String getInterpreterPath() {
-    String sdkHome;
-    if (myUseModuleSdk) {
-      Sdk sdk = PythonSdkUtil.findPythonSdk(getModule());
-      if (sdk == null) return null;
-      sdkHome = sdk.getHomePath();
-    }
-    else if (mySdk != null) {
-      sdkHome = mySdk.getHomePath();
-    }
-    else {
-      sdkHome = getSdkHome();
-    }
-    return sdkHome;
+    final PythonInterpreter interpreter = getPythonInterpreter();
+    return interpreter != null ? PythonInterpreterExtKt.getBinaryPathString(interpreter) : null;
   }
 
+  /**
+   * The interpreter of the module when {@link #isUseModuleSdk()} is set, and otherwise the interpreter that this run
+   * configuration names itself, see {@link #getStoredInterpreter}. Without that, the interpreter of the module.
+   */
   @Override
   @Transient
-  public @Nullable Sdk getSdk() {
-    if (myUseModuleSdk) {
-      return PythonSdkUtil.findPythonSdk(getModule());
+  @ApiStatus.Internal
+  public @Nullable PythonInterpreter getPythonInterpreter() {
+    if (myUseModuleSdk || !hasStoredInterpreter()) {
+      return PyModuleInterpreterReader.findModuleInterpreterIfReady(getModule());
     }
-    else if (mySdk != null) {
-      return mySdk;
+    return getStoredInterpreter();
+  }
+
+  /** Whether the stored fields name an interpreter, also one that does not resolve yet. */
+  private boolean hasStoredInterpreter() {
+    return myPythonInterpreter != null || !StringUtil.isEmpty(myInterpreterText) || !StringUtil.isEmpty(myLegacySdkName) ||
+           !StringUtil.isEmptyOrSpaces(mySdkHome);
+  }
+
+  /**
+   * The interpreter that this run configuration names itself, without the module: the stored {@code INTERPRETER} field,
+   * or the legacy {@code SDK_NAME} and {@code SDK_HOME} fields of an older build. {@code null} before the registry is
+   * ready.
+   */
+  private @Nullable PythonInterpreter getStoredInterpreter() {
+    if (myPythonInterpreter == null) {
+      myPythonInterpreter = PyRunConfigurationInterpreter.findRunConfigurationInterpreterIfReady(
+        getProject(), getModule(), myInterpreterText, myLegacySdkName, mySdkHome);
     }
-    else {
-      return PythonSdkUtil.findSdkByPath(getSdkHome());
-    }
+    return myPythonInterpreter;
   }
 
   private @NotNull List<String> myEnvFiles = Collections.emptyList();
@@ -277,14 +285,13 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   @Override
   public void readExternal(@NotNull Element element) throws InvalidDataException {
     super.readExternal(element);
-    myInterpreterOptions = JDOMExternalizerUtil.readField(element, "INTERPRETER_OPTIONS");
+    myInterpreterOptions = JDOMExternalizerUtil.readField(element, "INTERPRETER_OPTIONS", "");
     readEnvs(element);
     mySdkHome = JDOMExternalizerUtil.readField(element, "SDK_HOME");
 
-    final String sdkName = JDOMExternalizerUtil.readField(element, "SDK_NAME");
-    if (sdkName != null) {
-      mySdk = PythonSdkUtil.findSdkByKey(sdkName);
-    }
+    myInterpreterText = JDOMExternalizerUtil.readField(element, INTERPRETER);
+    myLegacySdkName = JDOMExternalizerUtil.readField(element, "SDK_NAME");
+    myPythonInterpreter = null;
 
     var output = JDOMExternalizerUtil.readField(element, "ENV_FILES");
     myEnvFiles = output != null ? StringUtil.split(output, File.pathSeparator) : Collections.emptyList();
@@ -323,9 +330,26 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
     JDOMExternalizerUtil.writeField(element, "ENV_FILES", String.join(File.pathSeparator, myEnvFiles));
     JDOMExternalizerUtil.writeField(element, "INTERPRETER_OPTIONS", myInterpreterOptions);
     writeEnvs(element);
-    JDOMExternalizerUtil.writeField(element, "SDK_HOME", mySdkHome);
-    if (mySdk != null) {
-      JDOMExternalizerUtil.writeField(element, "SDK_NAME", mySdk.getName());
+    // A configuration of an older build has no text yet. It gets the text of the interpreter that its legacy fields name.
+    // A configuration that uses the interpreter of its module names none, so its shared file does not change.
+    final PythonInterpreter interpreter = myInterpreterText == null && !myUseModuleSdk ? getStoredInterpreter() : null;
+    final String interpreterText = interpreter != null ? PyRunConfigurationInterpreter.interpreterTextOf(getProject(), interpreter)
+                                                       : myInterpreterText;
+    if (!StringUtil.isEmpty(interpreterText)) {
+      JDOMExternalizerUtil.writeField(element, INTERPRETER, interpreterText);
+    }
+    // An older build reads the SDK by these fields. The legacy flow writes the SDK it holds, and an interpreter that does
+    // not resolve yet keeps the values that were read. The interpreter library flow writes back only what it read, so an
+    // older build keeps its interpreter and this build reads the INTERPRETER field.
+    final PythonInterpreter legacyInterpreter = PyRunConfigurationInterpreter.isLegacySdkWriteEnabled() ? getStoredInterpreter() : null;
+    final String sdkHome = legacyInterpreter != null ? PythonInterpreterExtKt.getLegacyTableSdkHome(legacyInterpreter) : null;
+    final String storedSdkHome = sdkHome != null ? sdkHome : mySdkHome;
+    if (!StringUtil.isEmpty(storedSdkHome)) {
+      JDOMExternalizerUtil.writeField(element, "SDK_HOME", storedSdkHome);
+    }
+    final String sdkName = legacyInterpreter != null ? PythonInterpreterExtKt.getLegacyTableSdkName(legacyInterpreter) : myLegacySdkName;
+    if (sdkName != null) {
+      JDOMExternalizerUtil.writeField(element, "SDK_NAME", sdkName);
     }
     JDOMExternalizerUtil.writeField(element, "WORKING_DIRECTORY", myWorkingDirectory);
     JDOMExternalizerUtil.writeField(element, "IS_MODULE_SDK", Boolean.toString(myUseModuleSdk));
@@ -349,13 +373,13 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   }
 
   @Override
-  public String getInterpreterOptions() {
+  public @NotNull String getInterpreterOptions() {
     return myInterpreterOptions;
   }
 
   @Override
-  public void setInterpreterOptions(String interpreterOptions) {
-    myInterpreterOptions = interpreterOptions;
+  public void setInterpreterOptions(@Nullable String interpreterOptions) {
+    myInterpreterOptions = StringUtil.notNullize(interpreterOptions);
   }
 
   @Override
@@ -369,14 +393,37 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   }
 
   @Override
-  public void setSdkHome(String sdkHome) {
-    mySdkHome = sdkHome;
-  }
-
-  @Override
   @Transient
   public void setSdk(@Nullable Sdk sdk) {
-    mySdk = sdk;
+    setPythonInterpreter(sdk != null ? PythonInterpreterSdkBoundaryKt.findPythonInterpreterIfReady(getProject(), sdk) : null);
+  }
+
+  /**
+   * Makes {@code sdkName} the legacy {@code SDK_NAME} field, for a converter of an older run configuration that names
+   * its SDK. The interpreter is looked up from it as from the field of an older build, see {@link #getStoredInterpreter}.
+   */
+  @ApiStatus.Internal
+  public void setLegacySdkName(@Nullable String sdkName) {
+    myLegacySdkName = sdkName;
+    myPythonInterpreter = null;
+  }
+
+  /**
+   * Makes {@code interpreter} the interpreter that this run configuration names itself, see {@link #getStoredInterpreter}.
+   * The value that {@link #getStoredInterpreter} has now changes nothing. An editor gives that value back, and before the
+   * registry is ready it is {@code null}, which must not clear the stored fields.
+   */
+  @Override
+  @ApiStatus.Internal
+  public void setPythonInterpreter(@Nullable PythonInterpreter interpreter) {
+    if (Objects.equals(interpreter, getStoredInterpreter())) return;
+    myPythonInterpreter = interpreter;
+    myInterpreterText = interpreter != null ? PyRunConfigurationInterpreter.interpreterTextOf(getProject(), interpreter) : null;
+    // The interpreter library flow keeps the legacy fields for an older build, see writeExternal.
+    if (PyRunConfigurationInterpreter.isLegacySdkWriteEnabled()) {
+      myLegacySdkName = null;
+      mySdkHome = "";
+    }
   }
 
   @Override
@@ -420,8 +467,7 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
     target.setEnvs(new LinkedHashMap<>(source.getEnvs()));
     target.setInterpreterOptions(source.getInterpreterOptions());
     target.setPassParentEnvs(source.isPassParentEnvs());
-    target.setSdkHome(source.getSdkHome());
-    target.setSdk(source.getSdk());
+    target.setPythonInterpreter(source.getPythonInterpreter());
     target.setWorkingDirectory(source.getWorkingDirectory());
     target.setModule(source.getModule());
     target.setUseModuleSdk(source.isUseModuleSdk());
@@ -442,10 +488,10 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   @ApiStatus.Internal
   public void patchCommandLine(GeneralCommandLine commandLine) {
     final String interpreterPath = getInterpreterPath();
-    Sdk sdk = getSdk();
-    if (sdk != null && interpreterPath != null) {
+    PythonInterpreter interpreter = getPythonInterpreter();
+    if (interpreter != null && interpreterPath != null) {
       patchCommandLineFirst(commandLine, interpreterPath);
-      patchCommandLineForVirtualenv(commandLine, sdk);
+      patchCommandLineForVirtualenv(commandLine, interpreter);
     }
   }
 
@@ -461,8 +507,10 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   /**
    * Alters PATH so that a virtualenv is activated, if present.
    */
-  protected void patchCommandLineForVirtualenv(@NotNull GeneralCommandLine commandLine, @NotNull Sdk sdk) {
-    PythonSdkType.patchCommandLineForVirtualenv(commandLine, sdk);
+  @ApiStatus.Internal
+  protected void patchCommandLineForVirtualenv(@NotNull GeneralCommandLine commandLine, @NotNull PythonInterpreter interpreter) {
+    PythonSdkType.applyActivationEnvironment(commandLine.getEnvironment(),
+                                             PythonInterpreterExtKt.activationEnvironmentBlocking(interpreter).getSuccessOrNull());
   }
 
   protected void setUnbufferedEnv() {
@@ -474,7 +522,7 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
   @Override
   public boolean isExcludeCompileBeforeLaunchOption() {
     final Module module = getModule();
-    return module == null || ModuleType.get(module) instanceof PythonModuleTypeBase;
+    return module == null || PyModuleServiceKt.isPythonModule(module);
   }
 
   public boolean canRunWithCoverage() {
@@ -507,8 +555,12 @@ public abstract class AbstractPythonRunConfiguration<T extends AbstractPythonRun
     if (module == null) {
       return null;
     }
-    final VirtualFile[] roots = ModuleRootManager.getInstance(module).getContentRoots();
-    return roots.length > 0 ? roots[0].getPath() : null;
+    final PyProject pyProject = PyProjectRootsKt.getPyProject(module);
+    if (pyProject == null) {
+      return null;
+    }
+    final List<VirtualFile> roots = PyProjectRootsKt.getContentRoots(pyProject);
+    return !roots.isEmpty() ? roots.getFirst().getPath() : null;
   }
 
   @Override

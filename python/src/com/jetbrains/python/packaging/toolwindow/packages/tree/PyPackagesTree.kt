@@ -14,6 +14,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.python.processOutput.common.ProcessOutputTopic
 import com.intellij.python.requirements.pyRequirement
+import com.intellij.python.sdk.backend.isReadOnly
 import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.ClientProperty
 import com.intellij.ui.hover.TreeHoverListener
@@ -46,7 +47,6 @@ import com.jetbrains.python.packaging.toolwindow.packages.tree.renderers.trailin
 import com.jetbrains.python.packaging.toolwindow.ui.PyInstallPackageDialog
 import com.jetbrains.python.packaging.toolwindow.ui.showChangeVersionPopup
 import com.jetbrains.python.packaging.utils.PyPackageCoroutine
-import com.jetbrains.python.sdk.isReadOnly
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.AWTEvent
@@ -57,11 +57,11 @@ import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.FocusListener
 import java.awt.event.MouseEvent
+import javax.swing.JTree
 import javax.swing.event.TreeExpansionEvent
 import javax.swing.event.TreeExpansionListener
 import javax.swing.event.TreeSelectionListener
 import javax.swing.plaf.basic.BasicTreeUI
-import javax.swing.JTree
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreeCellRenderer
@@ -94,20 +94,10 @@ internal class PyPackagesTree(
     }
 
   /**
-   * Names that should render with the Python module glyph instead of the package glyph — uv/poetry
-   * workspace members plus JPS modules that carry their own `pyproject.toml`. Populated by
-   * [PyPackagingToolWindowService.refreshInstalledPackagesImpl] alongside [items] so the renderer
-   * can flip icons per-cell without re-querying the workspace on every paint. Kept as a plain
-   * mutable set because updates happen on EDT during refresh and reads happen on EDT during paint.
-   */
-  @set:RequiresEdt
-  var moduleAliasNames: Set<String> = emptySet()
-
-  /**
    * Service-side seeded sorted match list (cross-repo merge + global priority sort). Tree's
    * [loadMore] paginates this list visually so the on-scroll order matches the install dialog.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun primeSortedMatches(sortedAll: List<DisplayablePackage>) {
     sortedAllMatches = sortedAll
   }
@@ -336,7 +326,9 @@ internal class PyPackagesTree(
       is RequirementPackage -> controller.packageSelected(pkg)
       is WorkspaceMember -> controller.packageSelected(pkg)
       is LoadingNode, is DependencyGroupNode, is UndeclaredPackagesGroup,
-      is ModuleDependencyDisplayablePackage -> {}
+      is ModuleDependencyDisplayablePackage,
+        -> {
+      }
     }
   }
 
@@ -477,17 +469,18 @@ internal class PyPackagesTree(
     else PyBundle.message("python.packaging.installing.package", pkg.name)
 
   private fun installPackage(pkg: InstallablePackage) {
-    val spec = pkg.repository.findPackageSpecification(pyRequirement(pkg.name, null)) ?: return
-    val installRequest = PythonPackageInstallRequest.ByRepositoryPythonPackageSpecifications(listOf(spec))
-    val interpreter = packagingService.currentInterpreter ?: return
-    // Reject a repeated click while this package is already installing on this interpreter — otherwise every
-    // click fires another heavy install coroutine (PY-91529). The renderer greys the link in parallel.
-    val key = PyPackagingToolWindowService.packageKey(pkg.name)
-    // Own the trace rather than letting the service open a nested one: the uuid stored next to the key
-    // has to be the one the spawned pip / uv process reports, or clicking the spinner finds nothing.
-    val trace = TraceContext(PyBundle.message("python.packaging.installing.package", pkg.name), null)
-    if (!packagingService.markInstalling(interpreter, key, trace.uuid.toString())) return
     PyPackageCoroutine.launch(project, Dispatchers.IO) {
+      val spec = pkg.repository.findPackageSpecification(pyRequirement(pkg.name, null)) ?: return@launch
+      val installRequest = PythonPackageInstallRequest.ByRepositoryPythonPackageSpecifications(listOf(spec))
+      val interpreter = packagingService.currentInterpreter ?: return@launch
+      // Reject a repeated click while this package is already installing on this interpreter — otherwise every
+      // click fires another heavy install coroutine (PY-91529). The renderer greys the link in parallel.
+      val key = PyPackagingToolWindowService.packageKey(pkg.name)
+      // Own the trace rather than letting the service open a nested one: the uuid stored next to the key
+      // has to be the one the spawned pip / uv process reports, or clicking the spinner finds nothing.
+      val trace = TraceContext(PyBundle.message("python.packaging.installing.package", pkg.name), null)
+      if (!packagingService.markInstalling(interpreter, key, trace.uuid.toString())) return@launch
+
       try {
         packagingService.installPackage(installRequest, trace = trace)
       }
@@ -529,7 +522,7 @@ internal class PyPackagesTree(
    * [primeSortedMatches]. No network round-trip, no re-sort — items appear in the exact order
    * the install dialog shows them.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun loadMore() {
     if (pendingMore <= 0) return
     val sorted = sortedAllMatches ?: return
@@ -593,14 +586,15 @@ internal class PyPackagesTree(
 
   private fun getTextForCopy(): String? = when (val pkg = selectedItem()) {
     is InstalledPackage, is InstallablePackage, is RequirementPackage, is WorkspaceMember,
-    is ModuleDependencyDisplayablePackage -> pkg.name
+    is ModuleDependencyDisplayablePackage,
+      -> pkg.name
     is LoadingNode, is DependencyGroupNode, is UndeclaredPackagesGroup, null -> null
   }
 }
 
 internal fun interface PyPackagesTreeListener {
   /** Called on EDT when the visible tree row layout changes (items set, expanded, collapsed). */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun onTreeStructureChanged()
 }
 

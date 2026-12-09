@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,48 +23,27 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/backend",
+        "//libraries/netty/codec-http:libraries-netty-codec-http",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/gson",
         "//platform/util",
         "//platform/platform-impl:ide-impl",
-        "//libraries/netty/codec-http:libraries-netty-codec-http",
         "//libraries/fastutil",
         "//libraries/netty/buffer",
-    ],
-)
-
-jvm_library(
-    name = "protocol-reader-runtime_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.scriptDebugger.protocolReaderRuntime",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":protocol-reader-runtime",
-        "//libraries/gson:gson_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//libraries/netty/codec-http:libraries-netty-codec-http_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//libraries/netty/buffer:buffer_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.scriptDebugger.protocolReaderRuntime` end
 
 ### auto-generated section `iml intellij.platform.scriptDebugger.protocolReaderRuntime` start
-exports_files(
-    [
-        "intellij.platform.scriptDebugger.protocolReaderRuntime.iml",
-        "resources/intellij.platform.scriptDebugger.protocolReaderRuntime.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.scriptDebugger.protocolReaderRuntime",
+    descriptors = ["resources/intellij.platform.scriptDebugger.protocolReaderRuntime.xml"],
+    target = "protocol-reader-runtime",
 )
 ### auto-generated section `iml intellij.platform.scriptDebugger.protocolReaderRuntime` end

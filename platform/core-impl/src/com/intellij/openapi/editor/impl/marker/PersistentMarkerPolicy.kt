@@ -6,17 +6,16 @@ import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.impl.lineDiff
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot.MarkerEntry
 import com.intellij.util.diff.FilesTooBigForDiffException
-import org.jetbrains.annotations.ApiStatus
 
 /**
  * Range-marker policy that attempts to retain a marker through large replacements by translating its line and column
  * coordinates through a line diff. If diff translation is unavailable, it falls back to [DefaultMarkerPolicy].
  */
-@ApiStatus.Internal
 object PersistentMarkerPolicy : MarkerPolicy {
   override val isPersistent: Boolean
     get() = true
 
+  /** Reports whether a root with persistent markers must visit the entries to apply this edit. */
   fun requiresFullTraversal(
       patch: DocumentPatch,
       beforeText: DocumentText,
@@ -33,20 +32,24 @@ object PersistentMarkerPolicy : MarkerPolicy {
       return DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
     }
     val translated = translate(entry, patch, beforeText, afterText)
-    return if (translated != null) {
-      MarkerTransformResult(translated)
+    return if (translated.isValid) {
+      translated
     }
     else {
       DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
     }
   }
 
+  /**
+   * Translates the marker's start and end lines through the diff and preserves their columns.
+   * Returns an invalid result when translation fails or produces an invalid range.
+   */
   private fun translate(
       entry: MarkerEntry,
       patch: DocumentPatch,
       beforeText: DocumentText,
       afterText: DocumentText,
-  ): MarkerEntry? {
+  ): MarkerTransformResult {
     val startLine = beforeText.lineNumber(entry.nodeStart)
     val endLine = beforeText.lineNumber(entry.nodeEnd)
     val startColumn = entry.nodeStart - beforeText.lineStartOffset(startLine)
@@ -62,22 +65,23 @@ object PersistentMarkerPolicy : MarkerPolicy {
       translatedEndLine = lineDiff.translateLineStrict(endLine, changeStartLine, afterChars)
     }
     catch (_: FilesTooBigForDiffException) {
-      return null
+      return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
     }
-    if (translatedStartLine !in 0..<afterText.lineCount()) return null
-    if (translatedEndLine !in 0..<afterText.lineCount()) return null
+    if (translatedStartLine !in 0..<afterText.lineCount()) return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
+    if (translatedEndLine !in 0..<afterText.lineCount()) return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
 
     val startOffset = afterText.lineStartOffset(translatedStartLine) + startColumn
-    if (startOffset >= afterText.length()) return null
+    if (startOffset >= afterText.length()) return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
     val endOffset = afterText.lineStartOffset(translatedEndLine) + endColumn
-    if (endOffset > afterText.length() || endOffset < startOffset) return null
-    if (translatedEndLine < translatedStartLine) return null
-    if (translatedStartLine == translatedEndLine && endColumn < startColumn) return null
+    if (endOffset > afterText.length() || endOffset < startOffset) return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
+    if (translatedEndLine < translatedStartLine) return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
+    if (translatedStartLine == translatedEndLine && endColumn < startColumn) return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
 
-    return entry.copy(nodeStart = startOffset, nodeEnd = endOffset)
+    return MarkerTransformResult(startOffset, endOffset)
   }
 
-  private fun MarkerEntry.shouldTranslateViaDiff(
+  /** Uses the diff for whole-document replacements and for large edits that strictly overlap the marker. */
+  internal fun MarkerEntry.shouldTranslateViaDiff(
       patch: DocumentPatch,
       beforeText: DocumentText,
       afterText: DocumentText,

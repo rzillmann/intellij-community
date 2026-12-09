@@ -23,6 +23,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.platform.util.coroutines.childScope
+import git4idea.changes.GitBranchComparisonResult
 import git4idea.changes.GitTextFilePatchWithHistory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -37,10 +38,11 @@ import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.plugins.gitlab.api.dto.GitLabUserDTO
 import org.jetbrains.plugins.gitlab.data.GitLabImageLoader
 import org.jetbrains.plugins.gitlab.mergerequest.GitLabMergeRequestsPreferences
+import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabLocalRepository
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequest
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestChanges
 import org.jetbrains.plugins.gitlab.mergerequest.data.loadRevisionsAndParseChanges
-import org.jetbrains.plugins.gitlab.mergerequest.ui.createDiffDataFlow
+import org.jetbrains.plugins.gitlab.mergerequest.ui.GitLabInlayDiffDataUtil
 import org.jetbrains.plugins.gitlab.mergerequest.ui.diff.DiffDataMappedGitLabMergeRequestDiffInlayViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.diff.GitLabMergeRequestDiffDiscussionViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.diff.GitLabMergeRequestDiffDraftNoteViewModel
@@ -89,12 +91,13 @@ internal class GitLabMergeRequestDiffProcessorViewModelImpl(
   parentCs: CoroutineScope,
   currentUser: GitLabUserDTO,
   private val mergeRequest: GitLabMergeRequest,
+  private val localRepository: GitLabLocalRepository,
   private val discussionsContainer: GitLabMergeRequestDiscussionsViewModels,
   private val avatarIconsProvider: IconsProvider<GitLabUserDTO>,
   private val imageLoader: GitLabImageLoader,
 ) : GitLabMergeRequestDiffViewModel, GitLabMergeRequestReviewViewModelBase(
   parentCs.childScope("GitLab Merge Request Diff Review VM"),
-  project, currentUser, mergeRequest,
+  project, localRepository, currentUser, mergeRequest,
   project.service<GitLabMergeRequestsPreferences>().diffReviewViewOption
 ) {
   private val preferences = project.service<GitLabMergeRequestsPreferences>()
@@ -136,7 +139,7 @@ internal class GitLabMergeRequestDiffProcessorViewModelImpl(
     discussionsContainer.discussions.transformConsecutiveSuccesses {
       map { list ->
         list.map { vm ->
-          val diffDataFlow = createDiffDataFlow(vm.position, selectedChanges)
+          val diffDataFlow = GitLabInlayDiffDataUtil.createDiffDataFlow(vm.position, selectedChanges)
           GitLabMergeRequestDiffDiscussionViewModel(vm, diffDataFlow, discussionsViewOption)
         }
       }
@@ -145,7 +148,7 @@ internal class GitLabMergeRequestDiffProcessorViewModelImpl(
     discussionsContainer.draftNotes.transformConsecutiveSuccesses {
       map { list ->
         list.map { vm ->
-          val diffDataFlow = createDiffDataFlow(vm.position, selectedChanges)
+          val diffDataFlow = GitLabInlayDiffDataUtil.createDiffDataFlow(vm.position, selectedChanges)
           GitLabMergeRequestDiffDraftNoteViewModel(vm, diffDataFlow, discussionsViewOption)
         }
       }
@@ -154,7 +157,7 @@ internal class GitLabMergeRequestDiffProcessorViewModelImpl(
   override val newDiscussions: NewDiscussionsFlow =
     discussionsContainer.newDiscussions.map { newDiscussions ->
       newDiscussions.map { vm ->
-        val diffDataFlow = createDiffDataFlow(vm.position.mapState { it.position }, selectedChanges)
+        val diffDataFlow = GitLabInlayDiffDataUtil.createDiffDataFlow(vm.position.mapState { it.position }, selectedChanges)
         GitLabMergeRequestDiffNewDiscussionViewModel(vm, diffDataFlow, discussionsViewOption)
       }
     }.stateInNow(cs, emptyList())
@@ -217,17 +220,18 @@ internal class GitLabMergeRequestDiffProcessorViewModelImpl(
             LOG.warn("Empty patch for change $change")
             return@mapScoped null
           }
-          createChangeVm(change, patchWithHistory)
+          createChangeVm(changes, change, patchWithHistory)
         }.stateIn(cs, SharingStarted.WhileSubscribed(5.minutes, ZERO), null)
     }
 
   private fun CoroutineScope.createChangeVm(
+    parsedChanges: GitBranchComparisonResult,
     change: RefComparisonChange,
     diffData: GitTextFilePatchWithHistory,
   ) =
     GitLabMergeRequestDiffReviewViewModelImpl(
       project, this,
-      mergeRequest, diffData, change,
+      mergeRequest, localRepository, parsedChanges, diffData, change,
       this@GitLabMergeRequestDiffProcessorViewModelImpl,
       discussionsContainer, discussionsViewOption, avatarIconsProvider,
       imageLoader

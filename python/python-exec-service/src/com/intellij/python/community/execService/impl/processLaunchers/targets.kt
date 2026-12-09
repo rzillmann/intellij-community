@@ -7,6 +7,7 @@ import com.intellij.execution.ExecutionException
 import com.intellij.execution.Platform
 import com.intellij.execution.process.LocalPtyOptions
 import com.intellij.execution.target.FullPathOnTarget
+import com.intellij.execution.target.HostPort
 import com.intellij.execution.target.PathMapping
 import com.intellij.execution.target.TargetEnvironment
 import com.intellij.execution.target.TargetEnvironmentRequest
@@ -34,6 +35,7 @@ import com.intellij.python.community.execService.impl.PathMapper
 import com.intellij.python.community.execService.impl.PyExecBundle
 import com.intellij.python.community.execService.impl.TargetEnvironmentRequestHandler
 import com.intellij.python.community.execService.impl.Uploader
+import com.intellij.python.community.execService.impl.toMap
 import com.intellij.python.community.execService.impl.resolveAgainst
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.jetbrains.python.Result
@@ -89,7 +91,19 @@ internal suspend fun createProcessLauncherOnTarget(
       add(it)
     }
   }
-  val uploadRoots = TargetEnvironmentRequestHandler.mapUploadRoots(request, dirsToMap, workingDir)
+  val dirsToUpload = launchRequest.args.localArgs.mapNotNullTo(mutableSetOf()) { localArg ->
+    when (localArg) {
+      is Arg.FileArg -> localArg.file.parent
+      is Arg.DirArg -> localArg.root.takeIf { localArg.upload }
+    }
+  } + setOfNotNull(workingDir)
+  val dirsWithoutUpload = dirsToMap - dirsToUpload
+  val uploadRoots = try {
+    TargetEnvironmentRequestHandler.mapUploadRoots(request, dirsToMap, workingDir)
+  }
+  catch (e: ExecutionException) {
+    return@withContext Result.failure(ExecuteGetProcessError.EnvironmentError(MessageError(e.localizedMessage ?: e.toString())))
+  }
   request.uploadVolumes.addAll(uploadRoots.map { it.value.root })
 
   // Setup download roots if download is requested
@@ -107,6 +121,10 @@ internal suspend fun createProcessLauncherOnTarget(
     request.downloadVolumes.addAll(downloadRoots)
   }
 
+  for (port in launchRequest.portsToForward) {
+    request.targetPortBindings += TargetEnvironment.TargetPortBinding(null, port.toInt())
+  }
+
   val targetEnv = try {
     request.prepareEnvironment(TargetProgressIndicator.EMPTY)
   }
@@ -119,7 +137,15 @@ internal suspend fun createProcessLauncherOnTarget(
     return@withContext Result.failure(ExecuteGetProcessError.EnvironmentError(MessageError("Failed to start environment due to ${e.localizedMessage}")))
   }
   val workingDirOnTarget = workingDir?.let { targetEnv.getTargetPaths(it.pathString).firstOrNull() ?: it.pathString }
-  val uploadConfig = launchRequest.uploadConfig
+  val forwardedPorts = launchRequest.portsToForward.associateWith { port ->
+    // A target that shares the network of the IDE, such as the local one, does not bind the port. Then the port stays as it is.
+    targetEnv.targetPortBindings[TargetEnvironment.TargetPortBinding(null, port.toInt())]?.localEndpoint
+    ?: HostPort(LOOPBACK_ADDRESS, port.toInt())
+  }
+  // A null config copies the full working directory, and the copy can delete the files that only the target has.
+  // A sync folder can have such files, for example a remote .venv, so it gets the empty config.
+  val isWorkingDirSyncFolder = workingDir != null && uploadRoots[workingDir]?.isSyncFolder == true
+  val uploadConfig = launchRequest.uploadConfig ?: UploadConfig().takeIf { isWorkingDirSyncFolder }
   if (uploadConfig?.ensureWorkingDirectoryExists == true && workingDirOnTarget != null) {
     ensureTargetDirectoryExists(targetEnv, request, workingDirOnTarget).getOr { failure ->
       targetEnv.shutdown()
@@ -127,6 +153,8 @@ internal suspend fun createProcessLauncherOnTarget(
     }
   }
   for (volume in targetEnv.uploadVolumes.values) {
+    // A directory from `Args.addLocalDirWithoutUpload` gets a target path, but no file.
+    if (volume.localRoot in dirsWithoutUpload) continue
     val skipUploading = uploadRoots[volume.localRoot]?.uploadVolumeExplicitly == false
     if (!skipUploading) { // Volume explicitly marked as non-uploadable, i.e.: helpers (they are uploaded by handlers)
       uploadVolume(volume, workingDir, uploadConfig, launchRequest.args.localArgs)
@@ -146,13 +174,15 @@ internal suspend fun createProcessLauncherOnTarget(
   }
 
   val (args, env) = launchRequest.args.getArgsAndEnv(object : Uploader {
-    override suspend fun uploadFile(localFile: Path): FullPathOnTarget =
-      getRemotePath(localFile)
+    override suspend fun uploadFile(localFile: Path): Result<FullPathOnTarget, MessageError> =
+      Result.success(getRemotePath(localFile))
 
-    override suspend fun uploadDir(localDir: Directory): PathMapper = PathMapper { entry ->
-      getRemotePath(entry.resolveAgainst(localDir))
-    }
-  })
+    // The upload loop above already copies no file of a directory with `upload` false.
+    override suspend fun uploadDir(localDir: Directory, upload: Boolean): Result<PathMapper, MessageError> =
+      Result.success(PathMapper { entry ->
+        getRemotePath(entry.resolveAgainst(localDir))
+      })
+  }).getOr { return@withContext Result.failure(ExecuteGetProcessError.EnvironmentError(it.error)) }
 
   val exePath: FullPathOnTarget
   val cmdLine = TargetedCommandLineBuilder(request).also { commandLineBuilder ->
@@ -179,7 +209,7 @@ internal suspend fun createProcessLauncherOnTarget(
       Platform.UNIX -> EelOsFamily.Posix
       Platform.WINDOWS -> EelOsFamily.Windows
     }
-    for ((k, v) in launchRequest.getEnvMergingWithPathVars(env, osFamily)) {
+    for ((k, v) in (launchRequest.env + env).toMap(osFamily)) {
       commandLineBuilder.addEnvironmentVariable(k, v)
     }
   }.build()
@@ -190,7 +220,8 @@ internal suspend fun createProcessLauncherOnTarget(
                                                                                             targetEnv,
                                                                                             cmdLine,
                                                                                             downloadConfig,
-                                                                                            dirsToDownload)))
+                                                                                            dirsToDownload),
+                                                    forwardedPorts = forwardedPorts))
 }
 
 private fun uploadVolume(
@@ -204,7 +235,7 @@ private fun uploadVolume(
     val localPathsInWorkingDir = localArgs.mapNotNull { localArg ->
       when (localArg) {
         is Arg.FileArg -> localArg.file.takeIf { it.parent == workingDir }
-        is Arg.DirArg -> localArg.root.takeIf { it.startsWith(workingDir) }
+        is Arg.DirArg -> localArg.root.takeIf { localArg.upload && it.startsWith(workingDir) }
       }
     }
     val localRelativePaths = localPathsInWorkingDir.map { workingDir.relativize(it).pathString.ifEmpty { "." } }
@@ -303,10 +334,15 @@ private class TargetProcessCommands(
     if (downloadConfig == null) return
     val workingDirOnTarget = info.cwd ?: return
 
-    targetEnv.downloadVolumes.forEach { (_, volume) ->
-      if (!workingDirOnTarget.startsWith(volume.targetRoot)) return@forEach
-      val downloadRelativeDir = computeDownloadRelativeDir(workingDirOnTarget, volume.targetRoot)
-      val paths = downloadConfig.relativePaths.takeIf { it.isNotEmpty() } ?: listOf(".")
+    val volumesWithWorkingDir = targetEnv.downloadVolumes.values.mapNotNull { volume ->
+      computeDownloadRelativeDir(workingDirOnTarget, volume.targetRoot)?.let { volume to it }
+    }
+    if (volumesWithWorkingDir.isEmpty()) {
+      logger.warn("No download volume for $workingDirOnTarget, volumes: ${targetEnv.downloadVolumes.values.map { it.targetRoot }}")
+      return
+    }
+    val paths = downloadConfig.relativePaths.takeIf { it.isNotEmpty() } ?: listOf(".")
+    for ((volume, downloadRelativeDir) in volumesWithWorkingDir) {
       for (path in paths) {
         volume.downloadAndLogError(downloadRelativeDir + path)
       }
@@ -400,10 +436,19 @@ fun measureUploadTime(@RequiresBackgroundThread upload: () -> Unit, genMessage: 
  * Returns an empty string when the working dir *is* the volume root (the common single-module
  * case) so `download` receives just the plain relative path (e.g. `pyproject.toml`); otherwise the
  * subpath with a trailing `/`. Never returns an absolute path.
+ *
+ * Returns null when [workingDirOnTarget] is not in [targetRoot].
+ * A trailing `/` of a path does not change the result. The target path of a volume root has one.
  */
-internal fun computeDownloadRelativeDir(workingDirOnTarget: String, targetRoot: String): String =
-  if (workingDirOnTarget == targetRoot) ""
-  else workingDirOnTarget.substringAfter("$targetRoot/") + "/"
+internal fun computeDownloadRelativeDir(workingDirOnTarget: String, targetRoot: String): String? {
+  val workingDir = workingDirOnTarget.trimEnd('/')
+  val root = targetRoot.trimEnd('/')
+  return when {
+    workingDir == root -> ""
+    workingDir.startsWith("$root/") -> workingDir.removePrefix("$root/") + "/"
+    else -> null
+  }
+}
 
 /**
  * Maps download roots using existing upload roots.

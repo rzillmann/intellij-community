@@ -35,6 +35,7 @@ import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil;
+import com.intellij.psi.util.PsiUtilBase;
 import com.intellij.refactoring.RefactoringActionHandler;
 import com.intellij.refactoring.RefactoringBundle;
 import com.intellij.refactoring.RefactoringUsageCollector;
@@ -87,10 +88,10 @@ public abstract class BaseRefactoringAction extends AnAction {
   protected boolean hasAvailableHandler(@NotNull DataContext dataContext) {
     final RefactoringActionHandler handler = getHandler(dataContext);
     if (handler != null) {
-      if (handler instanceof ContextAwareActionHandler) {
+      if (handler instanceof ContextAwareActionHandler actionHandler) {
         final Editor editor = CommonDataKeys.EDITOR.getData(dataContext);
         final PsiFile file = CommonDataKeys.PSI_FILE.getData(dataContext);
-        if (editor != null && file != null && !((ContextAwareActionHandler)handler).isAvailableForQuickList(editor, file, dataContext)) {
+        if (editor != null && file != null && !actionHandler.isAvailableForQuickList(editor, file, dataContext)) {
           return false;
         }
       }
@@ -106,6 +107,11 @@ public abstract class BaseRefactoringAction extends AnAction {
     DataContext dataContext = e.getDataContext();
     Project project = e.getProject();
     if (project == null) return;
+    Editor editor = e.getData(CommonDataKeys.EDITOR);
+    if (editor != null) {
+      project = PsiUtilBase.getProjectOfEditor(editor, project);
+      if (project == null) return;
+    }
     if (!RefactoringSafeMode.isRefactoringAllowed(dataContext)) return;
     int eventCount = IdeEventQueue.getInstance().getEventCount();
     if (!PsiDocumentManager.getInstance(project).commitAllDocumentsUnderProgress()) {
@@ -124,10 +130,12 @@ public abstract class BaseRefactoringAction extends AnAction {
   }
 
   @ApiStatus.Internal
-  public static void performRefactoringAction(@NotNull Project project,
+  public static void performRefactoringAction(@NotNull Project contextProject,
                                               @NotNull DataContext dataContext,
                                               @Nullable RefactoringActionHandler handler) {
     final Editor editor = dataContext.getData(CommonDataKeys.EDITOR);
+    final Project project = editor != null ? PsiUtilBase.getProjectOfEditor(editor, contextProject) : contextProject;
+    if (project == null) return;
 
     if (handler == null) {
       String message =
@@ -224,7 +232,7 @@ public abstract class BaseRefactoringAction extends AnAction {
       }
       final boolean isEnabled = isEnabledOnDataContext(dataContext) || isEnabledOnElements(elements);
       if (!isEnabled) {
-        disableAction(e);
+        hideOrDisableAction(e);
       }
       else {
         updateActionText(e);
@@ -236,7 +244,7 @@ public abstract class BaseRefactoringAction extends AnAction {
       if (element != null) {
         boolean isEnabled = file != null && isAvailableOnElementInEditorAndFile(element, editor, file, dataContext, e.getPlace());
         if (!isEnabled) {
-          disableAction(e);
+          hideOrDisableAction(e);
         }
         else {
           updateActionText(e);
@@ -245,6 +253,15 @@ public abstract class BaseRefactoringAction extends AnAction {
       else {
         hideAction(e);
       }
+    }
+  }
+
+  private static void hideOrDisableAction(@NotNull AnActionEvent e) {
+    if (ActionPlaces.PROJECT_VIEW_POPUP.equals(e.getPlace()) || ActionPlaces.EDITOR_POPUP.equals(e.getPlace())) {
+      hideAction(e);
+    }
+    else {
+      disableAction(e);
     }
   }
 

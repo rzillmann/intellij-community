@@ -5,6 +5,7 @@ import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.util.concurrency.annotations.RequiresBlockingContext
 import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
 import org.jetbrains.annotations.ApiStatus.Experimental
@@ -79,8 +80,22 @@ abstract class ProjectManagerEx : ProjectManager() {
 
   abstract suspend fun openProjectAsync(projectIdentityFile: Path, options: OpenProjectTask = OpenProjectTask()): Project?
 
+  /**
+   * Loads the project at [path] without opening it.
+   *
+   * [beforeInit] runs on the new project before the project registers its components and reads its settings.
+   */
   @Internal
-  abstract fun loadProject(path: Path): Project
+  @RequiresBlockingContext
+  abstract fun loadProject(path: Path, beforeInit: ((Project) -> Unit)? = null): Project
+
+  /**
+   * Loads the project at [path] without opening it, as [loadProject] does.
+   *
+   * The load runs on the dispatcher of the caller. It loads the modules concurrently, so on a single thread they load one at a time.
+   */
+  @Internal
+  abstract suspend fun loadProjectAsync(path: Path, beforeInit: ((Project) -> Unit)? = null): Project
 
   @get:TestOnly
   abstract val isDefaultProjectInitialized: Boolean

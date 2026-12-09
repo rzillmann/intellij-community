@@ -43,9 +43,23 @@ internal class WslEelMachineResolver : EelMachineResolver {
   }
 }
 
-@ApiStatus.Internal
-class WslEelMachine internal constructor(val distribution: WSLDistribution) : EelMachine, IjentMachine {
+@ApiStatus.Experimental
+class WslEelMachine(val distribution: WSLDistribution) : EelMachine, IjentMachine {
+  @Suppress("unused")  // This constructor is public API
+  constructor(distributionId: String) : this(WSLDistribution(distributionId))
+
+  override val isConnected: Boolean
+    get() = when (WslIjentManager.getInstance().getIjentSessionState(distribution, false).value) {
+      is IjentSessionState.Deployed -> true
+
+      IjentSessionState.Deploying,
+      is IjentSessionState.Failed,
+      IjentSessionState.NotDeployed -> false
+    }
+
   override val internalName: String = "WSL-" + distribution.id
+
+  override val name: String = "WSL: ${distribution.msId}"
 
   override suspend fun toEelApi(descriptor: EelDescriptor): EelApi {
     check(descriptor is WslEelDescriptor && descriptor.distribution == distribution) {
@@ -54,8 +68,7 @@ class WslEelMachine internal constructor(val distribution: WSLDistribution) : Ee
 
     val ijentPosixApi = distribution.getIjent(descriptor)
 
-    // Provide API explicitly to prevent SO
-    if (!isMirroredMode(desc = descriptor, eelApi = ijentPosixApi)) {
+    if (!isMirroredMode(distribution, eelApi = ijentPosixApi)) {
       return ijentPosixApi
     }
 
@@ -84,9 +97,11 @@ class WslEelMachine internal constructor(val distribution: WSLDistribution) : Ee
     return descriptor is WslEelDescriptor && descriptor.distribution == distribution
   }
 
+  @get:ApiStatus.Internal
   override val ijentSessionState: StateFlow<IjentSessionState>
     get() = WslIjentManager.getInstance().getIjentSessionState(distribution, rootUser = false)
 
+  @ApiStatus.Internal
   override suspend fun getIjentSession(sessionScope: ParentOfIjentScopes): IjentSession.Posix {
     return WslIjentManager.instanceAsync().getIjentSession(distribution, null, rootUser = false, sessionScope)
   }
@@ -94,6 +109,7 @@ class WslEelMachine internal constructor(val distribution: WSLDistribution) : Ee
   override fun toString(): String = "WslEelMachine(distribution=$distribution)"
 
   companion object {
+    @ApiStatus.Internal
     @VisibleForTesting
     fun createInTests(distribution: WSLDistribution): WslEelMachine =
       WslEelMachine(distribution)

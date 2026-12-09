@@ -1,0 +1,64 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+
+### auto-generated section `dev intellij.yaml.plugin` start
+dist_plugin(
+    content_modules = {
+        "intellij.yaml.backend": "//plugins/yaml/backend",
+        "intellij.yaml": "//plugins/yaml",
+        "intellij.yaml.spellchecker": "//plugins/yaml/spellchecker",
+        "intellij.yaml.syntax": "//plugins/yaml/syntax",
+    },
+    main_module = "intellij.yaml.plugin",
+    module_labels = {"intellij.yaml.plugin": "//plugins/yaml/plugin"},
+)
+### auto-generated section `dev intellij.yaml.plugin` end
+
+### auto-generated section `build intellij.yaml.plugin` start
+jvm_library(
+    name = "plugin",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.yaml.plugin",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `build intellij.yaml.plugin` end
+
+### auto-generated section `plugin intellij.yaml.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/yaml/backend",
+        "//plugins/yaml",
+        "//plugins/yaml/spellchecker",
+        "//plugins/yaml/syntax",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            # do not sort,
+            "@@//remote-dev/cwm-guest/plugins/yaml-frontend:yaml-frontend-split",
+            "@@//plugins/yaml-helm",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.yaml.plugin` end
+
+### auto-generated section `iml intellij.yaml.plugin` start
+jps_module(
+    name = "intellij.yaml.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
+)
+### auto-generated section `iml intellij.yaml.plugin` end

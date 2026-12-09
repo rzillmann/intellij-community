@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//libraries/hash4j",
+        "//platform/icons-api",
+    ],
     deps = [
         # do not sort,
         "//platform/util",
@@ -30,40 +36,14 @@ jvm_library(
         "//platform/util/multiplatform",
         "//platform/util/base",
         "@lib//:kotlin-stdlib",
-        "//libraries/hash4j",
-        "//platform/icons-api",
-    ],
-)
-
-jvm_library(
-    name = "core-ui_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.core.ui",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":core-ui",
-        "//platform/util:util_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//libraries/hash4j:hash4j_test_lib",
-        "//platform/icons-api:icons-api_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.core.ui` end
 
 ### auto-generated section `iml intellij.platform.core.ui` start
-exports_files(
-    [
-        "intellij.platform.core.ui.iml",
-        "resources/intellij.platform.core.ui.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.core.ui",
+    descriptors = ["resources/intellij.platform.core.ui.xml"],
+    target = "core-ui",
 )
 ### auto-generated section `iml intellij.platform.core.ui` end

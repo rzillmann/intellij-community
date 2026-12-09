@@ -1,15 +1,32 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.sdk.backend.impl
 
-import com.intellij.python.sdk.backend.ref
 import com.intellij.ide.ui.icons.IconId
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.icons.AllIcons
 import com.intellij.ide.ui.icons.rpcId
-import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.python.sdk.backend.PySdkBundle.message
 import com.intellij.python.sdk.backend.PythonInterpreter
-import com.intellij.python.sdk.backend.PythonInterpreterPresentationProvider
+import com.intellij.python.sdk.backend.PythonInterpreterKey
+import com.intellij.execution.target.getTargetType
+import com.intellij.openapi.util.SystemInfoRt
+import com.intellij.platform.eel.EelDescriptor
+import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.python.sdk.backend.NativePythonInterpreter
+import com.intellij.python.sdk.backend.detectedEnvironment
+import com.intellij.python.sdk.backend.SystemPythonEnvironment
+import com.intellij.python.sdk.backend.TargetPythonInterpreter
+import com.intellij.python.sdk.backend.binaryPathString
+import com.intellij.openapi.util.io.toNioPathOrNull
+import com.intellij.python.sdk.backend.resolvePythonHome
+import com.intellij.python.sdk.backend.targetAdditionalData
+import com.intellij.python.sdk.common.PyInterpreterRef
+import com.jetbrains.python.sdk.add.v2.PathHolder
+import java.nio.file.FileSystems
+import java.nio.file.InvalidPathException
+import java.nio.file.Path
+import kotlin.io.path.pathString
 import com.intellij.python.sdk.backend.getPythonInfo
 import com.intellij.python.sdk.common.PyInterpreterItem
 import com.intellij.python.sdk.common.PythonInterpreterProblem
@@ -17,6 +34,7 @@ import com.intellij.ui.LayeredIcon
 import com.intellij.util.SystemProperties
 import com.jetbrains.python.PythonInfo
 import com.jetbrains.python.Result
+import com.jetbrains.python.errorProcessing.PyError
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.psi.LanguageLevel
 import com.jetbrains.python.sdk.isRunAsRootViaSudo
@@ -30,45 +48,127 @@ import javax.swing.Icon
  * Reads only what is already recorded about the interpreter, so building this runs nothing and needs no coroutine.
  * Detecting the environment does; that happened when the [PythonInterpreter] was obtained.
  */
-internal fun PythonInterpreter.buildItem(customName: String? = null): PyInterpreterItem =
-  presentation(customName).let { PyInterpreterItem(ref, it.name, it.suffix, it.description, it.problem, it.icon, it.isPathDerivedName, it.toolShortName) }
+internal fun PythonInterpreter.buildItem(): PyInterpreterItem =
+  presentation().let { PyInterpreterItem(ref, it.name, it.suffix, it.description, it.problem, it.icon, it.isPathDerivedName) }
 
 /**
  * What a row draws for this interpreter, without the ref that selects it. For a list of the SDK table, which also shows a
  * broken SDK that no ref names, see [PythonInterpreterPresentation].
+ *
+ * The name is the env ref, which is the name the tool gives the environment: `.venv` for uv and pip, the environment
+ * name for conda and hatch, `in-project` for poetry. Where it runs follows it when that is not this machine, as in
+ * `ml · SSH`. The version follows the name. The description is the root of the environment, relative to the user home,
+ * so the path appears once. A system interpreter shows its binary instead, see [environmentRoot].
  */
-fun PythonInterpreter.presentation(customName: String? = null): PythonInterpreterPresentation {
+fun PythonInterpreter.presentation(): PythonInterpreterPresentation {
   // One question, asked once: it carries both the version the row shows and the reason it is flagged.
   val info = getPythonInfo()
   val problem = problemFrom(info)
 
-  val sdk = sdk
   val sudo = if (sdk.isRunAsRootViaSudo()) "[sudo]" else null
   // The version the interpreter reports about itself, which for an environment that states one is more exact than the
   // SDK's. A flagged interpreter has none to show, and the marker says why instead.
   val version = info.successOrNull?.version
   val secondary = listOfNotNull(sudo, version).joinToString(" ").ifEmpty { null }
 
-  // The tool that owns the interpreter may write its short label, where the shortened path reads badly. It replaces only
-  // the default: a caller that passed a [customName] named this one rendering, and keeps that name everywhere.
-  val toolShortName = if (customName == null) PythonInterpreterPresentationProvider.shortNameFor(sdk) else null
-
-  val displayName = customName ?: sdk.name
-  // Only the default path-derived name is safe to compact via the basename heuristic;
-  // a custom label like `SSH (sftp://...)` or a caller-supplied [customName] must be
-  // rendered as-is (modulo middle ellipsis) so it doesn't degenerate into `python)`.
-  val isPathDerivedName = customName == null && isNameDerivedFromHomePath(displayName, sdk.homePath)
-
   return PythonInterpreterPresentation(
-    name = displayName,
+    name = listOfNotNull(envName(), whereItRuns()).joinToString(" · "),
     suffix = secondary,
-    // Empty when the SDK carries no binary path. That SDK is invalid anyway, and the row states why through [problem],
-    // so there is nothing to gain from a placeholder that reads like a path.
-    description = sdk.homePath.orEmpty(),
+    description = displayPath(environmentRoot(), isOnLocalMachine()),
     problem = problem,
     icon = icon(problem).rpcId(),
-    isPathDerivedName = isPathDerivedName,
-    toolShortName = toolShortName,
+    isPathDerivedName = false,
+  )
+}
+
+/**
+ * The path a row shows, shortened against the user home. A local path is normalized to the OS separator via
+ * [Path.toString] so the user-home prefix match works on Windows where the environment root may be stored with
+ * forward slashes. The user-home match is case-insensitive on a case-insensitive filesystem, so `c:\users\me\…` on
+ * Windows still gets `~`, see [isNameDerivedFromHomePath]. A path on a remote target is returned verbatim: the user
+ * reads it as a path on that machine, and the local user home does not describe a remote root even when an OS-level
+ * mount (e.g. WSL) would make the two strings share a prefix. A path that fails to parse as a local [Path] is also
+ * returned verbatim.
+ */
+internal fun displayPath(root: String, local: Boolean): @NlsSafe String {
+  if (!local) return root
+  val normalized = try {
+    Path.of(root).toString()
+  }
+  catch (_: InvalidPathException) {
+    return root
+  }
+  val home = SystemProperties.getUserHome()
+  val sep = FileSystems.getDefault().separator
+  val ignoreCase = !SystemInfoRt.isFileSystemCaseSensitive
+  return when {
+    normalized.equals(home, ignoreCase) -> "~"
+    normalized.startsWith(home + sep, ignoreCase) -> "~" + normalized.substring(home.length)
+    else -> normalized
+  }
+}
+
+/** Whether this interpreter runs on the same machine as the IDE; a target or a non-local Eel runs elsewhere. */
+private fun PythonInterpreter.isOnLocalMachine(): Boolean = when (this) {
+  is NativePythonInterpreter -> pythonBinary.getEelDescriptor() == LocalEelDescriptor
+  is TargetPythonInterpreter -> false
+}
+
+/**
+ * The name of the environment: its env ref, see [PyInterpreterRef.envRef]. An env ref that is an absolute path, such as
+ * the binary of a system Python, is the root of the environment relative to the user home instead, as the description.
+ */
+private fun PythonInterpreter.envName(): @NlsSafe String {
+  val envRef = ref.envRef.value
+  val isAbsolute = envRef.startsWith("/") || envRef.toNioPathOrNull()?.isAbsolute == true
+  return if (isAbsolute) displayPath(environmentRoot(), isOnLocalMachine()) else envRef
+}
+
+/**
+ * Where this interpreter runs, or `null` for this machine: the type of its target, such as SSH, or the machine of its
+ * binary, such as a WSL distribution. A native ref names an interpreter on any Eel machine, so the binary tells which.
+ */
+private fun PythonInterpreter.whereItRuns(): @Nls String? = when (this) {
+  is TargetPythonInterpreter -> targetAdditionalData?.targetEnvironmentConfiguration?.getTargetType()?.displayName
+  is NativePythonInterpreter -> pythonBinary.getEelDescriptor().takeIf { it != LocalEelDescriptor }?.let { machineName(it) }
+}
+
+/** The user-readable name of [descriptor], such as `Wsl: Ubuntu`. It names a machine, so it is not translated. */
+private fun machineName(descriptor: EelDescriptor): @NlsSafe String = descriptor.name
+
+/**
+ * The path that tells this interpreter apart: the root of its environment, the directory that holds `bin` or `Scripts`.
+ * A system interpreter has no environment of its own, and its root is a shared directory such as `/usr`, so it is told
+ * apart by its binary, such as `/usr/bin/python3.13`.
+ */
+private fun PythonInterpreter.environmentRoot(): String = when (this) {
+  is NativePythonInterpreter ->
+    if (detectedEnvironment is SystemPythonEnvironment) pythonBinary.pathString else pythonBinary.resolvePythonHome().pathString
+  is TargetPythonInterpreter -> (PathHolder.Target(binaryPathString).resolvePythonHome() as PathHolder.Target).pathString
+}
+
+/**
+ * What a row draws for the interpreter that an interpreter library entry names while it is unavailable, see
+ * [PythonInterpreterKey]. The row is `[invalid]`. The name is the env ref, as for an interpreter, so the user recognizes
+ * it, and the reason names its manager. Only the manager knows whether the env ref is a path or a name, so the row
+ * places the environment nowhere.
+ *
+ * The reason says that the environment is gone only when [resolvedBefore]: the record holds facts that only a resolve
+ * writes. Otherwise the environment was never on this machine, as after a fresh checkout. The message of [cause], when
+ * there is one, follows on its own line.
+ */
+internal fun PythonInterpreterKey.buildUnavailableItem(resolvedBefore: Boolean, cause: PyError?): PyInterpreterItem {
+  val envRef = ref.env.envRef.value
+  val key = if (resolvedBefore) "python.sdk.problem.environment.gone" else "python.sdk.problem.environment.missing"
+  val reason = message(key, envRef, ref.manager.value)
+  return PyInterpreterItem(
+    ref = ref,
+    name = envRef,
+    suffix = null,
+    description = envRef,
+    problem = invalidProblem(cause?.let { "$reason\n${it.message}" } ?: reason),
+    icon = wrapIconWithWarningDecorator(AllIcons.Nodes.Unknown).rpcId(),
+    isPathDerivedName = false,
   )
 }
 
@@ -152,5 +252,4 @@ class PythonInterpreterPresentation(
   val problem: PythonInterpreterProblem?,
   val icon: IconId,
   val isPathDerivedName: Boolean,
-  val toolShortName: @NlsSafe String?,
 )

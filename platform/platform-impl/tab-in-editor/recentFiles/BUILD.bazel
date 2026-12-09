@@ -1,0 +1,42 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.platform.ide.tabInEditor.recentFiles` start
+content_module_jar(module = ":recentFiles")
+### auto-generated section `dev intellij.platform.ide.tabInEditor.recentFiles` end
+
+### auto-generated section `build intellij.platform.ide.tabInEditor.recentFiles` start
+jvm_library(
+    name = "recentFiles",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.platform.ide.tabInEditor.recentFiles",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//platform/core-api:core",
+        "//platform/platform-impl/tab-in-editor",
+        "//platform/recentFiles/shared:recentFiles",
+    ],
+)
+### auto-generated section `build intellij.platform.ide.tabInEditor.recentFiles` end
+
+### auto-generated section `iml intellij.platform.ide.tabInEditor.recentFiles` start
+jps_module(
+    name = "intellij.platform.ide.tabInEditor.recentFiles",
+    descriptors = ["resources/intellij.platform.ide.tabInEditor.recentFiles.xml"],
+    target = "recentFiles",
+)
+### auto-generated section `iml intellij.platform.ide.tabInEditor.recentFiles` end

@@ -6,6 +6,7 @@ import com.intellij.ide.soundSignals.IdeSoundSignals
 import com.intellij.ide.soundSignals.SOUND_SIGNALS_ENABLED_REGISTRY_KEY
 import com.intellij.ide.soundSignals.SoundSignalsSettingsState
 import com.intellij.ide.soundSignals.loadSoundSignals
+import com.intellij.ide.soundSignals.notificationSound
 import com.intellij.ide.soundSignals.setSupportScreenReaders
 import com.intellij.ide.soundSignals.withSoundSignalsSettings
 import com.intellij.internal.statistic.FUCollectorTestCase
@@ -13,6 +14,7 @@ import com.intellij.notification.Notification
 import com.intellij.notification.NotificationDisplayType
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.extensions.DefaultPluginDescriptor
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.util.Disposer
@@ -21,11 +23,12 @@ import com.intellij.testFramework.ExtensionTestUtil
 import com.intellij.testFramework.junit5.RegistryKey
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.replaceService
+import com.jetbrains.fus.reporting.model.lion3.LogEvent
+import kotlinx.coroutines.Job
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.net.URL
-import java.util.concurrent.CopyOnWriteArrayList
 
 @TestApplication
 @RegistryKey(key = SOUND_SIGNALS_ENABLED_REGISTRY_KEY, value = "true")
@@ -33,17 +36,13 @@ class NotificationsBeeperTest {
   @TestDisposable
   lateinit var testDisposable: Disposable
 
-  private val pluginLoader = object : ClassLoader(null) {
-    val requested = CopyOnWriteArrayList<String>()
+  private val pluginLoader = object : ClassLoader(null) {}
 
-    override fun getResource(name: String): URL? {
-      requested.add(name)
-      return null
-    }
-  }
+  private val player = RecordingPlayer()
 
   @BeforeEach
   fun bindSound() {
+    ApplicationManager.getApplication().replaceService(NotificationSoundPlayer::class.java, player, testDisposable)
     val descriptor = DefaultPluginDescriptor(PluginId.getId("test.plugin"), pluginLoader)
     val soundBinding = NotificationSoundEP().apply {
       group = BOUND_GROUP
@@ -65,14 +64,14 @@ class NotificationsBeeperTest {
 
     NotificationsBeeper().notify(Notification(BOUND_GROUP, "title", NotificationType.ERROR))
 
-    assertThat(pluginLoader.requested).containsExactly("sounds/bound.wav")
+    assertThat(player.played).containsExactly(pluginLoader to "sounds/bound.wav")
   }
 
   @Test
   fun `a group with Play sound off plays nothing`() {
     NotificationsBeeper().notify(Notification(BOUND_GROUP, "title", NotificationType.ERROR))
 
-    assertThat(pluginLoader.requested).isEmpty()
+    assertThat(player.played).isEmpty()
   }
 
   @Test
@@ -81,7 +80,7 @@ class NotificationsBeeperTest {
 
     NotificationsBeeper().notify(Notification(UNBOUND_GROUP, "title", NotificationType.ERROR))
 
-    assertThat(pluginLoader.requested).isEmpty()
+    assertThat(player.played.map { it.second }).containsExactly(notificationSound(NotificationType.ERROR))
   }
 
   @Test
@@ -89,12 +88,12 @@ class NotificationsBeeperTest {
     enablePlaySound(SIGNAL_GROUP)
     settings.loadSoundSignals(SoundSignalsSettingsState(signals = mapOf(SIGNAL.id to false)))
     notifySignalGroup()
-    assertThat(pluginLoader.requested).isEmpty()
+    assertThat(player.played).isEmpty()
 
     NotificationsConfigurationImpl.remove(SIGNAL_GROUP)
     settings.loadSoundSignals(SoundSignalsSettingsState(signals = mapOf(SIGNAL.id to true)))
     notifySignalGroup()
-    assertThat(pluginLoader.requested).containsExactly("sounds/signal.wav")
+    assertThat(player.played).containsExactly(pluginLoader to "sounds/signal.wav")
   }
 
   @Test
@@ -103,7 +102,7 @@ class NotificationsBeeperTest {
 
     notifySignalGroup()
 
-    assertThat(pluginLoader.requested).containsExactly("sounds/signal.wav")
+    assertThat(player.played).containsExactly(pluginLoader to "sounds/signal.wav")
   }
 
   @Test
@@ -117,15 +116,41 @@ class NotificationsBeeperTest {
   }
 
   @Test
+  fun `a played sound of a group is reported`() {
+    enablePlaySound(BOUND_GROUP, NotificationDisplayType.NONE)
+
+    val events = soundPlayedEvents { NotificationsBeeper().notify(Notification(BOUND_GROUP, "title", NotificationType.ERROR)) }
+
+    assertThat(events.map { listOf(it.event.data["notification_group"], it.event.data["display_type"], it.event.data["severity"]) })
+      .containsExactly(listOf(BOUND_GROUP, "NONE", "ERROR"))
+  }
+
+  @Test
   fun `with the feature off a group bound to a signal keeps its own Play sound`(): Unit = signalTest { settings ->
     Registry.get(SOUND_SIGNALS_ENABLED_REGISTRY_KEY).setValue(false, testDisposable)
     settings.loadSoundSignals(SoundSignalsSettingsState(signals = mapOf(SIGNAL.id to true)))
     notifySignalGroup()
-    assertThat(pluginLoader.requested).isEmpty()
+    assertThat(player.played).isEmpty()
 
     enablePlaySound(SIGNAL_GROUP)
     notifySignalGroup()
-    assertThat(pluginLoader.requested).containsExactly("sounds/signal.wav")
+    assertThat(player.played).containsExactly(pluginLoader to "sounds/signal.wav")
+  }
+
+  @Test
+  fun `the preview of a group with its own sound plays that sound`() {
+    player.preview(BOUND_GROUP)
+
+    assertThat(player.played).containsExactly(pluginLoader to "sounds/bound.wav")
+  }
+
+  @Test
+  fun `the preview of any other group plays every notification type in turn, also with Play sound off`() {
+    player.preview(UNBOUND_GROUP)
+
+    val loader = NotificationSoundPlayer::class.java.classLoader
+    val types = listOf(NotificationType.INFORMATION, NotificationType.WARNING, NotificationType.ERROR)
+    assertThat(player.played).containsExactlyElementsOf(types.map { loader to notificationSound(it) })
   }
 
   private fun signalTest(body: (AccessibilitySettings) -> Unit): Unit = withSoundSignalsSettings { settings ->
@@ -134,14 +159,27 @@ class NotificationsBeeperTest {
     body(settings)
   }
 
+  private fun soundPlayedEvents(action: () -> Unit): List<LogEvent> =
+    FUCollectorTestCase.collectLogEvents(testDisposable, action)
+      .filter { it.group.id == "notifications" && it.event.id == "sound.played" }
+
   private fun notifySignalGroup() {
     NotificationsBeeper().notify(Notification(SIGNAL_GROUP, "title", NotificationType.INFORMATION))
   }
 
-  private fun enablePlaySound(groupId: String) {
+  private fun enablePlaySound(groupId: String, displayType: NotificationDisplayType = NotificationDisplayType.BALLOON) {
     NotificationsConfigurationImpl.getInstanceImpl()
-      .changeSettings(NotificationSettings(groupId, NotificationDisplayType.BALLOON, false, false, true))
+      .changeSettings(NotificationSettings(groupId, displayType, false, false, true))
     Disposer.register(testDisposable) { NotificationsConfigurationImpl.remove(groupId) }
+  }
+
+  private class RecordingPlayer : NotificationSoundPlayer() {
+    val played = ArrayList<Pair<ClassLoader?, String>>()
+
+    override fun playSoundResources(paths: List<String>, loader: ClassLoader?): Job {
+      played += paths.map { loader to it }
+      return Job()
+    }
   }
 
   private companion object {

@@ -10041,7 +10041,7 @@ var ZodObject = /* @__PURE__ */ $constructor("ZodObject", (inst, def) => {
     return required(ZodNonOptional, this, args[0]);
   }
 });
-function object2(shape, params) {
+function object(shape, params) {
   let def = {
     type: "object",
     shape: shape ?? {},
@@ -10329,35 +10329,35 @@ var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"], RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task", JSONRPC_VERSION = "2.0", AssertObjectSchema = custom((v) => v !== null && (typeof v === "object" || typeof v === "function")), ProgressTokenSchema = union([string2(), number2().int()]), CursorSchema = string2(), TaskCreationParamsSchema = looseObject({
   ttl: number2().optional(),
   pollInterval: number2().optional()
-}), TaskMetadataSchema = object2({
+}), TaskMetadataSchema = object({
   ttl: number2().optional()
-}), RelatedTaskMetadataSchema = object2({
+}), RelatedTaskMetadataSchema = object({
   taskId: string2()
 }), RequestMetaSchema = looseObject({
   progressToken: ProgressTokenSchema.optional(),
   [RELATED_TASK_META_KEY]: RelatedTaskMetadataSchema.optional()
-}), BaseRequestParamsSchema = object2({
+}), BaseRequestParamsSchema = object({
   _meta: RequestMetaSchema.optional()
 }), TaskAugmentedRequestParamsSchema = BaseRequestParamsSchema.extend({
   task: TaskMetadataSchema.optional()
-}), isTaskAugmentedRequestParams = (value) => TaskAugmentedRequestParamsSchema.safeParse(value).success, RequestSchema = object2({
+}), isTaskAugmentedRequestParams = (value) => TaskAugmentedRequestParamsSchema.safeParse(value).success, RequestSchema = object({
   method: string2(),
   params: BaseRequestParamsSchema.loose().optional()
-}), NotificationsParamsSchema = object2({
+}), NotificationsParamsSchema = object({
   _meta: RequestMetaSchema.optional()
-}), NotificationSchema = object2({
+}), NotificationSchema = object({
   method: string2(),
   params: NotificationsParamsSchema.loose().optional()
 }), ResultSchema = looseObject({
   _meta: RequestMetaSchema.optional()
-}), RequestIdSchema = union([string2(), number2().int()]), JSONRPCRequestSchema = object2({
+}), RequestIdSchema = union([string2(), number2().int()]), JSONRPCRequestSchema = object({
   jsonrpc: literal(JSONRPC_VERSION),
   id: RequestIdSchema,
   ...RequestSchema.shape
-}).strict(), isJSONRPCRequest = (value) => JSONRPCRequestSchema.safeParse(value).success, JSONRPCNotificationSchema = object2({
+}).strict(), isJSONRPCRequest = (value) => JSONRPCRequestSchema.safeParse(value).success, JSONRPCNotificationSchema = object({
   jsonrpc: literal(JSONRPC_VERSION),
   ...NotificationSchema.shape
-}).strict(), isJSONRPCNotification = (value) => JSONRPCNotificationSchema.safeParse(value).success, JSONRPCResultResponseSchema = object2({
+}).strict(), isJSONRPCNotification = (value) => JSONRPCNotificationSchema.safeParse(value).success, JSONRPCResultResponseSchema = object({
   jsonrpc: literal(JSONRPC_VERSION),
   id: RequestIdSchema,
   result: ResultSchema
@@ -10366,10 +10366,10 @@ var ErrorCode;
 (function(ErrorCode) {
   ErrorCode[ErrorCode.ConnectionClosed = -32000] = "ConnectionClosed", ErrorCode[ErrorCode.RequestTimeout = -32001] = "RequestTimeout", ErrorCode[ErrorCode.ParseError = -32700] = "ParseError", ErrorCode[ErrorCode.InvalidRequest = -32600] = "InvalidRequest", ErrorCode[ErrorCode.MethodNotFound = -32601] = "MethodNotFound", ErrorCode[ErrorCode.InvalidParams = -32602] = "InvalidParams", ErrorCode[ErrorCode.InternalError = -32603] = "InternalError", ErrorCode[ErrorCode.UrlElicitationRequired = -32042] = "UrlElicitationRequired";
 })(ErrorCode || (ErrorCode = {}));
-var JSONRPCErrorResponseSchema = object2({
+var JSONRPCErrorResponseSchema = object({
   jsonrpc: literal(JSONRPC_VERSION),
   id: RequestIdSchema.optional(),
-  error: object2({
+  error: object({
     code: number2().int(),
     message: string2(),
     data: unknown().optional()
@@ -10387,14 +10387,14 @@ var JSONRPCMessageSchema = union([
 }), CancelledNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/cancelled"),
   params: CancelledNotificationParamsSchema
-}), IconSchema = object2({
+}), IconSchema = object({
   src: string2(),
   mimeType: string2().optional(),
   sizes: array(string2()).optional(),
   theme: _enum(["light", "dark"]).optional()
-}), IconsSchema = object2({
+}), IconsSchema = object({
   icons: array(IconSchema).optional()
-}), BaseMetadataSchema = object2({
+}), BaseMetadataSchema = object({
   name: string2(),
   title: string2().optional()
 }), ImplementationSchema = BaseMetadataSchema.extend({
@@ -10403,7 +10403,7 @@ var JSONRPCMessageSchema = union([
   version: string2(),
   websiteUrl: string2().optional(),
   description: string2().optional()
-}), FormElicitationCapabilitySchema = intersection(object2({
+}), FormElicitationCapabilitySchema = intersection(object({
   applyDefaults: boolean2().optional()
 }), record(string2(), unknown())), ElicitationCapabilitySchema = preprocess((value) => {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -10411,7 +10411,7 @@ var JSONRPCMessageSchema = union([
       return { form: {} };
   }
   return value;
-}, intersection(object2({
+}, intersection(object({
   form: FormElicitationCapabilitySchema.optional(),
   url: AssertObjectSchema.optional()
 }), record(string2(), unknown()).optional())), ClientTasksCapabilitySchema = looseObject({
@@ -10433,14 +10433,14 @@ var JSONRPCMessageSchema = union([
       call: AssertObjectSchema.optional()
     }).optional()
   }).optional()
-}), ClientCapabilitiesSchema = object2({
+}), ClientCapabilitiesSchema = object({
   experimental: record(string2(), AssertObjectSchema).optional(),
-  sampling: object2({
+  sampling: object({
     context: AssertObjectSchema.optional(),
     tools: AssertObjectSchema.optional()
   }).optional(),
   elicitation: ElicitationCapabilitySchema.optional(),
-  roots: object2({
+  roots: object({
     listChanged: boolean2().optional()
   }).optional(),
   tasks: ClientTasksCapabilitySchema.optional(),
@@ -10453,18 +10453,18 @@ var JSONRPCMessageSchema = union([
   method: literal("initialize"),
   params: InitializeRequestParamsSchema
 });
-var ServerCapabilitiesSchema = object2({
+var ServerCapabilitiesSchema = object({
   experimental: record(string2(), AssertObjectSchema).optional(),
   logging: AssertObjectSchema.optional(),
   completions: AssertObjectSchema.optional(),
-  prompts: object2({
+  prompts: object({
     listChanged: boolean2().optional()
   }).optional(),
-  resources: object2({
+  resources: object({
     subscribe: boolean2().optional(),
     listChanged: boolean2().optional()
   }).optional(),
-  tools: object2({
+  tools: object({
     listChanged: boolean2().optional()
   }).optional(),
   tasks: ServerTasksCapabilitySchema.optional(),
@@ -10480,11 +10480,11 @@ var ServerCapabilitiesSchema = object2({
 }), isInitializedNotification = (value) => InitializedNotificationSchema.safeParse(value).success, PingRequestSchema = RequestSchema.extend({
   method: literal("ping"),
   params: BaseRequestParamsSchema.optional()
-}), ProgressSchema = object2({
+}), ProgressSchema = object({
   progress: number2(),
   total: optional(number2()),
   message: optional(string2())
-}), ProgressNotificationParamsSchema = object2({
+}), ProgressNotificationParamsSchema = object({
   ...NotificationsParamsSchema.shape,
   ...ProgressSchema.shape,
   progressToken: ProgressTokenSchema
@@ -10497,7 +10497,7 @@ var ServerCapabilitiesSchema = object2({
   params: PaginatedRequestParamsSchema.optional()
 }), PaginatedResultSchema = ResultSchema.extend({
   nextCursor: CursorSchema.optional()
-}), TaskStatusSchema = _enum(["working", "input_required", "completed", "failed", "cancelled"]), TaskSchema = object2({
+}), TaskStatusSchema = _enum(["working", "input_required", "completed", "failed", "cancelled"]), TaskSchema = object({
   taskId: string2(),
   status: TaskStatusSchema,
   ttl: union([number2(), _null3()]),
@@ -10529,7 +10529,7 @@ var ServerCapabilitiesSchema = object2({
   params: BaseRequestParamsSchema.extend({
     taskId: string2()
   })
-}), CancelTaskResultSchema = ResultSchema.merge(TaskSchema), ResourceContentsSchema = object2({
+}), CancelTaskResultSchema = ResultSchema.merge(TaskSchema), ResourceContentsSchema = object({
   uri: string2(),
   mimeType: optional(string2()),
   _meta: record(string2(), unknown()).optional()
@@ -10543,11 +10543,11 @@ var ServerCapabilitiesSchema = object2({
   }
 }, { message: "Invalid Base64 string" }), BlobResourceContentsSchema = ResourceContentsSchema.extend({
   blob: Base64Schema
-}), RoleSchema = _enum(["user", "assistant"]), AnnotationsSchema = object2({
+}), RoleSchema = _enum(["user", "assistant"]), AnnotationsSchema = object({
   audience: array(RoleSchema).optional(),
   priority: number2().min(0).max(1).optional(),
   lastModified: datetime2({ offset: !0 }).optional()
-}), ResourceSchema = object2({
+}), ResourceSchema = object({
   ...BaseMetadataSchema.shape,
   ...IconsSchema.shape,
   uri: string2(),
@@ -10556,7 +10556,7 @@ var ServerCapabilitiesSchema = object2({
   size: optional(number2()),
   annotations: AnnotationsSchema.optional(),
   _meta: optional(looseObject({}))
-}), ResourceTemplateSchema = object2({
+}), ResourceTemplateSchema = object({
   ...BaseMetadataSchema.shape,
   ...IconsSchema.shape,
   uriTemplate: string2(),
@@ -10593,11 +10593,11 @@ var ServerCapabilitiesSchema = object2({
 }), ResourceUpdatedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/resources/updated"),
   params: ResourceUpdatedNotificationParamsSchema
-}), PromptArgumentSchema = object2({
+}), PromptArgumentSchema = object({
   name: string2(),
   description: optional(string2()),
   required: optional(boolean2())
-}), PromptSchema = object2({
+}), PromptSchema = object({
   ...BaseMetadataSchema.shape,
   ...IconsSchema.shape,
   description: optional(string2()),
@@ -10613,30 +10613,30 @@ var ServerCapabilitiesSchema = object2({
 }), GetPromptRequestSchema = RequestSchema.extend({
   method: literal("prompts/get"),
   params: GetPromptRequestParamsSchema
-}), TextContentSchema = object2({
+}), TextContentSchema = object({
   type: literal("text"),
   text: string2(),
   annotations: AnnotationsSchema.optional(),
   _meta: record(string2(), unknown()).optional()
-}), ImageContentSchema = object2({
+}), ImageContentSchema = object({
   type: literal("image"),
   data: Base64Schema,
   mimeType: string2(),
   annotations: AnnotationsSchema.optional(),
   _meta: record(string2(), unknown()).optional()
-}), AudioContentSchema = object2({
+}), AudioContentSchema = object({
   type: literal("audio"),
   data: Base64Schema,
   mimeType: string2(),
   annotations: AnnotationsSchema.optional(),
   _meta: record(string2(), unknown()).optional()
-}), ToolUseContentSchema = object2({
+}), ToolUseContentSchema = object({
   type: literal("tool_use"),
   name: string2(),
   id: string2(),
   input: record(string2(), unknown()),
   _meta: record(string2(), unknown()).optional()
-}), EmbeddedResourceSchema = object2({
+}), EmbeddedResourceSchema = object({
   type: literal("resource"),
   resource: union([TextResourceContentsSchema, BlobResourceContentsSchema]),
   annotations: AnnotationsSchema.optional(),
@@ -10649,7 +10649,7 @@ var ServerCapabilitiesSchema = object2({
   AudioContentSchema,
   ResourceLinkSchema,
   EmbeddedResourceSchema
-]), PromptMessageSchema = object2({
+]), PromptMessageSchema = object({
   role: RoleSchema,
   content: ContentBlockSchema
 }), GetPromptResultSchema = ResultSchema.extend({
@@ -10658,24 +10658,24 @@ var ServerCapabilitiesSchema = object2({
 }), PromptListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/prompts/list_changed"),
   params: NotificationsParamsSchema.optional()
-}), ToolAnnotationsSchema = object2({
+}), ToolAnnotationsSchema = object({
   title: string2().optional(),
   readOnlyHint: boolean2().optional(),
   destructiveHint: boolean2().optional(),
   idempotentHint: boolean2().optional(),
   openWorldHint: boolean2().optional()
-}), ToolExecutionSchema = object2({
+}), ToolExecutionSchema = object({
   taskSupport: _enum(["required", "optional", "forbidden"]).optional()
-}), ToolSchema = object2({
+}), ToolSchema = object({
   ...BaseMetadataSchema.shape,
   ...IconsSchema.shape,
   description: string2().optional(),
-  inputSchema: object2({
+  inputSchema: object({
     type: literal("object"),
     properties: record(string2(), AssertObjectSchema).optional(),
     required: array(string2()).optional()
   }).catchall(unknown()),
-  outputSchema: object2({
+  outputSchema: object({
     type: literal("object"),
     properties: record(string2(), AssertObjectSchema).optional(),
     required: array(string2()).optional()
@@ -10702,7 +10702,7 @@ var ServerCapabilitiesSchema = object2({
 }), ToolListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/tools/list_changed"),
   params: NotificationsParamsSchema.optional()
-}), ListChangedOptionsBaseSchema = object2({
+}), ListChangedOptionsBaseSchema = object({
   autoRefresh: boolean2().default(!0),
   debounceMs: number2().int().nonnegative().default(300)
 }), LoggingLevelSchema = _enum(["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]), SetLevelRequestParamsSchema = BaseRequestParamsSchema.extend({
@@ -10717,20 +10717,20 @@ var ServerCapabilitiesSchema = object2({
 }), LoggingMessageNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/message"),
   params: LoggingMessageNotificationParamsSchema
-}), ModelHintSchema = object2({
+}), ModelHintSchema = object({
   name: string2().optional()
-}), ModelPreferencesSchema = object2({
+}), ModelPreferencesSchema = object({
   hints: array(ModelHintSchema).optional(),
   costPriority: number2().min(0).max(1).optional(),
   speedPriority: number2().min(0).max(1).optional(),
   intelligencePriority: number2().min(0).max(1).optional()
-}), ToolChoiceSchema = object2({
+}), ToolChoiceSchema = object({
   mode: _enum(["auto", "required", "none"]).optional()
-}), ToolResultContentSchema = object2({
+}), ToolResultContentSchema = object({
   type: literal("tool_result"),
   toolUseId: string2().describe("The unique identifier for the corresponding tool call."),
   content: array(ContentBlockSchema).default([]),
-  structuredContent: object2({}).loose().optional(),
+  structuredContent: object({}).loose().optional(),
   isError: boolean2().optional(),
   _meta: record(string2(), unknown()).optional()
 }), SamplingContentSchema = discriminatedUnion("type", [TextContentSchema, ImageContentSchema, AudioContentSchema]), SamplingMessageContentBlockSchema = discriminatedUnion("type", [
@@ -10739,7 +10739,7 @@ var ServerCapabilitiesSchema = object2({
   AudioContentSchema,
   ToolUseContentSchema,
   ToolResultContentSchema
-]), SamplingMessageSchema = object2({
+]), SamplingMessageSchema = object({
   role: RoleSchema,
   content: union([SamplingMessageContentBlockSchema, array(SamplingMessageContentBlockSchema)]),
   _meta: record(string2(), unknown()).optional()
@@ -10767,12 +10767,12 @@ var ServerCapabilitiesSchema = object2({
   stopReason: optional(_enum(["endTurn", "stopSequence", "maxTokens", "toolUse"]).or(string2())),
   role: RoleSchema,
   content: union([SamplingMessageContentBlockSchema, array(SamplingMessageContentBlockSchema)])
-}), BooleanSchemaSchema = object2({
+}), BooleanSchemaSchema = object({
   type: literal("boolean"),
   title: string2().optional(),
   description: string2().optional(),
   default: boolean2().optional()
-}), StringSchemaSchema = object2({
+}), StringSchemaSchema = object({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
@@ -10780,54 +10780,54 @@ var ServerCapabilitiesSchema = object2({
   maxLength: number2().optional(),
   format: _enum(["email", "uri", "date", "date-time"]).optional(),
   default: string2().optional()
-}), NumberSchemaSchema = object2({
+}), NumberSchemaSchema = object({
   type: _enum(["number", "integer"]),
   title: string2().optional(),
   description: string2().optional(),
   minimum: number2().optional(),
   maximum: number2().optional(),
   default: number2().optional()
-}), UntitledSingleSelectEnumSchemaSchema = object2({
+}), UntitledSingleSelectEnumSchemaSchema = object({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
   enum: array(string2()),
   default: string2().optional()
-}), TitledSingleSelectEnumSchemaSchema = object2({
+}), TitledSingleSelectEnumSchemaSchema = object({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  oneOf: array(object2({
+  oneOf: array(object({
     const: string2(),
     title: string2()
   })),
   default: string2().optional()
-}), LegacyTitledEnumSchemaSchema = object2({
+}), LegacyTitledEnumSchemaSchema = object({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
   enum: array(string2()),
   enumNames: array(string2()).optional(),
   default: string2().optional()
-}), SingleSelectEnumSchemaSchema = union([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]), UntitledMultiSelectEnumSchemaSchema = object2({
+}), SingleSelectEnumSchemaSchema = union([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]), UntitledMultiSelectEnumSchemaSchema = object({
   type: literal("array"),
   title: string2().optional(),
   description: string2().optional(),
   minItems: number2().optional(),
   maxItems: number2().optional(),
-  items: object2({
+  items: object({
     type: literal("string"),
     enum: array(string2())
   }),
   default: array(string2()).optional()
-}), TitledMultiSelectEnumSchemaSchema = object2({
+}), TitledMultiSelectEnumSchemaSchema = object({
   type: literal("array"),
   title: string2().optional(),
   description: string2().optional(),
   minItems: number2().optional(),
   maxItems: number2().optional(),
-  items: object2({
-    anyOf: array(object2({
+  items: object({
+    anyOf: array(object({
       const: string2(),
       title: string2()
     }))
@@ -10836,7 +10836,7 @@ var ServerCapabilitiesSchema = object2({
 }), MultiSelectEnumSchemaSchema = union([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]), EnumSchemaSchema = union([LegacyTitledEnumSchemaSchema, SingleSelectEnumSchemaSchema, MultiSelectEnumSchemaSchema]), PrimitiveSchemaDefinitionSchema = union([EnumSchemaSchema, BooleanSchemaSchema, StringSchemaSchema, NumberSchemaSchema]), ElicitRequestFormParamsSchema = TaskAugmentedRequestParamsSchema.extend({
   mode: literal("form").optional(),
   message: string2(),
-  requestedSchema: object2({
+  requestedSchema: object({
     type: literal("object"),
     properties: record(string2(), PrimitiveSchemaDefinitionSchema),
     required: array(string2()).optional()
@@ -10857,20 +10857,20 @@ var ServerCapabilitiesSchema = object2({
 }), ElicitResultSchema = ResultSchema.extend({
   action: _enum(["accept", "decline", "cancel"]),
   content: preprocess((val) => val === null ? void 0 : val, record(string2(), union([string2(), number2(), boolean2(), array(string2())])).optional())
-}), ResourceTemplateReferenceSchema = object2({
+}), ResourceTemplateReferenceSchema = object({
   type: literal("ref/resource"),
   uri: string2()
 });
-var PromptReferenceSchema = object2({
+var PromptReferenceSchema = object({
   type: literal("ref/prompt"),
   name: string2()
 }), CompleteRequestParamsSchema = BaseRequestParamsSchema.extend({
   ref: union([PromptReferenceSchema, ResourceTemplateReferenceSchema]),
-  argument: object2({
+  argument: object({
     name: string2(),
     value: string2()
   }),
-  context: object2({
+  context: object({
     arguments: record(string2(), string2()).optional()
   }).optional()
 }), CompleteRequestSchema = RequestSchema.extend({
@@ -10883,7 +10883,7 @@ var CompleteResultSchema = ResultSchema.extend({
     total: optional(number2().int()),
     hasMore: optional(boolean2())
   })
-}), RootSchema = object2({
+}), RootSchema = object({
   uri: string2().startsWith("file://"),
   name: string2().optional(),
   _meta: record(string2(), unknown()).optional()
@@ -12577,25 +12577,25 @@ var SafeUrlSchema = url().superRefine((val, ctx) => {
   op_policy_uri: SafeUrlSchema.optional(),
   op_tos_uri: SafeUrlSchema.optional(),
   client_id_metadata_document_supported: boolean2().optional()
-}), OpenIdProviderDiscoveryMetadataSchema = object2({
+}), OpenIdProviderDiscoveryMetadataSchema = object({
   ...OpenIdProviderMetadataSchema.shape,
   ...OAuthMetadataSchema.pick({
     code_challenge_methods_supported: !0
   }).shape
-}), OAuthTokensSchema = object2({
+}), OAuthTokensSchema = object({
   access_token: string2(),
   id_token: string2().optional(),
   token_type: string2(),
   expires_in: number3().optional(),
   scope: string2().optional(),
   refresh_token: string2().optional()
-}).strip(), OAuthErrorResponseSchema = object2({
+}).strip(), OAuthErrorResponseSchema = object({
   error: string2(),
   error_description: string2().optional(),
   error_uri: string2().optional()
 }), OptionalSafeUrlSchema = SafeUrlSchema.optional().or(literal("").transform(() => {
   return;
-})), OAuthClientMetadataSchema = object2({
+})), OAuthClientMetadataSchema = object({
   redirect_uris: array(SafeUrlSchema),
   token_endpoint_auth_method: string2().optional(),
   grant_types: array(string2()).optional(),
@@ -12612,15 +12612,15 @@ var SafeUrlSchema = url().superRefine((val, ctx) => {
   software_id: string2().optional(),
   software_version: string2().optional(),
   software_statement: string2().optional()
-}).strip(), OAuthClientInformationSchema = object2({
+}).strip(), OAuthClientInformationSchema = object({
   client_id: string2(),
   client_secret: string2().optional(),
   client_id_issued_at: number2().optional(),
   client_secret_expires_at: number2().optional()
-}).strip(), OAuthClientInformationFullSchema = OAuthClientMetadataSchema.merge(OAuthClientInformationSchema), OAuthClientRegistrationErrorSchema = object2({
+}).strip(), OAuthClientInformationFullSchema = OAuthClientMetadataSchema.merge(OAuthClientInformationSchema), OAuthClientRegistrationErrorSchema = object({
   error: string2(),
   error_description: string2().optional()
-}).strip(), OAuthTokenRevocationRequestSchema = object2({
+}).strip(), OAuthTokenRevocationRequestSchema = object({
   token: string2(),
   token_type_hint: string2().optional()
 }).strip();
@@ -14566,10 +14566,28 @@ function flattenResultsMap(results) {
 // proxy-tools/handlers/rename.ts
 var RENAME_FILE_CHANGES_PREFIX = "IJ_PROXY_RENAME_FILE_CHANGES=";
 async function handleRenameTool(args, projectPath, callUpstreamTool, readDirectoryEntries = readDirectoryEntryNames) {
-  let toolArgs = args ?? {}, filePath = requireString(toolArgs.pathInProject, "pathInProject"), symbolName = requireString(toolArgs.symbolName, "symbolName"), newName = requireString(toolArgs.newName, "newName"), { relative } = resolvePathInProject(projectPath, filePath, "pathInProject"), normalizedRelative = toPosixPath2(relative), candidatePaths = await findCandidatePaths(projectPath, normalizedRelative, symbolName, callUpstreamTool), before = await fingerprintPaths(projectPath, candidatePaths), result = await callUpstreamTool("rename_refactoring", {
+  let toolArgs = args ?? {}, filePath = requireString(toolArgs.pathInProject, "pathInProject"), symbolName = requireString(toolArgs.symbolName, "symbolName"), newName = requireString(toolArgs.newName, "newName"), { relative } = resolvePathInProject(projectPath, filePath, "pathInProject"), normalizedRelative = toPosixPath2(relative), targetArgs = {
+    ...toolArgs.contextSnippet !== void 0 ? { contextSnippet: toolArgs.contextSnippet } : {},
+    ...toolArgs.line !== void 0 ? { line: toolArgs.line } : {},
+    ...toolArgs.column !== void 0 ? { column: toolArgs.column } : {},
+    ...toolArgs.targetIndex !== void 0 ? { targetIndex: toolArgs.targetIndex } : {}
+  };
+  if (toolArgs.preview === !0) {
+    let previewResult = await callUpstreamTool("rename_refactoring", {
+      pathInProject: relative,
+      symbolName,
+      newName,
+      preview: !0,
+      ...targetArgs
+    });
+    return `${extractTextFromResult(previewResult) ?? `Analyzed the rename of ${symbolName} to ${newName} in ${path2.resolve(projectPath, relative)}`}
+${RENAME_FILE_CHANGES_PREFIX}${JSON.stringify({ version: 1, changes: [] })}`;
+  }
+  let candidatePaths = await findCandidatePaths(projectPath, normalizedRelative, symbolName, callUpstreamTool), before = await fingerprintPaths(projectPath, candidatePaths), result = await callUpstreamTool("rename_refactoring", {
     pathInProject: relative,
     symbolName,
-    newName
+    newName,
+    ...targetArgs
   }), after = await fingerprintPaths(projectPath, candidatePaths), changes = await collectRenameFileChanges(projectPath, normalizedRelative, symbolName, newName, before, after, readDirectoryEntries);
   return `${extractTextFromResult(result) ?? `Renamed ${symbolName} to ${newName} in ${path2.resolve(projectPath, relative)}`}
 ${RENAME_FILE_CHANGES_PREFIX}${JSON.stringify({ version: 1, changes })}`;
@@ -14873,6 +14891,26 @@ function createRenameSchema() {
     newName: {
       type: "string",
       description: "New, case-sensitive name for the symbol."
+    },
+    contextSnippet: {
+      type: "string",
+      description: "Preferred way to point at the symbol when the name is not unique in the file. An exact fragment of the file that shows the symbol; it must match the file once and contain symbolName. Copy it from the file text you just read."
+    },
+    line: {
+      type: "number",
+      description: "1-based line of the symbol. Copy it from search_symbol output; never count lines. Needs column too."
+    },
+    column: {
+      type: "number",
+      description: "1-based column of the symbol. Copy it from search_symbol output. Needs line too."
+    },
+    targetIndex: {
+      type: "number",
+      description: "1-based pick from the candidates list a previous call returned."
+    },
+    preview: {
+      type: "boolean",
+      description: "Analyze only: report affects and conflicts without writing anything."
     }
   }, ["pathInProject", "symbolName", "newName"]);
 }
@@ -14898,7 +14936,7 @@ var BLOCKED_TOOL_NAMES = /* @__PURE__ */ new Set([
   "build_project"
 ]), EXTRA_REPLACED_TOOL_NAMES = [
   "get_file_problems"
-], RENAME_TOOL_DESCRIPTION = "Rename a symbol (class/function/variable/etc.) using IDE refactoring. Updates all references across the project; do not use text replacement for renames.", READ_ONLY_TOOL_ANNOTATIONS = { readOnlyHint: !0, openWorldHint: !1 };
+], RENAME_TOOL_DESCRIPTION = "Rename a symbol (class/function/variable/etc.) using IDE refactoring. Updates all references across the project; do not use text replacement for renames. When the name is not unique in the file, pass contextSnippet (an exact fragment of the file that shows the symbol), or line and column copied from search_symbol output. Read `applied` in the response: applied=false means nothing changed, and the reason is in candidates, conflicts or error. On an ambiguous name, pick one with targetIndex.", READ_ONLY_TOOL_ANNOTATIONS = { readOnlyHint: !0, openWorldHint: !1 };
 function resolveToolDescription(description, context) {
   return typeof description === "function" ? description(context) : description;
 }
@@ -15084,7 +15122,7 @@ class UpstreamConnection {
       projectPath: options.projectPath,
       defaultProjectPathKey: options.defaultProjectPathKey,
       forceInject: this._forceInjectProjectPath
-    }), this.client = new Client({ name: "ij-mcp-proxy", version: "1.0.0" }), this.client.onerror = (error) => {
+    }), this.client = new Client(options.clientInfo), this.client.onerror = (error) => {
       this._warn(`Upstream client error: ${error.message}`);
     }, this.client.onclose = () => {
       this.reset(), this._warn("Upstream client connection closed; will reconnect on next request");
@@ -15185,7 +15223,7 @@ class UpstreamConnection {
       }
     });
   }
-  static _LONG_TIMEOUT_TOOLS = /* @__PURE__ */ new Set(["lint_files", "reformat_file", "open_file_in_editor", "container_exec"]);
+  static _LONG_TIMEOUT_TOOLS = /* @__PURE__ */ new Set(["lint_files", "reformat_file", "optimize_imports", "open_file_in_editor", "container_exec"]);
   _resolveTimeoutMs(toolName) {
     let ctx = requestContext.getStore();
     if (ctx?.clientTimeoutMs !== void 0)
@@ -15388,7 +15426,7 @@ function addFile(value, result, seen) {
 }
 
 // ij-mcp-proxy.ts
-var explicitMcpUrl = env2.JETBRAINS_MCP_STREAM_URL || env2.MCP_STREAM_URL || env2.JETBRAINS_MCP_URL || env2.MCP_URL, defaultHost = "127.0.0.1", defaultPort = 64342, defaultPath = "/stream", defaultScanLimit = 10, portScanStartEnv = env2.JETBRAINS_MCP_PORT_START, portScanStart = parseEnvInt("JETBRAINS_MCP_PORT_START", defaultPort), portScanLimit = parseEnvInt("JETBRAINS_MCP_PORT_SCAN_LIMIT", defaultScanLimit), preferredPorts = portScanStartEnv ? [portScanStart] : [defaultPort, 64344], connectTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_CONNECT_TIMEOUT_S", 10), scanTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_SCAN_TIMEOUT_S", 1), queueLimit = parseEnvNonNegativeInt("JETBRAINS_MCP_QUEUE_LIMIT", 100), toolCallTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_TOOL_CALL_TIMEOUT_S", 60), buildTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_BUILD_TIMEOUT_S", 1200), queueWaitTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_QUEUE_WAIT_TIMEOUT_S", toolCallTimeoutMs > 0 ? Math.round(toolCallTimeoutMs / 1000) : 0), STREAM_RETRY_ATTEMPTS = 3, STREAM_RETRY_BASE_DELAY_MS = 200, IJ_MCP_CLIENT_TAGS = "IJ_MCP_CLIENT_TAGS", AIR_CONTAINER_CLIENT_TAG_PREFIX = "air-container:", PROJECT_MATCH_PROBE_TOOLS = [
+var explicitMcpUrl = env2.JETBRAINS_MCP_STREAM_URL || env2.MCP_STREAM_URL || env2.JETBRAINS_MCP_URL || env2.MCP_URL, IJ_MCP_AUTH_TOKEN = "IJ_MCP_AUTH_TOKEN", mcpAuthToken = env2.IJ_MCP_AUTH_TOKEN, defaultHost = "127.0.0.1", defaultPort = 64342, defaultPath = "/stream", defaultScanLimit = 10, portScanStartEnv = env2.JETBRAINS_MCP_PORT_START, portScanStart = parseEnvInt("JETBRAINS_MCP_PORT_START", defaultPort), portScanLimit = parseEnvInt("JETBRAINS_MCP_PORT_SCAN_LIMIT", defaultScanLimit), preferredPorts = portScanStartEnv ? [portScanStart] : [defaultPort, 64344], connectTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_CONNECT_TIMEOUT_S", 10), scanTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_SCAN_TIMEOUT_S", 1), queueLimit = parseEnvNonNegativeInt("JETBRAINS_MCP_QUEUE_LIMIT", 100), toolCallTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_TOOL_CALL_TIMEOUT_S", 60), buildTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_BUILD_TIMEOUT_S", 1200), queueWaitTimeoutMs = parseEnvSeconds("JETBRAINS_MCP_QUEUE_WAIT_TIMEOUT_S", toolCallTimeoutMs > 0 ? Math.round(toolCallTimeoutMs / 1000) : 0), STREAM_RETRY_ATTEMPTS = 3, STREAM_RETRY_BASE_DELAY_MS = 200, IJ_MCP_CLIENT_TAGS = "IJ_MCP_CLIENT_TAGS", AIR_CONTAINER_CLIENT_TAG_PREFIX = "air-container:", PROJECT_MATCH_PROBE_TOOLS = [
   { toolName: "get_all_open_file_paths", args: {} },
   { toolName: "get_project_dependencies", args: {} },
   { toolName: "get_project_modules", args: {} }
@@ -15437,7 +15475,7 @@ if (containerSession?.mcpStreamUrl)
   explicitMcpUrlOverride = containerSession.mcpStreamUrl;
 if (containerSession?.projectPath)
   projectPath = containerSession.projectPath;
-var REPLACED_TOOL_NAMES = getReplacedToolNames(), BASE_BLOCKED_TOOL_NAMES = /* @__PURE__ */ new Set([...BLOCKED_TOOL_NAMES, ...REPLACED_TOOL_NAMES]), ideaUpstream = null, riderUpstream = null, discoveryPromise = null, proxyToolSpecs = [], proxyToolNames = /* @__PURE__ */ new Set, ideaProxyToolCall = null, riderProxyToolCall = null;
+var REPLACED_TOOL_NAMES = getReplacedToolNames(), BASE_BLOCKED_TOOL_NAMES = /* @__PURE__ */ new Set([...BLOCKED_TOOL_NAMES, ...REPLACED_TOOL_NAMES]), ideaUpstream = null, riderUpstream = null, discoveryPromise = null, upstreamClientInfo = { name: "ij-mcp-proxy", version: "1.0.0" }, proxyToolSpecs = [], proxyToolNames = /* @__PURE__ */ new Set, ideaProxyToolCall = null, riderProxyToolCall = null;
 function primaryUpstream() {
   let upstream = ideaUpstream ?? riderUpstream;
   if (!upstream)
@@ -15511,10 +15549,18 @@ if (projectPathResolution.warning)
   warn(projectPathResolution.warning);
 if (containerSession)
   note(`Container session detected: id=${containerSession.sessionId}, workspace=${containerSession.workspacePath}`);
+function upstreamRequestHeaders() {
+  let headers = {};
+  if (containerSession)
+    headers[IJ_MCP_CLIENT_TAGS] = `${AIR_CONTAINER_CLIENT_TAG_PREFIX}${containerSession.sessionId}`;
+  if (mcpAuthToken)
+    headers[IJ_MCP_AUTH_TOKEN] = mcpAuthToken;
+  return Object.keys(headers).length > 0 ? headers : void 0;
+}
 function createUpstreamForUrl(url) {
   let transport = createStreamTransport({
     url,
-    requestHeaders: containerSession ? { [IJ_MCP_CLIENT_TAGS]: `${AIR_CONTAINER_CLIENT_TAG_PREFIX}${containerSession.sessionId}` } : void 0,
+    requestHeaders: upstreamRequestHeaders(),
     queueLimit,
     queueWaitTimeoutMs,
     retryAttempts: STREAM_RETRY_ATTEMPTS,
@@ -15523,6 +15569,7 @@ function createUpstreamForUrl(url) {
     warn
   }), conn = new UpstreamConnection({
     transport,
+    clientInfo: upstreamClientInfo,
     projectPath,
     defaultProjectPathKey,
     connectTimeoutMs,
@@ -15670,7 +15717,7 @@ var serverInfo = { name: "ij-mcp-proxy", version: "1.0.0" }, serverCapabilities 
   logging: {}
 }, proxyServer = new Server(serverInfo, { capabilities: serverCapabilities });
 proxyServer.setRequestHandler(InitializeRequestSchema, async (request) => {
-  await activateDetectedContainerSession(), await performDiscovery();
+  upstreamClientInfo = request.params.clientInfo, await activateDetectedContainerSession(), await performDiscovery();
   let requestedVersion = request.params.protocolVersion, protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion) ? requestedVersion : LATEST_PROTOCOL_VERSION, instructions = buildInstructions(), effectiveServerInfo = containerSession ? { name: `ij-mcp-proxy [container:${containerSession.sessionId}]`, version: "1.0.0" } : serverInfo;
   return {
     protocolVersion,
@@ -15857,13 +15904,17 @@ async function callSplitMergedReformatFile(args) {
     calls.push(callReformatFileForSide("idea", splitArgs.ideaArgs));
   if (splitArgs.riderArgs)
     calls.push(callReformatFileForSide("rider", splitArgs.riderArgs));
-  let results = await Promise.allSettled(calls);
-  for (let result of results)
+  let results = await Promise.allSettled(calls), diffs = [];
+  for (let result of results) {
     if (result.status === "rejected") {
       let message = result.reason instanceof Error ? result.reason.message : String(result.reason);
       return makeToolError(message);
     }
-  return makeToolOutput("ok");
+    if (result.value !== "ok")
+      diffs.push(result.value);
+  }
+  return makeToolOutput(diffs.length === 0 ? "ok" : diffs.join(`
+`));
 }
 async function callReformatFileForSide(side, args) {
   let normalizedArgs = normalizeReformatFileArgs(args);
@@ -15925,6 +15976,8 @@ function extractClientTimeoutMs(args) {
   return raw;
 }
 function parseLintFilesToolResult(result) {
+  if (isRecord2(result) && result.isError)
+    throw Error(extractTextFromResult(result) || "Upstream tool error");
   let structured = extractStructuredContent(result);
   if (!isRecord2(structured))
     throw Error("Upstream lint_files returned unexpected result");

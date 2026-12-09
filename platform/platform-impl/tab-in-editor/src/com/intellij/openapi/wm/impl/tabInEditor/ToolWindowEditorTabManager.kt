@@ -7,16 +7,19 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.fileEditor.ex.FileEditorWithProvider
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.observable.util.whenDisposed
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.getPreferredFocusedComponent
 import com.intellij.openapi.util.NlsContexts
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.ui.content.Content
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
 import java.util.UUID
@@ -57,6 +60,13 @@ class ToolWindowEditorTabManager(
   private val pendingStateByFile = ConcurrentHashMap<ToolWindowEditorTabFile, ToolWindowEditorTabState>()
 
   /**
+   * The split copies from [createSplitCopy] that have a session.
+   *
+   * [releaseClosedSplitCopy] uses this set to find a copy that the editor closed without a file editor.
+   */
+  private val splitCopies = ConcurrentHashMap.newKeySet<ToolWindowEditorTabFile>()
+
+  /**
    * Returns the state of [file] while its tool window content is attached, or `null` if it is not.
    */
   fun getSession(file: ToolWindowEditorTabFile): ToolWindowEditorTabSession? = sessionByFile[file]
@@ -67,7 +77,7 @@ class ToolWindowEditorTabManager(
    * Returns `null` if [file] has neither a session nor a pending state, or if the content cannot be restored.
    * The pending state is removed in both cases, so a failed restore is not repeated.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun getOrRestoreSession(file: ToolWindowEditorTabFile): ToolWindowEditorTabSession? {
     sessionByFile[file]?.let { return it }
     // Remove the state first, so a nested call during the restore does not restore the content again.
@@ -75,7 +85,9 @@ class ToolWindowEditorTabManager(
     return if (restoreEditorTabFileContent(file, state)) sessionByFile[file] else null
   }
 
-  internal fun getPendingState(file: ToolWindowEditorTabFile): ToolWindowEditorTabState? = pendingStateByFile[file]
+  /** Returns the stored state of [file] while its tool window content is not restored yet, or `null` if there is none. */
+  @ApiStatus.Internal
+  fun getPendingState(file: ToolWindowEditorTabFile): ToolWindowEditorTabState? = pendingStateByFile[file]
 
   /**
    * Keeps [state] to restore the content of [file] later. Does nothing if [file] already has a session or a pending state.
@@ -121,6 +133,100 @@ class ToolWindowEditorTabManager(
   }
 
   /**
+   * Returns `true` if [createSplitCopy] can create a copy of [file] now.
+   *
+   * A [ToolWindowEditorTabFile] cannot be shown in two editor groups, because its content holds one component.
+   * A split opens a copy instead, if the [ToolWindowEditorTabSupport] of the tool window creates the content for it.
+   * A restored tab without content cannot be split until its content is created.
+   * No copy is available while editor tabs of tool windows are disabled, see [ToolWindowEditorTabSupportUtil.isEnabled].
+   *
+   * This method can be called on any thread.
+   */
+  fun canCreateSplitCopy(file: ToolWindowEditorTabFile): Boolean = findSplitSource(file) != null
+
+  /**
+   * Creates the file that a split action opens in the new editor group instead of [file].
+   *
+   * The content of the copy comes from [ToolWindowEditorTabSupport.createContentForSplit].
+   * Returns `null` when [canCreateSplitCopy] is `false` or the support creates no content.
+   *
+   * The copy holds live content from this moment. The caller opens the copy in the editor
+   * and calls [releaseUnopenedSplitCopy] when the editor may have failed to open it.
+   */
+  @RequiresEdt
+  fun createSplitCopy(file: ToolWindowEditorTabFile): ToolWindowEditorTabFile? {
+    val (content, support) = findSplitSource(file) ?: return null
+    val newContent = support.createContentForSplit(project, content) ?: return null
+    return createEditorTabFileForContent(file.toolWindowId, newContent).also { splitCopies.add(it) }
+  }
+
+  /**
+   * Releases the copy from [createSplitCopy] if the editor did not open it. A copy that is open stays as it is.
+   */
+  @RequiresEdt
+  fun releaseUnopenedSplitCopy(file: ToolWindowEditorTabFile) {
+    if (FileEditorManager.getInstance(project).isFileOpen(file)) return
+    releaseUnopenedFile(file)
+  }
+
+  /**
+   * Releases [file] if it is a split copy that the editor closed and that still has its session.
+   *
+   * [ToolWindowEditorTabFileEditor.dispose] releases a file before the editor publishes [FileEditorManagerListener.fileClosed].
+   * A copy still has its session after the close if no file editor was created for it.
+   * This occurs when the editor provider fails or when the copy is closed before its file editor is created.
+   * A file that is closed to open again keeps its session.
+   */
+  @RequiresEdt
+  internal fun releaseClosedSplitCopy(file: ToolWindowEditorTabFile) {
+    if (file !in splitCopies || file.getUserData(FileEditorManagerKeys.CLOSING_TO_REOPEN) == true) return
+    releaseUnopenedSplitCopy(file)
+  }
+
+  /**
+   * Releases the content of [file], a file that the editor does not show, and invalidates the file.
+   *
+   * Unlike [closeEditorTabFile], this method does not touch the editor history and does not publish
+   * [FileEditorManagerListener.fileClosed], because the editor did not open the file.
+   */
+  @RequiresEdt
+  private fun releaseUnopenedFile(file: ToolWindowEditorTabFile) {
+    removeSession(file, releaseContent = true)
+    file.invalidate()
+  }
+
+  /**
+   * Removes [file] from the registry and releases its pending state and its session.
+   *
+   * @param releaseContent whether the session's content should also be released
+   */
+  @RequiresEdt
+  private fun removeSession(file: ToolWindowEditorTabFile, releaseContent: Boolean) {
+    ToolWindowEditorTabFileRegistry.getInstance().removeFile(file)
+    splitCopies.remove(file)
+    val pendingState = pendingStateByFile.remove(file)
+    sessionByFile.remove(file)?.close(releaseContent)
+    if (pendingState != null) {
+      ToolWindowEditorTabPersistenceProviderUtil.getProvider(file.toolWindowId)?.releasePendingState(project, pendingState.contentState)
+    }
+  }
+
+  /**
+   * Returns the content of [file] and the support that creates the content of its split copy, or `null` if no copy is available.
+   *
+   * This method can be called on any thread.
+   */
+  private fun findSplitSource(file: ToolWindowEditorTabFile): Pair<Content, ToolWindowEditorTabSupport>? {
+    if (!ToolWindowEditorTabSupportUtil.isEnabled()) return null
+    val content = getSession(file)?.content ?: return null
+    val support = getSupport(file)?.takeIf { it.canCreateContentForSplit(content) } ?: return null
+    return content to support
+  }
+
+  private fun getSupport(file: ToolWindowEditorTabFile): ToolWindowEditorTabSupport? =
+    ToolWindowEditorTabSupportUtil.getSupport(file.toolWindowId)
+
+  /**
    * Creates an editor-tab file for [content] when the content is moved from a tool window to the editor.
    *
    * If the corresponding tool window provides a [ToolWindowEditorTabPersistenceProvider] and [content]
@@ -133,7 +239,7 @@ class ToolWindowEditorTabManager(
    * @param content the tool window content being moved to the editor
    * @return the file representing [content] in the editor
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createEditorTabFileForContent(
     toolWindowId: String,
     content: Content,
@@ -178,7 +284,7 @@ class ToolWindowEditorTabManager(
    * @param state the persisted editor-tab state containing the serialized tool window content
    * @return `true` if the content was successfully restored and attached; `false` otherwise
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun restoreEditorTabFileContent(
     file: ToolWindowEditorTabFile,
     state: ToolWindowEditorTabState,
@@ -203,7 +309,7 @@ class ToolWindowEditorTabManager(
    *
    * The newly created session is registered in [sessionByFile].
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun attachContentToFile(
     file: ToolWindowEditorTabFile,
     content: Content,
@@ -221,7 +327,7 @@ class ToolWindowEditorTabManager(
   /**
    * Attaches [content] to [file] with its presentation driven by [presentationFlow].
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun attachContentToFile(
     file: ToolWindowEditorTabFile,
     content: Content,
@@ -261,7 +367,7 @@ class ToolWindowEditorTabManager(
    * while its tool window has no support registered.
    */
   @TestOnly
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createTransientEditorTabFileForTest(
     toolWindowId: String,
     content: Content,
@@ -282,15 +388,13 @@ class ToolWindowEditorTabManager(
    * @param releaseContent whether the session's content should also be released;
    * false when ownership of the content is transferred elsewhere
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun closeEditorTabFile(file: ToolWindowEditorTabFile, releaseContent: Boolean) {
     if (file.getUserData(FileEditorManagerKeys.CLOSING_TO_REOPEN) == true) {
       return
     }
 
-    ToolWindowEditorTabFileRegistry.getInstance().removeFile(file)
-    pendingStateByFile.remove(file)
-    sessionByFile.remove(file)?.close(releaseContent)
+    removeSession(file, releaseContent)
 
     // remove file from recent files
     EditorHistoryManager.getInstance(project).removeFile(file)
@@ -311,8 +415,37 @@ class ToolWindowEditorTabManager(
       .fileClosed(FileEditorManager.getInstance(project), file)
   }
 
+  /**
+   * Starts the synchronization of [file] with its backend mirror on the scope of this service.
+   *
+   * The synchronization sends an RPC request, so it must not run on the caller thread. The caller is
+   * the frontend file-open listener, which runs on the EDT inside the file-open event.
+   *
+   * @param editorsWithProviders the editors of [file] and the providers that created them
+   */
+  @ApiStatus.Internal
+  fun scheduleBackendMirrorSync(file: ToolWindowEditorTabFile, editorsWithProviders: List<FileEditorWithProvider>) {
+    val editorWithProvider = editorsWithProviders.firstOrNull { it.fileEditor is ToolWindowEditorTabFileEditor } ?: return
+    coroutineScope.launch {
+      syncToolWindowEditorTabWithBackendMirror(project, file, editorWithProvider)
+    }
+  }
+
   companion object {
     @JvmStatic
     fun getInstance(project: Project): ToolWindowEditorTabManager = project.service()
+  }
+}
+
+/**
+ * Releases a split copy that the editor closed without a file editor.
+ *
+ * @see ToolWindowEditorTabManager.releaseClosedSplitCopy
+ */
+internal class ToolWindowEditorTabSplitCopyCloseListener(private val project: Project) : FileEditorManagerListener {
+  override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
+    if (file is ToolWindowEditorTabFile) {
+      ToolWindowEditorTabManager.getInstance(project).releaseClosedSplitCopy(file)
+    }
   }
 }

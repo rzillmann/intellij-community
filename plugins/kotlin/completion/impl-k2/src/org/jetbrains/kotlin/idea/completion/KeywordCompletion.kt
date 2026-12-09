@@ -60,6 +60,7 @@ import org.jetbrains.kotlin.lexer.KtTokens.ABSTRACT_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.ACTUAL_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.ALL_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.ANNOTATION_KEYWORD
+import org.jetbrains.kotlin.lexer.KtTokens.AS_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.AT
 import org.jetbrains.kotlin.lexer.KtTokens.BREAK_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.CATCH_KEYWORD
@@ -74,6 +75,7 @@ import org.jetbrains.kotlin.lexer.KtTokens.DO_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.DYNAMIC_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.ELSE_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.ENUM_KEYWORD
+import org.jetbrains.kotlin.lexer.KtTokens.ERROR_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.EXPECT_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.FALSE_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.FIELD_KEYWORD
@@ -83,6 +85,7 @@ import org.jetbrains.kotlin.lexer.KtTokens.FOR_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.FUN_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.GET_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.IF_KEYWORD
+import org.jetbrains.kotlin.lexer.KtTokens.IMPORT_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.INIT_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.INNER_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.INTERFACE_KEYWORD
@@ -96,6 +99,7 @@ import org.jetbrains.kotlin.lexer.KtTokens.NULL_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.OBJECT_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.OPEN_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.OVERRIDE_KEYWORD
+import org.jetbrains.kotlin.lexer.KtTokens.PACKAGE_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.RBRACE
 import org.jetbrains.kotlin.lexer.KtTokens.RETURN_KEYWORD
 import org.jetbrains.kotlin.lexer.KtTokens.SEALED_KEYWORD
@@ -169,7 +173,6 @@ import org.jetbrains.kotlin.resolve.deprecatedParentTargetMap
 import org.jetbrains.kotlin.resolve.deprecatedTargetPredicateMap
 import org.jetbrains.kotlin.resolve.possibleParentTargetPredicateMap
 import org.jetbrains.kotlin.resolve.possibleTargetPredicateMap
-import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 
 /**
  * We want all [KeywordLookupObject]s to be equal to each other.
@@ -199,6 +202,13 @@ class KeywordCompletion() {
             INNER_KEYWORD,
             ABSTRACT_KEYWORD
         ).mapTo(HashSet()) { it.value }
+
+        private val KEYWORDS_ALLOWED_BEFORE_IMPORT_DIRECTIVE = setOf(
+            IMPORT_KEYWORD,
+            PACKAGE_KEYWORD,
+            AS_KEYWORD,
+            FILE_KEYWORD
+        )
 
         private val KEYWORDS_ALLOWED_INSIDE_ANNOTATION_ENTRY: Set<KtKeywordToken> = setOf(
             IF_KEYWORD,
@@ -263,12 +273,26 @@ class KeywordCompletion() {
         ).map { it.value } + "companion object"
     }
 
+    private fun PsiElement.isFollowedByImportDirective(): Boolean {
+        val topLevelElement = parentsWithSelf.firstOrNull { it.parent is KtFile } ?: return false
+        if (topLevelElement is KtDeclaration) return false
+
+        // There might be a stray import directive somewhere in the file where it is not allowed.
+        // We do not want such an occurrence to block other keywords everywhere in the file.
+        if (topLevelElement.siblings(forward = false, withItself = false).any { it is KtDeclaration }) return false
+
+        return topLevelElement.siblings(withItself = false).any { it is KtImportList && it.imports.isNotEmpty() }
+    }
+
     fun complete(position: PsiElement, prefixMatcher: PrefixMatcher, isJvmModule: Boolean, consumer: (LookupElement) -> Unit) {
         if (!GENERAL_FILTER.isAcceptable(position, position)) return
         val sealedInterfacesEnabled = position.languageVersionSettings.supportsFeature(LanguageFeature.SealedInterfaces)
+        val isFollowedByImportDirective = position.isFollowedByImportDirective()
 
         val parserFilter = buildFilter(position)
         for (keywordToken in ALL_KEYWORDS) {
+            // Filter out keywords in the sections where only packages/imports are expected
+            if (isFollowedByImportDirective && keywordToken !in KEYWORDS_ALLOWED_BEFORE_IMPORT_DIRECTIVE) continue
             val nextKeywords = keywordToken.getNextPossibleKeywords(position) ?: setOf(null)
             nextKeywords.forEach {
                 if (keywordToken == SEALED_KEYWORD && it == INTERFACE_KEYWORD && !sealedInterfacesEnabled) return@forEach
@@ -468,8 +492,8 @@ class KeywordCompletion() {
                     if (
                         prevParent is KtScriptInitializer &&
                         parent.parent is KtScript &&
-                        parent.allChildren.firstIsInstanceOrNull<KtScriptInitializer>() === prevParent &&
-                        parent.parent.allChildren.firstIsInstanceOrNull<KtBlockExpression>() === parent
+                        parent.allChildren.firstNotNullOfOrNull { it as? KtScriptInitializer } === prevParent &&
+                        parent.parent.allChildren.firstNotNullOfOrNull { it as? KtBlockExpression } === parent
                     ) {
                         // It's the first script initializer after preamble.
                         // Possibly, user enters "import" or "package" here. So we need a global context for it.
@@ -513,7 +537,7 @@ class KeywordCompletion() {
                     } else {
                         val lastExpression = prevParent
                             .siblings(forward = false, withItself = false)
-                            .firstIsInstanceOrNull<KtExpression>()
+                            .firstNotNullOfOrNull { it as? KtExpression }
                         if (lastExpression != null) {
                             val contextAfterExpression = lastExpression
                                 .siblings(forward = true, withItself = false)
@@ -648,7 +672,6 @@ class KeywordCompletion() {
             .map { application -> psiFactory.createFile(prefixText + application) }
     }
 
-
     private fun buildFilterByText(prefixText: String, position: PsiElement): (KtKeywordToken) -> Boolean {
         val psiFactory = KtPsiFactory(position.project)
 
@@ -694,7 +717,14 @@ class KeywordCompletion() {
                 keywordTokenType !is KtModifierKeywordToken -> return true
 
                 else -> {
-                    val container = (parent as? KtModifierList)?.parent ?: return true
+                    val modifierList = parent as? KtModifierList ?: return true
+                    // If we already have this modifier in the list we cannot use it a second time
+                    // Note: The modifier list will always contain the modifier being checked for, so we need to check `> 1`.
+                    // We skip 'override' because the OverrideKeywordHandler needs it.
+                    if (keywordTokenType != OVERRIDE_KEYWORD &&
+                        modifierList.allChildren.count { it.node.elementType == keywordTokenType } > 1
+                    ) return false
+                    val container = modifierList.parent ?: return true
                     val possibleTargets = when (container) {
                         is KtParameter -> {
                             if (container.ownerFunction is KtPrimaryConstructor)
@@ -821,6 +851,7 @@ class KeywordCompletion() {
         val feature = when (keyword) {
             TYPE_ALIAS_KEYWORD -> LanguageFeature.TypeAliases
             ALL_KEYWORD -> LanguageFeature.AnnotationAllUseSiteTarget
+            ERROR_KEYWORD -> LanguageFeature.RichErrors
             EXPECT_KEYWORD, ACTUAL_KEYWORD -> LanguageFeature.MultiPlatformProjects
             SUSPEND_KEYWORD -> LanguageFeature.Coroutines
             FIELD_KEYWORD -> {

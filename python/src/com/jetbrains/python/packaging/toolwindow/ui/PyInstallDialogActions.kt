@@ -5,7 +5,7 @@ import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.python.community.execService.Args
 import com.intellij.python.pyproject.model.api.getPyProjectTomlFile
 import com.intellij.python.pytools.backend.PyTool
-import com.intellij.python.pytools.executeOn
+import com.intellij.python.pytools.backend.runtime.executeTool
 import com.jetbrains.python.Result as PyR
 import com.jetbrains.python.packaging.PyPackageName
 import com.intellij.python.requirements.PyPackageVersion
@@ -19,6 +19,7 @@ import com.jetbrains.python.packaging.management.PythonPackageInstallRequest
 import com.jetbrains.python.packaging.management.ui.PythonPackageManagerUI
 import com.jetbrains.python.packaging.repository.PyPackageRepository
 import com.jetbrains.python.packaging.toolwindow.PyPackagingToolWindowService
+import com.jetbrains.python.project.asPyProjectCandidate
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.moduleIfExists
 import kotlinx.io.IOException
@@ -82,12 +83,15 @@ private suspend fun runInstall(
     editable = editable,
     dependencyGroup = dependencyGroup?.takeIf { it.name.isNotEmpty() },
   )
-  val managerUI = PythonPackageManagerUI.forPythonInterpreter(moduleOrProject.project, interpreter)
+  val managerUI = PythonPackageManagerUI.forPythonInterpreter(interpreter)
   val cliArgs = options.toCliArgs(interpreter, moduleOrProject)
-  val module = (moduleOrProject as? ModuleOrProject.ModuleAndProject)?.module
+  val pyProject = when (moduleOrProject) {
+    is ModuleOrProject.ModuleAndProject -> moduleOrProject.pyProject ?: moduleOrProject.module.asPyProjectCandidate()
+    is ModuleOrProject.ProjectOnly -> null
+  }
   // Group flag already baked into cliArgs via toCliArgs; skip the separate [dependencyGroup] hook
   // so the SDK low-level layer doesn't re-emit the flag.
-  managerUI.installPackagesRequestBackground(request, cliArgs, module)
+  managerUI.installPackagesRequestBackground(request, cliArgs, pyProject)
     ?: return false
   service.reloadPackages()
   refreshModulePyprojectToml(moduleOrProject)
@@ -117,11 +121,11 @@ internal sealed interface CliCommandResult {
 }
 
 /**
- * Runs [tool] via [executeOn] against [moduleOrProject]. Delegating to [PyTool] gives us
+ * Runs [tool] via [executeTool] against [moduleOrProject]. Delegating to [PyTool] gives us
  * OS-specific binary names (`.exe` on Windows), remote / target-based SDKs and PATH resolution
  * for free — the actions layer does not have to reinvent any of it.
  *
- * Off-EDT: [executeOn] hops to [Dispatchers.IO] internally.
+ * Off-EDT: [executeTool] hops to [Dispatchers.IO] internally.
  */
 internal suspend fun runCliCommand(
   moduleOrProject: ModuleOrProject,
@@ -129,7 +133,7 @@ internal suspend fun runCliCommand(
   tool: PyTool,
   args: List<String>,
 ): CliCommandResult =
-  when (val result = tool.executeOn(moduleOrProject, Args(*args.toTypedArray()))) {
+  when (val result = moduleOrProject.executeTool(tool, Args(*args.toTypedArray()))) {
     is PyR.Success -> {
       service.reloadPackages()
       CliCommandResult.Success

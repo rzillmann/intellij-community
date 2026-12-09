@@ -28,10 +28,22 @@ interface McpToolDisallowListSettings {
 
   fun toolStateFor(tool: McpTool): ToolState
 
+  /**
+   * The state that applies at runtime. It is [toolStateFor], except that the stored router-only flag applies only while
+   * [McpToolFilterSettings.isRouterConfigurable] is true. Otherwise the flag is the default of the tool.
+   */
+  fun effectiveToolStateFor(tool: McpTool): ToolState
+
   data class ToolState(
     val enabled: Boolean = true,
     val routerOnly: Boolean = true,
-  )
+  ) {
+    companion object {
+      fun defaultFor(tool: McpTool): ToolState {
+        return ToolState(enabled = tool.isEnabledByDefault, routerOnly = !tool.descriptor.category.alwaysIncluded)
+      }
+    }
+  }
 }
 
 @Service
@@ -64,7 +76,13 @@ internal class McpToolDisallowListSettingsImpl : McpToolDisallowListSettings, Si
     val states = toolStates
     return states[tool.descriptor.fullyQualifiedName]
            ?: states[tool.descriptor.name]
-           ?: ToolState(routerOnly = !tool.descriptor.category.alwaysIncluded)
+           ?: ToolState.defaultFor(tool)
+  }
+
+  override fun effectiveToolStateFor(tool: McpTool): ToolState {
+    val state = toolStateFor(tool)
+    if (McpToolFilterSettings.getInstance().isRouterConfigurable) return state
+    return state.copy(routerOnly = ToolState.defaultFor(tool).routerOnly)
   }
 
   internal class ToolStateBean() : BaseState() {

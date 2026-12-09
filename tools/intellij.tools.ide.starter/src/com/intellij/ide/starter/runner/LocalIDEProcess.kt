@@ -10,6 +10,7 @@ import com.intellij.ide.starter.process.exec.ExecTimeoutException
 import com.intellij.ide.starter.process.exec.ProcessExecutor
 import com.intellij.ide.starter.process.getIdeProcessIdWithRetry
 import com.intellij.ide.starter.profiler.ProfilerType
+import com.intellij.ide.starter.ide.LinuxIdeDistribution
 import com.intellij.ide.starter.report.ErrorReporter
 import com.intellij.ide.starter.report.DetailsOnCI
 import com.intellij.ide.starter.report.TimeoutAnalyzer
@@ -30,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import java.io.Closeable
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.path.writeText
 import kotlin.time.measureTimedValue
@@ -40,6 +42,9 @@ class LocalIDEProcess : IDEProcess {
   override suspend fun run(runContext: IDERunContext): IDEStartResult {
     with(runContext) {
       EventsBus.postAndWaitProcessing(IdeBeforeLaunchEvent(this))
+
+      // read just before the process starts, see below, so that the validation in the finally block compares against them
+      var dirWatermarks = emptyMap<Path, FileTime>()
 
       deleteSavedAppStateOnMac()
       val paths = testContext.paths
@@ -68,23 +73,27 @@ class LocalIDEProcess : IDEProcess {
           }
         }
 
-        val mergedEnvVariables = (startConfig.environmentVariables + vmOptions.environmentVariables).toMutableMap()
+        val processEnvironment = vmOptions.environmentForProcess(startConfig.environmentVariables)
 
         logDisabledPlugins(paths)
         logStartupInfo(vmOptions)
 
-        val finalArgs = startConfig.commandLine + commandLine(this).args
+        val ideArgs = commandLine(this).args
+        val finalArgs = startConfig.commandLine + ideArgs
         Path.of(finalArgs.first()).takeIf { it.isAbsolute }?.let {
           NioFiles.setExecutable(it)
         }
         val span = TestTelemetryService.spanBuilder("ide process").startSpan()
         EventsBus.postAndWaitProcessing(IdeBeforeRunIdeProcessEvent(runContext = this))
+        // after the last framework write, such as setProviderMemoryOnlyOnLinux, so that only the IDE moves them
+        // a run killed on purpose, or an informational one, can end before the IDE writes to its directories
+        dirWatermarks = if (expectedKill || isInformationalLaunch(ideArgs)) emptyMap() else readDirWatermarks(testContext.paths)
         val processPresentableName = "run-ide-$contextName"
         val (exitCode, executionTime) = measureTimedValue {
           ProcessExecutor(
             presentableName = processPresentableName,
             workDir = startConfig.workDir,
-            environmentVariables = mergedEnvVariables,
+            environmentVariables = processEnvironment,
             timeout = runTimeout,
             args = finalArgs,
             errorDiagnosticFiles = startConfig.errorDiagnosticFiles,
@@ -170,9 +179,10 @@ class LocalIDEProcess : IDEProcess {
             EventsBus.postAndWaitProcessing(IdeAfterLaunchEvent(runContext = this, isRunSuccessful = isRunSuccessful))
 
             if (isRunSuccessful) {
-              validateVMOptionsWereSet(this)
+              validateVMOptionsWereSet(dirWatermarks)
             }
             ideProcessId?.let { lastIdeReportingData.collectJBRDiagnosticFiles(it) }
+            LinuxIdeDistribution.reportMissingWindowManager(originalIdeReportingData.logsDir)
 
             (CIServer.instance as? TeamCityCIServer)?.addBisectMetadata()
             ErrorReporter.instance.reportErrorsAsFailedTests(this)

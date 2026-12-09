@@ -28,7 +28,6 @@ class HatchExecutableNotFoundHatchError(path: Path?) : HatchError(
 class BasePythonExecutableNotFoundHatchError(pathString: String?) : HatchError(
   PyHatchBundle.message("python.hatch.error.base.python.executable.is.not.found", pathString.toString())
 ) {
-  constructor(path: Path?) : this(path.toString())
 }
 
 class EnvironmentCreationHatchError(details: @NlsSafe String) : HatchError(
@@ -73,7 +72,7 @@ sealed interface PythonVirtualEnvironment<P : PathHolder> {
     override val pythonHomePath: P,
     val pythonInfo: PythonInfo? = null,
   ) : PythonVirtualEnvironment<P> {
-    override fun toString(): String = "Existing(pythonHomePath=${pythonHomePath.toStringForUI()}, pythonInfo=$pythonInfo)"
+    override fun toString(): String = "Existing(pythonHomePath=${pythonHomePath.toStringPossiblyMRFS()}, pythonInfo=$pythonInfo)"
   }
 
   /**
@@ -81,7 +80,7 @@ sealed interface PythonVirtualEnvironment<P : PathHolder> {
    * This class is used for cases where the Python virtual environment is expected or referenced but does not exist on the file system.
    */
   data class NotExisting<P : PathHolder>(override val pythonHomePath: P) : PythonVirtualEnvironment<P> {
-    override fun toString(): String = "NotExisting(pythonHomePath=${pythonHomePath.toStringForUI()})"
+    override fun toString(): String = "NotExisting(pythonHomePath=${pythonHomePath.toStringPossiblyMRFS()})"
   }
 }
 
@@ -94,8 +93,6 @@ interface HatchService<P : PathHolder> {
   fun getWorkingDirectoryPath(): Path
 
   suspend fun syncDependencies(envName: String? = null): PyResult<String>
-
-  suspend fun isHatchManagedProject(): Boolean
 
   /**
    * param[basePythonBinaryPath] base python for environment, the one on the PATH should be used if null.

@@ -8,13 +8,12 @@ import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileEditor.impl.HTMLEditorProvider
-import com.intellij.openapi.module.ModuleManager
-import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
+import org.jetbrains.annotations.ApiStatus
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.FileSystemNotFoundException
@@ -34,6 +33,9 @@ import com.intellij.psi.impl.FakePsiElement
 import com.intellij.util.ProcessingContext
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.packaging.PyPackageName
+import com.jetbrains.python.project.contentRoots
+import com.jetbrains.python.project.pyProjects
+import com.jetbrains.python.project.name
 import com.intellij.python.requirements.parser.PyRequirementParser
 import com.jetbrains.python.packaging.common.preferredProjectUrl
 import com.jetbrains.python.packaging.conda.CondaPackage
@@ -59,6 +61,7 @@ import java.util.concurrent.atomic.AtomicReference
  * anything else → upstream registry page (PyPI / Anaconda / custom repo) in a JCEF tab, URL
  * resolved at click time.
  */
+@ApiStatus.Internal
 class RequirementsReferenceContributor : PsiReferenceContributor() {
   override fun registerReferenceProviders(registrar: PsiReferenceRegistrar) {
     registrar.registerReferenceProvider(
@@ -96,9 +99,9 @@ class RequirementsReferenceContributor : PsiReferenceContributor() {
             return arrayOf(LocalRequirementReference(element, range, localFile))
           }
 
-          val moduleDir = ModuleManager.getInstance(element.project).modules
+          val moduleDir = element.project.pyProjects
             .firstOrNull { PyPackageName.from(it.name).name == normalized }
-            ?.let { ModuleRootManager.getInstance(it).contentRoots.firstOrNull() }
+            ?.contentRoots?.firstOrNull()
 
           if (moduleDir != null) {
             return arrayOf(LocalRequirementReference(element, range, moduleDir))
@@ -233,7 +236,7 @@ private class RemoteRequirementNavTarget(
     val newJob = PyPackageCoroutine.launch(project) {
       val packageManager = file
         ?.let { project.findPythonInterpreter(it, mainForOrphans = false) }
-        ?.let { PythonPackageManager.forPythonInterpreter(project, it) }
+        ?.let { PythonPackageManager.forPythonInterpreter(it) }
       // Background progress so the user sees that the click did register; cancellable so a
       // long wait on init can be aborted from the status bar.
       withBackgroundProgress(project, PyBundle.message("python.requirements.resolve.package.page", packageName), cancellable = true) {

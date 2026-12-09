@@ -4,9 +4,9 @@ package org.jetbrains.kotlin.j2k
 
 import com.intellij.codeInsight.AnnotationTargetUtil
 import com.intellij.codeInsight.daemon.impl.quickfix.AddTypeArgumentsFix
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.lang.jvm.JvmModifier
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.JavaTokenType
 import com.intellij.psi.JavaTokenType.SUPER_KEYWORD
@@ -291,7 +291,6 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getNextSiblingIgnoringWhitespaceAndComments
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
-import org.jetbrains.kotlin.utils.addToStdlib.safeAs
 import com.intellij.codeInsight.Nullability as PsiNullability
 
 class JavaToJKTreeBuilder internal constructor(
@@ -300,24 +299,25 @@ class JavaToJKTreeBuilder internal constructor(
     private val semanticResolver: OriginalJavaSemanticResolver,
     private val referenceSearcher: ReferenceSearcher,
     private val importStorage: JKImportStorage,
-    private val forInlining: Boolean
+    private val forInlining: Boolean,
+    private val inferTypeArguments: Boolean = false,
 ) {
     private val expressionTreeMapper = ExpressionTreeMapper()
     private val declarationMapper = DeclarationMapper(expressionTreeMapper)
     private val formattingCollector = FormattingCollector()
     private val immutableVariables: MutableMap<PsiCodeBlock, Set<PsiElement>?> = mutableMapOf()
-
-    // Per-file property with collected nullability information.
-    // Needs to be flushed before building the tree for each root element.
-    private var nullabilityInfo: NullabilityInfo? = null
+    private var inferredTypeArguments: Map<PsiMethodCallExpression, PsiReferenceParameterList> = emptyMap()
 
     companion object {
         private val LOG = Logger.getInstance("@org.jetbrains.kotlin.j2k.JavaToJKTreeBuilder")
     }
 
     fun buildTree(psi: PsiElement, saveImports: Boolean): JKTreeRoot? {
-        nullabilityInfo = null
-        (psi.containingFile as? PsiJavaFile)?.let { collectNullabilityInfo(it) }
+        inferredTypeArguments =
+            if (inferTypeArguments && psi is PsiJavaFile) logErrors(emptyMap()) { collectInferredTypeArguments(psi) } else emptyMap()
+        typeFactory.typeInferenceInfo = (psi.containingFile as? PsiJavaFile)?.let { file ->
+            logErrors(null) { inferTypes(file, inferredTypeArguments) }
+        }
 
         return when (psi) {
             is PsiJavaFile -> psi.toJK()
@@ -341,6 +341,15 @@ class JavaToJKTreeBuilder internal constructor(
             else -> null
         }?.let { JKTreeRoot(it) }
     }
+
+    private inline fun <T> logErrors(fallback: T, compute: () -> T): T =
+        try {
+            compute()
+        } catch (t: Throwable) {
+            rethrowControlFlowException(t)
+            LOG.error(t)
+            fallback
+        }
 
     private inner class ExpressionTreeMapper {
         fun PsiExpression?.toJK(): JKExpression {
@@ -387,7 +396,7 @@ class JavaToJKTreeBuilder internal constructor(
             JKJavaSwitchExpression(expression.toJK(), collectSwitchCases())
 
         private fun PsiInstanceOfExpression.toJK(): JKIsExpression {
-            val pattern = pattern.safeAs<PsiTypeTestPattern>()
+            val pattern = pattern as? PsiTypeTestPattern
             val psiTypeElement = checkType ?: pattern?.checkType
             val type = psiTypeElement?.type?.toJK() ?: JKNoType
             val typeElement = with(declarationMapper) { JKTypeElement(type, psiTypeElement.annotationList()) }
@@ -577,8 +586,7 @@ class JavaToJKTreeBuilder internal constructor(
             } else if (sourceCall.typeArguments.isNotEmpty()) {
                 sourceCall.typeArgumentList
             } else {
-                AddTypeArgumentsFix.addTypeArguments(sourceCall, null, false)
-                    ?.safeAs<PsiMethodCallExpression>()
+                inferredTypeArguments[this] ?: (AddTypeArgumentsFix.addTypeArguments(sourceCall, null, false) as? PsiMethodCallExpression)
                     ?.typeArgumentList
             })
                 ?.toJK()
@@ -587,8 +595,8 @@ class JavaToJKTreeBuilder internal constructor(
             val typeParameters = sourceCall.resolveMethod()?.typeParameters ?: return typeArgumentList
             if (typeParameters.size != typeArgumentList.typeArguments.size) return typeArgumentList
 
-            val passesNull = sourceCall.argumentList.expressions.any {
-                getExpressionDfaNullability(it) in NULLABLE_DFA_NULLABILITIES
+            val passesNull = argumentList.expressions.any {
+                typeFactory.typeInferenceInfo.dfaNullabilityOf(it) in NULLABLE_DFA_NULLABILITIES
             }
 
             typeArgumentList.typeArguments.forEachIndexed { index, typeArgument ->
@@ -639,14 +647,14 @@ class JavaToJKTreeBuilder internal constructor(
                         is KtNamedFunction -> {
                             if (origin.isExtensionDeclaration()) {
                                 val receiver = arguments.expressions.firstOrNull()?.toJK()?.parenthesizeIfCompoundExpression()
-                                origin.fqName?.also { importStorage.addImport(it) }
+                                if (origin.isImportable()) origin.fqName?.also { importStorage.addImport(it) }
                                 JKCallExpressionImpl(
                                     symbolProvider.provideDirectSymbol(origin) as JKMethodSymbol,
                                     arguments.expressions.drop(1).map { it.toJK() }.toArgumentList(),
                                     typeArguments
                                 ).qualified(receiver)
                             } else {
-                                origin.fqName?.also { importStorage.addImport(it) }
+                                if (origin.isImportable()) origin.fqName?.also { importStorage.addImport(it) }
                                 JKCallExpressionImpl(
                                     symbolProvider.provideDirectSymbol(origin) as JKMethodSymbol,
                                     arguments.toJK(),
@@ -656,7 +664,7 @@ class JavaToJKTreeBuilder internal constructor(
                         }
 
                         is KtProperty, is KtPropertyAccessor, is KtParameter -> {
-                            origin.kotlinFqName?.also { importStorage.addImport(it) }
+                            if (origin.isImportable()) origin.kotlinFqName?.also { importStorage.addImport(it) }
                             val property =
                                 if (origin is KtPropertyAccessor) origin.parent as KtProperty
                                 else origin as KtNamedDeclaration
@@ -725,7 +733,7 @@ class JavaToJKTreeBuilder internal constructor(
         private fun PsiFunctionalExpression.functionalType(): JKTypeElement =
             functionalInterfaceType
                 ?.takeUnless { type ->
-                    type.safeAs<PsiClassType>()?.parameters?.any { it is PsiCapturedWildcardType } == true
+                    (type as? PsiClassType)?.parameters?.any { it is PsiCapturedWildcardType } == true
                 }?.takeUnless { type ->
                     type.isKotlinFunctionalType(semanticResolver)
                 }?.toJK()
@@ -789,7 +797,7 @@ class JavaToJKTreeBuilder internal constructor(
 
         private fun PsiArrayInitializerExpression.toJK(): JKExpression {
             val initializer = initializers.map { it.toJK().withLineBreaksFrom(it) }
-            val type = JKTypeElement(type?.toJK().safeAs<JKJavaArrayType>()?.type ?: JKContextType)
+            val type = JKTypeElement((type?.toJK() as? JKJavaArrayType)?.type ?: JKContextType)
             val hasTrailingComma = initializers.lastOrNull()?.trailingComma() != null
             return JKJavaNewArray(initializer, type, hasTrailingComma)
         }
@@ -807,14 +815,14 @@ class JavaToJKTreeBuilder internal constructor(
                                 if (child.node.elementType == JavaTokenType.RBRACKET) {
                                     dimensions += JKStubExpression()
                                 } else {
-                                    child.safeAs<PsiExpression>()?.toJK()?.also { dimensions += it }
+                                    (child as? PsiExpression)?.toJK()?.also { dimensions += it }
                                 }
                             }
                             child = child.nextSibling
                         }
                         JKJavaNewEmptyArray(
                             dimensions,
-                            JKTypeElement(generateSequence(type?.toJK()) { it.safeAs<JKJavaArrayType>()?.type }.last())
+                            JKTypeElement(generateSequence(type?.toJK()) { (it as? JKJavaArrayType)?.type }.last())
                         ).also {
                             it.psi = this
                         }
@@ -1147,7 +1155,7 @@ class JavaToJKTreeBuilder internal constructor(
         fun PsiAnnotation.toJK(): JKAnnotation {
             val symbol = when (val reference = nameReferenceElement) {
                 null -> JKUnresolvedClassSymbol(NO_NAME_PROVIDED, typeFactory)
-                else -> symbolProvider.provideSymbolForReference<JKSymbol>(reference).safeAs<JKClassSymbol>()
+                else -> symbolProvider.provideSymbolForReference<JKSymbol>(reference) as? JKClassSymbol
                     ?: JKUnresolvedClassSymbol(nameReferenceElement?.text ?: NO_NAME_PROVIDED, typeFactory)
             }
             return JKAnnotation(
@@ -1235,8 +1243,7 @@ class JavaToJKTreeBuilder internal constructor(
                 jkMethod.psi = this
                 jkMethod.hasRedundantVisibility = isOverrideMethodWithRedundantVisibility(jkMethod.visibility)
                 symbolProvider.provideUniverseSymbol(this, jkMethod)
-                parameterList.node
-                    ?.safeAs<CompositeElement>()
+                (parameterList.node as? CompositeElement)
                     ?.also {
                         jkMethod.leftParen.withFormattingFrom(it.findChildByRoleAsPsiElement(ChildRole.LPARENTH))
                         jkMethod.rightParen.withFormattingFrom(it.findChildByRoleAsPsiElement(ChildRole.RPARENTH))
@@ -1253,7 +1260,14 @@ class JavaToJKTreeBuilder internal constructor(
         }
 
         fun PsiParameter.toJK(): JKParameter {
-            val rawType = type.toJK()
+            val info = typeFactory.typeInferenceInfo
+            val baseType = if (info != null && this in info.readOnlyLambdaParameters) typeFactory.fromPsiTypeAsReadOnly(type) else type.toJK()
+            val rawType = when {
+                info == null -> baseType
+                this in info.notNullLambdaParameters -> baseType.updateNullability(NotNull)
+                this in info.nullableLambdaParameters -> baseType.updateNullability(Nullable)
+                else -> baseType
+            }
             val type =
                 if (isVarArgs && rawType is JKJavaArrayType) JKTypeElement(rawType.type, typeElement.annotationList(this))
                 else rawType.asTypeElement(typeElement.annotationList(this))
@@ -1454,29 +1468,6 @@ class JavaToJKTreeBuilder internal constructor(
         )
     }
 
-    /**
-     * See also [org.jetbrains.kotlin.j2k.conversions.NullabilityConversion]
-     */
-    private fun collectNullabilityInfo(file: PsiJavaFile) {
-        val nullityInferrer = J2KNullityInferrer()
-        try {
-            nullityInferrer.collect(file)
-            J2KDataflowNullability(file).applyTo(nullityInferrer)
-        } catch (e: ProcessCanceledException) {
-            throw e
-        } catch (t: Throwable) {
-            LOG.error(t)
-        }
-
-        nullabilityInfo = NullabilityInfo(
-            nullityInferrer.nullableTypes,
-            nullityInferrer.notNullTypes,
-            nullityInferrer.nullableElements,
-            nullityInferrer.notNullElements
-        )
-        typeFactory.nullabilityInfo = nullabilityInfo
-    }
-
     private fun PsiImportList?.toJK(saveImports: Boolean): JKImportList =
         JKImportList(this?.allImportStatements?.mapNotNull { it.toJK(saveImports) }.orEmpty()).also { importList ->
             val innerComments = this?.collectDescendantsOfType<PsiComment>()?.map { comment ->
@@ -1511,10 +1502,10 @@ class JavaToJKTreeBuilder internal constructor(
             kotlinOrigin?.fqName ?: FqName(qualifiedName.orEmpty())
 
         val name =
-            target.safeAs<KtLightElement<*, *>>()?.kotlinOrigin?.kotlinFqName?.asString()
-                ?: target.safeAs<KtLightClass>()?.containingFile?.safeAs<KtFile>()?.packageFqName?.asString()?.let { "$it.*" }
-                ?: target.safeAs<KtLightClassForFacade>()?.facadeClassFqName?.parent()?.asString()?.let { "$it.*" }
-                ?: target.safeAs<KtLightClassForDecompiledDeclaration>()?.fqName()?.parent()?.asString()?.let { "$it.*" }
+            (target as? KtLightElement<*, *>)?.kotlinOrigin?.kotlinFqName?.asString()
+                ?: ((target as? KtLightClass)?.containingFile as? KtFile)?.packageFqName?.asString()?.let { "$it.*" }
+                ?: (target as? KtLightClassForFacade)?.facadeClassFqName?.parent()?.asString()?.let { "$it.*" }
+                ?: (target as? KtLightClassForDecompiledDeclaration)?.fqName()?.parent()?.asString()?.let { "$it.*" }
                 ?: rawName
 
         return JKImportStatement(JKNameIdentifier(name)).also {
@@ -1608,6 +1599,10 @@ class JavaToJKTreeBuilder internal constructor(
         return this@withCommentsAfterWithParent
     }
 }
+
+/** A top-level declaration and a member of an object are importable. A member of a class is not. */
+private fun PsiElement.isImportable(): Boolean =
+    getStrictParentOfType<KtClassOrObject>().let { it == null || it is KtObjectDeclaration }
 
 private const val DEPRECATED_ANNOTATION_FQ_NAME = "java.lang.Deprecated"
 private const val NO_NAME_PROVIDED = "NO_NAME_PROVIDED"

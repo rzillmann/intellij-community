@@ -1,17 +1,21 @@
 package com.intellij.python.junit5Tests.unit
 
+import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.python.sdk.common.PyEnvRef
 import com.intellij.python.sdk.common.PyInterpreterRef
 import com.intellij.python.pytools.common.FusId
 import com.intellij.python.sdk.backend.evolution.toSectionLabel
 import com.intellij.util.SystemProperties
 import com.intellij.ide.ui.icons.rpcId
+import com.intellij.python.sdk.backend.impl.displayPath
 import com.intellij.python.sdk.backend.impl.isNameDerivedFromHomePath
 import com.intellij.python.sdk.common.PyInterpreterItem
 import com.intellij.python.sdk.common.shortenPath
+import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
@@ -126,6 +130,36 @@ class ShortenPathTest {
     assertFalse(isNameDerivedFromHomePath("", "/usr/bin/python"))
   }
 
+  // --- displayPath: separator of the grey description column ---
+
+  @Test
+  @DisplayName("a local path uses the OS separator in the description column")
+  fun `local path uses os separator`() {
+    val userHome = SystemProperties.getUserHome().replace('\\', '/')
+    val raw = "$userHome/PycharmProjects/FiveInRow/.venv/Scripts/python.exe"
+    val expectedSep = if (SystemInfoRt.isWindows) "~\\PycharmProjects\\FiveInRow\\.venv\\Scripts\\python.exe"
+    else "~/PycharmProjects/FiveInRow/.venv/Scripts/python.exe"
+    assertThat(displayPath(raw, local = true)).isEqualTo(expectedSep)
+  }
+
+  @Test
+  @DisplayName("a remote target path keeps its own separator even on Windows")
+  fun `remote path keeps target separator`() {
+    val raw = "/home/dev/.venvs/myenv/bin/python"
+    assertThat(displayPath(raw, local = false)).isEqualTo(raw)
+  }
+
+  @Test
+  @DisplayName("on a case-insensitive filesystem the user-home prefix is matched ignoring case")
+  fun `local path matches lowercase home prefix on case-insensitive fs`() {
+    Assumptions.assumeFalse(SystemInfoRt.isFileSystemCaseSensitive)
+    val userHome = SystemProperties.getUserHome().replace('\\', '/')
+    val raw = userHome.lowercase() + "/PycharmProjects/FiveInRow/.venv/Scripts/python.exe"
+    val expected = if (SystemInfoRt.isWindows) "~\\PycharmProjects\\FiveInRow\\.venv\\Scripts\\python.exe"
+    else "~/PycharmProjects/FiveInRow/.venv/Scripts/python.exe"
+    assertThat(displayPath(raw, local = true)).isEqualTo(expected)
+  }
+
   // --- end-to-end: compactName via PyInterpreterItem ---
 
   @Test
@@ -164,22 +198,6 @@ class ShortenPathTest {
     assertTrue(item.shortName.length <= 50)
   }
 
-  @Test
-  @DisplayName("a tool-supplied short label is shown as it stands and leaves the other names alone")
-  fun `tool short name replaces the short name only`() {
-    val cacheEnv = "~/Library/Caches/pypoetry/virtualenvs/myproject-AbCdEf12-py3.12"
-    val item = newItem(
-      name = cacheEnv,
-      isPathDerivedName = true,
-      suffix = "3.12.1",
-      toolShortName = "Python 3.12.1",
-    )
-    // No suffix after it: the tool wrote the whole label, so appending the version would state it twice.
-    assertEquals("Python 3.12.1", item.shortName)
-    assertEquals("$cacheEnv [3.12.1]", item.fullName)
-    assertEquals(cacheEnv, item.name)
-  }
-
   // --- toSectionLabel: the Evo widget's section headers ---
 
   @Test
@@ -210,7 +228,6 @@ class ShortenPathTest {
     name: String,
     isPathDerivedName: Boolean,
     suffix: String?,
-    toolShortName: String? = null,
   ) = PyInterpreterItem(
     ref = PyInterpreterRef.native(FusId("pip"), PyEnvRef(name)),
     name = name,
@@ -219,6 +236,5 @@ class ShortenPathTest {
     problem = null,
     icon = noIcon.rpcId(),
     isPathDerivedName = isPathDerivedName,
-    toolShortName = toolShortName,
   )
 }

@@ -18,14 +18,13 @@ import com.jetbrains.python.psi.PyKnownDecorator
 import com.jetbrains.python.psi.PyKnownDecoratorUtil
 import com.jetbrains.python.psi.types.PyClassType
 import com.jetbrains.python.psi.types.TypeEvalContext
+import org.jetbrains.annotations.ApiStatus
 
+@ApiStatus.Internal
 class PyDisjointBaseInspection : PyInspection() {
 
   override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean, session: LocalInspectionToolSession): PsiElementVisitor {
     val context = PyInspectionVisitor.getContext(session)
-    if (context.usesExternalTypeEngine) {
-      return PsiElementVisitor.EMPTY_VISITOR
-    }
     return Visitor(holder, context)
   }
 
@@ -61,8 +60,8 @@ class PyDisjointBaseInspection : PyInspection() {
     }
 
     override fun visitPyDecorator(node: PyDecorator) {
-      val decorator = PyKnownDecoratorUtil.asKnownDecorators(node, myTypeEvalContext)
-      if (decorator.contains(PyKnownDecorator.DISJOINT_BASE) || decorator.contains(PyKnownDecorator.DISJOINT_BASE_EXT)) {
+      val knownDecorators = PyKnownDecoratorUtil.knownDecoratorsOf(node, myTypeEvalContext)
+      if (knownDecorators.containsAny(PyKnownDecorator.DISJOINT_BASE, PyKnownDecorator.DISJOINT_BASE_EXT)) {
         val parent = node.parentOfType<PyDecoratable>()
         if (parent is PyFunction) {
           registerProblem(node, PyPsiBundle.message("INSP.disjoint.base.on.function"))

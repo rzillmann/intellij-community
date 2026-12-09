@@ -14,7 +14,7 @@ import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.event.SelectionEvent
 import com.intellij.openapi.editor.event.SelectionListener
 import com.intellij.openapi.fileEditor.TextEditor
-import com.intellij.openapi.fileEditor.ex.IdeDocumentHistory
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistory
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
@@ -129,8 +129,9 @@ open class PositionPanel(
 
   override fun getClickConsumer(): (MouseEvent) -> Unit {
     return h@{
-      val project = helper.project
       val editor = (dataContext.currentFileEditor.value as? TextEditor)?.editor ?: return@h
+      // the editor can belong to a frame guest, see `StatusBarWidgetsManager.dataContext`
+      val project = editor.project ?: helper.project
       CommandProcessor.getInstance().executeCommand(
         project,
         {

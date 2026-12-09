@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -36,32 +37,12 @@ jvm_library(
         "@lib//:libraries-jaxb-jaxb-runtime",
     ],
 )
-
-jvm_library(
-    name = "jaxb_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.jaxb",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "@lib//:libraries-jaxb-jaxb-api",
-        "@lib//:libraries-jaxb-jaxb-runtime",
-    ],
-    runtime_deps = [":jaxb"],
-)
 ### auto-generated section `build intellij.libraries.jaxb` end
 
 ### auto-generated section `iml intellij.libraries.jaxb` start
-exports_files(
-    [
-        "intellij.libraries.jaxb.iml",
-        "resources/intellij.libraries.jaxb.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.jaxb",
+    descriptors = ["resources/intellij.libraries.jaxb.xml"],
+    target = "jaxb",
 )
 ### auto-generated section `iml intellij.libraries.jaxb` end

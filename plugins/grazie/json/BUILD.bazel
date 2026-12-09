@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.grazie.json` start
+content_module_jar(module = ":json")
+### auto-generated section `dev intellij.grazie.json` end
 
 ### auto-generated section `build intellij.grazie.json` start
 jvm_library(
@@ -17,48 +23,22 @@ jvm_library(
         ["src/main/resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = ["//platform/util-ex"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//plugins/grazie/src:core",
         "//platform/core-api:core",
-        "//json/backend",
-        "//json/backend/spellchecker",
+        "//json",
         "//platform/util",
-        "//platform/util-ex",
-    ],
-)
-
-jvm_library(
-    name = "json_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.grazie.json",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":json",
-        "//plugins/grazie/src:core_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//json/backend:backend_test_lib",
-        "//json/backend/spellchecker:spellchecker_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//platform/backend:backend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.grazie.json` end
 
 ### auto-generated section `iml intellij.grazie.json` start
-exports_files(
-    [
-        "intellij.grazie.json.iml",
-        "src/main/resources/intellij.grazie.json.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.grazie.json",
+    descriptors = ["src/main/resources/intellij.grazie.json.xml"],
+    target = "json",
 )
 ### auto-generated section `iml intellij.grazie.json` end

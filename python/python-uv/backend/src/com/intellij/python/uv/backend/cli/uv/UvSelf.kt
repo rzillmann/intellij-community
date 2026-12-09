@@ -4,6 +4,7 @@ package com.intellij.python.uv.backend.cli.uv
 import com.intellij.platform.eel.provider.utils.stderrString
 import com.intellij.python.community.execService.ProcessOutputTransformer
 import com.intellij.python.community.execService.ZeroCodeStdoutTransformer
+import com.intellij.python.community.execService.zeroCodeTransformer
 import com.intellij.python.pytools.backend.runtime.PyToolRuntime
 import com.intellij.python.pytools.backend.runtime.cliArg
 import com.intellij.python.pytools.backend.runtime.cliArgs
@@ -22,10 +23,10 @@ class UvSelf(runtime: PyToolRuntime) : UvCommand("self", runtime) {
    * @param dryRun Passes `--dry-run`: report what the update would do and change nothing.
    */
   suspend fun update(targetVersion: String? = null, dryRun: Boolean = false): PyResult<UvSelfUpdateResult> {
-    val arguments = cliArgs(
-      cliArg(targetVersion),
-      cliArg("--dry-run".takeIf { dryRun }),
-    )
+    val arguments = cliArgs {
+      targetVersion?.let { add(cliArg(it)) }
+      if (dryRun) add(cliArg("--dry-run"))
+    }
     return executeAndHandleErrors("update", *arguments, transformer = SELF_UPDATE_TRANSFORMER)
   }
 
@@ -33,9 +34,9 @@ class UvSelf(runtime: PyToolRuntime) : UvCommand("self", runtime) {
    * Display uv's version
    */
   suspend fun version(short: Boolean? = null): PyResult<String> {
-    val arguments = cliArgs(
-      cliArg("--short".takeIf { short == true }),
-    )
+    val arguments = cliArgs {
+      if (short == true) add(cliArg("--short"))
+    }
     return executeAndHandleErrors("version", *arguments, transformer = ZeroCodeStdoutTransformer)
   }
 }
@@ -61,9 +62,8 @@ sealed interface UvSelfUpdateResult {
  * itself at all, and the failure carries its stderr — the refusal names the installation method to use instead, so
  * the user needs to read it.
  */
-internal val SELF_UPDATE_TRANSFORMER: ProcessOutputTransformer<UvSelfUpdateResult> = { output ->
-  if (output.exitCode != 0) Result.failure(null)
-  else Result.success(parseUvSelfUpdate(output.stderrString))
+internal val SELF_UPDATE_TRANSFORMER: ProcessOutputTransformer<UvSelfUpdateResult> = zeroCodeTransformer { output ->
+  Result.success(parseUvSelfUpdate(output.stderrString))
 }
 
 /**

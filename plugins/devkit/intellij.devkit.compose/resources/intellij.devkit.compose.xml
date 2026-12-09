@@ -12,9 +12,10 @@
     <module name="intellij.kotlin.base.codeInsight"/>
     <module name="intellij.kotlin.base.facet"/>
     <module name="intellij.kotlin.base.jps"/>
+    <module name="intellij.kotlin.jps.util.runtime"/>
     <module name="intellij.libraries.coil"/>
-    <module name="intellij.libraries.kotlinc.analysis.api"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
     <module name="intellij.libraries.kotlinx.datetime"/>
     <module name="intellij.libraries.kotlinx.serialization.core"/>
     <module name="intellij.libraries.kotlinx.serialization.json"/>
@@ -41,6 +42,8 @@
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.util.ui"/>
+    <module name="intellij.platform.workspace.jps"/>
+    <module name="intellij.platform.workspace.storage"/>
     <module name="intellij.xml.impl"/>
     <module name="intellij.xml.psi"/>
   </dependencies>
@@ -49,7 +52,7 @@
   <resource-bundle>messages.DevkitComposeBundle</resource-bundle>
 
   <extensions defaultExtensionNs="com.intellij">
-    <fileEditorProvider implementation="com.intellij.devkit.compose.sandbox.ComposeSandboxFileEditorProvider"/>
+    <fileEditorProvider id="compose-sandbox-editor" implementation="com.intellij.devkit.compose.sandbox.ComposeSandboxFileEditorProvider"/>
     <postStartupActivity implementation="com.intellij.devkit.compose.sandbox.ComposeSandboxStartupActivity"/>
     <fileIconProvider implementation="com.intellij.devkit.compose.sandbox.ComposeSandboxFileIconProvider"/>
     <applicationConfigurable

@@ -260,7 +260,7 @@ internal class PluginDependenciesTest {
     assertThat(embeddedModuleClassLoader).isSameAs(mainClassLoader)
     assertThat((mainClassLoader as PluginClassLoader).files).containsExactly(
       samplePluginDir.resolve("lib/sample.plugin.jar"),
-      samplePluginDir.resolve("lib/modules/embedded.module.jar"),
+      samplePluginDir.resolve("lib/embedded.module.jar"),
     )
     val requiredModuleClassLoader = result.getEnabledModule("required.module").pluginClassLoader
     assertThat(requiredModuleClassLoader).isNotSameAs(mainClassLoader)
@@ -786,7 +786,6 @@ internal class PluginDependenciesTest {
     `baz with an optional module which has a package prefix`()
     plugin("bar") {
       depends("foo", configFile = "foo.xml") {
-        packagePrefix = "foo.baz"
         dependencies {
           module("baz.module")
         }
@@ -1163,6 +1162,7 @@ internal class PluginDependenciesTest {
         "intellij.platform.todo",
         "intellij.platform.bookmarks",
         "intellij.platform.smRunner",
+        "intellij.platform.scratch",
         "intellij.platform.vcs.impl",
         "intellij.platform.vcs.dvcs",
         "intellij.platform.vcs.dvcs.impl",
@@ -1230,6 +1230,406 @@ internal class PluginDependenciesTest {
 
       assertThat(pluginSet).hasExactlyEnabledPlugins("external.consumer")
     }
+
+    @Test
+    fun `external descriptor that depends on a java basic module gets soft dependency on java plugin`() {
+      `java basic plugin`()
+      `java plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.java.psi") }
+        content {
+          module("external.consumer.module", ModuleLoadingRuleValue.REQUIRED) {
+            packagePrefix = "external.consumer.module"
+            dependencies { module("intellij.java.syntax") }
+          }
+        }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.consumer") {
+        vendor = "JetBrains"
+        dependencies { module("intellij.java.psi") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+      val java = pluginSet.getEnabledPlugin(PluginManagerCore.JAVA_PLUGIN_ID.idString)
+      val javaPsi = pluginSet.getEnabledModule("intellij.java.psi")
+
+      assertThat(pluginSet.getEnabledPlugin("external.consumer")).hasExactDirectParentClassloaders(javaPsi, java)
+      assertThat(pluginSet.getEnabledModule("external.consumer.module"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.java.syntax"), java)
+      assertThat(pluginSet.getEnabledPlugin("jetbrains.consumer")).hasExactDirectParentClassloaders(javaPsi)
+    }
+
+    @Test
+    fun `external descriptor that depends on a java basic module loads without java plugin`() {
+      `java basic plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.java.psi") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins("com.intellij.java.basic", "external.consumer")
+      assertThat(pluginSet.getEnabledPlugin("external.consumer"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.java.psi"))
+    }
+
+    private fun `java basic plugin`() = plugin("com.intellij.java.basic") {
+      vendor = "JetBrains"
+      content(namespace = "jetbrains") {
+        for (moduleName in listOf("intellij.java.syntax", "intellij.java.psi")) {
+          module(moduleName, ModuleLoadingRuleValue.REQUIRED) { packagePrefix = moduleName; moduleVisibility = ModuleVisibilityValue.PUBLIC }
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    private fun `java plugin`() = plugin(PluginManagerCore.JAVA_PLUGIN_ID.idString) {
+      vendor = "JetBrains"
+      dependencies { plugin("com.intellij.java.basic") }
+    }.installAt(pluginDirPath)
+
+    @Test
+    fun `external descriptor that depends on a php basic module gets soft dependency on php plugin`() {
+      `php basic plugin`()
+      `php plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.php.frontback.impl") }
+        content {
+          module("external.consumer.module", ModuleLoadingRuleValue.REQUIRED) {
+            packagePrefix = "external.consumer.module"
+            dependencies { module("intellij.php.frontback.impl") }
+          }
+        }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.consumer") {
+        vendor = "JetBrains"
+        dependencies { module("intellij.php.frontback.impl") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+      val php = pluginSet.getEnabledPlugin("com.jetbrains.php")
+      val phpFrontback = pluginSet.getEnabledModule("intellij.php.frontback.impl")
+
+      assertThat(pluginSet.getEnabledPlugin("external.consumer")).hasExactDirectParentClassloaders(phpFrontback, php)
+      assertThat(pluginSet.getEnabledModule("external.consumer.module")).hasExactDirectParentClassloaders(phpFrontback, php)
+      assertThat(pluginSet.getEnabledPlugin("jetbrains.consumer")).hasExactDirectParentClassloaders(phpFrontback)
+    }
+
+    @Test
+    fun `external descriptor that depends on a php basic module loads without php plugin`() {
+      `php basic plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.php.frontback.impl") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins("com.jetbrains.php.basic", "external.consumer")
+      assertThat(pluginSet.getEnabledPlugin("external.consumer"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.php.frontback.impl"))
+    }
+
+    private fun `php basic plugin`() = plugin("com.jetbrains.php.basic") {
+      vendor = "JetBrains"
+      content(namespace = "jetbrains") {
+        module("intellij.php.frontback.impl", ModuleLoadingRuleValue.REQUIRED) {
+          packagePrefix = "intellij.php.frontback.impl"
+          moduleVisibility = ModuleVisibilityValue.PUBLIC
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    @Test
+    fun `external descriptor that depends on a javascript basic module gets soft dependency on javascript plugin`() {
+      `javascript basic plugin`()
+      `javascript plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.javascript.psi.impl") }
+        content {
+          module("external.consumer.module", ModuleLoadingRuleValue.REQUIRED) {
+            packagePrefix = "external.consumer.module"
+            dependencies { module("intellij.javascript.parser") }
+          }
+        }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.consumer") {
+        vendor = "JetBrains"
+        dependencies { module("intellij.javascript.psi.impl") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+      val javaScript = pluginSet.getEnabledPlugin("JavaScript")
+      val javaScriptPsi = pluginSet.getEnabledModule("intellij.javascript.psi.impl")
+
+      assertThat(pluginSet.getEnabledPlugin("external.consumer")).hasExactDirectParentClassloaders(javaScriptPsi, javaScript)
+      assertThat(pluginSet.getEnabledModule("external.consumer.module"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.javascript.parser"), javaScript)
+      assertThat(pluginSet.getEnabledPlugin("jetbrains.consumer")).hasExactDirectParentClassloaders(javaScriptPsi)
+    }
+
+    @Test
+    fun `external descriptor that depends on a javascript basic module loads without javascript plugin`() {
+      `javascript basic plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.javascript.psi.impl") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins("com.intellij.javascript.basic", "external.consumer")
+      assertThat(pluginSet.getEnabledPlugin("external.consumer"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.javascript.psi.impl"))
+    }
+
+    private fun `javascript basic plugin`() = plugin("com.intellij.javascript.basic") {
+      vendor = "JetBrains"
+      content(namespace = "jetbrains") {
+        for (moduleName in listOf("intellij.javascript.parser", "intellij.javascript.psi.impl")) {
+          module(moduleName, ModuleLoadingRuleValue.REQUIRED) { packagePrefix = moduleName; moduleVisibility = ModuleVisibilityValue.PUBLIC }
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    private fun `javascript plugin`() = plugin("JavaScript") {
+      vendor = "JetBrains"
+      dependencies { plugin("com.intellij.javascript.basic") }
+    }.installAt(pluginDirPath)
+
+    @Test
+    fun `external descriptor that depends on a css basic module gets soft dependency on css plugin`() {
+      `css basic plugin`()
+      `css plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.css.common.psi") }
+        content {
+          module("external.consumer.module", ModuleLoadingRuleValue.REQUIRED) {
+            packagePrefix = "external.consumer.module"
+            dependencies { module("intellij.css") }
+          }
+        }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.consumer") {
+        vendor = "JetBrains"
+        dependencies { module("intellij.css.common.psi") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+      val css = pluginSet.getEnabledPlugin("com.intellij.css")
+      val cssPsi = pluginSet.getEnabledModule("intellij.css.common.psi")
+
+      assertThat(pluginSet.getEnabledPlugin("external.consumer")).hasExactDirectParentClassloaders(cssPsi, css)
+      assertThat(pluginSet.getEnabledModule("external.consumer.module"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.css"), css)
+      assertThat(pluginSet.getEnabledPlugin("jetbrains.consumer")).hasExactDirectParentClassloaders(cssPsi)
+    }
+
+    @Test
+    fun `external descriptor that depends on a css basic module loads without css plugin`() {
+      `css basic plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.css.common.psi") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins("com.intellij.css.basic", "external.consumer")
+      assertThat(pluginSet.getEnabledPlugin("external.consumer"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.css.common.psi"))
+    }
+
+    private fun `css basic plugin`() = plugin("com.intellij.css.basic") {
+      vendor = "JetBrains"
+      content(namespace = "jetbrains") {
+        for (moduleName in listOf("intellij.css", "intellij.css.common.psi")) {
+          module(moduleName, ModuleLoadingRuleValue.REQUIRED) { packagePrefix = moduleName; moduleVisibility = ModuleVisibilityValue.PUBLIC }
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    private fun `css plugin`() = plugin("com.intellij.css") {
+      vendor = "JetBrains"
+      dependencies { plugin("com.intellij.css.basic") }
+    }.installAt(pluginDirPath)
+
+    @Test
+    fun `external descriptor that depends on a sass basic module gets soft dependency on sass plugin`() {
+      `sass basic plugin`()
+      `sass plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.sass") }
+        content {
+          module("external.consumer.module", ModuleLoadingRuleValue.REQUIRED) {
+            packagePrefix = "external.consumer.module"
+            dependencies { module("intellij.sass") }
+          }
+        }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.consumer") {
+        vendor = "JetBrains"
+        dependencies { module("intellij.sass") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+      val sass = pluginSet.getEnabledPlugin("org.jetbrains.plugins.sass")
+      val sassModule = pluginSet.getEnabledModule("intellij.sass")
+
+      assertThat(pluginSet.getEnabledPlugin("external.consumer")).hasExactDirectParentClassloaders(sassModule, sass)
+      assertThat(pluginSet.getEnabledModule("external.consumer.module")).hasExactDirectParentClassloaders(sassModule, sass)
+      assertThat(pluginSet.getEnabledPlugin("jetbrains.consumer")).hasExactDirectParentClassloaders(sassModule)
+    }
+
+    @Test
+    fun `external descriptor that depends on a sass basic module loads without sass plugin`() {
+      `sass basic plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.sass") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins("org.jetbrains.plugins.sass.basic", "external.consumer")
+      assertThat(pluginSet.getEnabledPlugin("external.consumer"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.sass"))
+    }
+
+    private fun `sass basic plugin`() = plugin("org.jetbrains.plugins.sass.basic") {
+      vendor = "JetBrains"
+      content(namespace = "jetbrains") {
+        for (moduleName in listOf("intellij.sass", "intellij.sass.common")) {
+          module(moduleName, ModuleLoadingRuleValue.REQUIRED) { packagePrefix = moduleName; moduleVisibility = ModuleVisibilityValue.PUBLIC }
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    private fun `sass plugin`() = plugin("org.jetbrains.plugins.sass") {
+      vendor = "JetBrains"
+      dependencies { plugin("org.jetbrains.plugins.sass.basic") }
+    }.installAt(pluginDirPath)
+
+    /**
+     * With [isBackendAvailable] `null`, the plugin has no module `intellij.php.backend`.
+     * With `false`, the module does not load, as in the light mode, where `intellij.platform.backend` is not available.
+     */
+    private fun `php plugin`(isBackendAvailable: Boolean? = null) = plugin("com.jetbrains.php") {
+      vendor = "JetBrains"
+      dependencies { plugin("com.jetbrains.php.basic") }
+      if (isBackendAvailable != null) {
+        content(namespace = "jetbrains") {
+          module("intellij.php.backend") {
+            packagePrefix = "com.jetbrains.php.backend"
+            moduleVisibility = ModuleVisibilityValue.PUBLIC
+            if (!isBackendAvailable) {
+              dependencies { module("unavailable.module") }
+            }
+          }
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    @Test
+    fun `external descriptor that requires php plugin is not loaded without php backend module`() {
+      `php basic plugin`()
+      `php plugin`(isBackendAvailable = false)
+      `php consumers`()
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins(
+        "com.jetbrains.php.basic", "com.jetbrains.php", "external.optional", "jetbrains.required",
+      )
+      val externalOptional = pluginSet.getEnabledPlugin("external.optional")
+      val optionalPart = externalOptional.dependencies.single { it.pluginId == PluginId.getId("com.jetbrains.php") }.subDescriptor!!
+      assertThat(pluginSet.resolvedPluginSet.getExclusionReason(optionalPart)).isNotNull
+    }
+
+    @Test
+    fun `external descriptor that requires php plugin gets php backend module`() {
+      `php basic plugin`()
+      `php plugin`(isBackendAvailable = true)
+      `php consumers`()
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins(
+        "com.jetbrains.php.basic", "com.jetbrains.php",
+        "external.required", "external.depends", "external.optional", "jetbrains.required",
+      )
+      val phpBackend = pluginSet.getEnabledModule("intellij.php.backend")
+      assertThat(pluginSet.getEnabledPlugin("external.required")).hasTransitiveParentClassloaders(phpBackend)
+      assertThat(pluginSet.getEnabledPlugin("external.depends")).hasTransitiveParentClassloaders(phpBackend)
+      val externalOptional = pluginSet.getEnabledPlugin("external.optional")
+      val optionalPart = externalOptional.dependencies.single { it.pluginId == PluginId.getId("com.jetbrains.php") }.subDescriptor!!
+      assertThat(pluginSet.resolvedPluginSet.getExclusionReason(optionalPart)).isNull()
+      // a v1 optional part uses the class loader of its main plugin, so the main plugin gets the parent
+      assertThat(externalOptional).hasTransitiveParentClassloaders(phpBackend)
+    }
+
+    private fun `php consumers`() {
+      plugin("external.required") { dependencies { plugin("com.jetbrains.php") } }.installAt(pluginDirPath)
+      plugin("external.depends") { depends("com.jetbrains.php") }.installAt(pluginDirPath)
+      plugin("external.optional") {
+        depends("com.jetbrains.php", configFile = "php.xml") { applicationServiceImpl("php.service") }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.required") {
+        vendor = "JetBrains"
+        dependencies { plugin("com.jetbrains.php") }
+      }.installAt(pluginDirPath)
+    }
+
+    @Test
+    fun `external descriptor that depends on a database basic module gets soft dependency on database plugin`() {
+      `database basic plugin`()
+      `database plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.database.sql.psi") }
+        content {
+          module("external.consumer.module", ModuleLoadingRuleValue.REQUIRED) {
+            packagePrefix = "external.consumer.module"
+            dependencies { module("intellij.database.dialects.mysql.psi") }
+          }
+        }
+      }.installAt(pluginDirPath)
+      plugin("jetbrains.consumer") {
+        vendor = "JetBrains"
+        dependencies { module("intellij.database.sql.psi") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+      val database = pluginSet.getEnabledPlugin("com.intellij.database")
+      val sqlPsi = pluginSet.getEnabledModule("intellij.database.sql.psi")
+
+      assertThat(pluginSet.getEnabledPlugin("external.consumer")).hasExactDirectParentClassloaders(sqlPsi, database)
+      assertThat(pluginSet.getEnabledModule("external.consumer.module"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.database.dialects.mysql.psi"), database)
+      assertThat(pluginSet.getEnabledPlugin("jetbrains.consumer")).hasExactDirectParentClassloaders(sqlPsi)
+    }
+
+    @Test
+    fun `external descriptor that depends on a database basic module loads without database plugin`() {
+      `database basic plugin`()
+      plugin("external.consumer") {
+        dependencies { module("intellij.database.sql.psi") }
+      }.installAt(pluginDirPath)
+
+      val pluginSet = buildPluginSet()
+
+      assertThat(pluginSet).hasExactlyEnabledPlugins("com.intellij.database.basic", "external.consumer")
+      assertThat(pluginSet.getEnabledPlugin("external.consumer"))
+        .hasExactDirectParentClassloaders(pluginSet.getEnabledModule("intellij.database.sql.psi"))
+    }
+
+    private fun `database basic plugin`() = plugin("com.intellij.database.basic") {
+      vendor = "JetBrains"
+      content(namespace = "jetbrains") {
+        for (moduleName in listOf("intellij.database.sql.psi", "intellij.database.dialects.mysql.psi")) {
+          module(moduleName, ModuleLoadingRuleValue.REQUIRED) { packagePrefix = moduleName; moduleVisibility = ModuleVisibilityValue.PUBLIC }
+        }
+      }
+    }.installAt(pluginDirPath)
+
+    private fun `database plugin`() = plugin("com.intellij.database") {
+      vendor = "JetBrains"
+      dependencies { plugin("com.intellij.database.basic") }
+    }.installAt(pluginDirPath)
 
     @Test
     @SystemProperty(propertyKey = "enable.implicit.json.dependency", propertyValue = "true")

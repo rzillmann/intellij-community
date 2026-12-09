@@ -6,6 +6,7 @@ import com.intellij.psi.codeStyle.CodeStyleSettings
 import com.intellij.psi.codeStyle.CommonCodeStyleSettings
 import com.jetbrains.python.PySyntaxCoreBundle
 import com.jetbrains.python.PythonLanguage
+import org.jetbrains.annotations.ApiStatus
 
 /**
  * The legacy ("classic") Python code style defaults — exactly the behavior that shipped before
@@ -14,6 +15,7 @@ import com.jetbrains.python.PythonLanguage
  *
  * @see PyDefaultStyleGuide for the new industry-standard defaults.
  */
+@ApiStatus.Internal
 object PyClassicStyleGuide {
   const val CODE_STYLE_ID: String = "PY_CLASSIC_DEFAULTS"
 
@@ -64,10 +66,16 @@ object PyClassicStyleGuide {
       USE_CONTINUATION_INDENT_FOR_ARGUMENTS = false
       USE_CONTINUATION_INDENT_FOR_COLLECTION_AND_COMPREHENSIONS = false
 
+      HUG_SOLE_COLLECTION_ARGUMENT = false
+
       NEW_LINE_AFTER_COLON = false
+      ELLIPSIS_BODY_ON_SAME_LINE = false
 
       HANG_CLOSING_BRACKETS = false
       DICT_ALIGNMENT = PyCodeStyleSettings.DICT_ALIGNMENT_NONE
+
+      CHOP_DOWN_LONG_SUBSCRIPTIONS = false
+      WRAP_LONG_ASSIGNED_VALUE_IN_PARENTHESES = false
     }
   }
 

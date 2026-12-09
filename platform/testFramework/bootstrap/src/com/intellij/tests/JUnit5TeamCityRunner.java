@@ -36,7 +36,6 @@ import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
 import org.junit.platform.launcher.core.LauncherFactory;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
-import org.junit.vintage.engine.VintageTestEngine;
 import org.opentest4j.AssertionFailedError;
 import org.opentest4j.MultipleFailuresError;
 
@@ -49,7 +48,6 @@ import java.lang.annotation.Annotation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -85,7 +83,6 @@ public final class JUnit5TeamCityRunner {
   private static final String REVERSE_ORDER = System.getProperty("intellij.build.test.reverse.order");
   private static final String INCLUDE_TAGS = System.getProperty("intellij.build.test.tags");
   private static final String EXCLUDE_TAGS = System.getProperty("intellij.build.test.excluded.tags");
-  private static final String RIDER_TEST_EXECUTION_LISTENER = System.getProperty("intellij.build.test.rider.test.execution.listener");
 
   static boolean isUnderTeamCity() {
     var teamCityVersion = System.getenv("TEAMCITY_VERSION");
@@ -153,7 +150,7 @@ public final class JUnit5TeamCityRunner {
         .build();
       TestPlan testPlan = launcher.discover(discoveryRequest);
 
-      listener = isUnderTeamCity() ? getTeamCityListener() : new ConsoleTestExecutionListener();
+      listener = isUnderTeamCity() ? new TCExecutionListener() : new ConsoleTestExecutionListener();
 
       if (LIST_CLASSES != null) {
         saveListOfTestClasses(testPlan);  // save only
@@ -219,16 +216,6 @@ public final class JUnit5TeamCityRunner {
     }
   }
 
-  private static TestExecutionListenerEx getTeamCityListener()
-    throws ClassNotFoundException, NoSuchMethodException, InvocationTargetException, InstantiationException, IllegalAccessException {
-    if (RIDER_TEST_EXECUTION_LISTENER == null)
-      return new TCExecutionListener();
-    ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
-    //noinspection unchecked
-    Class<TestExecutionListenerEx> tcListenerClass = (Class<TestExecutionListenerEx>) Class.forName(RIDER_TEST_EXECUTION_LISTENER, true, classLoader);
-    return tcListenerClass.getDeclaredConstructor().newInstance();
-  }
-
   private static boolean assertNoUnhandledExceptions_isLeak(String testFailedServiceMessage) {
     return
       // copied from com.intellij.testFramework.LeakHunter#getLeakedObjectDetails
@@ -288,6 +275,7 @@ public final class JUnit5TeamCityRunner {
       "Discovered 2 'junit-platform.properties' configuration files on the classpath (see below); only the first (*) will be used.",  // https://github.com/junit-team/junit-framework/issues/2794, https://youtrack.jetbrains.com/issue/AT-4058
       "Discovered 3 'junit-platform.properties' configuration files on the classpath (see below); only the first (*) will be used.",
       "Discovered 4 'junit-platform.properties' configuration files on the classpath (see below); only the first (*) will be used.",
+      "Discovered 5 'junit-platform.properties' configuration files on the classpath (see below); only the first (*) will be used.",
       "Failed to invoke TestWatcher [com.intellij.ide.starter.junit5.JUnit5TestWatcher] for method [com.intellij.workspaceModel.integrationTests.tests.aggregator.maven.",  // https://youtrack.jetbrains.com/issue/AT-4052
       "TestExecutionListener [com.intellij.ide.starter.junit5.FreeSpacePrinter] threw exception for method: executionStarted(TestIdentifier [uniqueId = [engine:group-by-mode]/[class:com.jetbrains.rdct.lambdaTestsUi.UiInfrastructureTest]/",  // https://youtrack.jetbrains.com/issue/AT-4051
       "Type implements CloseableResource but not AutoCloseable: org.testcontainers.junit.jupiter.TestcontainersExtension$StoreAdapter"  // https://github.com/testcontainers/testcontainers-java/issues/10525
@@ -481,13 +469,6 @@ public final class JUnit5TeamCityRunner {
      * The same constant as com.intellij.rt.execution.TestListenerProtocol.CLASS_CONFIGURATION
      */
     private static final String CLASS_CONFIGURATION = "Class Configuration";
-    /**
-     * The same constant as {@code org.junit.jupiter.engine.descriptor.ClassTemplateInvocationTestDescriptor.SEGMENT_TYPE},
-     * not referenced directly: that class is {@code @API(INTERNAL)} and lives in an engine this module must not depend on.
-     * Keyed on the segment type rather than on an engine id on purpose - the very same shape is produced by
-     * {@code com.intellij.database.testFramework.eagerParams} under {@code [engine:intellij-eager-params]}.
-     */
-    private static final String CLASS_TEMPLATE_INVOCATION_SEGMENT = "class-template-invocation";
     private final PrintStream myPrintStream;
 
     private TestPlan myTestPlan;
@@ -515,8 +496,19 @@ public final class JUnit5TeamCityRunner {
       }
     }
 
+    interface TestLocationRecorder {
+      void record(TestIdentifier testIdentifier, TestExecutionResult.Status status, String testName);
+    }
+
+    private final TestLocationRecorder myLocationRecorder;
+
     private TCExecutionListener() {
-      myPrintStream = System.out;
+      this(System.out, TestLocationStorage::recordTestLocation);
+    }
+
+    TCExecutionListener(PrintStream printStream, TestLocationRecorder locationRecorder) {
+      myPrintStream = printStream;
+      myLocationRecorder = locationRecorder;
       myPrintStream.println("##teamcity[enteredTheMatrix]");
     }
 
@@ -599,7 +591,7 @@ public final class JUnit5TeamCityRunner {
           testFailure(testIdentifier, ServiceMessageTypes.TEST_IGNORED, throwableOptional, duration, reason);
         }
 
-        TestLocationStorage.recordTestLocation(testIdentifier, status, fullTestName(testIdentifier));
+        myLocationRecorder.record(testIdentifier, status, fullTestName(getName(testIdentifier)));
 
         testFinished(testIdentifier, duration);
         myFinishCount++;
@@ -607,11 +599,18 @@ public final class JUnit5TeamCityRunner {
       else if (hasNonTrivialParent(testIdentifier)) {
         final boolean shouldReportAsTestSuite = shouldReportAsTestSuite(testIdentifier);
         if (status == TestExecutionResult.Status.FAILED) {
-          if (!shouldReportAsTestSuite) myPrintStream.println(new TestSuiteStarted(getName(testIdentifier)));
+          if (!shouldReportAsTestSuite) {
+            String suiteName = getName(testIdentifier);
+            myOpenSuites.addLast(suiteName);
+            myPrintStream.println(new TestSuiteStarted(suiteName));
+          }
           myPrintStream.println(new TestStarted(CLASS_CONFIGURATION, false, null));
           testFailure(CLASS_CONFIGURATION, ServiceMessageTypes.TEST_FAILED, throwableOptional, 0, reason);
+          myLocationRecorder.record(testIdentifier, status, fullTestName(CLASS_CONFIGURATION));
           myPrintStream.println(new TestFinished(CLASS_CONFIGURATION, 0));
-          if (!shouldReportAsTestSuite) myPrintStream.println(new TestSuiteFinished(getName(testIdentifier)));
+          if (!shouldReportAsTestSuite) {
+            myPrintStream.println(new TestSuiteFinished(myOpenSuites.pollLast()));
+          }
         }
         if (status != TestExecutionResult.Status.SUCCESSFUL) {
           final Set<TestIdentifier> descendants = myTestPlan != null ? myTestPlan.getDescendants(testIdentifier) : Collections.emptySet();
@@ -659,8 +658,7 @@ public final class JUnit5TeamCityRunner {
      * and the TeamCity testOccurrences API). testMetadata attached after the run is matched against precisely
      * this composed name.
      */
-    private String fullTestName(TestIdentifier testIdentifier) {
-      String name = getName(testIdentifier);
+    private String fullTestName(String name) {
       if (myOpenSuites.isEmpty()) return name;
       StringBuilder result = new StringBuilder();
       for (String suite : myOpenSuites) {
@@ -718,13 +716,13 @@ public final class JUnit5TeamCityRunner {
      * which {@code @ParameterizedClass} invocation they belong to must differ in this string, or TeamCity merges
      * them into one occurrence. {@link TestSource} cannot tell them apart - every invocation of a class template
      * carries the {@link ClassSource} of the template class itself - so the invocations are read off the ancestors
-     * instead, see {@link #invocationQualifier}.
+     * instead, see {@link ClassTemplateInvocations#qualifier}.
      *
      * <p>Package-private for {@code JUnit5TeamCityRunnerForTestAllSuiteTest}; {@code testPlan} may be {@code null}.
      */
-    static String getName(TestIdentifier testIdentifier, TestPlan testPlan) {
+    public static String getName(TestIdentifier testIdentifier, TestPlan testPlan) {
       String displayName = testIdentifier.getDisplayName();
-      String invocations = invocationQualifier(testIdentifier, testPlan);
+      String invocations = ClassTemplateInvocations.qualifier(testIdentifier, testPlan);
       return testIdentifier.getSource()
         .map(s -> {
           if (s instanceof ClassSource) {
@@ -747,57 +745,6 @@ public final class JUnit5TeamCityRunner {
           }
           return null;
         }).orElse(displayName + invocations);
-    }
-
-    /**
-     * The display names of every {@code class-template-invocation} node this one is nested in, each in brackets,
-     * ordered root to leaf; {@code ""} when there are none.
-     *
-     * <p>The node's own last segment is excluded: an invocation node is named by its own display name already.
-     *
-     * <p>The unique id is authoritative for how many qualifiers there are and in which order; the test plan is
-     * consulted only to upgrade the bare segment value ({@code #1}) to the human-readable invocation display name
-     * ({@code [1] alpha}). That split is what keeps this defensive: the plan is absent on the paths that report
-     * before {@code testPlanExecutionStarted}, and {@link TestPlan#getTestIdentifier} throws for any node the
-     * launcher never added, so every level degrades on its own to {@code #N} - unique, if not pretty - instead of
-     * losing the qualifier or its position.
-     */
-    private static String invocationQualifier(TestIdentifier testIdentifier, TestPlan testPlan) {
-      UniqueId uniqueId = testIdentifier.getUniqueIdObject();
-      List<UniqueId.Segment> segments = uniqueId.getSegments();
-      int count = 0;
-      for (int i = 0; i < segments.size() - 1; i++) {  // the last segment names this node, not an ancestor
-        if (CLASS_TEMPLATE_INVOCATION_SEGMENT.equals(segments.get(i).getType())) count++;
-      }
-      if (count == 0) return "";  // the overwhelmingly common case: no plan lookup, no allocation
-
-      String[] names = new String[count];
-      UniqueId ancestor = uniqueId;
-      for (int i = segments.size() - 2; i >= 0 && count > 0; i--) {
-        ancestor = ancestor.removeLastSegment();  // now ends with segments.get(i)
-        UniqueId.Segment segment = segments.get(i);
-        if (!CLASS_TEMPLATE_INVOCATION_SEGMENT.equals(segment.getType())) continue;
-        names[--count] = invocationName(testPlan, ancestor, segment);  // walked leaf to root, stored root to leaf
-      }
-
-      StringBuilder result = new StringBuilder();
-      for (String name : names) {
-        result.append('[').append(name).append(']');
-      }
-      return result.toString();
-    }
-
-    private static String invocationName(TestPlan testPlan, UniqueId uniqueId, UniqueId.Segment segment) {
-      if (testPlan != null) {
-        try {
-          String displayName = testPlan.getTestIdentifier(uniqueId).getDisplayName();
-          if (displayName != null && !displayName.isEmpty()) return displayName;
-        }
-        catch (RuntimeException ignored) {
-          // PreconditionViolationException: no such node in this plan. Fall through to the index, always available.
-        }
-      }
-      return segment.getValue();  // "#1"
     }
 
     private void testFailure(String methodName,
@@ -971,7 +918,7 @@ public final class JUnit5TeamCityRunner {
         isClassNameIncluded = MethodHandles.publicLookup()
           .findStatic(Class.forName("com.intellij.TestCaseLoader", true, classLoader),
                       "isClassNameIncluded", MethodType.methodType(boolean.class, String.class));
-        boolean ignored = (boolean)isClassNameIncluded.invokeExact(Object.class.getName() + "Test");  // force load test classes filter, *Test matches ClassFinder#isSuitableTestClassName
+        boolean ignored = (boolean)isClassNameIncluded.invokeExact(Object.class.getName() + "Test");  // force load test classes filter
       }
       catch (Throwable e) {
         throw new RuntimeException(e);
@@ -1094,6 +1041,7 @@ public final class JUnit5TeamCityRunner {
   public static class IgnorePostDiscoveryFilter implements PostDiscoveryFilter {
     private static final Class<? extends Annotation> ignoreJUnit3;
     private static final Class<? extends Annotation> ignoreIJ;
+    private static final String SUITE_UNIQUE_ID = UniqueId.forEngine("junit-platform-suite").getLastSegment().toString();
 
     static {
       try {
@@ -1129,6 +1077,9 @@ public final class JUnit5TeamCityRunner {
       if (source instanceof ClassSource classSource) {
         Class<?> aClass = classSource.getJavaClass();
         if (aClass.isAnnotationPresent(ignoreJUnit3) || aClass.isAnnotationPresent(ignoreIJ)) {
+          if (SUITE_UNIQUE_ID.equals(descriptor.getParent().map(p -> p.getUniqueId().getLastSegment().toString()).orElse(null))) {  // TODO: use org.junit.platform.suite.api.Disabled
+            descriptor.removeFromHierarchy();
+          }
           return FilterResult.excluded("Ignored");
         }
         return FilterResult.included(null);

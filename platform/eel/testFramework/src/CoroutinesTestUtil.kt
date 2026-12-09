@@ -12,6 +12,7 @@ import com.intellij.platform.eel.provider.utils.CopyError
 import com.intellij.platform.eel.provider.utils.asEelChannel
 import com.intellij.platform.eel.provider.utils.copy
 import com.intellij.testFramework.LoggedErrorProcessor
+import com.intellij.util.causeChain
 import com.intellij.util.io.awaitExit
 import com.intellij.util.io.computeDetached
 import com.intellij.util.io.copyToAsync
@@ -56,8 +57,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * After [body] completes, waits for the children in a [NonCancellable] context for up to [finalizeTimeout].
  * Children that do not stop within this timeout can outlive this function.
- * If the timeout expires, throws [kotlinx.coroutines.TimeoutCancellationException]
- * unless a body failure or a collected uncaught failure takes precedence.
+ * If the timeout expires, it throws an [Exception] with [TimeoutCancellationException] as its cause.
+ * A body failure or a collected uncaught failure takes precedence.
  *
  * Returns the result of [body] if cleanup completes without a timeout or a failure.
  * Otherwise, throws a body failure, a collected uncaught failure, or the timeout exception, in that order of precedence.
@@ -114,7 +115,7 @@ suspend fun <T> bodyLimitedCoroutineScope(
     onSuccess = { Result.success(it) },
     onFailure = { caughtError ->
       Result.failure(
-        generateSequence(caughtError, Throwable::cause).find { it !is CancellationException }
+        caughtError.causeChain().find { it !is CancellationException }
         ?: Exception("Unexpected CancellationException: $caughtError", caughtError)
       )
     }

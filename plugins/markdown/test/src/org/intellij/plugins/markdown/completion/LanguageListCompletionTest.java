@@ -4,70 +4,94 @@ package org.intellij.plugins.markdown.completion;
 import com.intellij.codeInsight.completion.CompletionParameters;
 import com.intellij.codeInsight.lookup.LookupElement;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
+import com.intellij.codeInsight.lookup.impl.LookupImpl;
+import com.intellij.ide.impl.OpenProjectTask;
 import com.intellij.lang.Language;
 import com.intellij.lang.LanguageParserDefinitions;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.fileTypes.PlainTextLanguage;
 import com.intellij.openapi.fileTypes.PlainTextParserDefinition;
-import com.intellij.testFramework.fixtures.BasePlatformTestCase;
-import com.intellij.testFramework.fixtures.CompletionAutoPopupTestCase;
-import org.intellij.plugins.markdown.MarkdownTestingUtil;
+import com.intellij.openapi.project.Project;
+import com.intellij.testFramework.PlatformTestUtil;
+import com.intellij.testFramework.TestDataPath;
+import com.intellij.testFramework.fixtures.CodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.CompletionAutoPopupTestUtil;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.TestDisposable;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.intellij.util.ThrowableRunnable;
 import org.intellij.plugins.markdown.injection.CodeFenceLanguageProvider;
 import org.intellij.plugins.markdown.lang.MarkdownFileType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
-public class LanguageListCompletionTest extends BasePlatformTestCase {
+import static com.intellij.platform.testFramework.junit5.codeInsight.fixture.CodeInsightFixtureKt.codeInsightModuleFixture;
+import static com.intellij.testFramework.junit5.fixture.FixturesKt.projectFixture;
+import static com.intellij.testFramework.junit5.fixture.FixturesKt.tempPathFixture;
+import static org.assertj.core.api.Assertions.assertThat;
 
-  @NotNull
-  @Override
-  protected String getTestDataPath() {
-    return MarkdownTestingUtil.TEST_DATA_PATH + "/completion/languageList/";
-  }
+@TestApplication
+@TestDataPath("$PROJECT_ROOT/community/plugins/markdown/test/data/completion/languageList")
+public class LanguageListCompletionTest {
+  @SuppressWarnings("deprecation")
+  private static final TestFixture<Project> projectFixture = projectFixture(tempPathFixture(), OpenProjectTask.build(), true);
+  private final TestFixture<CodeInsightTestFixture> codeInsightFixture = codeInsightModuleFixture(projectFixture);
 
-  @Override
-  protected void setUp() throws Exception {
-    super.setUp();
+  private String testName;
+
+  @BeforeEach
+  void setUp(TestInfo testInfo, @TestDisposable Disposable disposable) {
+    testName = PlatformTestUtil.getTestName(testInfo.getTestMethod().orElseThrow().getName(), true);
     // Because injector handles the code in the fence and gets parser definition for that lang
     LanguageParserDefinitions.INSTANCE.addExplicitExtension(PlainTextLanguage.INSTANCE, new PlainTextParserDefinition(),
-                                                            getTestRootDisposable());
+                                                            disposable);
   }
 
   private void doTest(@NotNull String toType) {
-    myFixture.testCompletionTyping(getTestName(true) + ".md", toType, getTestName(true) + "_after.md");
+    codeInsightFixture.get().testCompletionTyping(testName + ".md", toType, testName + "_after.md");
   }
 
   private void configure() {
-    myFixture.configureByFile(getTestName(true) + ".md");
+    codeInsightFixture.get().configureByFile(testName + ".md");
   }
 
   private void checkResult() {
-    myFixture.checkResultByFile(getTestName(true) + "_after.md");
+    codeInsightFixture.get().checkResultByFile(testName + "_after.md");
   }
 
   private void checkEmptyCompletion() {
-    myFixture.testCompletionVariants(getTestName(true) + ".md");
+    codeInsightFixture.get().testCompletionVariants(testName + ".md");
   }
 
+  @Test
   public void testExistingFence() {
     doTest("jso\n");
   }
 
+  @Test
   public void testExistingFenceTab() {
+    CodeInsightTestFixture myFixture = codeInsightFixture.get();
     configure();
     myFixture.completeBasic();
-    assertContainsElements(myFixture.getLookupElementStrings(), "json");
+    assertThat(myFixture.getLookupElementStrings()).contains("json");
     myFixture.type("so\t");
     checkResult();
   }
 
+  @Test
   public void testExistingNotFence() {
     checkEmptyCompletion();
   }
 
+  @Test
   public void testInSixQuotes() {
     doTest("jso\n");
   }
@@ -76,23 +100,29 @@ public class LanguageListCompletionTest extends BasePlatformTestCase {
    * Same collapsed-fence shape as {@link #testInSixQuotes()}, but the fence is nested in a list item: the
    * inserted body and closing lines must carry the item's content indent instead of falling back to column 0.
    */
+  @Test
   public void testInSixQuotesIndentedInListItem() {
     doTest("jso\n");
   }
 
+  @Test
   public void testInSixQuotesNotMiddle() {
     checkEmptyCompletion();
   }
 
+  @Test
   public void testInSixQuotesTab() {
+    CodeInsightTestFixture myFixture = codeInsightFixture.get();
     configure();
     myFixture.completeBasic();
-    assertContainsElements(myFixture.getLookupElementStrings(), "json");
+    assertThat(myFixture.getLookupElementStrings()).contains("json");
     myFixture.type("so\t");
     checkResult();
   }
 
+  @Test
   public void testCustomCompletionProvider() {
+    CodeInsightTestFixture myFixture = codeInsightFixture.get();
     CodeFenceLanguageProvider.EP_NAME.getPoint().registerExtension(new CodeFenceLanguageProvider() {
         @Nullable
         @Override
@@ -112,27 +142,47 @@ public class LanguageListCompletionTest extends BasePlatformTestCase {
       }, myFixture.getTestRootDisposable());
     configure();
     myFixture.completeBasic();
-    assertContainsElements(myFixture.getLookupElementStrings(), "json", "{json is a great lang}");
+    assertThat(myFixture.getLookupElementStrings()).contains("json", "{json is a great lang}");
     myFixture.type("g\t");
     checkResult();
   }
 
-  public static class AutopopupTest extends CompletionAutoPopupTestCase {
+  @TestApplication
+  public static class AutopopupTest {
+    @SuppressWarnings("deprecation")
+    private static final TestFixture<Project> projectFixture = projectFixture(tempPathFixture(), OpenProjectTask.build(), true);
+    private final TestFixture<CodeInsightTestFixture> codeInsightFixture = codeInsightModuleFixture(projectFixture);
+    private CodeInsightTestFixture myFixture;
 
-    @Override
-    protected void setUp() throws Exception {
-      super.setUp();
+    @BeforeEach
+    void setUp() {
+      myFixture = codeInsightFixture.get();
       // Because injector handles the code in the fence and gets parser definition for that lang
       LanguageParserDefinitions.INSTANCE.addExplicitExtension(PlainTextLanguage.INSTANCE, new PlainTextParserDefinition(),
-                                                              getTestRootDisposable());
+                                                              myFixture.getTestRootDisposable());
     }
 
+    private <E extends Throwable> void runTest(@NotNull ThrowableRunnable<E> runnable) throws E {
+      CompletionAutoPopupTestUtil.runWithAutoPopupEnabled(myFixture, runnable);
+    }
+
+    private void type(@NotNull String s) {
+      CompletionAutoPopupTestUtil.type(myFixture, s);
+    }
+
+    private @Nullable LookupImpl getLookup() {
+      return CompletionAutoPopupTestUtil.getLookup(myFixture);
+    }
+
+    @Test
     public void testAutopopup() {
-      myFixture.configureByText(MarkdownFileType.INSTANCE, "");
-      type("```");
-      assertNotNull("Lookup should auto-activate", getLookup());
-      myFixture.checkResult("```<caret>```");
-      assertContainsElements(getLookup().getItems().stream().map(LookupElement::getLookupString).collect(Collectors.toList()), "json");
+      runTest(() -> {
+        myFixture.configureByText(MarkdownFileType.INSTANCE, "");
+        type("```");
+        Assertions.assertNotNull(getLookup(), "Lookup should auto-activate");
+        myFixture.checkResult("```<caret>```");
+        assertThat(getLookup().getItems().stream().map(LookupElement::getLookupString).collect(Collectors.toList())).contains("json");
+      });
     }
   }
 

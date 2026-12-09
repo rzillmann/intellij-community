@@ -9,7 +9,7 @@ import java.util.TreeMap
 import java.util.TreeSet
 
 /**
- * The `PluginLayout` facts of one plugin, as the dev-distribution derivation reads them.
+ * The `PluginLayout` facts of one plugin, as the distribution derivation reads them.
  *
  * Every field is the value of one layout accessor. No field is a difference against a build. The derivation reads
  * these facts beside the project model and answers the jar of every member itself. [pluginLayoutFacts] builds the
@@ -64,7 +64,7 @@ class LayoutModuleLibrary(
  * Where a plugin's own jars go: its directory under `plugins/` and its main jar under `lib/`.
  *
  * Two tokens, because `PluginLayout` decides the two independently. A plugin that renames its directory usually
- * renames its main jar with it, and `JavaEE` renames only the jar.
+ * renames its main jar with it.
  */
 @ApiStatus.Internal
 class PluginJarPlacement(
@@ -80,8 +80,9 @@ class PluginJarPlacement(
  */
 @ApiStatus.Internal
 fun pluginJarPlacementConvention(mainModule: String): PluginJarPlacement {
-  val directory = mainModule.removePrefix("intellij.").replace('.', '-')
-  return PluginJarPlacement(directory = directory, mainJarName = "$directory.jar")
+  val directory = mainModule.removePrefix("intellij.").removeSuffix(".plugin").replace('.', '-')
+  val mainJarNameWithoutExtension = mainModule.removePrefix("intellij.").replace('.', '-')
+  return PluginJarPlacement(directory = directory, mainJarName = "$mainJarNameWithoutExtension.jar")
 }
 
 /**

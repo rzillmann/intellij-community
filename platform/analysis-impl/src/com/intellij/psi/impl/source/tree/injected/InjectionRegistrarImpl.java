@@ -13,18 +13,9 @@ import com.intellij.lang.injection.MultiHostRegistrar;
 import com.intellij.openapi.diagnostic.Attachment;
 import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments;
 import com.intellij.openapi.editor.Document;
-import com.intellij.openapi.editor.colors.EditorColorsManager;
-import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.ex.DocumentEx;
-import com.intellij.openapi.editor.ex.util.LexerEditorHighlighter;
-import com.intellij.openapi.editor.highlighter.EditorHighlighter;
-import com.intellij.openapi.editor.highlighter.HighlighterIterator;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.impl.FileDocumentManagerBase;
-import com.intellij.openapi.fileTypes.FileTypeEditorHighlighterProviders;
-import com.intellij.openapi.fileTypes.LanguageFileType;
-import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
-import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Comparing;
@@ -34,7 +25,6 @@ import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.ProperTextRange;
 import com.intellij.openapi.util.Segment;
 import com.intellij.openapi.util.TextRange;
-import com.intellij.openapi.util.UnfairTextRange;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.AbstractFileViewProvider;
@@ -56,9 +46,11 @@ import com.intellij.psi.impl.PsiManagerEx;
 import com.intellij.psi.impl.smartPointers.Identikit;
 import com.intellij.psi.impl.smartPointers.SelfElementInfo;
 import com.intellij.psi.impl.smartPointers.SmartPointerManagerEx;
+import com.intellij.psi.impl.source.DummyHolderFactory;
 import com.intellij.psi.impl.source.PsiFileImpl;
 import com.intellij.psi.impl.source.resolve.FileContextUtil;
 import com.intellij.psi.impl.source.tree.FileElement;
+import com.intellij.psi.impl.source.tree.TreeElement;
 import com.intellij.psi.impl.source.tree.TreeUtil;
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning;
 import com.intellij.psi.injection.ReferenceInjector;
@@ -75,9 +67,9 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.VisibleForTesting;
 
 import java.lang.ref.Reference;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -184,7 +176,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     cleared = false;
     String nnPrefix = StringUtil.isEmpty(prefix) ? "" : prefix; // intern empty strings too to reduce gc
     String nnSuffix = StringUtil.isEmpty(suffix) ? "" : suffix; // intern empty strings too to reduce gc
-    PlaceInfo info = new PlaceInfo(nnPrefix, nnSuffix, host, rangeInsideHost);
+    PlaceInfo info = new PlaceInfo(nnPrefix, nnSuffix, host, rangeInsideHost, hostText(host, placeInfos));
     placeInfos.add(info);
 
     return this;
@@ -212,10 +204,19 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     }
   }
 
+  /**
+   * Returns the host text of the previous place when that place has the same host, so that the places of one host share one text.
+   */
+  @VisibleForTesting
+  public static @NotNull String hostText(@NotNull PsiLanguageInjectionHost host, @NotNull List<PlaceInfo> placeInfos) {
+    PlaceInfo previous = ContainerUtil.getLastItem(placeInfos);
+    return previous != null && previous.getHost() == host ? previous.getHostText() : host.getText();
+  }
+
   private static void decode(@NotNull PlaceInfo info, @NotNull StringBuilder outChars) {
     int startOffset = outChars.length();
-    outChars.append(info.prefix);
-    LiteralTextEscaper<? extends PsiLanguageInjectionHost> textEscaper = info.myEscaper;
+    outChars.append(info.getPrefix());
+    LiteralTextEscaper<? extends PsiLanguageInjectionHost> textEscaper = info.getEscaper();
 
     TextRange relevantRange = info.getRelevantRangeInsideHost();
     if (relevantRange == null) {
@@ -229,12 +230,12 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
       if (!decodeSuccessful) {
         // if there are invalid chars, adjust the range
         int charsDecodedSuccessfully = outChars.length() - before;
-        int startOffsetInHost = textEscaper.getOffsetInHost(0, info.registeredRangeInsideHost);
+        int startOffsetInHost = textEscaper.getOffsetInHost(0, info.getRegisteredRangeInsideHost());
         assert relevantRange.containsOffset(startOffsetInHost) :
           textEscaper.getClass() + " is inconsistent: its.getOffsetInHost(0) = " + startOffsetInHost +
           " while its relevantRange=" + relevantRange;
 
-        int endOffsetInHost = textEscaper.getOffsetInHost(charsDecodedSuccessfully, info.registeredRangeInsideHost);
+        int endOffsetInHost = textEscaper.getOffsetInHost(charsDecodedSuccessfully, info.getRegisteredRangeInsideHost());
         assert relevantRange.containsOffset(endOffsetInHost) :
           textEscaper.getClass() + " is inconsistent: its.getOffsetInHost(" + charsDecodedSuccessfully + ") = " +
           endOffsetInHost + " while its relevantRange=" + relevantRange;
@@ -242,23 +243,23 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
         relevantRange = relevantRange.intersection(successfulHostRange);
       }
     }
-    outChars.append(info.suffix);
+    outChars.append(info.getSuffix());
     int endOffset = outChars.length();
-    info.rangeInDecodedPSI = new ProperTextRange(startOffset, endOffset);
-    info.rangeInHostElement = relevantRange;
+    info.setRangeInDecodedPSI(new ProperTextRange(startOffset, endOffset));
+    info.setRangeInHostElement(relevantRange);
   }
 
   private static @NotNull ShredImpl createShred(@NotNull PlaceInfo info, @NotNull StringBuilder outChars, @NotNull PsiFile hostPsiFile) {
     decode(info, outChars);
 
-    TextRange relevantRange = info.rangeInHostElement;
+    TextRange relevantRange = info.getRangeInHostElement();
 
-    TextRange hostTextRange = info.host.getTextRange();
+    TextRange hostTextRange = info.getHost().getTextRange();
     TextRange relevantRangeInHostFile = relevantRange.shiftRight(hostTextRange.getStartOffset());
     SmartPointerManagerEx manager = SmartPointerManagerEx.getInstanceEx(hostPsiFile.getProject());
     return new ShredImpl(manager.createSmartPsiFileRangePointer(hostPsiFile, relevantRangeInHostFile, true),
-                         manager.createSmartPsiElementPointer(info.host, hostPsiFile, true),
-                         info.prefix, info.suffix, info.rangeInDecodedPSI, false, info.myEscaper.isOneLine());
+                         manager.createSmartPsiElementPointer(info.getHost(), hostPsiFile, true),
+                         info.getPrefix(), info.getSuffix(), info.getRangeInDecodedPSI(), false, info.getEscaper().isOneLine());
   }
 
   @Override
@@ -291,7 +292,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
                                                     @NotNull PsiDocumentManagerEx documentManager) {
     boolean isAncestor = false;
     for (PlaceInfo info : placeInfos) {
-      isAncestor |= PsiTreeUtil.isAncestor(contextElement, info.host, false);
+      isAncestor |= PsiTreeUtil.isAncestor(contextElement, info.getHost(), false);
     }
     assert isAncestor : exceptionContext(
       "Context element " + contextElement.getTextRange() + ": '" + contextElement + "' (" + contextElement.getClass() + "); " +
@@ -303,7 +304,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     StringBuilder decodedChars = new StringBuilder();
     Place place = new Place(ContainerUtil.map(placeInfos, info -> {
       ShredImpl shred = createShred(info, decodedChars, myHostPsiFile);
-      info.newInjectionHostRange = shred.getSmartPointer().getRange();
+      info.setNewInjectionHostRange(shred.getSmartPointer().getRange());
       return shred;
     }));
     DocumentWindowImpl documentWindow = new DocumentWindowImpl(myHostDocument, place);
@@ -355,7 +356,6 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     assert place.isValid();
     assert injectedViewProvider.isValid();
 
-    List<? extends InjectedLanguageUtilBase.TokenInfo> newTokens = InjectedLanguageUtilBase.getHighlightTokens(injectedPsiFile);
     PsiFile newFile = registerDocument(documentWindow, injectedPsiFile, place, hostPsiFile, documentManager);
     boolean mergeHappened = newFile != injectedPsiFile;
     Place mergedPlace = place;
@@ -369,7 +369,6 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
         place.dispose();
         mergedPlace = documentWindow.getShreds();
       }
-      InjectedLanguageUtilBase.setHighlightTokens(injectedPsiFile, newTokens);
     }
 
     assert injectedPsiFile.isValid();
@@ -569,6 +568,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
       }
       else if (intersect(oldDocument, newDocumentWindow)) {
         injected.remove(i); // injected fragments should not overlap. In the End, there can be only one.
+        InjectedLanguageUtilBase.clearCaches(hostPsiFile.getProject(), oldDocument);
       }
     }
     injected.add(newDocumentWindow);
@@ -626,6 +626,7 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
    *      (have to do all that manually because smart pointers are not yet updated)
    * - find similar PsiLanguageInjectionHost in the {@code newRoot} at these ranges
    *   (since newRoot is a non-physical copy of hostPsiFile with PSI diff applied, we have to do that semi-manually too)
+   *   (if the host contains oldRoot, for example a leaf of a string literal, take a copy of the host with newRoot in place of oldRoot)
    * - create fake injection using this new injection host (along with characters decoding/leaf patching)
    *   (see call to {@link #parseFile(Language, Language, DocumentWindowImpl, VirtualFile, DocumentEx, PsiFile, Project, CharSequence, List, StringBuilder, String, PsiDocumentManagerBase)} )
    * - feed two injections, the old and the new created fake to the standard tree diff
@@ -665,22 +666,43 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
     // and create literal escaper from that new (dummy) psi
     List<PlaceInfo> placeInfos = new SmartList<>();
     StringBuilder chars = new StringBuilder();
+    PsiElement oldRootPsi = oldRoot.getPsi();
+    // consecutive shreds of one host share one copy of the host
+    PsiLanguageInjectionHost previousOldHost = null;
+    PsiLanguageInjectionHost previousHostCopy = null;
     for (PsiLanguageInjectionHost.Shred shred : oldPlace) {
       PsiLanguageInjectionHost oldHost = shred.getHost();
       if (oldHost == null) {
         return null;
       }
-      SmartPsiElementPointer<PsiLanguageInjectionHost> hostPointer = ((ShredImpl)shred).getSmartPointer();
-      Segment hostPsiRange = hostPointer.getPsiRange();
-      Segment newInjectionHostRange = SelfElementInfo.calcActualRangeAfterDocumentEvents(hostPsiFile, hostDocument, hostPsiRange, true);
-      if (newInjectionHostRange == null) {
-        return null;
+      PsiLanguageInjectionHost newDummyInjectionHost;
+      TextRange newInjectionHostRange;
+      if (oldRootPsi != null && PsiTreeUtil.isAncestor(oldHost, oldRootPsi, true)) {
+        newDummyInjectionHost =
+          oldHost == previousOldHost ? previousHostCopy : copyHostWithNewRoot(oldHost, oldRootPsi, newRoot);
+        if (newDummyInjectionHost == null) {
+          return null;
+        }
+        previousOldHost = oldHost;
+        previousHostCopy = newDummyInjectionHost;
+        newInjectionHostRange = TextRange.from(oldHost.getTextRange().getStartOffset(), newDummyInjectionHost.getTextLength());
       }
-      PsiLanguageInjectionHost newDummyInjectionHost = findNewInjectionHost(hostPsiFile, oldRoot, newRoot, oldHost, newInjectionHostRange);
-      if (newDummyInjectionHost == null) {
-        return null;
+      else {
+        SmartPsiElementPointer<PsiLanguageInjectionHost> hostPointer = ((ShredImpl)shred).getSmartPointer();
+        Segment hostPsiRange = hostPointer.getPsiRange();
+        Segment hostRangeAfterEvents =
+          SelfElementInfo.calcActualRangeAfterDocumentEvents(hostPsiFile, hostDocument, hostPsiRange, true);
+        if (hostRangeAfterEvents == null) {
+          return null;
+        }
+        Pair<PsiLanguageInjectionHost, TextRange> newHost =
+          findNewInjectionHost(hostPsiFile, oldRoot, newRoot, oldHost, hostRangeAfterEvents);
+        if (newHost == null) {
+          return null;
+        }
+        newDummyInjectionHost = newHost.first;
+        newInjectionHostRange = newHost.second;
       }
-      newInjectionHostRange = newDummyInjectionHost.getTextRange().shiftRight(oldRoot.getTextRange().getStartOffset());
       Segment hostInjectionRange = shred.getHostRangeMarker(); // in the new document
       if (hostInjectionRange == null) {
         return null;
@@ -692,17 +714,18 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
       }
       TextRange rangeInsideHost = TextRange.create(hostInjectionRange).shiftLeft(newInjectionHostRange.getStartOffset());
 
-      PlaceInfo info = new PlaceInfo(shred.getPrefix(), shred.getSuffix(), newDummyInjectionHost, rangeInsideHost);
+      PlaceInfo info = new PlaceInfo(shred.getPrefix(), shred.getSuffix(), newDummyInjectionHost, rangeInsideHost,
+                                     hostText(newDummyInjectionHost, placeInfos));
       placeInfos.add(info);
-      info.newInjectionHostRange = newInjectionHostRange;
+      info.setNewInjectionHostRange(newInjectionHostRange);
 
       decode(info, chars);
 
       // pass the old pointers because their offsets will be adjusted automatically (SmartPsiElementPointer does that)
-      TextRange rangeInHostElementPSI = info.rangeInHostElement;
+      TextRange rangeInHostElementPSI = info.getRangeInHostElement();
 
       newDocumentText.append(shred.getPrefix());
-      newDocumentText.append(newDummyInjectionHost.getText(), rangeInHostElementPSI.getStartOffset(), rangeInHostElementPSI.getEndOffset());
+      newDocumentText.append(info.getHostText(), rangeInHostElementPSI.getStartOffset(), rangeInHostElementPSI.getEndOffset());
       newDocumentText.append(shred.getSuffix());
     }
     // newDocumentText can be shorter if decode failed
@@ -735,12 +758,13 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
                   ContainerUtil.map(ContainerUtil.zip(oldPlace, placeInfos), pair -> {
                     PsiLanguageInjectionHost.Shred shred = pair.getFirst();
                     PlaceInfo info = pair.getSecond();
-                    TextRange rangeInDecodedPSI = info.rangeInDecodedPSI;
-                    TextRange rangeInHostElementPSI = info.rangeInHostElement;
+                    TextRange rangeInDecodedPSI = info.getRangeInDecodedPSI();
+                    TextRange rangeInHostElementPSI = info.getRangeInHostElement();
                     // now find the injection host in the newly committed file
                     FileASTNode root = hostPsiFile.getNode();
-                    PsiLanguageInjectionHost newHost =
-                      findNewInjectionHost(hostPsiFile, root, root, info.host, info.newInjectionHostRange);
+                    Pair<PsiLanguageInjectionHost, TextRange> found =
+                      findNewInjectionHost(hostPsiFile, root, root, info.getHost(), info.getNewInjectionHostRange());
+                    PsiLanguageInjectionHost newHost = Pair.getFirst(found);
                     ShredImpl newShred =
                       ((ShredImpl)shred).withRange(rangeInDecodedPSI, rangeInHostElementPSI, newHost);
                     return newShred;
@@ -821,51 +845,57 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
                            hostDocument, placeInfos,
                            documentManager), e);
       }
-
-      try {
-        // a headless analyzer has no color scheme
-        List<InjectedLanguageUtilBase.TokenInfo> tokens =
-          EditorColorsManager.getInstance() == null
-          ? List.of()
-          : obtainHighlightTokensFromLexer(decodedChars, virtualFile, finalLanguage, project, placeInfos);
-        InjectedLanguageUtilBase.setHighlightTokens(psiFile, tokens);
-      }
-      catch (ProcessCanceledException e) {
-        throw e;
-      }
-      catch (RuntimeException e) {
-        throw new RuntimeException(
-          exceptionContext("Obtaining tokens error", language, hostPsiFile, hostVirtualFile, hostDocument, placeInfos,
-                           documentManager), e);
-      }
       parsedNodes[i++] = parsedNode;
     }
 
     return parsedNodes;
   }
 
-  // find PsiLanguageInjectionHost in range "newInjectionHostRange" in the file which is almost "hostPsiFile" but where "oldRoot" replaced with "newRoot"
-  private static PsiLanguageInjectionHost findNewInjectionHost(@NotNull PsiFile hostPsiFile,
-                                                               @NotNull ASTNode oldRoot,
-                                                               @NotNull ASTNode newRoot,
-                                                               @NotNull PsiLanguageInjectionHost oldInjectionHost,
-                                                               @NotNull Segment newInjectionHostRange) {
+  /**
+   * Returns a copy of {@code oldHost} in which a copy of {@code newRoot} replaces {@code oldRoot}.
+   * The copy has the new text of the host. The result is null if the copy has another structure.
+   * The copy is a clone of the AST, so no copy handler runs and the physical host stays unchanged.
+   */
+  private static @Nullable PsiLanguageInjectionHost copyHostWithNewRoot(@NotNull PsiLanguageInjectionHost oldHost,
+                                                                        @NotNull PsiElement oldRoot,
+                                                                        @NotNull ASTNode newRoot) {
+    return InternalPsiVersioning.runModificationOfVersionedPsi(() -> {
+      TreeElement hostClone = (TreeElement)oldHost.getNode().clone();
+      DummyHolderFactory.createHolder(oldHost.getManager(), hostClone, oldHost.getParent(), null);
+      if (!(hostClone.getPsi() instanceof PsiLanguageInjectionHost copyHost)) return null;
+      PsiElement rootInCopy = PsiTreeUtil.findSameElementInCopy(oldRoot, oldHost, copyHost);
+      if (rootInCopy == null || !(rootInCopy.getNode() instanceof TreeElement oldCopy)) return null;
+      TreeElement newCopy = (TreeElement)newRoot.clone();
+      DebugUtil.performPsiModification("injection host copy", () -> oldCopy.rawReplaceWithList(newCopy));
+      return copyHost;
+    });
+  }
+
+  /**
+   * Finds the host at {@code newInjectionHostRange} in {@code hostPsiFile} with {@code newRoot} in place of {@code oldRoot}.
+   * {@code newInjectionHostRange} is in the new document.
+   * Returns the host and its range in the new document, or null if no such host exists.
+   * A host left or right of {@code oldRoot} is in {@code hostPsiFile}, and a host inside the change is in {@code newRoot}.
+   */
+  private static @Nullable Pair<PsiLanguageInjectionHost, TextRange> findNewInjectionHost(@NotNull PsiFile hostPsiFile,
+                                                                                         @NotNull ASTNode oldRoot,
+                                                                                         @NotNull ASTNode newRoot,
+                                                                                         @NotNull PsiLanguageInjectionHost oldInjectionHost,
+                                                                                         @NotNull Segment newInjectionHostRange) {
     TextRange oldRootRange = oldRoot.getTextRange();
-    TextRange newRootRange = newRoot.getTextRange();
+    int lengthDelta = newRoot.getTextLength() - oldRootRange.getLength();
     PsiElement toLookIn;
-    int startToLook;
-    int endToLook;
+    // the shift from the offsets in toLookIn to the offsets in the new document
+    int shift;
     if (newInjectionHostRange.getEndOffset() <= oldRootRange.getStartOffset()) {
-      // find left of the change
+      // left of the change
       toLookIn = hostPsiFile;
-      startToLook = newInjectionHostRange.getStartOffset();
-      endToLook = newInjectionHostRange.getEndOffset();
+      shift = 0;
     }
-    else if (newInjectionHostRange.getStartOffset() >= oldRootRange.getStartOffset() + newRootRange.getLength()) {
-      // find right of the change
+    else if (newInjectionHostRange.getStartOffset() >= oldRootRange.getStartOffset() + newRoot.getTextLength()) {
+      // right of the change
       toLookIn = hostPsiFile;
-      startToLook = newInjectionHostRange.getStartOffset() + newRootRange.getLength() - oldRootRange.getLength();
-      endToLook = newInjectionHostRange.getEndOffset() + newRootRange.getLength() - oldRootRange.getLength();
+      shift = lengthDelta;
     }
     else {
       // inside
@@ -874,12 +904,14 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
         FileViewProvider viewProvider = psiFile.getViewProvider();
         toLookIn = ObjectUtils.notNull(viewProvider.getPsi(hostPsiFile.getLanguage()), viewProvider.getPsi(viewProvider.getBaseLanguage()));
       }
-      startToLook = newInjectionHostRange.getStartOffset() - oldRootRange.getStartOffset();
-      endToLook = newInjectionHostRange.getEndOffset() - oldRootRange.getStartOffset();
+      shift = oldRootRange.getStartOffset();
     }
     try {
       Identikit.ByType kit = Identikit.fromPsi(oldInjectionHost, hostPsiFile.getLanguage());
-      return (PsiLanguageInjectionHost)kit.findInside(toLookIn, startToLook, endToLook);
+      PsiElement host =
+        kit.findInside(toLookIn, newInjectionHostRange.getStartOffset() - shift, newInjectionHostRange.getEndOffset() - shift);
+      if (!(host instanceof PsiLanguageInjectionHost injectionHost)) return null;
+      return Pair.create(injectionHost, host.getTextRange().shiftRight(shift));
     }
     // JavaParserDefinition.create() throws this.
     // DO not over-generalize this exception type to avoid swallowing meaningful exceptions
@@ -901,74 +933,6 @@ public final class InjectionRegistrarImpl implements MultiHostRegistrar {
       }
     }
     return false;
-  }
-
-  // returns lexer element types with corresponding ranges in encoded (injection host based) PSI
-  private static @NotNull List<InjectedLanguageUtilBase.TokenInfo>
-  obtainHighlightTokensFromLexer(@NotNull CharSequence outChars,
-                                 @NotNull VirtualFileWindow virtualFile,
-                                 @NotNull Language language,
-                                 @NotNull Project project,
-                                 @NotNull List<? extends PlaceInfo> placeInfos) {
-    VirtualFile file = (VirtualFile)virtualFile;
-    EditorColorsScheme scheme = EditorColorsManager.getInstance().getGlobalScheme();
-    LanguageFileType fileType = language.getAssociatedFileType();
-    var provider = fileType != null && fileType.getLanguage() == language
-                   ? FileTypeEditorHighlighterProviders.getInstance().forFileType(fileType) : null;
-    EditorHighlighter highlighter =
-      provider != null
-      ? provider.getEditorHighlighter(project, fileType, file, scheme)
-      : new LexerEditorHighlighter(SyntaxHighlighterFactory.getSyntaxHighlighter(language, project, file), scheme);
-    highlighter.setText(outChars);
-    HighlighterIterator iterator = highlighter.createIterator(0);
-    int hostNum = -1;
-    int prevHostEndOffset = 0;
-    LiteralTextEscaper<?> escaper = null;
-    int prefixLength = 0;
-    int suffixLength = 0;
-    TextRange rangeInsideHost = null;
-    int shredEndOffset = -1;
-    List<InjectedLanguageUtilBase.TokenInfo> tokens = new ArrayList<>(outChars.length() / 5); // avg. token per 5 chars
-    while (!iterator.atEnd()) {
-      IElementType tokenType = iterator.getTokenType();
-      TextRange range = new ProperTextRange(iterator.getStart(), iterator.getEnd());
-      while (range != null && !range.isEmpty()) {
-        if (range.getStartOffset() >= shredEndOffset) {
-          hostNum++;
-          PlaceInfo info = placeInfos.get(hostNum);
-          shredEndOffset = info.rangeInDecodedPSI.getEndOffset();
-          prevHostEndOffset = range.getStartOffset();
-          escaper = info.myEscaper;
-          rangeInsideHost = info.rangeInHostElement;
-          prefixLength = info.prefix.length();
-          suffixLength = info.suffix.length();
-        }
-        //in prefix/suffix or spills over to next fragment
-        if (range.getStartOffset() < prevHostEndOffset + prefixLength) {
-          range = new UnfairTextRange(prevHostEndOffset + prefixLength, range.getEndOffset());
-        }
-        TextRange spilled = null;
-        if (range.getEndOffset() > shredEndOffset - suffixLength) {
-          spilled = new UnfairTextRange(shredEndOffset, range.getEndOffset());
-          range = new UnfairTextRange(range.getStartOffset(), shredEndOffset - suffixLength);
-        }
-        if (!range.isEmpty()) {
-          int start = escaper.getOffsetInHost(range.getStartOffset() - prevHostEndOffset - prefixLength, rangeInsideHost);
-          if (start == -1) start = rangeInsideHost.getStartOffset();
-          int end = escaper.getOffsetInHost(range.getEndOffset() - prevHostEndOffset - prefixLength, rangeInsideHost);
-          if (end == -1) {
-            end = rangeInsideHost.getEndOffset();
-            prevHostEndOffset = shredEndOffset;
-          }
-          ProperTextRange rangeInHost = new ProperTextRange(start, end);
-          tokens.add(new InjectedLanguageUtilBase.TokenInfo(tokenType, rangeInHost, hostNum,
-                                                            iterator.getTextAttributesKeys()));
-        }
-        range = spilled;
-      }
-      iterator.advance();
-    }
-    return tokens;
   }
 
   @Override

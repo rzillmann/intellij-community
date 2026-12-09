@@ -12,35 +12,38 @@ import com.intellij.openapi.editor.actionSystem.DocCommandGroupId
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.ex.DocumentMutator
 import com.intellij.openapi.editor.ex.DocumentOp
-import com.intellij.openapi.editor.ex.DocumentSettings
-import com.intellij.openapi.editor.ex.DocumentSnapshot
 import com.intellij.openapi.editor.ex.DocumentPatch
+import com.intellij.openapi.editor.ex.DocumentSettings
+import com.intellij.openapi.editor.ex.experimental.DocumentBranch
 import com.intellij.openapi.editor.impl.event.DocumentEventImpl
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerStores
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.ProperTextRange
 import com.intellij.util.text.ImmutableCharSequence
-import java.util.function.UnaryOperator
 import kotlin.concurrent.Volatile
 
 internal abstract class DocumentMutatorImpl(
   private val settings: DocumentSettings,
   private val dispatcher: DocumentEventDispatcherImpl,
+  val snapshotMarkerStores: SnapshotMarkerStores,
 ) : DocumentMutator {
   @Volatile private var textChangeInProgress: Boolean = false
-  abstract val snapshotMarkerStores: SnapshotMarkerStores
 
-  protected abstract fun getSnapshot(): DocumentSnapshot
-  protected abstract fun updateAndGet(update: UnaryOperator<DocumentSnapshot>): DocumentSnapshot
+  protected abstract fun getSnapshot(): DocumentBranch
+  protected abstract fun updateAndGet(
+    initialSnapshot: DocumentBranch? = null,
+    patch: DocumentPatch? = null,
+    update: (DocumentBranch) -> DocumentBranch,
+  ): DocumentBranch
 
   override fun setModStamp(newModStamp: Long, incrementModSequence: Boolean) {
     val op = DocumentOp.modStampOp(newModStamp, incrementModSequence)
-    updateAndGet { snapshotMarkerStores.applyOp(it, op) }
+    updateAndGet { it.applyOp(op) }
   }
 
   override fun clearLineFlags(startLine: Int, endLine: Int, exceptLines: IntArray) {
-    val op = DocumentOp.unmodifiedLinesOp(startLine, endLine, exceptLines)
-    updateAndGet { snapshotMarkerStores.applyOp(it, op) }
+    val op = DocumentOp.cleanLinesOp(startLine, endLine, exceptLines)
+    updateAndGet { it.applyOp(op) }
   }
 
   override fun insertString(
@@ -97,28 +100,23 @@ internal abstract class DocumentMutatorImpl(
       newWholeText,
       newModStamp,
       true,
-      true,
     )
   }
 
   override fun setText(hostDocument: Document, newWholeText: CharSequence) {
     val snapshot = getSnapshot()
-    executeCommandIfNeeded(
-      hostDocument,
-      Runnable {
-        replaceString(
-          hostDocument,
-          snapshot,
-          0,
-          snapshot.text().length(),
-          0,
-          newWholeText,
-          DocumentModStamp.next(),
-          true,
-          true,
-        )
-      }
-    )
+    executeCommandIfNeeded(hostDocument) {
+      replaceString(
+        hostDocument,
+        snapshot,
+        0,
+        snapshot.text().length(),
+        0,
+        newWholeText,
+        DocumentModStamp.next(),
+        true,
+      )
+    }
   }
 
   override fun moveText(
@@ -136,7 +134,7 @@ internal abstract class DocumentMutatorImpl(
     assert(!srcRange.containsOffset(dstOffset)) {
       "Can't perform text move from range [$srcStartOffset; $srcEndOffset) to offset $dstOffset"
     }
-    val replacement = snapshot.text().string(srcRange)
+    val replacement = snapshot.text().string(srcStartOffset, srcEndOffset)
     val shift = if (dstOffset < srcStartOffset) srcEndOffset - srcStartOffset else 0
     // a pair of insert/remove modifications
     val newSnapshot = replaceString(
@@ -148,7 +146,6 @@ internal abstract class DocumentMutatorImpl(
       replacement,
       DocumentModStamp.next(),
       false,
-      false,
     )
     replaceString(
       hostDocument,
@@ -158,7 +155,6 @@ internal abstract class DocumentMutatorImpl(
       dstOffset,
       "",
       DocumentModStamp.next(),
-      false,
       false,
     )
   }
@@ -170,7 +166,6 @@ internal abstract class DocumentMutatorImpl(
     moveOffset: Int,
     replaceString: CharSequence,
     newModStamp: Long,
-    wholeTextReplaced: Boolean,
   ) {
     replaceString(
       hostDocument,
@@ -180,17 +175,16 @@ internal abstract class DocumentMutatorImpl(
       moveOffset,
       replaceString,
       newModStamp,
-      wholeTextReplaced,
       false,
     )
   }
 
   private fun deleteString(
     hostDocument: Document,
-    snapshot: DocumentSnapshot,
+    snapshot: DocumentBranch,
     startOffset: Int,
     endOffset: Int,
-  ): DocumentSnapshot {
+  ): DocumentBranch {
     assertBounds(snapshot, startOffset, endOffset)
     assertWriteAccess(hostDocument)
     if (startOffset == endOffset) {
@@ -218,15 +212,14 @@ internal abstract class DocumentMutatorImpl(
 
   private fun replaceString(
     hostDocument: Document,
-    snapshot: DocumentSnapshot,
+    snapshot: DocumentBranch,
     startOffset: Int,
     endOffset: Int,
     moveOffset: Int,
     s: CharSequence,
     newModStamp: Long,
-    wholeText: Boolean,
-    clearLineFlags: Boolean,
-  ): DocumentSnapshot {
+    wholeTextReplaced: Boolean,
+  ): DocumentBranch {
     assertBounds(snapshot, startOffset, endOffset)
     assertWriteAccess(hostDocument)
     assertValidSeparators(s)
@@ -242,9 +235,8 @@ internal abstract class DocumentMutatorImpl(
       endOffset,
       moveOffset,
       s,
-      wholeText,
+      wholeTextReplaced,
       newModStamp,
-      clearLineFlags,
     )
     if (replacement.perform()) {
       return snapshot
@@ -263,14 +255,14 @@ internal abstract class DocumentMutatorImpl(
 
   private fun changeText(
     hostDocument: Document,
-    snapshotBefore: DocumentSnapshot,
+    snapshotBefore: DocumentBranch,
     patch: DocumentPatch,
     startOffset: Int,
     endOffset: Int,
     oldFragment: CharSequence,
     newFragment: CharSequence,
     wholeTextReplaced: Boolean,
-  ): DocumentSnapshot {
+  ): DocumentBranch {
     val textBefore = snapshotBefore.text()
     val changeEvent: DocumentEvent = DocumentEventImpl(
       hostDocument,
@@ -293,19 +285,19 @@ internal abstract class DocumentMutatorImpl(
   }
 
   private fun changeText(
-    snapshotBefore: DocumentSnapshot,
+    snapshotBefore: DocumentBranch,
     changeEvent: DocumentEvent,
     patch: DocumentPatch,
-  ): DocumentSnapshot {
+  ): DocumentBranch {
     if (changeEvent is DocumentEventImpl) {
       patch.attachLineDiff(changeEvent.lineDiff)
     }
     assertNotNestedModification()
-    val snapshotAfterChange: DocumentSnapshot
+    val snapshotAfterChange: DocumentBranch
     textChangeInProgress = true
     try {
       snapshotAfterChange = dispatcher.withFiringTextUpdate(changeEvent) {
-        updateAndGet { latest -> mergeAndPatch(snapshotBefore, latest, patch) }
+        updateAndGet(snapshotBefore, patch) { applyPatch(it, patch) }
       }
     } finally {
       textChangeInProgress = false
@@ -313,23 +305,15 @@ internal abstract class DocumentMutatorImpl(
     return snapshotAfterChange
   }
 
-  /**
-   * Returns [patch] applied on top of [latest] if [latest] still has [snapshotBefore]'s text -- e.g. the
-   * stamp changed during before-change listeners -- or on top of [snapshotBefore] otherwise, i.e. once some
-   * other text mutation has already won the race and [latest] no longer applies.
-   *
-   * @see DocumentSnapshot.withMetadata
-   */
-  private fun mergeAndPatch(
-    snapshotBefore: DocumentSnapshot,
-    latest: DocumentSnapshot,
-    patch: DocumentPatch,
-  ): DocumentSnapshot {
-    val merged = snapshotBefore.withMetadata(latest)
-    return snapshotMarkerStores.applyPatch(merged, patch)
+  private fun applyPatch(before: DocumentBranch, patch: DocumentPatch): DocumentBranch {
+    var after = before
+    for (op in patch.ops()) {
+      after = after.applyOp(op)
+    }
+    return after
   }
 
-  private fun trimToSize(hostDocument: Document, snapshot: DocumentSnapshot): DocumentSnapshot {
+  private fun trimToSize(hostDocument: Document, snapshot: DocumentBranch): DocumentBranch {
     val bufferSize = settings.cycleBufferSize()
     if (bufferSize <= 0) {
       return snapshot
@@ -341,18 +325,18 @@ internal abstract class DocumentMutatorImpl(
     return snapshot
   }
 
-  private fun executeCommandIfNeeded(hostDocument: Document, runnable: Runnable) {
+  private inline fun executeCommandIfNeeded(hostDocument: Document, crossinline command: () -> Unit) {
     if (!settings.isCommandCheckEnabled()) {
-      runnable.run()
+      command.invoke()
       return
     }
     val commandProcessor = CommandProcessor.getInstance()
-    if (commandProcessor.isUndoTransparentActionInProgress) {
-      runnable.run()
+    if (commandProcessor.isUndoTransparentActionInProgress || commandProcessor.isCommandInProgress) {
+      command.invoke()
     } else {
       commandProcessor.executeCommand(
         null,
-        runnable,
+        Runnable { command.invoke() },
         "",
         DocCommandGroupId.noneGroupId(hostDocument),
       )
@@ -428,7 +412,7 @@ internal abstract class DocumentMutatorImpl(
   }
 
   @Suppress("ConvertTwoComparisonsToRangeCheck")
-  private fun assertBounds(snapshot: DocumentSnapshot, startOffset: Int, endOffset: Int) {
+  private fun assertBounds(snapshot: DocumentBranch, startOffset: Int, endOffset: Int) {
     val textLength = snapshot.text().length()
     if (startOffset < 0 || startOffset > textLength) {
       throw IndexOutOfBoundsException("Wrong startOffset: $startOffset; documentLength: $textLength")

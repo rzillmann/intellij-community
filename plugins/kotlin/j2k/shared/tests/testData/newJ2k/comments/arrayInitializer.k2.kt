@@ -1,0 +1,7 @@
+// ERROR: INITIALIZER_TYPE_MISMATCH
+internal class Test {
+    var field: Array<Array<Any>> = arrayOf<Array<Any>?>( // 1st row
+        arrayOf<Any>(1, "2", 3.0),  // 2nd row
+        arrayOf<Any>( /*large*/10, "20",  /*precise*/3.14)
+    )
+}

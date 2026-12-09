@@ -77,7 +77,10 @@ internal interface MarkdownLivePreviewElementRenderer : Disposable {
  * Implement this interface when an element needs an inlay, highlighter, or similar resource.
  */
 internal interface MarkdownLivePreviewFoldDecoration {
-  /** Creates the resource after the reconciler creates [region]. Return null when creation fails. */
+  /**
+   * Creates the resource after the reconciler creates [region]. Return null when creation fails.
+   * The call can run in an inlay batch, so it must not change folding or convert editor coordinates.
+   */
   fun create(region: FoldRegion): MarkdownLivePreviewMountedDecoration?
 }
 
@@ -90,24 +93,40 @@ internal interface MarkdownLivePreviewMountedDecoration : Disposable {
   /** Updates this resource for [decoration]. Return false when the reconciler must replace this object. */
   fun update(decoration: MarkdownLivePreviewFoldDecoration): Boolean
 
-  /** Releases the editor resource owned by this object. */
+  /**
+   * Releases the editor resource owned by this object.
+   * The call can run in an inlay batch, so it must not change folding or convert editor coordinates.
+   */
   override fun dispose()
 }
+
+/**
+ * The number of inlay changes above which live preview makes them in one inlay batch.
+ * A batch end recalculates the size of the whole editor, so a small change runs without a batch.
+ */
+internal const val INLAY_BATCH_THRESHOLD: Int = 100
 
 /** Adapts backend elements to editor presentations and owns resources that survive source reveal. */
 internal class MarkdownLivePreviewPresentationFactory(project: Project, editor: EditorEx) : Disposable {
   private val elementRenderers: Map<Class<out MarkdownLivePreviewSpec>, MarkdownLivePreviewElementRenderer> = mapOf(
+    MarkdownLivePreviewSpec.Table::class.java to MarkdownLivePreviewTableRenderer(editor),
+    MarkdownLivePreviewSpec.CodeFont::class.java to MarkdownLivePreviewCodeFontRenderer(editor),
     MarkdownLivePreviewSpec.Conceal::class.java to MarkdownLivePreviewConcealRenderer(editor),
     MarkdownLivePreviewSpec.Bullet::class.java to MarkdownLivePreviewBulletRenderer(),
+    MarkdownLivePreviewSpec.ListIndent::class.java to MarkdownLivePreviewListIndentRenderer(editor),
     MarkdownLivePreviewSpec.BlockQuote::class.java to MarkdownLivePreviewBlockQuoteRenderer(editor),
+    MarkdownLivePreviewSpec.AlertTitle::class.java to MarkdownLivePreviewAlertTitleRenderer(editor),
+    MarkdownLivePreviewSpec.AlertPadding::class.java to MarkdownLivePreviewAlertPaddingRenderer(editor),
     MarkdownLivePreviewSpec.HorizontalRule::class.java to MarkdownLivePreviewHorizontalRuleRenderer(editor),
     MarkdownLivePreviewSpec.TaskCheckbox::class.java to MarkdownLivePreviewCheckboxRenderer(project, editor),
     MarkdownLivePreviewSpec.Image::class.java to MarkdownLivePreviewImageRenderer(project, editor),
     MarkdownLivePreviewSpec.Heading::class.java to MarkdownLivePreviewHeadingRenderer(editor),
+    MarkdownLivePreviewSpec.CodeFence::class.java to MarkdownLivePreviewCodeFenceRenderer(project, editor),
+    MarkdownLivePreviewSpec.CodeFenceLayout::class.java to MarkdownLivePreviewCodeFenceLayoutRenderer(editor),
   )
 
   init {
-    elementRenderers.forEach { (_, renderer) -> Disposer.register(this, renderer) }
+    elementRenderers.forEach { [_, renderer] -> Disposer.register(this, renderer) }
   }
 
   fun create(specs: MarkdownLivePreviewSpecSet): MarkdownLivePreviewPresentation {
@@ -119,11 +138,11 @@ internal class MarkdownLivePreviewPresentationFactory(project: Project, editor: 
   }
 
   fun documentChanged() {
-    elementRenderers.forEach { (_, renderer) -> renderer.documentChanged() }
+    elementRenderers.forEach { [_, renderer] -> renderer.documentChanged() }
   }
 
   fun reconcile(presentation: MarkdownLivePreviewPresentation?) {
-    elementRenderers.forEach { (_, renderer) -> renderer.reconcile(presentation) }
+    elementRenderers.forEach { [_, renderer] -> renderer.reconcile(presentation) }
   }
 
   override fun dispose() = Unit

@@ -9,7 +9,6 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.CaretModel;
 import com.intellij.openapi.editor.CustomFoldRegion;
-import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.HighlighterColors;
@@ -19,20 +18,28 @@ import com.intellij.openapi.editor.SelectionModel;
 import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.editor.colors.EditorColors;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.colors.EditorFontType;
 import com.intellij.openapi.editor.colors.FontPreferences;
+import com.intellij.openapi.editor.ex.DocumentText;
+import com.intellij.openapi.editor.ex.DocumentTextUtil;
 import com.intellij.openapi.editor.ex.FoldingModelEx;
+import com.intellij.openapi.editor.ex.MarkupIterator;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
 import com.intellij.openapi.editor.ex.RangeHighlighterEx;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
+import com.intellij.openapi.editor.ex.util.LexerEditorHighlighter;
 import com.intellij.openapi.editor.highlighter.EditorHighlighter;
 import com.intellij.openapi.editor.highlighter.HighlighterIterator;
 import com.intellij.openapi.editor.impl.ClipDetector;
 import com.intellij.openapi.editor.impl.EditorComponentImpl;
+import com.intellij.openapi.editor.impl.EditorFilteringMarkupModelEx;
 import com.intellij.openapi.editor.impl.EditorImpl;
+import com.intellij.openapi.editor.impl.EditorStateSnapshot;
 import com.intellij.openapi.editor.impl.FocusModeModel;
 import com.intellij.openapi.editor.impl.FoldingKeys;
 import com.intellij.openapi.editor.impl.FontInfo;
+import com.intellij.openapi.editor.impl.SettingsSnapshot;
 import com.intellij.openapi.editor.impl.SoftWrapModelImpl;
 import com.intellij.openapi.editor.impl.caret.model.CaretCursor;
 import com.intellij.openapi.editor.impl.caret.model.CaretRectangle;
@@ -45,7 +52,7 @@ import com.intellij.openapi.editor.impl.view.animation.EditorAnimationCacheKey;
 import com.intellij.openapi.editor.impl.view.animation.EditorPainterCache;
 import com.intellij.openapi.editor.markup.CustomHighlighterRenderer;
 import com.intellij.openapi.editor.markup.EffectType;
-import com.intellij.openapi.editor.markup.HighlighterLayer;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.LineSeparatorRenderer;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
@@ -53,20 +60,20 @@ import com.intellij.openapi.editor.markup.SeparatorPlacement;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.editor.markup.TextAttributesEffectsBuilder;
 import com.intellij.openapi.editor.markup.TextAttributesEffectsBuilder.EffectDescriptor;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.openapi.extensions.PluginDescriptor;
 import com.intellij.openapi.options.advanced.AdvancedSettings;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.TextRange;
-import com.intellij.openapi.util.registry.Registry;
-import com.intellij.ui.CachingPainter;
+import com.intellij.openapi.wm.impl.IdeBackgroundUtil;
 import com.intellij.ui.ColorUtil;
 import com.intellij.ui.JBColor;
+import com.intellij.ui.JreHiDpiUtil;
 import com.intellij.ui.paint.EffectPainter;
 import com.intellij.ui.paint.LinePainter2D;
 import com.intellij.ui.paint.PaintUtil;
 import com.intellij.ui.scale.JBUIScale;
 import com.intellij.ui.scale.ScaleContext;
-import com.intellij.util.DocumentUtil;
 import com.intellij.util.IntPair;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.Processor;
@@ -74,6 +81,7 @@ import com.intellij.util.SlowOperations;
 import com.intellij.util.SmartList;
 import com.intellij.util.ui.UIUtil;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.floats.FloatConsumer;
 import it.unimi.dsi.fastutil.floats.FloatList;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -95,21 +103,26 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.Stroke;
 import java.awt.geom.AffineTransform;
-import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
-//@ApiStatus.Internal
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
+
 public final class EditorPainter implements TextDrawingCallback {
 
   private static final Logger LOG = Logger.getInstance(EditorPainter.class);
-  private static final Object ourCachedDot = ObjectUtils.sentinel("space symbol");
+  /**
+   * Limits the first capacity of the list of text tasks. A larger paint grows its list as usual.
+   */
+  private static final int MAX_TEXT_TASKS_CAPACITY = 1 << 16;
 
   @ApiStatus.Internal
   public static final Stroke IME_COMPOSED_TEXT_UNDERLINE_STROKE = new BasicStroke(1, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 0, new float[]{0, 2, 0, 2}, 0);
@@ -123,13 +136,29 @@ public final class EditorPainter implements TextDrawingCallback {
 
   @ApiStatus.Internal
   public static boolean isMarginShown(@NotNull Editor editor) {
-    return editor.getSettings().isRightMarginShown() &&
+    return isMarginShown(editor, editor.getSettings().isRightMarginShown(), EditorRegistry.current());
+  }
+
+  static boolean isMarginShown(@NotNull Editor editor, boolean rightMarginShown, @NotNull EditorRegistry registry) {
+    return rightMarginShown &&
            editor.getColorsScheme().getColor(EditorColors.RIGHT_MARGIN_COLOR) != null &&
-           (Registry.is("editor.show.right.margin.in.read.only.files") || editor.getDocument().isWritable());
+           (registry.isRightMarginShownInReadOnlyFiles() || editor.getDocument().isWritable());
+  }
+
+  /**
+   * Returns {@code true} when a registry value that the painter uses differs between the two snapshots.
+   */
+  @ApiStatus.Internal
+  public static boolean needsRepaint(@NotNull EditorRegistry oldRegistry, @NotNull EditorRegistry newRegistry) {
+    return oldRegistry.isRightMarginShownInReadOnlyFiles() != newRegistry.isRightMarginShownInReadOnlyFiles() ||
+           oldRegistry.isRightMarginAdjusted() != newRegistry.isRightMarginAdjusted() ||
+           oldRegistry.isFoldingHighlighted() != newRegistry.isFoldingHighlighted() ||
+           oldRegistry.isOldFullHorizontalSelectionEnabled() != newRegistry.isOldFullHorizontalSelectionEnabled() ||
+           oldRegistry.isCaretLineHighlightedAtCustomFold() != newRegistry.isCaretLineHighlightedAtCustomFold();
   }
 
   @ApiStatus.Internal
-  public static void fillRectExact(final Graphics2D g, final Rectangle2D r, final Color color) {
+  public static void fillRectExact(Graphics2D g, Rectangle2D r, Color color) {
     var transform = g.getTransform();
     Point2D.Double topLeftPoint = new Point2D.Double(r.getX(), r.getY());
     Point2D.Double bottomRightPoint = new Point2D.Double(r.getX() + r.getWidth(), r.getY() + r.getHeight());
@@ -157,14 +186,27 @@ public final class EditorPainter implements TextDrawingCallback {
     }
   }
 
-  static float getBaseMarginWidth(@NotNull EditorView view) {
-    Editor editor = view.getEditor();
-    return editor.getSettings().getRightMargin(editor.getProject()) * view.getPlainSpaceWidth();
+  static float getBaseMarginWidth(@NotNull EditorViewSnapshot view, @NotNull SettingsSnapshot settings) {
+    return settings.getRightMargin() * view.plainSpaceWidth();
   }
 
   private final EditorView myView;
   private final EditorCaretPainter myCaretPainter;
   private final EditorPainterCache myCache;
+  /**
+   * Shares the attributes of equal steps across the iterations of one paint. Each paint clears it at its end.
+   */
+  private final IterationState.AttributesCache myAttributesCache = new IterationState.AttributesCache();
+  private final WhitespaceDots myWhitespaceDots = new WhitespaceDots(); // each paint starts it again
+  /**
+   * Gives the text tasks for each visual line of the last wide paint, rounded up, or zero before the first one.
+   * The next wide paint sizes its list of text tasks with it.
+   * <p>
+   * A wide paint has a clip at least half as wide as the viewport. A paint of the viewport is wide, and so is a paint of
+   * the lines that scrolling shows. A narrow paint, such as a caret repaint, queues only the fragments near its clip.
+   * So it neither changes nor uses this value, and its list starts empty.
+   */
+  private int myTextTasksPerLine;
 
   EditorPainter(
     @NotNull EditorView view,
@@ -181,7 +223,14 @@ public final class EditorPainter implements TextDrawingCallback {
     if (painted) {
       myCaretPainter.paintCaret(g, 0);
     } else {
-      new Session(myView, myCache, myCaretPainter, g).paint();
+      try {
+        Session session = new Session(myView, myCache, myCaretPainter, myAttributesCache, myWhitespaceDots, myTextTasksPerLine, g);
+        session.paint();
+        myTextTasksPerLine = session.myTextTasksPerLine;
+      }
+      finally {
+        myAttributesCache.clear();
+      }
     }
   }
 
@@ -193,11 +242,11 @@ public final class EditorPainter implements TextDrawingCallback {
     myCache.invalidate(clip);
   }
 
-  void prefetchCaretFrames(@NotNull List<CaretRectangle> locations, @NotNull CaretRepaintMetrics repaintMetrics) {
+  void prefetchCaretFrames(@NotNull List<CaretRectangle> locations, @NotNull CaretRepaintMetrics repaintMetrics, boolean forcePrefetch) {
     EditorAnimationCacheKey key = EditorAnimationCacheKey.of(locations);
     if (myCache.canCacheKey(key)) {
       List<Rectangle> rectangles = myCaretPainter.caretRectanglesForLocations(locations, repaintMetrics);
-      myCache.cacheFrames(key, rectangles);
+      myCache.cacheFrames(key, rectangles, forcePrefetch);
     }
   }
 
@@ -216,11 +265,14 @@ public final class EditorPainter implements TextDrawingCallback {
 
   private static final class Session {
     private final EditorView myView;
+    private final EditorViewSnapshot myViewSnapshot;
     private final EditorPainterCache myCache;
     private final EditorCaretPainter myCaretPainter ;
     private final EditorImpl myEditor;
-    private final Document myDocument;
-    private final CharSequence myText;
+    private final EditorRegistry myRegistry;
+    private final SettingsSnapshot mySettings;
+    private final EditorStateSnapshot myState;
+    private final DocumentText myDocument;
     private final MarkupModelEx myDocMarkup;
     private final MarkupModelEx myEditorMarkup;
     private final FoldingModelEx myFoldingModel;
@@ -231,6 +283,10 @@ public final class EditorPainter implements TextDrawingCallback {
     private final FocusModeModel myFocusModeModel;
     private final XCorrector myCorrector;
     private final Graphics2D myGraphics;
+    /**
+     * The graphics that draws the text of the fragments, see {@link LcdFallback#textGraphics}.
+     */
+    private final Graphics2D myTextGraphics;
     private final Rectangle myClip;
     private final Insets myInsets;
     private final int myYShift;
@@ -238,35 +294,113 @@ public final class EditorPainter implements TextDrawingCallback {
     private final int myEndVisualLine;
     private final int myStartOffset;
     private final int myEndOffset;
-    private final int mySeparatorHighlightersStartOffset;
-    private final int mySeparatorHighlightersEndOffset;
     private final ClipDetector myClipDetector;
     private final CaretData myCaretData;
+    /**
+     * Gives the start and the end column of each caret selection that lies on one visual line, by that visual line.
+     * The map covers the visual lines from {@link #myFirstVisitedLine} to {@link #myLastVisitedLine}.
+     */
     private final Int2ObjectMap<IntPair> myVirtualSelectionMap;
-    private final Int2ObjectMap<List<LineExtensionData>> myExtensionData = new Int2ObjectOpenHashMap<>(); // key is visual line
-    private final Int2ObjectMap<TextAttributes> myBetweenLinesAttributes = new Int2ObjectOpenHashMap<>(); // key is bottom visual line
+    /**
+     * The visual positions of the selection ends of the current caret. Without a selection, both are the caret position,
+     * so a soft-wrapped line paints no selection.
+     */
+    private final VisualPosition myCurrentSelectionStart;
+    private final VisualPosition myCurrentSelectionEnd;
     private final int myLineHeight;
     private final int myAscent;
     private final int myDescent;
-    private final Color myDefaultBackgroundColor;
+    private final EditorColorsScheme myColorsScheme;
+    private final DefaultBackgrounds myDefaultBackgrounds;
     private final Color myBackgroundColor;
     private final int myMarginColumns;
-    private final List<Consumer<Graphics2D>> myTextDrawingTasks = new ArrayList<>();
-    private final List<RangeHighlighter> myAfterBackgroundCustomHighlighters = new SmartList<>();
-    private final List<RangeHighlighter> myForegroundCustomHighlighters = new SmartList<>();
-    private final ScaleContext myScaleContext;
-    private MarginPositions myMarginPositions;
+    private @Nullable ScaleContext myScaleContext; // null before the first pixel rounding
+    private @Nullable ScaleContext myComponentScaleContext; // null before the first alignment of a width in a line
+    private final Supplier<ScaleContext> myComponentScaleContextSupplier = this::componentScaleContext;
     private final CaretDataInView myCaretDataInView;
-    private SelectionVisualModel mySelectionModelView = null;
+    private final boolean myRoundedHighlighting;
+    /**
+     * Says that the paint of the background also visits the visual line above the clip and the one below it.
+     * Such a dry-run row paints nothing. It gives the corners of the first and the last row of the clip.
+     * The rounded paint has dry-run rows, except on the sticky lines panel, which shows no neighbor line.
+     */
+    private final boolean myDryRunRows;
+    /**
+     * Gives the first visual line that the paint of the backgrounds visits: the first line of the clip, or the dry-run row
+     * above it.
+     */
+    private final int myFirstVisitedLine;
+    /**
+     * Gives the last visual line that the paint of the backgrounds visits: the last line of the clip, or the dry-run row
+     * below it.
+     */
+    private final int myLastVisitedLine;
+    /**
+     * Gives how far the paint of the backgrounds visits a visual line past each side of the clip.
+     * While the editor rounds, it is twice the corner radius, rounded up. Otherwise, it is zero.
+     * A row of a rounded shape then never ends so near the clip that the clip shows a changed corner.
+     * A corner reaches one radius from its point, and the radius of a corner depends on the length of its two edges.
+     */
+    private final int myVisitMargin;
+    private final boolean myHuggingHighlighting;
+    /**
+     * Gives the values of the editor that each iteration of this paint reads, see {@link #iterationState}.
+     */
+    private final IterationState.Appearance myIterationAppearance;
+    /**
+     * Shares the attributes of equal steps across the iterations of this paint, see {@link #iterationState}.
+     */
+    private final IterationState.AttributesCache myIterationAttributesCache;
+    private final WhitespaceDots myWhitespaceDots; // the dots of the spaces, painted over all text tasks
+    /**
+     * Gives the text tasks for each visual line of the last wide paint, see {@link EditorPainter#myTextTasksPerLine}.
+     * A wide paint changes it in {@link #paintBackgroundsAndQueueText}.
+     */
+    private int myTextTasksPerLine;
+    private final int myFillStartX;
+    private final int myFillEndX;
+    /**
+     * Gives the width of the stub. The stub shows that a hugging background covers a line break.
+     * It is NaN before the first stub, see {@link #stubWidth}.
+     */
+    private float myStubWidth = Float.NaN;
+    private final BackgroundFill myBackgroundFill;
+    /**
+     * Gives the background of the selection, or null when the selection sets no background.
+     */
+    private final @Nullable BackgroundLayer mySelectionLayer;
+    /**
+     * Holds the layers of one custom fold region while {@link #paintHuggingRegion} paints it.
+     */
+    private final List<BackgroundLayer> myRegionLayers = new ArrayList<>();
+    /**
+     * Iterates forward over the full-line backgrounds of the visited lines for {@link #fullLineLayersAt}.
+     * It is null until the first call.
+     */
+    private @Nullable IterationState myFullLineState;
     private boolean myBrokenFragmentRangeReported;
 
-    Session(EditorView view, EditorPainterCache cache, EditorCaretPainter caretPainter, Graphics2D g) {
+    Session(
+      EditorView view,
+      EditorPainterCache cache,
+      EditorCaretPainter caretPainter,
+      IterationState.AttributesCache attributesCache,
+      WhitespaceDots whitespaceDots,
+      int textTasksPerLine,
+      Graphics2D g
+    ) {
       myView = view;
       myCache = cache;
       myCaretPainter = caretPainter;
+      myIterationAttributesCache = attributesCache;
+      myWhitespaceDots = whitespaceDots;
+      myTextTasksPerLine = textTasksPerLine;
       myEditor = myView.getEditor();
-      myDocument = myView.getDocument();
-      myText = myDocument.getImmutableCharSequence();
+      myViewSnapshot = myView.getSnapshot();
+      myRegistry = EditorRegistry.current();
+      mySettings = myEditor.getSettingsSnapshot();
+      myState = myEditor.getStateSnapshot();
+      myDocument = myView.getDocument().getDocumentText();
       myDocMarkup = myView.getFilteredDocumentMarkupModel();
       myEditorMarkup = myView.getMarkupModel();
       myFoldingModel = myView.getFoldingModel();
@@ -275,28 +409,57 @@ public final class EditorPainter implements TextDrawingCallback {
       myCaretModel = view.getCaretModel();
       mySoftWrapModel = view.getSoftWrapModel();
       myFocusModeModel = view.getFocusModel();
-      myInsets = myView.getInsets();
-      myCorrector = XCorrector.create(myView, myInsets);
+      myInsets = myViewSnapshot.insets().toInsets();
+      myCorrector = XCorrector.create(myView, myViewSnapshot, myState, myInsets, mySettings, myRegistry);
       myGraphics = g;
+      myTextGraphics = LcdFallback.textGraphics(g);
       myClip = myGraphics.getClipBounds();
       myYShift = -myClip.y;
       myStartVisualLine = myView.yToVisualLine(myClip.y);
       myEndVisualLine = myView.yToVisualLine(myClip.y + myClip.height - 1);
       myStartOffset = myView.visualLineToOffset(myStartVisualLine);
       myEndOffset = myView.visualLineToOffset(myEndVisualLine + 1);
-      mySeparatorHighlightersStartOffset = DocumentUtil.getLineStartOffset(myView.visualLineToOffset(myStartVisualLine - 1), myDocument);
-      mySeparatorHighlightersEndOffset = DocumentUtil.getLineEndOffset(myView.visualLineToOffset(myEndVisualLine + 2), myDocument);
       myClipDetector = new ClipDetector(myView, myDocument, myFoldingModel, myClip, ClipDetector.isDisabled(myEditor));
-      myCaretData = myEditor.isPaintSelection() ? CaretData.createCaretData(myView.getDocument(), myCaretModel) : null;
-      myVirtualSelectionMap = createVirtualSelectionMap(myCaretModel, myStartVisualLine, myEndVisualLine);
-      myLineHeight = myView.getLineHeight();
-      myAscent = myView.getAscent();
-      myDescent = myView.getDescent();
-      myDefaultBackgroundColor = myEditor.getColorsScheme().getDefaultBackground();
-      myBackgroundColor = myEditor.getBackgroundColor();
-      myMarginColumns = myEditor.getSettings().getRightMargin(myEditor.getProject());
-      myScaleContext = ScaleContext.create(myGraphics);
-      myCaretDataInView = myEditor.isPaintSelection()? new CaretDataInView(myCaretModel, myStartOffset, myEndOffset) : null;
+      boolean selectionPainted = myEditor.isPaintSelection(myState);
+      myCaretData = selectionPainted ? CaretData.createCaretData(myDocument, myCaretModel) : null;
+      myLineHeight = myViewSnapshot.lineHeight();
+      myAscent = myViewSnapshot.ascent();
+      myDescent = myViewSnapshot.descent();
+      myColorsScheme = myEditor.getColorsScheme();
+      myBackgroundColor = myEditor.getBackgroundColor(myState);
+      myDefaultBackgrounds = DefaultBackgrounds.of(myEditor, myBackgroundColor);
+      myMarginColumns = mySettings.getRightMargin();
+      myCaretDataInView = selectionPainted ? new CaretDataInView(myCaretModel, myStartOffset, myEndOffset) : null;
+      myRoundedHighlighting = myEditor.isRoundedHighlighting();
+      myDryRunRows = myRoundedHighlighting && !myEditor.isStickyLinePainting();
+      myVisitMargin = myRoundedHighlighting ? (int)Math.ceil(2 * HighlighterVisualModel.cornerRadius(myLineHeight)) : 0;
+      myFirstVisitedLine = myDryRunRows ? Math.max(0, myStartVisualLine - 1) : myStartVisualLine;
+      myLastVisitedLine = myDryRunRows ? myEndVisualLine + 1 : myEndVisualLine;
+      Caret currentCaret = myCaretModel.getCurrentCaret();
+      if (currentCaret.hasSelection()) {
+        myCurrentSelectionStart = currentCaret.getSelectionStartPosition();
+        myCurrentSelectionEnd = currentCaret.getSelectionEndPosition();
+      } else {
+        myCurrentSelectionStart = currentCaret.getVisualPosition();
+        myCurrentSelectionEnd = myCurrentSelectionStart;
+      }
+      myVirtualSelectionMap = createVirtualSelectionMap(myFirstVisitedLine, myLastVisitedLine, currentCaret);
+      myHuggingHighlighting = myEditor.isHuggingHighlighting(myRegistry);
+      myIterationAppearance = IterationState.Appearance.of(myEditor);
+      myFillStartX = fillStartX();
+      myFillEndX = fillEndX();
+      if (myRoundedHighlighting) {
+        myBackgroundFill = new HighlighterVisualModel(myYShift);
+      } else {
+        myBackgroundFill = new DirectBackgroundFill(myGraphics, myDefaultBackgrounds);
+      }
+      TextAttributes selectionAttributes = myIterationAppearance.selectionAttributes();
+      Color selectionColor = selectionAttributes != null ? selectionAttributes.getBackgroundColor() : null;
+      if (selectionColor != null) {
+        mySelectionLayer = BackgroundLayer.selection(selectionColor, myRoundedHighlighting, myHuggingHighlighting);
+      } else {
+        mySelectionLayer = null;
+      }
     }
 
     void paint() {
@@ -316,55 +479,78 @@ public final class EditorPainter implements TextDrawingCallback {
         return;
       }
 
-      paintCustomRenderers(myDocMarkup);
-      paintCustomRenderers(myEditorMarkup);
-      paintBackground();
-      paintRightMargin();
-      paintCustomRenderers(myAfterBackgroundCustomHighlighters);
-      paintLineMarkersSeparators(myDocMarkup);
-      paintLineMarkersSeparators(myEditorMarkup);
-      paintTextWithEffects();
-      paintHighlightersAfterEndOfLine(myDocMarkup);
-      paintHighlightersAfterEndOfLine(myEditorMarkup);
+      HighlighterPass highlighterPass = paintHighlightersBeforeBackground();
+      BackgroundPass backgroundPass = paintBackgroundsAndQueueText();
+      paintRightMargin(backgroundPass.marginPositions());
+      paintCustomRenderers(highlighterPass.afterBackground());
+      paintLineMarkersSeparators();
+      paintTextWithEffects(backgroundPass.textTasks());
+      myWhitespaceDots.paint(IdeBackgroundUtil.getOriginalGraphics(myGraphics));
+      backgroundPass.afterLineEndEffects().forEach(Runnable::run);
       paintBorderEffect(myView.getHighlighter());
-      paintBorderEffect(myDocMarkup);
-      paintBorderEffect(myEditorMarkup);
-      paintCustomRenderers(myForegroundCustomHighlighters);
-      paintBlockInlays();
+      paintBorderEffects(highlighterPass.borderEffects());
+      paintCustomRenderers(highlighterPass.afterText());
+      paintBlockInlays(backgroundPass.betweenLinesAttributes());
       paintCaret();
       paintComposedTextDecoration();
 
       myGraphics.translate(0, myYShift);
     }
 
+    /**
+     * What the background pass gives the later steps of the paint.
+     *
+     * @param textTasks paints the text, the inlays, the effects, the whitespace other than the dots of the spaces, and the signs,
+     *                  in the order of the list
+     * @param afterLineEndEffects paints the effects of the highlighters after the end of a line
+     * @param betweenLinesAttributes gives the attributes of the block inlay band above a visual line, by that visual line
+     * @param marginPositions gives the positions of an adjusted right margin, or null for a straight margin
+     */
+    private record BackgroundPass(
+      List<Consumer<Graphics2D>> textTasks,
+      List<Runnable> afterLineEndEffects,
+      Int2ObjectMap<TextAttributes> betweenLinesAttributes,
+      @Nullable MarginPositions marginPositions
+    ) {
+    }
+
+    /**
+     * What the pass over the highlighters of the clip gives the later steps of the paint.
+     *
+     * @param afterBackground the highlighters whose custom renderers paint after the backgrounds
+     * @param afterText the highlighters whose custom renderers paint after the text
+     * @param borderEffects the border effects of the highlighters, in the order of their markup models and of the highlighters
+     */
+    private record HighlighterPass(
+      List<RangeHighlighter> afterBackground,
+      List<RangeHighlighter> afterText,
+      List<BorderEffect> borderEffects
+    ) {
+    }
+
+    /**
+     * The border effect of a highlighter over its affected area.
+     */
+    private record BorderEffect(int startOffset, int endOffset, EffectDescriptor descriptor) {
+    }
+
     private boolean paintPlaceholderText() {
-      CharSequence hintText = myEditor.getPlaceholder();
+      CharSequence hintText = myState.getPlaceholder();
       EditorComponentImpl editorComponent = myEditor.getContentComponent();
       // An empty document puts every inline and after-line-end inlay on its single line, which is where the hint reads too.
       // What the line already carries says more than a hint asking for content does, so the line goes to the inlay.
-      if (myDocument.getTextLength() > 0 || myInlayModel.hasInlineElements() || myInlayModel.hasAfterLineEndElements() ||
+      if (myDocument.length() > 0 || myInlayModel.hasInlineElements() || myInlayModel.hasAfterLineEndElements() ||
           hintText == null || hintText.isEmpty() ||
           KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner() == editorComponent &&
-          !myEditor.getShowPlaceholderWhenFocused()) {
+          !myState.getShowPlaceholderWhenFocused()) {
         return false;
       }
 
       EditorFontType fontType = EditorFontType.PLAIN;
-      Color color = JBColor.namedColor("Component.infoForeground", myEditor.getColorsScheme().getDefaultForeground());
-      TextAttributes attributes = myEditor.getPlaceholderAttributes();
+      Color color = JBColor.namedColor("Component.infoForeground", myColorsScheme.getDefaultForeground());
+      TextAttributes attributes = myState.getPlaceholderAttributes();
       if (attributes != null) {
-        int type = attributes.getFontType();
-        if (type == Font.ITALIC) {
-          fontType = EditorFontType.ITALIC;
-        } else {
-          if (type == Font.BOLD) {
-            fontType = EditorFontType.BOLD;
-          } else {
-            if (type == (Font.ITALIC | Font.BOLD)) {
-              fontType = EditorFontType.BOLD_ITALIC;
-            }
-          }
-        }
+        fontType = EditorFontType.forJavaStyle(attributes.getFontType());
         Color attColor = attributes.getForegroundColor();
         if (attColor != null) {
           color = attColor;
@@ -372,7 +558,7 @@ public final class EditorPainter implements TextDrawingCallback {
       }
       myGraphics.setColor(color);
       String hintString = hintText.toString();
-      myGraphics.setFont(UIUtil.getFontWithFallbackIfNeeded(myEditor.getColorsScheme().getFont(fontType), hintString));
+      myGraphics.setFont(UIUtil.getFontWithFallbackIfNeeded(myColorsScheme.getFont(fontType), hintString));
       String toDisplay = SwingUtilities.layoutCompoundLabel(
         myGraphics.getFontMetrics(), hintString, null,
         0, 0, 0, 0,
@@ -383,34 +569,58 @@ public final class EditorPainter implements TextDrawingCallback {
       return true;
     }
 
-    private void paintRightMargin() {
+    /**
+     * Tells whether the vertical line of {@link LinePainter2D#paint(Graphics2D, double, double, double, double)} at {@code x}
+     * paints no pixel of the clip. The line stays within the stroke width and one more pixel on either side of {@code x}.
+     * That pixel is the larger of a user pixel and a device pixel.
+     */
+    private boolean isVerticalLineOutsideClip(int x) {
+      if (!(myGraphics.getStroke() instanceof BasicStroke stroke)) {
+        return false;
+      }
+      double reach = Math.ceil(stroke.getLineWidth()) + Math.max(1, devicePixel());
+      return x + reach <= myClip.x || x - reach >= myClip.x + myClip.width;
+    }
+
+    /**
+     * Gives the size of a device pixel in the user space. It is the value of {@link PaintUtil#devPixel}.
+     */
+    private double devicePixel() {
+      return JreHiDpiUtil.isJreHiDPIEnabled() ? 1.0 / JBUIScale.sysScale(myGraphics) : 1;
+    }
+
+    private void paintRightMargin(@Nullable MarginPositions marginPositions) {
       if (myEditor.isStickyLinePainting()) {
         // suppress hard wrap and visual guides vertical lines on sticky lines panel
         return;
       }
-      if (myEditor.getSettings().isRightMarginShown()) {
-        Color visualGuidesColor = myEditor.getColorsScheme().getColor(EditorColors.VISUAL_INDENT_GUIDE_COLOR);
+      if (mySettings.isRightMarginShown()) {
+        Color visualGuidesColor = myColorsScheme.getColor(EditorColors.VISUAL_INDENT_GUIDE_COLOR);
         if (visualGuidesColor != null) {
           myGraphics.setColor(visualGuidesColor);
           for (Integer marginX : myCorrector.softMarginsX()) {
-            LinePainter2D.paint(myGraphics, marginX, 0, marginX, myClip.height);
+            if (!isVerticalLineOutsideClip(marginX)) {
+              LinePainter2D.paint(myGraphics, marginX, 0, marginX, myClip.height);
+            }
           }
         }
       }
 
       if (!isMarginShown()) return;
-      myGraphics.setColor(myEditor.getColorsScheme().getColor(EditorColors.RIGHT_MARGIN_COLOR));
-      float baseMarginWidth = getBaseMarginWidth(myView);
+      myGraphics.setColor(myColorsScheme.getColor(EditorColors.RIGHT_MARGIN_COLOR));
+      float baseMarginWidth = getBaseMarginWidth(myViewSnapshot, mySettings);
       int baseMarginX = myCorrector.marginX(baseMarginWidth);
-      if (myMarginPositions == null) {
-        LinePainter2D.paint(myGraphics, baseMarginX, 0, baseMarginX, myClip.height);
+      if (marginPositions == null) {
+        if (!isVerticalLineOutsideClip(baseMarginX)) {
+          LinePainter2D.paint(myGraphics, baseMarginX, 0, baseMarginX, myClip.height);
+        }
       }
       else {
-        int displayedLinesCount = myMarginPositions.x().length - 1;
+        int displayedLinesCount = marginPositions.x().length - 1;
         for (int i = 0; i <= displayedLinesCount; i++) {
-          float width = myMarginPositions.x()[i];
+          float width = marginPositions.x()[i];
           int x = width == 0 ? baseMarginX : (int)width;
-          int y = myMarginPositions.y()[i];
+          int y = marginPositions.y()[i];
           if (i == 0 && y > myYShift) {
             myGraphics.fillRect(baseMarginX, myYShift, 1, y - myYShift);
             if (x != baseMarginX) {
@@ -419,9 +629,9 @@ public final class EditorPainter implements TextDrawingCallback {
           }
           if (i < displayedLinesCount) {
             myGraphics.fillRect(x, y, 1, myLineHeight);
-            float nextWidth = myMarginPositions.x()[i + 1];
+            float nextWidth = marginPositions.x()[i + 1];
             int nextX = nextWidth == 0 ? baseMarginX : (int)nextWidth;
-            int nextY = myMarginPositions.y()[i + 1];
+            int nextY = marginPositions.y()[i + 1];
             if (nextY > y + myLineHeight) {
               if (x != baseMarginX) {
                 myGraphics.fillRect(Math.min(x, baseMarginX), y + myLineHeight - 1, Math.abs(x - baseMarginX) + 1, 1);
@@ -451,118 +661,114 @@ public final class EditorPainter implements TextDrawingCallback {
     }
 
     private boolean isMarginShown() {
-      return EditorPainter.isMarginShown(myEditor);
+      return EditorPainter.isMarginShown(myEditor, mySettings.isRightMarginShown(), myRegistry);
     }
 
     private float visualLineEnd(int visualLine) {
-      return myCorrector.startX(visualLine) + myView.getSizeManager().getVisualLineWidth(
-        new VisualLinesIterator(myView, visualLine),
-        false
-      );
+      VisualLinesIterator iterator = new VisualLinesIterator(myDocument, myView, visualLine);
+      int widthAtVisualLine = myView.getSizeManager().getVisualLineWidth(iterator, false);
+      return myCorrector.startX(visualLine) + widthAtVisualLine;
     }
 
-    private float selectionExtensionWidth() {
-      // We need a singular width since otherwise end-of-line selections don't align
-      // Choose `M` as it is generally considered the widest letter of the font
-      // https://en.wikipedia.org/wiki/Em_(typography)
-      return FontLayoutService.getInstance().charWidth2D(
-        myEditor.getFontMetrics(Font.PLAIN),
-        'M'
-      );
+    private float stubWidth() {
+      if (Float.isNaN(myStubWidth)) {
+        // We need a singular width since otherwise end-of-line selections don't align
+        // Choose `M` as it is generally considered the widest letter of the font
+        // https://en.wikipedia.org/wiki/Em_(typography)
+        myStubWidth = FontLayoutService.getInstance().charWidth2D(
+          myEditor.getFontMetrics(Font.PLAIN),
+          'M'
+        );
+      }
+      return myStubWidth;
     }
 
-    private boolean shouldUseNewSelection() {
-      return myEditor.shouldUseNewSelection();
-    }
-
-    private Color selectionBackgroundColor() {
-      return myEditor.getSelectionModel().getTextAttributes().getBackgroundColor();
-    }
-
-    private void paintBackground() {
-      float selectionExtensionWidth = selectionExtensionWidth();
-
+    /**
+     * Paints the backgrounds of the visual lines of the clip.
+     * It gives the work of the later steps: the text, the inlays, the soft wrap signs and the line extensions to paint,
+     * the effects after the line ends, the attributes of the block inlay bands and the margin positions.
+     */
+    private @NotNull BackgroundPass paintBackgroundsAndQueueText() {
       SelectionInlayQueries selectionInlayQueries = new SelectionInlayQueries(myEditor);
-      mySelectionModelView = myView.getSelectionVisualModel();
-      mySelectionModelView.setYShift(myYShift);
-      mySelectionModelView.invalidateArea(new Rectangle2D.Double(myClip.x, myClip.y + myYShift, myClip.width, myClip.height));
 
-      int lineCount = myView.getVisibleLineCount();
-      boolean calculateMarginWidths = Registry.is("editor.adjust.right.margin") && isMarginShown() && myStartVisualLine < lineCount;
-      myMarginPositions = calculateMarginWidths ? new MarginPositions(Math.min(myEndVisualLine, lineCount - 1) - myStartVisualLine + 2)
-                                                : null;
-      final LineWhitespacePaintingStrategy whitespacePaintingStrategy = new LineWhitespacePaintingStrategy(myEditor.getSettings());
-      boolean paintAllSoftWraps = myEditor.getSettings().isAllSoftWrapsShown();
+      int lineCount = myView.getVisibleLineCount(myDocument);
+      boolean calculateMarginWidths = myRegistry.isRightMarginAdjusted() && isMarginShown() && myStartVisualLine < lineCount;
+      MarginPositions marginPositions = calculateMarginWidths
+                                        ? new MarginPositions(Math.min(myEndVisualLine, lineCount - 1) - myStartVisualLine + 2)
+                                        : null;
+      int clipLines = Math.max(1, myEndVisualLine - myStartVisualLine + 1);
+      boolean widePaint = 2 * myClip.width >= myEditor.getScrollPane().getViewport().getWidth();
+      int expectedTextTasks = widePaint ? (int)Math.min(MAX_TEXT_TASKS_CAPACITY, (long)clipLines * myTextTasksPerLine) : 0;
+      List<Consumer<Graphics2D>> textTasks = expectedTextTasks > 10 ? new ArrayList<>(expectedTextTasks) : new ArrayList<>();
+      List<Runnable> afterLineEndEffects = new ArrayList<>();
+      Int2ObjectMap<TextAttributes> betweenLinesAttributes = new Int2ObjectOpenHashMap<>();
+      LineWhitespacePaintingStrategy whitespacePaintingStrategy = new LineWhitespacePaintingStrategy(mySettings);
+      boolean paintAllSoftWraps = mySettings.isAllSoftWrapsShown();
+      var caretLogicalLine = myCaretModel.getLogicalPosition().line;
       float whiteSpaceScale = getWhiteSpaceScale(myEditor);
       final BasicStroke whiteSpaceStroke = new BasicStroke(calcFeatureSize(1, whiteSpaceScale));
+      myWhitespaceDots.start(whiteSpaceScale, myColorsScheme.getColor(EditorColors.WHITESPACES_COLOR));
 
-      final VisualPosition primarySelectionStart = mySelectionModel.getSelectionStartPosition();
-      final VisualPosition primarySelectionEnd = mySelectionModel.getSelectionEndPosition();
-
-      LineLayout prefixLayout = myView.getPrefixLayout();
+      StandaloneTextLayout prefixLayout = myView.getPrefixLayout();
       if (myStartVisualLine == 0 && prefixLayout != null) {
         float width = prefixLayout.getWidth();
-        TextAttributes attributes = myView.getPrefixAttributes();
-        paintBackground(attributes, myCorrector.startX(myStartVisualLine), myYShift + myView.visualLineToY(0), width);
-        myTextDrawingTasks.add(_ -> {
-          paintLineLayoutWithEffect(prefixLayout,
-                                    myCorrector.startX(myStartVisualLine), myAscent + myYShift + myView.visualLineToY(0),
-                                    attributes.getForegroundColor(), attributes.getEffectColor(), attributes.getEffectType());
+        TextAttributes attributes = Objects.requireNonNull(myViewSnapshot.prefixAttributes());
+        float x = myCorrector.startX(myStartVisualLine);
+        int y = myYShift + myView.visualLineToY(0);
+        paintPrefixBackground(attributes.getBackgroundColor(), x, y, width);
+        textTasks.add(_ -> {
+          paintStandaloneTextWithEffect(
+            prefixLayout,
+            myCorrector.startX(myStartVisualLine),
+            myAscent + myYShift + myView.visualLineToY(0),
+            attributes.getForegroundColor(),
+            attributes.getEffectColor(),
+            attributes.getEffectType()
+          );
         });
       }
 
-      int startX = myInsets.left;
-      int endX = myClip.x + myClip.width;
       int prevY = Math.max(myInsets.top, myClip.y) + myYShift;
-      VisualLinesIterator visLinesIterator = new VisualLinesIterator(myView, myStartVisualLine);
+      VisualLinesIterator visLinesIterator = new VisualLinesIterator(myDocument, myView, myFirstVisitedLine);
       while (!visLinesIterator.atEnd()) {
         int visualLine = visLinesIterator.getVisualLine();
         if (visualLine > myEndVisualLine + 1) {
           break;
         }
+        boolean aboveClip = visualLine < myStartVisualLine;
         int y = visLinesIterator.getY() + myYShift;
-        if (calculateMarginWidths) myMarginPositions.y()[visualLine - myStartVisualLine] = y;
-        if (y > prevY) {
-          boolean selection = selectionInlayQueries.isAllBlockInlaysAboveSelected(visualLine);
-          TextAttributes attributes = getBetweenLinesAttributes(selection, visLinesIterator.getVisualLineStartOffset());
-          myBetweenLinesAttributes.put(visualLine, attributes);
-          if (selection && shouldUseNewSelection()) {
-            for (Inlay<?> blockInlay : selectionInlayQueries.blockInlaysAbove(visualLine)) {
-              Rectangle bounds = blockInlay.getBounds();
-              if (bounds == null) continue;
-              float left = bounds.x - (myEditor.isRightAligned() ? selectionExtensionWidth : 0f);
-              float right = bounds.x + bounds.width + (myEditor.isRightAligned() ? 0f : selectionExtensionWidth);
-              mySelectionModelView.paintBlock(new Rectangle2D.Double(left, bounds.y + myYShift, right - left, bounds.height));
-            }
-          } else {
-            paintBackground(attributes, startX, prevY, endX - startX, y - prevY);
-          }
+        if (calculateMarginWidths && !aboveClip) marginPositions.y()[visualLine - myStartVisualLine] = y;
+        if (y > prevY && !aboveClip) {
+          paintBetweenLines(selectionInlayQueries, visualLine, visLinesIterator.getVisualLineStartOffset(), prevY, y, betweenLinesAttributes);
         }
-        boolean dryRun = visualLine > myEndVisualLine;
-        if (dryRun && !calculateMarginWidths) break;
-        boolean paintSoftWraps = paintAllSoftWraps ||
-                                 myCaretModel.getLogicalPosition().line == visLinesIterator.getDisplayedLogicalLine();
+        boolean dryRun = aboveClip || visualLine > myEndVisualLine;
+        if (dryRun && !calculateMarginWidths && !myDryRunRows) break;
+        boolean collectBackgrounds = !dryRun || myDryRunRows;
+        boolean paintSoftWraps = paintAllSoftWraps || caretLogicalLine == visLinesIterator.getDisplayedLogicalLine();
         int[] currentLogicalLine = new int[]{-1};
-        paintLineFragments(visLinesIterator, y, new LineFragmentPainter() {
+        paintLineFragments(visLinesIterator, y, new VisualLineFragmentPainter() {
           @Override
-          public void paintBeforeLineStart(IterationState it, TextAttributes attributes, SoftWrapEx softWrap, int columnEnd, float xEnd, int y) {
-            if (dryRun) {
+          public void paintBeforeLineStart(IterationState it, List<BackgroundLayer> backgroundLayers, SoftWrapEx softWrap, int columnEnd,
+                                           float xEnd, int y) {
+            if (!collectBackgrounds) {
               return;
             }
             if (visualLine == 0) xEnd -= myView.getPrefixTextWidthInPixels();
-            paintBackground(attributes, startX, y, xEnd);
-            if (shouldUseNewSelection()
-                && it.isInSelection(true)
-                && myEditor.isRightAligned()) {
-              mySelectionModelView.paintBlock(new Rectangle2D.Double(xEnd - selectionExtensionWidth, y, selectionExtensionWidth, myLineHeight));
+            if (myState.isRightAligned()) {
+              paintLayeredBackground(IterationState.getFillingLayers(backgroundLayers), myFillStartX, y, xEnd - myFillStartX);
+              if (myHuggingHighlighting) {
+                paintStub(backgroundLayers, xEnd, xEnd, y, myLineHeight);
+              }
+            } else {
+              paintLayeredBackground(backgroundLayers, myFillStartX, y, xEnd - myFillStartX);
             }
             if (softWrap == null) {
               return;
             }
-            paintSelectionOnSecondSoftWrapLineIfNecessary(visualLine, columnEnd, xEnd, y, Objects.requireNonNull(primarySelectionStart), primarySelectionEnd);
-            if (paintSoftWraps && softWrap.isPaintable()) {
+            paintSelectionOnSecondSoftWrapLineIfNecessary(visualLine, columnEnd, xEnd, y, myCurrentSelectionStart, myCurrentSelectionEnd);
+            if (!dryRun && paintSoftWraps && softWrap.isPaintable()) {
               int x = (int)xEnd;
-              myTextDrawingTasks.add(g -> {
+              textTasks.add(g -> {
                 int symbolWidth = mySoftWrapModel.getMinDrawingWidthInPixels(SoftWrapDrawingType.AFTER_SOFT_WRAP);
                 mySoftWrapModel.doPaint(g, SoftWrapDrawingType.AFTER_SOFT_WRAP, x - symbolWidth, y, myLineHeight);
               });
@@ -570,25 +776,25 @@ public final class EditorPainter implements TextDrawingCallback {
           }
 
           @Override
-          public void paint(VisualLineFragmentsIterator.Fragment fragment, int start, int end,
-                            TextAttributes attributes, boolean isSelection, float xStart, float xEnd, int y) {
+          public void paint(VisualLineFragment fragment, int start, int end,
+                            TextAttributes attributes, List<BackgroundLayer> backgroundLayers, float xStart, float xEnd, int y) {
+            if (!collectBackgrounds) {
+              return;
+            }
+            FoldRegion foldRegion = fragment.getFoldRegion();
+            TextAttributes foldRegionInnerAttributes =
+              foldRegion == null || !myRegistry.isFoldingHighlighted() ? null : getInnerHighlighterAttributes(foldRegion);
+            if (foldRegionInnerAttributes == null ||
+                !paintFoldingBackground(foldRegionInnerAttributes, xStart, y, xEnd - xStart, foldRegion, dryRun, textTasks)) {
+              paintLayeredBackground(backgroundLayers, xStart, y, xEnd - xStart);
+            }
             if (dryRun) {
               return;
             }
-            FoldRegion foldRegion = fragment.getCurrentFoldRegion();
-            TextAttributes foldRegionInnerAttributes =
-              foldRegion == null || !Registry.is("editor.highlight.foldings") ? null : getInnerHighlighterAttributes(foldRegion);
-            if (foldRegionInnerAttributes == null ||
-                !paintFoldingBackground(foldRegionInnerAttributes, xStart, y, xEnd - xStart, foldRegion)) {
-              paintBackground(attributes, xStart, y, xEnd - xStart);
-              if (isSelection && shouldUseNewSelection()) {
-                mySelectionModelView.paintBlock(new Rectangle2D.Double(xStart, y, xEnd - xStart, myLineHeight));
-              }
-            }
-            Inlay<?> inlay = fragment.getCurrentInlay();
+            Inlay<?> inlay = fragment.getInlay();
             if (inlay != null) {
               TextAttributes attrs = attributes.clone();
-              myTextDrawingTasks.add(g -> {
+              textTasks.add(g -> {
                 inlay.getRenderer().paint(inlay, g, new Rectangle2D.Double(xStart, y, xEnd - xStart, myLineHeight), attrs);
               });
             }
@@ -597,7 +803,7 @@ public final class EditorPainter implements TextDrawingCallback {
                 attributes = TextAttributes.merge(attributes, foldRegionInnerAttributes);
               }
               if (attributes != null) {
-                attributes.forEachEffect((type, color) -> myTextDrawingTasks.add(
+                attributes.forEachEffect((type, color) -> textTasks.add(
                   _ -> paintTextEffect(xStart, xEnd, y + myAscent, color, type, foldRegion != null)
                 ));
               }
@@ -608,8 +814,8 @@ public final class EditorPainter implements TextDrawingCallback {
                     foregroundColor = ColorUtil.editorFaded(foregroundColor, EditorColorsManager.getInstance().isDarkEditor());
                   }
                   Color color = foregroundColor;
-                  myTextDrawingTasks.add(g -> g.setColor(color));
-                  myTextDrawingTasks.add(fragment.draw(xStart, y + myAscent, start, end));
+                  textTasks.add(g -> g.setColor(color));
+                  textTasks.add(textGraphicsTask(fragment.draw(xStart, y + myAscent, start, end)));
                 }
               }
             }
@@ -617,95 +823,259 @@ public final class EditorPainter implements TextDrawingCallback {
               int logicalLine = fragment.getStartLogicalLine();
               if (logicalLine != currentLogicalLine[0]) {
                 whitespacePaintingStrategy.update(
-                  myText, myDocument.getLineStartOffset(logicalLine), myDocument.getLineEndOffset(logicalLine)
+                  myDocument.luckyChars(),
+                  myDocument.lineStartOffset(logicalLine),
+                  myDocument.lineEndOffset(logicalLine)
                 );
                 currentLogicalLine[0] = logicalLine;
               }
-              paintWhitespace(xStart, y + myAscent, start, end, whitespacePaintingStrategy, fragment, whiteSpaceStroke, whiteSpaceScale);
+              paintWhitespace(xStart, y + myAscent, start, end, whitespacePaintingStrategy, fragment, whiteSpaceStroke, whiteSpaceScale, textTasks);
             }
           }
 
           @Override
           public void paintAfterLineEnd(IterationState it, int columnStart, float x, int y) {
-            if (dryRun) {
+            if (!collectBackgrounds) {
               return;
             }
-            TextAttributes backgroundAttributes = it.getPastLineEndBackgroundAttributes().clone();
+            SoftWrapEx softWrap = visLinesIterator.getEndSoftWrap();
+            boolean endsWithSoftWrap = softWrap != null;
+            List<BackgroundLayer> breakLayers = it.getLineBreakLayers(endsWithSoftWrap);
+            List<BackgroundLayer> layers = it.getPastLineEndBackgroundLayers(endsWithSoftWrap);
+            TextAttributes backgroundAttributes = it.getPastLineEndBackgroundAttributes(layers).clone();
             CustomFoldRegion cfr = visLinesIterator.getCustomFoldRegion();
             if (cfr != null) {
-              float paintWidth = endX - startX;
-              if (shouldUseNewSelection() && isSelected(cfr)) {
-                paintWidth = cfr.getWidthInPixels();
-                backgroundAttributes.setBackgroundColor(selectionBackgroundColor());
-                float start = startX - (myEditor.isRightAligned() ? selectionExtensionWidth : 0.0f);
-                float end = start + paintWidth + (myEditor.isRightAligned() ? 0.0f : selectionExtensionWidth);
-                mySelectionModelView.paintBlock(new Rectangle2D.Double(start, y, end - start, cfr.getHeightInPixels()));
-              } else {
-                paintBackground(backgroundAttributes, startX, y, paintWidth, cfr.getHeightInPixels());
-              }
-              myTextDrawingTasks.add(g -> {
-                cfr.getRenderer().paint(
-                  cfr, g, new Rectangle2D.Double(x, y, cfr.getWidthInPixels(), cfr.getHeightInPixels()), backgroundAttributes
-                );
-              });
+              paintCustomFoldRegion(
+                cfr,
+                backgroundAttributes,
+                layers,
+                breakLayers,
+                x,
+                y,
+                dryRun,
+                textTasks
+              );
               return;
             }
-            paintBackground(backgroundAttributes.getBackgroundColor(), x, y, endX - x, myLineHeight);
-            if (it.hasPastLineEndExtension() && shouldUseNewSelection() && !myEditor.isRightAligned()) {
-              mySelectionModelView.paintBlock(new Rectangle2D.Double(x, y, selectionExtensionWidth, myLineHeight));
-            }
+            paintLayeredBackground(layers, x, y, myFillEndX - x);
             int offset = it.getEndOffset();
-            SoftWrapEx softWrap = mySoftWrapModel.getSoftWrapEx(offset);
             if (softWrap == null) {
-              int logicalLine = myDocument.getLineNumber(offset);
+              if (dryRun) {
+                paintStubPastLineEnd(breakLayers, x, y);
+                paintVirtualSelectionIfNecessary(visualLine, columnStart, x, y);
+                return;
+              }
+              int logicalLine = myDocument.lineNumber(offset);
               List<Inlay<?>> inlays = myInlayModel.getAfterLineEndElementsForLogicalLine(logicalLine);
-              float extensionsStartX = inlays.isEmpty()
-                                       ? x
-                                       : x + myView.getPlainSpaceWidth() + inlays.stream().mapToInt(Inlay::getWidthInPixels).sum();
-              collectExtensions(visualLine, offset);
-              paintLineExtensionsBackground(visualLine, extensionsStartX, y);
+              float extensionsStartX = getExtensionsStartX(x, inlays);
+              List<LineExtensionLayout> lineExtensions = myEditor.getLineExtensions().getLayout(logicalLine);
+              paintLineExtensionsBackground(lineExtensions, extensionsStartX, y);
+              paintStubPastLineEnd(breakLayers, x, y);
               paintVirtualSelectionIfNecessary(visualLine, columnStart, x, y);
-              myTextDrawingTasks.add(g -> {
-                if (!inlays.isEmpty()) {
-                  float curX = x + myView.getPlainSpaceWidth();
-                  for (Inlay<?> inlay : inlays) {
-                    int width = inlay.getWidthInPixels();
-                    inlay.getRenderer().paint(inlay, g, new Rectangle2D.Double(curX, y, width, myLineHeight), backgroundAttributes);
-                    curX += width;
-                  }
-                }
-                paintLineExtensions(visualLine, logicalLine, extensionsStartX, y + myAscent);
+              textTasks.add(g -> {
+                paintAfterLineEndInlays(x, y, g, inlays, backgroundAttributes);
+                paintLineExtensions(lineExtensions, visualLine, logicalLine, extensionsStartX, y + myAscent);
               });
             }
             else {
-              paintSelectionOnFirstSoftWrapLineIfNecessary(visualLine, columnStart, x, y, primarySelectionStart, primarySelectionEnd);
-              if (paintSoftWraps && softWrap.isPaintable()) {
-                myTextDrawingTasks.add(g -> {
+              paintStubPastLineEnd(breakLayers, x, y);
+              paintSelectionOnFirstSoftWrapLineIfNecessary(visualLine, columnStart, x, y, myCurrentSelectionStart, myCurrentSelectionEnd);
+              if (!dryRun && paintSoftWraps && softWrap.isPaintable()) {
+                textTasks.add(g -> {
                   mySoftWrapModel.doPaint(g, SoftWrapDrawingType.BEFORE_SOFT_WRAP_LINE_FEED, (int)x, y, myLineHeight);
                 });
               }
             }
           }
-        }, calculateMarginWidths && !visLinesIterator.endsWithSoftWrap() && !visLinesIterator.startsWithSoftWrap()
-           ? width -> myMarginPositions.x()[visualLine - myStartVisualLine] = width : null);
+        }, calculateMarginWidths && !aboveClip && !visLinesIterator.endsWithSoftWrap() && !visLinesIterator.startsWithSoftWrap()
+           ? width -> marginPositions.x()[visualLine - myStartVisualLine] = width : null);
         prevY = y + visLinesIterator.getLineHeight();
         visLinesIterator.advance();
       }
-      mySelectionModelView.paint(myGraphics, new Rectangle2D.Double(myClip.x, myClip.y, myClip.width, myClip.height), myLineHeight);
+      int visitedStartOffset = myFirstVisitedLine == myStartVisualLine ? myStartOffset : myView.visualLineToOffset(myFirstVisitedLine);
+      int visitedEndOffset = myLastVisitedLine == myEndVisualLine ? myEndOffset : myView.visualLineToOffset(myLastVisitedLine + 1);
+      addHighlightersAfterEndOfLine(myDocMarkup, visitedStartOffset, visitedEndOffset, afterLineEndEffects);
+      addHighlightersAfterEndOfLine(myEditorMarkup, visitedStartOffset, visitedEndOffset, afterLineEndEffects);
+      myBackgroundFill.paintCollected(myGraphics, myLineHeight);
       if (calculateMarginWidths && myEndVisualLine >= lineCount - 1) {
-        myMarginPositions.y()[myMarginPositions.y().length - 1] = myMarginPositions.y()[myMarginPositions.y().length - 2] + myLineHeight;
+        int length = marginPositions.y().length;
+        marginPositions.y()[length - 1] = marginPositions.y()[length - 2] + myLineHeight;
+      }
+      if (widePaint) {
+        myTextTasksPerLine = (textTasks.size() + clipLines - 1) / clipLines;
+      }
+      return new BackgroundPass(textTasks, afterLineEndEffects, betweenLinesAttributes, marginPositions);
+    }
+
+    /**
+     * Paints the background of the band of block inlays above {@code visualLine}, from {@code top} to {@code bottom}.
+     * It keeps the color of the band in {@code betweenLinesAttributes}, by {@code visualLine}.
+     */
+    private void paintBetweenLines(
+      SelectionInlayQueries selectionInlayQueries,
+      int visualLine,
+      int visualLineStartOffset,
+      int top,
+      int bottom,
+      Int2ObjectMap<TextAttributes> betweenLinesAttributes
+    ) {
+      boolean selection = selectionInlayQueries.isAllBlockInlaysAboveSelected(visualLine);
+      BetweenLinesLayers layers = getBetweenLinesBackgroundLayers(selection, visualLineStartOffset);
+      BackgroundLayer topLayer = layers.top();
+      TextAttributes attributes = new TextAttributes();
+      attributes.setBackgroundColor(topLayer == null ? null : topLayer.getColor());
+      betweenLinesAttributes.put(visualLine, attributes);
+      if (topLayer != null && topLayer.getHugs()) {
+        paintBackgroundLayer(layers.filling(), myFillStartX, top, myFillEndX - myFillStartX, bottom - top);
+        if (myDefaultBackgrounds.isDefault(topLayer.getColor())) {
+          return;
+        }
+        for (Inlay<?> blockInlay : selectionInlayQueries.blockInlaysAbove(visualLine)) {
+          Rectangle bounds = blockInlay.getBounds();
+          if (bounds == null) {
+            continue;
+          }
+          myBackgroundFill.fillBlock(withStub(bounds.x, bounds.x + bounds.width, bounds.y + myYShift, bounds.height), topLayer);
+        }
+      } else {
+        paintBackgroundLayer(topLayer, myFillStartX, top, myFillEndX - myFillStartX, bottom - top);
       }
     }
 
-    private boolean paintFoldingBackground(TextAttributes innerAttributes, float x, int y, float width, @NotNull FoldRegion foldRegion) {
-      if (innerAttributes.getBackgroundColor() != null && !isSelected(foldRegion)) {
-        paintBackground(innerAttributes, x, y, width);
-        Color borderColor = myEditor.getColorsScheme().getColor(EditorColors.FOLDED_TEXT_BORDER_COLOR);
+    /**
+     * Paints the background of a custom fold region at {@code x}.
+     * The filling layers fill the row. A hugging background that contains the region covers the region, and the
+     * renderer gets its color: the selection or a highlighter. In a left-aligned editor, a hugging layer of
+     * {@code breakLayers} covers the stub after the region.
+     * Unless the row is a dry run, it adds the painting of the region to {@code textTasks}.
+     */
+    private void paintCustomFoldRegion(
+      CustomFoldRegion cfr,
+      TextAttributes backgroundAttributes,
+      List<BackgroundLayer> layers,
+      List<BackgroundLayer> breakLayers,
+      float x,
+      int y,
+      boolean dryRun,
+      List<Consumer<Graphics2D>> textTasks
+    ) {
+      int width = cfr.getWidthInPixels();
+      int height = cfr.getHeightInPixels();
+      paintLayeredBackground(layers, myFillStartX, y, myFillEndX - myFillStartX, height);
+      if (myHuggingHighlighting) {
+        paintHuggingRegion(cfr, layers, backgroundAttributes, new Rectangle2D.Double(x, y, width, height));
+        if (!myState.isRightAligned()) {
+          paintStub(breakLayers, x + width, x + width, y, height);
+        }
+      }
+      if (dryRun) {
+        return;
+      }
+      textTasks.add(g -> {
+        Rectangle2D bounds = new Rectangle2D.Double(x, y, cfr.getWidthInPixels(), cfr.getHeightInPixels());
+        cfr.getRenderer().paint(cfr, g, bounds, backgroundAttributes);
+      });
+    }
+
+    /**
+     * Paints the hugging backgrounds that contain the custom fold region over {@code region}, above these filling
+     * {@code layers}: the selection and the highlighters. When one of them is the top layer, {@code backgroundAttributes}
+     * gets its color.
+     */
+    private void paintHuggingRegion(
+      CustomFoldRegion cfr,
+      List<BackgroundLayer> layers,
+      TextAttributes backgroundAttributes,
+      Rectangle2D region
+    ) {
+      List<BackgroundLayer> regionLayers = myRegionLayers;
+      regionLayers.clear();
+      if (mySelectionLayer != null && isSelected(cfr)) {
+        regionLayers.add(mySelectionLayer);
+      }
+      collectHuggingLayers(cfr, myDocMarkup, regionLayers);
+      collectHuggingLayers(cfr, myEditorMarkup, regionLayers);
+      if (regionLayers.isEmpty()) {
+        return;
+      }
+      regionLayers.addAll(layers);
+      regionLayers.sort(Comparator.reverseOrder());
+      int count = myDefaultBackgrounds.visibleCount(regionLayers);
+      if (count > 0 && regionLayers.getFirst().getHugs()) {
+        backgroundAttributes.setBackgroundColor(regionLayers.getFirst().getColor());
+      }
+      if (hasHuggingLayer(regionLayers, count)) {
+        myBackgroundFill.fillStub(region, regionLayers, count);
+      }
+    }
+
+    /**
+     * Adds to {@code result} the layer of each hugging highlighter of this markup model that contains the custom fold
+     * region and has a background.
+     */
+    private void collectHuggingLayers(CustomFoldRegion cfr, MarkupModelEx markupModel, List<BackgroundLayer> result) {
+      int start = cfr.getStartOffset();
+      int end = cfr.getEndOffset();
+      markupModel.processRangeHighlightersOverlappingWith(start, start, highlighter -> {
+        if (highlighter.getTargetArea() == HighlighterTargetArea.EXACT_RANGE &&
+            highlighter.getAffectedAreaStartOffset() <= start &&
+            highlighter.getAffectedAreaEndOffset() >= end) {
+          TextAttributes attributes = highlighter.getTextAttributes(myColorsScheme);
+          Color color = attributes == null ? null : attributes.getBackgroundColor();
+          if (color != null) {
+            result.add(BackgroundLayer.highlighter(highlighter, color, myRoundedHighlighting, myHuggingHighlighting));
+          }
+        }
+        return true;
+      });
+    }
+
+    private float getExtensionsStartX(float x, List<Inlay<?>> inlays) {
+      if (inlays.isEmpty()) {
+        return x;
+      }
+      return x + myViewSnapshot.plainSpaceWidth() + inlays.stream().mapToInt(Inlay::getWidthInPixels).sum();
+    }
+
+    private void paintAfterLineEndInlays(float x, int y, Graphics2D g, List<Inlay<?>> inlays, TextAttributes backgroundAttributes) {
+      if (!inlays.isEmpty()) {
+        double visitStartX = myClip.getMinX() - myVisitMargin;
+        double visitEndX = myClip.getMaxX() + myVisitMargin;
+        float curX = x + myViewSnapshot.plainSpaceWidth();
+        for (Inlay<?> inlay : inlays) {
+          if (curX > visitEndX) {
+            return;
+          }
+          int width = inlay.getWidthInPixels();
+          if (curX + width >= visitStartX) {
+            inlay.getRenderer().paint(inlay, g, new Rectangle2D.Double(curX, y, width, myLineHeight), backgroundAttributes);
+          }
+          curX += width;
+        }
+      }
+    }
+
+    private boolean paintFoldingBackground(
+      TextAttributes innerAttributes,
+      float x,
+      int y,
+      float width,
+      @NotNull FoldRegion foldRegion,
+      boolean dryRun,
+      List<Consumer<Graphics2D>> textTasks
+    ) {
+      Color background = innerAttributes.getBackgroundColor();
+      if (background != null && !isSelected(foldRegion)) {
+        BackgroundLayer layer = BackgroundLayer.foldPlaceholder(background, false);
+        paintBackgroundLayer(layer, x, y, width, myLineHeight);
+        Color borderColor = dryRun ? null : myColorsScheme.getColor(EditorColors.FOLDED_TEXT_BORDER_COLOR);
         if (borderColor != null) {
           Shape border = getBorderShape(x, y, width, myLineHeight, 2, false);
           if (border != null) {
-            myGraphics.setColor(borderColor);
-            myGraphics.fill(border);
+            textTasks.add(g -> {
+              g.setColor(borderColor);
+              g.fill(border);
+            });
           }
         }
         return true;
@@ -715,12 +1085,52 @@ public final class EditorPainter implements TextDrawingCallback {
       }
     }
 
-    private static @NotNull Int2ObjectMap<IntPair> createVirtualSelectionMap(CaretModel caretModel, int startVisualLine, int endVisualLine) {
+    /**
+     * Gives the x where a background that fills the line starts.
+     * While a right-aligned editor rounds, it is the left side of the visible area, or the left side of the clip when the
+     * clip starts further left. It is never left of the left inset.
+     * In every other case, and without a visible area, it is the left inset.
+     */
+    private int fillStartX() {
+      if (!myRoundedHighlighting || !myState.isRightAligned()) {
+        return myInsets.left;
+      }
+      Rectangle visibleArea = myEditor.getScrollingModel().getVisibleArea();
+      if (visibleArea.isEmpty()) {
+        return myInsets.left;
+      }
+      int startX = Math.min(visibleArea.x, myClip.x);
+      return Math.max(myInsets.left, startX);
+    }
+
+    /**
+     * Gives the x where a background that fills the line ends.
+     * While the editor rounds, it is the right side of the visible area, or the right side of the clip when the clip ends
+     * further right. Without a visible area, it is the width of the component.
+     * Without rounding, it is the right side of the clip.
+     */
+    private int fillEndX() {
+      int clipEndX = myClip.x + myClip.width;
+      if (!myRoundedHighlighting) {
+        return clipEndX;
+      }
+      Rectangle visibleArea = myEditor.getScrollingModel().getVisibleArea();
+      if (visibleArea.isEmpty()) {
+        return myEditor.getContentComponent().getWidth();
+      }
+      return Math.max(visibleArea.x + visibleArea.width, clipEndX);
+    }
+
+    /**
+     * Builds {@link #myVirtualSelectionMap}. The selection ends of {@code currentCaret} come from
+     * {@link #myCurrentSelectionStart} and {@link #myCurrentSelectionEnd}.
+     */
+    private @NotNull Int2ObjectMap<IntPair> createVirtualSelectionMap(int startVisualLine, int endVisualLine, @NotNull Caret currentCaret) {
       Int2ObjectMap<IntPair> map = new Int2ObjectOpenHashMap<>();
-      for (Caret caret : caretModel.getAllCarets()) {
+      for (Caret caret : myCaretModel.getAllCarets()) {
         if (caret.hasSelection()) {
-          VisualPosition selectionStart = caret.getSelectionStartPosition();
-          VisualPosition selectionEnd = caret.getSelectionEndPosition();
+          VisualPosition selectionStart = caret == currentCaret ? myCurrentSelectionStart : caret.getSelectionStartPosition();
+          VisualPosition selectionEnd = caret == currentCaret ? myCurrentSelectionEnd : caret.getSelectionEndPosition();
           if (selectionStart.line == selectionEnd.line) {
             int line = selectionStart.line;
             if (line >= startVisualLine && line <= endVisualLine) {
@@ -732,6 +1142,50 @@ public final class EditorPainter implements TextDrawingCallback {
       return map;
     }
 
+    /**
+     * Paints the stub past the line end of a left-aligned editor, where a hugging background covers the line break.
+     * The caller paints it after the backgrounds of the line extensions, so the stub covers them.
+     * {@code breakLayers} are the layers of the line break, see {@link IterationState#getLineBreakLayers(boolean)}.
+     */
+    private void paintStubPastLineEnd(List<BackgroundLayer> breakLayers, float x, int y) {
+      if (myHuggingHighlighting && !myState.isRightAligned()) {
+        paintStub(breakLayers, x, x, y, myLineHeight);
+      }
+    }
+
+    /**
+     * Paints the block from {@code start} to {@code end}, widened by the stub, with these layers of a line break, when one
+     * of them hugs.
+     */
+    private void paintStub(List<BackgroundLayer> breakLayers, float start, float end, int y, int height) {
+      int count = myDefaultBackgrounds.visibleCount(breakLayers);
+      if (hasHuggingLayer(breakLayers, count)) {
+        myBackgroundFill.fillStub(withStub(start, end, y, height), breakLayers, count);
+      }
+    }
+
+    /**
+     * Says that one of the first {@code count} of these layers hugs.
+     */
+    private static boolean hasHuggingLayer(List<BackgroundLayer> layers, int count) {
+      for (int i = 0; i < count; i++) {
+        if (layers.get(i).getHugs()) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /**
+     * Gives the block from {@code start} to {@code end}, widened by the stub on the side where a line ends.
+     * In a right-aligned editor, that side is the left one.
+     */
+    private @NotNull Rectangle2D withStub(float start, float end, int y, int height) {
+      float stubWidth = stubWidth();
+      float left = myState.isRightAligned() ? start - stubWidth : start;
+      return new Rectangle2D.Double(left, y, end - start + stubWidth, height);
+    }
+
     private void paintVirtualSelectionIfNecessary(int visualLine, int columnStart, float xStart, int y) {
       IntPair selectionRange = myVirtualSelectionMap.get(visualLine);
       if (selectionRange == null || selectionRange.second <= columnStart) return;
@@ -739,16 +1193,12 @@ public final class EditorPainter implements TextDrawingCallback {
                      ? xStart
                      : (float)myView.visualPositionToXY(new VisualPosition(visualLine, selectionRange.first)).getX();
 
-      float clipEndX = myClip.x + myClip.width;
-      if (shouldUseNewSelection()) {
-        clipEndX = Math.min(clipEndX, visualLineEnd(visualLine));
+      float fillEndX = myFillEndX;
+      if (myHuggingHighlighting) {
+        fillEndX = Math.min(fillEndX, visualLineEnd(visualLine));
       }
-      float endX = (float)Math.min(clipEndX, myView.visualPositionToXY(new VisualPosition(visualLine, selectionRange.second)).getX());
-      if (shouldUseNewSelection()) {
-        mySelectionModelView.paintBlock(new Rectangle2D.Double(startX, y, endX - startX, myLineHeight));
-      } else {
-        paintBackground(selectionBackgroundColor(), startX, y, endX - startX);
-      }
+      float endX = (float)Math.min(fillEndX, myView.visualPositionToXY(new VisualPosition(visualLine, selectionRange.second)).getX());
+      paintSelectionBlock(new Rectangle2D.Double(startX, y, endX - startX, myLineHeight));
     }
 
     private void paintSelectionOnSecondSoftWrapLineIfNecessary(int visualLine, int columnEnd, float xEnd, int y,
@@ -763,11 +1213,7 @@ public final class EditorPainter implements TextDrawingCallback {
                      (float)myView.visualPositionToXY(selectionStartPosition).getX() : myCorrector.startX(visualLine);
       float endX = (selectionEndPosition.line == visualLine && selectionEndPosition.column < columnEnd) ?
                    (float)myView.visualPositionToXY(selectionEndPosition).getX() : xEnd;
-      if (shouldUseNewSelection()) {
-        mySelectionModelView.paintBlock(new Rectangle2D.Double(startX, y, endX - startX, myLineHeight));
-      } else {
-        paintBackground(selectionBackgroundColor(), startX, y, endX - startX);
-      }
+      paintSelectionBlock(new Rectangle2D.Double(startX, y, endX - startX, myLineHeight));
     }
 
     private void paintSelectionOnFirstSoftWrapLineIfNecessary(int visualLine,
@@ -785,59 +1231,85 @@ public final class EditorPainter implements TextDrawingCallback {
       }
       float startX = selectionStartPosition.line == visualLine && selectionStartPosition.column > columnStart ?
                      (float)myView.visualPositionToXY(selectionStartPosition).getX() : xStart;
-      float clipEndX = myClip.x + myClip.width;
-      if (shouldUseNewSelection()) {
-        clipEndX = Math.min(clipEndX, visualLineEnd(visualLine));
+      float fillEndX = myFillEndX;
+      if (myHuggingHighlighting) {
+        fillEndX = Math.min(fillEndX, visualLineEnd(visualLine));
       }
       float endX = selectionEndPosition.line == visualLine
                    ?
                    (float)myView.visualPositionToXY(selectionEndPosition).getX()
-                   : clipEndX;
+                   : fillEndX;
 
-      if (shouldUseNewSelection()) {
-        mySelectionModelView.paintBlock(new Rectangle2D.Double(startX, y, endX - startX, myLineHeight));
-      } else {
-        paintBackground(selectionBackgroundColor(), startX, y, endX - startX);
-      }
+      paintSelectionBlock(new Rectangle2D.Double(startX, y, endX - startX, myLineHeight));
     }
 
-    private void paintBackground(TextAttributes attributes, float x, int y, float width) {
-      paintBackground(attributes, x, y, width, myLineHeight);
+    private void paintLayeredBackground(List<BackgroundLayer> layers, float x, int y, float width) {
+      paintLayeredBackground(layers, x, y, width, myLineHeight);
     }
 
-    private void paintBackground(TextAttributes attributes, float x, int y, float width, int height) {
-      if (attributes != null) {
-        paintBackground(attributes.getBackgroundColor(), x, y, width, height);
-      }
-    }
-
-    private void paintBackground(Color color, float x, int y, float width) {
-      paintBackground(color, x, y, width, myLineHeight);
-    }
-
-    private void paintBackground(Color color, float x, int y, float width, int height) {
-      if (width <= 0 || color == null || color.equals(myDefaultBackgroundColor) || color.equals(myBackgroundColor)) {
+    private void paintLayeredBackground(List<BackgroundLayer> layers, float x, int y, float width, int height) {
+      if (width <= 0) {
         return;
       }
-      fillRectExact(
-        myGraphics,
-        new Rectangle2D.Float(x, y, width, height),
-        color
-      );
+      int count = myDefaultBackgrounds.visibleCount(layers);
+      if (count == 0) {
+        return;
+      }
+      myBackgroundFill.fillLayeredBlock(new Rectangle2D.Float(x, y, width, height), layers, count);
     }
 
-    private void paintCustomRenderers(MarkupModelEx markupModel) {
+    private void paintBackgroundLayer(@Nullable BackgroundLayer layer, float x, int y, float width, int height) {
+      if (layer == null || width <= 0 || myDefaultBackgrounds.isDefault(layer.getColor())) {
+        return;
+      }
+      myBackgroundFill.fillBlock(new Rectangle2D.Float(x, y, width, height), layer);
+    }
+
+    private void paintSelectionBlock(Rectangle2D block) {
+      if (mySelectionLayer != null && block.getWidth() > 0 && !myDefaultBackgrounds.isDefault(mySelectionLayer.getColor())) {
+        myBackgroundFill.fillBlock(block, mySelectionLayer);
+      }
+    }
+
+    /**
+     * Paints the background of the prefix text at once, with straight corners. It takes no part in the rounded shapes.
+     */
+    private void paintPrefixBackground(@Nullable Color color, float x, int y, float width) {
+      if (width <= 0 || color == null || myDefaultBackgrounds.isDefault(color)) {
+        return;
+      }
+      fillRectExact(myGraphics, new Rectangle2D.Float(x, y, width, myLineHeight), color);
+    }
+
+    /**
+     * Paints the custom renderers of the clip that paint before the background.
+     * Gives the other custom renderers and the border effects of the highlighters.
+     */
+    private @NotNull HighlighterPass paintHighlightersBeforeBackground() {
+      HighlighterPass pass = new HighlighterPass(new SmartList<>(), new SmartList<>(), new SmartList<>());
+      paintHighlightersBeforeBackground(myDocMarkup, pass);
+      paintHighlightersBeforeBackground(myEditorMarkup, pass);
+      return pass;
+    }
+
+    private void paintHighlightersBeforeBackground(MarkupModelEx markupModel, HighlighterPass pass) {
       myGraphics.translate(0, myYShift);
       markupModel.processRangeHighlightersOverlappingWith(myStartOffset, myEndOffset, highlighter -> {
         CustomHighlighterRenderer customRenderer = highlighter.getCustomRenderer();
         if (customRenderer != null) {
           if (myClipDetector.rangeCanBeVisible(highlighter.getStartOffset(), highlighter.getEndOffset())) {
             switch (customRenderer.getOrder()) {
-              case BEFORE_BACKGROUND -> customRenderer.paint(myEditor, highlighter, myGraphics);
-              case AFTER_BACKGROUND -> myAfterBackgroundCustomHighlighters.add(highlighter);
-              case AFTER_TEXT -> myForegroundCustomHighlighters.add(highlighter);
+              case BEFORE_BACKGROUND -> paintCustomRenderer(highlighter, customRenderer);
+              case AFTER_BACKGROUND -> pass.afterBackground().add(highlighter);
+              case AFTER_TEXT -> pass.afterText().add(highlighter);
             }
           }
+        }
+        EffectDescriptor borderDescriptor = getBorderDescriptor(highlighter.getTextAttributes(myColorsScheme));
+        if (borderDescriptor != null) {
+          int start = highlighter.getAffectedAreaStartOffset();
+          int end = highlighter.getAffectedAreaEndOffset();
+          pass.borderEffects().add(new BorderEffect(start, end, borderDescriptor));
         }
         return true;
       });
@@ -849,28 +1321,64 @@ public final class EditorPainter implements TextDrawingCallback {
         myGraphics.translate(0, myYShift);
         for (RangeHighlighter highlighter : highlighters) {
           CustomHighlighterRenderer customRenderer = highlighter.getCustomRenderer();
-          if (customRenderer == null) continue;
-          try (AccessToken ignore = SlowOperations.reportOnceIfViolatedFor(customRenderer)) {
-            PluginDescriptor descriptor = PluginManager.getPluginByClass(customRenderer.getClass());
-            try {
-              EditorComponentImpl.withStoredDescriptor(descriptor, () -> {
-                customRenderer.paint(myEditor, highlighter, myGraphics);
-              });
-            } catch (Exception e) {
-              LOG.error(new PluginException("Failed to perform custom painting", e, descriptor != null ? descriptor.getPluginId() : null));
-            }
+          if (customRenderer != null) {
+            paintCustomRenderer(highlighter, customRenderer);
           }
         }
         myGraphics.translate(0, -myYShift);
       }
     }
 
-    private void paintLineMarkersSeparators(MarkupModelEx markupModel) {
-      markupModel.processRangeHighlightersOverlappingWith(mySeparatorHighlightersStartOffset, mySeparatorHighlightersEndOffset,
-                                                          highlighter -> {
-                                                            paintLineMarkerSeparator(highlighter);
-                                                            return true;
-                                                          });
+    /**
+     * Paints the custom renderer of a highlighter on the graphics that the Y shift moves.
+     * It logs an exception of the renderer as an error of the plugin of the renderer.
+     */
+    private void paintCustomRenderer(RangeHighlighter highlighter, CustomHighlighterRenderer customRenderer) {
+      try (AccessToken ignore = SlowOperations.reportOnceIfViolatedFor(customRenderer)) {
+        PluginDescriptor descriptor = PluginManager.getPluginByClass(customRenderer.getClass());
+        try {
+          EditorComponentImpl.withStoredDescriptor(descriptor, () -> {
+            customRenderer.paint(myEditor, highlighter, myGraphics);
+          });
+        }
+        catch (Exception e) {
+          rethrowControlFlowException(e);
+          LOG.error(new PluginException("Failed to perform custom painting", e, descriptor != null ? descriptor.getPluginId() : null));
+        }
+      }
+    }
+
+    /**
+     * Paints the line separators of the document markup, then the ones of the editor markup.
+     * It finds the offsets around the clip only when a markup model has a line separator.
+     */
+    private void paintLineMarkersSeparators() {
+      if (!hasLineSeparators(myDocMarkup) && !hasLineSeparators(myEditorMarkup)) {
+        return;
+      }
+      int startOffset = DocumentTextUtil.getLineStartOffsetAt(myDocument, myView.visualLineToOffset(myStartVisualLine - 1));
+      int endOffset = DocumentTextUtil.getLineEndOffsetAt(myDocument, myView.visualLineToOffset(myEndVisualLine + 2));
+      paintLineMarkersSeparators(myDocMarkup, startOffset, endOffset);
+      paintLineMarkersSeparators(myEditorMarkup, startOffset, endOffset);
+    }
+
+    /**
+     * Says whether a markup model has a line separator.
+     * For a filtered markup model, it also counts the line separators that the filter hides.
+     */
+    private static boolean hasLineSeparators(MarkupModelEx markupModel) {
+      MarkupModelEx model = markupModel instanceof EditorFilteringMarkupModelEx filtering ? filtering.getDelegate() : markupModel;
+      try (MarkupIterator<RangeHighlighterEx> iterator = model.overlappingLineSeparatorIterator(0, Integer.MAX_VALUE)) {
+        return iterator.hasNext();
+      }
+    }
+
+    private void paintLineMarkersSeparators(MarkupModelEx markupModel, int startOffset, int endOffset) {
+      try (MarkupIterator<RangeHighlighterEx> iterator = markupModel.overlappingLineSeparatorIterator(startOffset, endOffset)) {
+        while (iterator.hasNext()) {
+          paintLineMarkerSeparator(iterator.next());
+        }
+      }
     }
 
     private void paintLineMarkerSeparator(RangeHighlighter marker) {
@@ -880,8 +1388,9 @@ public final class EditorPainter implements TextDrawingCallback {
         return;
       }
       boolean isTop = marker.getLineSeparatorPlacement() == SeparatorPlacement.TOP;
-      int edgeOffset = isTop ? myDocument.getLineStartOffset(myDocument.getLineNumber(marker.getStartOffset()))
-                             : myDocument.getLineEndOffset(myDocument.getLineNumber(marker.getEndOffset()));
+      int edgeOffset = isTop
+                       ? myDocument.lineStartOffset(myDocument.lineNumber(marker.getStartOffset()))
+                       : myDocument.lineEndOffset(myDocument.lineNumber(marker.getEndOffset()));
       int visualLine = myView.offsetToVisualLine(edgeOffset, !isTop);
       int y = (isTop ? getVisualLineAreaStartY(visualLine) : getVisualLineAreaEndY(visualLine)) - 1 + myYShift;
       int startX = myCorrector.lineSeparatorStart(myClip.x);
@@ -896,16 +1405,32 @@ public final class EditorPainter implements TextDrawingCallback {
     }
 
     private int getVisualLineAreaStartY(int visualLine) {
-      return myView.visualLineToY(visualLine) - EditorUtil.getInlaysHeight(myInlayModel, visualLine, true);
+      return myView.visualLineToYRange(visualLine)[0] - EditorUtil.getInlaysHeight(myInlayModel, visualLine, true);
     }
 
-    public int getVisualLineAreaEndY(int visualLine) {
+    private int getVisualLineAreaEndY(int visualLine) {
       return myView.visualLineToYRange(visualLine)[1] + EditorUtil.getInlaysHeight(myInlayModel, visualLine, false);
     }
 
-    private void paintTextWithEffects() {
-      myTextDrawingTasks.forEach(t -> t.accept(myGraphics));
-      ComplexTextFragment.flushDrawingCache(myGraphics);
+    private void paintTextWithEffects(List<Consumer<Graphics2D>> tasks) {
+      for (int i = 0, size = tasks.size(); i < size; i++) {
+        tasks.get(i).accept(myGraphics);
+      }
+      ComplexGlyphFragment.flushDrawingCache(myGraphics);
+    }
+
+    /**
+     * Returns a task that runs {@code drawTask} with {@link #myTextGraphics}. The task replaces the graphics that it gets,
+     * because {@link #paintTextWithEffects} runs each text task with {@link #myGraphics}, and {@link #myTextGraphics} wraps it.
+     */
+    private Consumer<Graphics2D> textGraphicsTask(Consumer<Graphics2D> drawTask) {
+      if (myTextGraphics == myGraphics) {
+        return drawTask;
+      }
+      return g -> {
+        assert g == myGraphics;
+        drawTask.accept(myTextGraphics);
+      };
     }
 
     private @Nullable TextAttributes getInnerHighlighterAttributes(@NotNull FoldRegion region) {
@@ -914,13 +1439,13 @@ public final class EditorPainter implements TextDrawingCallback {
       collectVisibleInnerHighlighters(region, myEditorMarkup, innerHighlighters);
       collectVisibleInnerHighlighters(region, myDocMarkup, innerHighlighters);
       if (innerHighlighters.isEmpty()) return null;
-      innerHighlighters.sort(IterationState.createByLayerThenByAttributesComparator(myEditor.getColorsScheme()));
+      innerHighlighters.sort(IterationState.createByLayerThenByAttributesComparator(myColorsScheme));
       Color fgColor = null;
       Color bgColor = null;
       Color effectColor = null;
       EffectType effectType = null;
       for (RangeHighlighter h : innerHighlighters) {
-        TextAttributes attrs = h.getTextAttributes(myEditor.getColorsScheme());
+        TextAttributes attrs = h.getTextAttributes(myColorsScheme);
         if (attrs == null) continue;
         if (fgColor == null && attrs.getForegroundColor() != null) fgColor = attrs.getForegroundColor();
         if (bgColor == null && attrs.getBackgroundColor() != null) bgColor = attrs.getBackgroundColor();
@@ -951,12 +1476,12 @@ public final class EditorPainter implements TextDrawingCallback {
       });
     }
 
-    private float paintLineLayoutWithEffect(LineLayout layout, float x, float y, @Nullable Color color,
+    private float paintStandaloneTextWithEffect(StandaloneTextLayout layout, float x, float y, @Nullable Color color,
                                             @Nullable Color effectColor, @Nullable EffectType effectType) {
       paintTextEffect(x, x + layout.getWidth(), (int)y, effectColor, effectType, false);
       myGraphics.setColor(color);
-      for (LineVisualFragment fragment : layout.getFragmentsInVisualOrder(x)) {
-        fragment.draw(myGraphics, fragment.getStartX(), y);
+      for (PositionedLineFragment fragment : layout.getFragmentsInVisualOrder(x)) {
+        fragment.draw(myTextGraphics, fragment.getStartX(), y);
         x = fragment.getEndX();
       }
       return x;
@@ -968,13 +1493,13 @@ public final class EditorPainter implements TextDrawingCallback {
                                  @Nullable Color effectColor,
                                  @Nullable EffectType effectType,
                                  boolean allowBorder) {
-      if (effectColor == null) {
+      if (effectColor == null || effectType == EffectType.FADED) {
         return;
       }
       myGraphics.setColor(effectColor);
       int xStart = (int)xFrom;
       int xEnd = (int)xTo;
-      Font font = myEditor.getColorsScheme().getFont(EditorFontType.PLAIN);
+      Font font = myColorsScheme.getFont(EditorFontType.PLAIN);
       if (effectType == EffectType.LINE_UNDERSCORE) {
         EffectPainter.LINE_UNDERSCORE.paint(myGraphics, xStart, y, xEnd - xStart, myDescent, font);
       }
@@ -982,7 +1507,7 @@ public final class EditorPainter implements TextDrawingCallback {
         EffectPainter.BOLD_LINE_UNDERSCORE.paint(myGraphics, xStart, y, xEnd - xStart, myDescent, font);
       }
       else if (effectType == EffectType.STRIKEOUT) {
-        EffectPainter.STRIKE_THROUGH.paint(myGraphics, xStart, y, xEnd - xStart, myView.getCharHeight(), font);
+        EffectPainter.STRIKE_THROUGH.paint(myGraphics, xStart, y, xEnd - xStart, myViewSnapshot.charHeight(), font);
       }
       else if (effectType == EffectType.WAVE_UNDERSCORE) {
         EffectPainter.WAVE_UNDERSCORE.paint(myGraphics, xStart, y, xEnd - xStart, myDescent, font);
@@ -1000,53 +1525,78 @@ public final class EditorPainter implements TextDrawingCallback {
     }
 
     private float roundToPixelCenter(double value) {
-      double devPixel = 1 / PaintUtil.devValue(1, myScaleContext);
-      return (float)(PaintUtil.alignToInt(value, myScaleContext, PaintUtil.RoundingMode.FLOOR, null) + devPixel / 2);
+      ScaleContext scaleContext = scaleContext();
+      double devPixel = 1 / PaintUtil.devValue(1, scaleContext);
+      return (float)(PaintUtil.alignToInt(value, scaleContext, PaintUtil.RoundingMode.FLOOR, null) + devPixel / 2);
     }
 
-    private void paintWhitespace(float x, int y, int start, int end,
-                                 LineWhitespacePaintingStrategy whitespacePaintingStrategy,
-                                 VisualLineFragmentsIterator.Fragment fragment, BasicStroke stroke, float scale) {
+    private @NotNull ScaleContext scaleContext() {
+      ScaleContext scaleContext = myScaleContext;
+      if (scaleContext == null) {
+        scaleContext = ScaleContext.create(myGraphics);
+        myScaleContext = scaleContext;
+      }
+      return scaleContext;
+    }
+
+    /**
+     * Gives the scale context of the editor component, which the line fragments of all visual lines of the paint share.
+     */
+    private ScaleContext componentScaleContext() {
+      ScaleContext scaleContext = myComponentScaleContext;
+      if (scaleContext == null) {
+        scaleContext = ScaleContext.create(myEditor.getContentComponent());
+        myComponentScaleContext = scaleContext;
+      }
+      return scaleContext;
+    }
+
+    private void paintWhitespace(
+      float x,
+      int y,
+      int start,
+      int end,
+      LineWhitespacePaintingStrategy whitespacePaintingStrategy,
+      VisualLineFragment fragment,
+      BasicStroke stroke,
+      float scale,
+      List<Consumer<Graphics2D>> textTasks
+    ) {
       if (!whitespacePaintingStrategy.showAnyWhitespace()) return;
 
       boolean restoreStroke = false;
       Stroke defaultStroke = myGraphics.getStroke();
-      Color whitespacesColor = myEditor.getColorsScheme().getColor(EditorColors.WHITESPACES_COLOR);
-      Color tabsColor = myEditor.getColorsScheme().getColor(EditorColors.TABS_COLOR);
+      Color whitespacesColor = myColorsScheme.getColor(EditorColors.WHITESPACES_COLOR);
+      Color tabsColor = myColorsScheme.getColor(EditorColors.TABS_COLOR);
 
       boolean isRtl = fragment.isRtl();
       int baseStartOffset = fragment.getStartOffset();
       int startOffset = isRtl ? baseStartOffset - start : baseStartOffset + start;
       int yToUse = y - 1;
+      // making center point lie at the center of device pixel
+      float dotY = roundToPixelCenter(yToUse + 1 - myAscent + myLineHeight / 2.) - scale / 2;
 
+      CharSequence chars = myDocument.luckyChars();
       for (int i = start; i < end; i++) {
         int charOffset = isRtl ? baseStartOffset - i - 1 : baseStartOffset + i;
-        char c = myText.charAt(charOffset);
+        char c = chars.charAt(charOffset);
         if (" \t\u3000".indexOf(c) >= 0 && whitespacePaintingStrategy.showWhitespaceAtOffset(charOffset, myCaretDataInView)) {
-          int startX = (int)fragment.offsetToX(x, startOffset, isRtl ? baseStartOffset - i : baseStartOffset + i);
-          int endX = (int)fragment.offsetToX(x, startOffset, isRtl ? baseStartOffset - i - 1 : baseStartOffset + i + 1);
+          float charStartX = fragment.offsetToX(x, startOffset, isRtl ? baseStartOffset - i : baseStartOffset + i);
+          float charEndX = fragment.offsetToX(x, startOffset, isRtl ? baseStartOffset - i - 1 : baseStartOffset + i + 1);
+          int startX = (int)charStartX;
+          int endX = (int)charEndX;
 
           if (c == ' ') {
-            // making center point lie at the center of device pixel
-            float dotX = roundToPixelCenter((startX + endX) / 2.) - scale / 2;
-            float dotY = roundToPixelCenter(yToUse + 1 - myAscent + myLineHeight / 2.) - scale / 2;
-            myTextDrawingTasks.add(g -> {
-              CachingPainter.paint(g, dotX, dotY, scale, scale,
-                                   _g -> {
-                                     _g.setColor(whitespacesColor);
-                                     _g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                                     _g.fill(new Ellipse2D.Float(0, 0, scale, scale));
-                                   }, ourCachedDot, whitespacesColor);
-            });
+            myWhitespaceDots.add(roundToPixelCenter((charStartX + charEndX) / 2.) - scale / 2, dotY);
           }
           else if (c == '\t') {
             double strokeWidth = Math.max(scale, PaintUtil.devPixel(myGraphics));
             switch (AdvancedSettings.getEnum(EDITOR_TAB_PAINTING, TabCharacterPaintMode.class)) {
               case LONG_ARROW -> {
-                int tabEndX = endX - (int)(myView.getPlainSpaceWidth() / 4);
-                int height = myView.getCharHeight();
+                int tabEndX = endX - (int)(myViewSnapshot.plainSpaceWidth() / 4);
+                int height = myViewSnapshot.charHeight();
                 Color tabColor = tabsColor == null ? null : ColorUtil.mix(myBackgroundColor, tabsColor, 0.7);
-                myTextDrawingTasks.add(g -> {
+                textTasks.add(g -> {
                   int halfHeight = height / 2;
                   int yMid = yToUse - halfHeight;
                   int yTop = yToUse - height;
@@ -1060,7 +1610,7 @@ public final class EditorPainter implements TextDrawingCallback {
                 int tabLineHeight = calcFeatureSize(4, scale);
                 int tabLineWidth = Math.min(endX - startX, calcFeatureSize(3, scale));
                 int xToUse = Math.min(endX - tabLineWidth, startX + tabLineWidth);
-                myTextDrawingTasks.add(g -> {
+                textTasks.add(g -> {
                   g.setColor(tabsColor);
                   g.setStroke(stroke);
                   Object oldHint = g.getRenderingHint(RenderingHints.KEY_ANTIALIASING);
@@ -1072,9 +1622,9 @@ public final class EditorPainter implements TextDrawingCallback {
                 restoreStroke = true;
               }
               default -> {
-                int yMid = yToUse - myView.getCharHeight() / 2;
+                int yMid = yToUse - myViewSnapshot.charHeight() / 2;
                 int tabEndX = Math.max(startX + 1, endX - getTabGap(scale));
-                myTextDrawingTasks.add(g -> {
+                textTasks.add(g -> {
                   g.setColor(tabsColor);
                   LinePainter2D.paint(g, startX, yMid, tabEndX, yMid, LinePainter2D.StrokeType.INSIDE, strokeWidth);
                 });
@@ -1082,9 +1632,9 @@ public final class EditorPainter implements TextDrawingCallback {
             }
           }
           else if (c == '\u3000') { // ideographic space
-            int charHeight = myView.getCharHeight();
+            int charHeight = myViewSnapshot.charHeight();
             int strokeWidth = Math.round(stroke.getLineWidth());
-            myTextDrawingTasks.add(g -> {
+            textTasks.add(g -> {
               g.setColor(whitespacesColor);
               g.setStroke(stroke);
               g.drawRect(startX + JBUIScale.scale(2) + strokeWidth / 2, yToUse - charHeight + strokeWidth / 2,
@@ -1095,7 +1645,7 @@ public final class EditorPainter implements TextDrawingCallback {
         }
       }
       if (restoreStroke) {
-        myTextDrawingTasks.add((g) -> {
+        textTasks.add((g) -> {
           g.setStroke(defaultStroke);
         });
       }
@@ -1106,33 +1656,38 @@ public final class EditorPainter implements TextDrawingCallback {
     }
 
     private static float getWhiteSpaceScale(@NotNull Editor editor) {
-      return ((float)editor.getColorsScheme().getEditorFontSize()) / FontPreferences.DEFAULT_FONT_SIZE;
+      int fontSize = editor instanceof EditorImpl editorImpl
+                     ? editorImpl.getView().getEditorFontSize()
+                     : editor.getColorsScheme().getEditorFontSize();
+      return ((float)fontSize) / FontPreferences.DEFAULT_FONT_SIZE;
     }
 
-    private void collectExtensions(int visualLine, int offset) {
-      myEditor.processLineExtensions(myDocument.getLineNumber(offset), (info) -> {
-        List<LineExtensionData> list = myExtensionData.get(visualLine);
-        if (list == null) myExtensionData.put(visualLine, list = new ArrayList<>());
-        list.add(new LineExtensionData(info, LineLayout.createForStandaloneText(myView, info.getText(), info.getFontType())));
-        return true;
-      });
-    }
-
-    private void paintLineExtensionsBackground(int visualLine, float x, int y) {
-      List<LineExtensionData> data = myExtensionData.get(visualLine);
-      if (data == null) return;
-      for (LineExtensionData datum : data) {
+    /**
+     * Paints the backgrounds of the line extensions of this visual line.
+     * The order is the same in both modes. They cover the highlighter backgrounds and the filling selection at the line end.
+     * The virtual selection, the stub past the line end, the backgrounds after the end of a line and the right
+     * margin cover them.
+     */
+    private void paintLineExtensionsBackground(List<LineExtensionLayout> lineExtensions, float x, int y) {
+      for (LineExtensionLayout datum : lineExtensions) {
         float width = datum.layout().getWidth();
-        paintBackground(datum.info().getBgColor(), x, y, width);
+        paintLineExtensionBackground(datum.info().getBgColor(), x, y, width);
         x += width;
       }
     }
 
-    private void paintLineExtensions(int visualLine, int logicalLine, float x, int y) {
-      List<LineExtensionData> data = myExtensionData.get(visualLine);
-      if (data == null) return;
-      for (LineExtensionData datum : data) {
-        x = paintLineLayoutWithEffect(datum.layout(), x, y, datum.info().getColor(), datum.info().getEffectColor(), datum.info().getEffectType());
+    private void paintLineExtensionBackground(Color color, float x, int y, float width) {
+      if (width > 0 && color != null && !myDefaultBackgrounds.isDefault(color)) {
+        myBackgroundFill.fillLineExtensionBackground(new Rectangle2D.Float(x, y, width, myLineHeight), color);
+      }
+    }
+
+    private void paintLineExtensions(List<LineExtensionLayout> lineExtensions, int visualLine, int logicalLine, float x, int y) {
+      if (lineExtensions.isEmpty()) {
+        return;
+      }
+      for (LineExtensionLayout datum : lineExtensions) {
+        x = paintStandaloneTextWithEffect(datum.layout(), x, y, datum.info().getColor(), datum.info().getEffectColor(), datum.info().getEffectType());
       }
       int currentLineWidth = myCorrector.lineWidth(visualLine, x);
       EditorSizeManager sizeManager = myView.getSizeManager();
@@ -1142,53 +1697,90 @@ public final class EditorPainter implements TextDrawingCallback {
       }
     }
 
-    private void paintHighlightersAfterEndOfLine(MarkupModelEx markupModel) {
-      markupModel.processRangeHighlightersOverlappingWith(myStartOffset, myEndOffset, highlighter -> {
-        if (highlighter.getStartOffset() >= myStartOffset) {
-          paintHighlighterAfterEndOfLine(highlighter);
-        }
+    /**
+     * Adds the backgrounds and the effects after the end of a line, in one pass over the markup model.
+     * In both modes, the backgrounds cover all other backgrounds, also the selection and the backgrounds of the line extensions.
+     * Without rounding, it paints each background at once. While the editor rounds, the model fills each one as a box of
+     * its own. {@code effects} gets the effects of the highlighters that start in the clip.
+     * It also takes the backgrounds of the highlighters that start on the dry-run rows.
+     * The offsets are the start of the first visited line and the start of the line after the last visited line.
+     */
+    private void addHighlightersAfterEndOfLine(
+      MarkupModelEx markupModel,
+      int startOffset,
+      int endOffset,
+      List<Runnable> effects
+    ) {
+      markupModel.processRangeHighlightersOverlappingWith(startOffset, endOffset, highlighter -> {
+        addHighlighterAfterEndOfLine(highlighter, startOffset, effects);
         return true;
       });
     }
 
-    private void paintHighlighterAfterEndOfLine(RangeHighlighterEx highlighter) {
-      if (!highlighter.isAfterEndOfLine()) {
-        return;
-      }
-      int startOffset = highlighter.getStartOffset();
-      int lineEndOffset = myDocument.getLineEndOffset(myDocument.getLineNumber(startOffset));
-      if (myFoldingModel.isOffsetCollapsed(lineEndOffset)) return;
-      Point2D lineEnd = myView.offsetToXY(lineEndOffset, true, false);
-      float x = (float)lineEnd.getX();
-      int y = (int)lineEnd.getY() + myYShift;
-      TextAttributes attributes = highlighter.getTextAttributes(myEditor.getColorsScheme());
+    private void addHighlighterAfterEndOfLine(RangeHighlighterEx highlighter, int minStartOffset, List<Runnable> effects) {
+      Point2D position = getAfterEndOfLinePosition(highlighter, minStartOffset);
+      if (position == null) return;
+      TextAttributes attributes = highlighter.getTextAttributes(myColorsScheme);
       if (attributes == null) return;
-      paintBackground(attributes, x, y, myView.getPlainSpaceWidth());
+      float x = (float)position.getX();
+      int y = (int)position.getY();
+      int startOffset = highlighter.getStartOffset();
+      if (attributes.hasEffects() && startOffset >= myStartOffset && startOffset <= myEndOffset) {
+        effects.add(() -> paintEffectsAfterEndOfLine(attributes, x, y));
+      }
+      Color color = attributes.getBackgroundColor();
+      if (color == null || myDefaultBackgrounds.isDefault(color)) return;
+      float width = myViewSnapshot.plainSpaceWidth();
+      BackgroundLayer layer = BackgroundLayer.highlighter(highlighter, color, myRoundedHighlighting, myHuggingHighlighting);
+      myBackgroundFill.fillAfterLineEndBox(new Rectangle2D.Float(x, y, width, myLineHeight), layer);
+    }
+
+    private void paintEffectsAfterEndOfLine(TextAttributes attributes, float x, int y) {
+      float xTo = x + myViewSnapshot.plainSpaceWidth() - 1;
+      int y1 = y + myAscent;
       attributes.forEachEffect(
-        (type, color) -> paintTextEffect(x, x + myView.getPlainSpaceWidth() - 1, y + myAscent, color, type, false));
+        (type, color) -> paintTextEffect(x, xTo, y1, color, type, false)
+      );
+    }
+
+    private @Nullable Point2D getAfterEndOfLinePosition(RangeHighlighterEx highlighter, int minStartOffset) {
+      int startOffset = highlighter.getStartOffset();
+      if (startOffset < minStartOffset || !highlighter.isAfterEndOfLine()) {
+        return null;
+      }
+      int lineEndOffset = myDocument.lineEndOffset(myDocument.lineNumber(startOffset));
+      if (myFoldingModel.isOffsetCollapsed(lineEndOffset)) return null;
+      Point2D lineEnd = myView.offsetToXY(lineEndOffset, true, false);
+      return new Point2D.Double((float)lineEnd.getX(), (int)lineEnd.getY() + myYShift);
     }
 
     private void paintBorderEffect(EditorHighlighter highlighter) {
       HighlighterIterator it = highlighter.createIterator(myStartOffset);
+      var lexerIterator = it instanceof LexerEditorHighlighter.HighlighterIteratorImpl impl ? impl : null;
+      // The last two attributes without a border. A lexer iterator moves at once over the next tokens with these attributes.
+      TextAttributes withoutBorder = null;
+      TextAttributes otherWithoutBorder = null;
       while (!it.atEnd() && it.getStart() < myEndOffset) {
         TextAttributes attributes = it.getTextAttributes();
         EffectDescriptor borderDescriptor = getBorderDescriptor(attributes);
         if (borderDescriptor != null) {
           paintBorderEffect(it.getStart(), it.getEnd(), borderDescriptor);
         }
+        else if (lexerIterator != null && attributes != null) {
+          if (attributes != withoutBorder) {
+            otherWithoutBorder = withoutBorder;
+            withoutBorder = attributes;
+          }
+          lexerIterator.advanceOverAttributes(withoutBorder, otherWithoutBorder != null ? otherWithoutBorder : withoutBorder, myEndOffset);
+        }
         it.advance();
       }
     }
 
-    private void paintBorderEffect(MarkupModelEx markupModel) {
-      markupModel.processRangeHighlightersOverlappingWith(myStartOffset, myEndOffset, rangeHighlighter -> {
-        TextAttributes attributes = rangeHighlighter.getTextAttributes(myEditor.getColorsScheme());
-        EffectDescriptor borderDescriptor = getBorderDescriptor(attributes);
-        if (borderDescriptor != null) {
-          paintBorderEffect(rangeHighlighter.getAffectedAreaStartOffset(), rangeHighlighter.getAffectedAreaEndOffset(), borderDescriptor);
-        }
-        return true;
-      });
+    private void paintBorderEffects(List<BorderEffect> effects) {
+      for (BorderEffect effect : effects) {
+        paintBorderEffect(effect.startOffset(), effect.endOffset(), effect.descriptor());
+      }
     }
 
     /**
@@ -1203,8 +1795,8 @@ public final class EditorPainter implements TextDrawingCallback {
     }
 
     private void paintBorderEffect(int startOffset, int endOffset, EffectDescriptor borderDescriptor) {
-      startOffset = DocumentUtil.alignToCodePointBoundary(myDocument, startOffset);
-      endOffset = DocumentUtil.alignToCodePointBoundary(myDocument, endOffset);
+      startOffset = DocumentTextUtil.alignToCodePointBoundary(myDocument, startOffset);
+      endOffset = DocumentTextUtil.alignToCodePointBoundary(myDocument, endOffset);
       FoldRegion foldRegion = myFoldingModel.getCollapsedRegionAtOffset(startOffset);
       if (foldRegion != null && endOffset <= foldRegion.getEndOffset()) {
         return;
@@ -1212,14 +1804,14 @@ public final class EditorPainter implements TextDrawingCallback {
       if (!myClipDetector.rangeCanBeVisible(startOffset, endOffset)) {
         return;
       }
-      int startLine = myDocument.getLineNumber(startOffset);
-      int endLine = myDocument.getLineNumber(endOffset);
+      int startLine = myDocument.lineNumber(startOffset);
+      int endLine = myDocument.lineNumber(endOffset);
       if (startLine + 1 == endLine &&
-          startOffset == myDocument.getLineStartOffset(startLine) &&
-          endOffset == myDocument.getLineStartOffset(endLine)) {
+          startOffset == myDocument.lineStartOffset(startLine) &&
+          endOffset == myDocument.lineStartOffset(endLine)) {
         // special case of line highlighters
         endLine--;
-        endOffset = myDocument.getLineEndOffset(endLine);
+        endOffset = myDocument.lineEndOffset(endLine);
       }
       boolean rounded = borderDescriptor.effectType == EffectType.ROUNDED_BOX;
       int margin = borderDescriptor.effectType == EffectType.SLIGHTLY_WIDER_BOX ? 1 : 0;
@@ -1377,19 +1969,20 @@ public final class EditorPainter implements TextDrawingCallback {
     private FloatList logicalRangeToVisualRanges(int startOffset, int endOffset) {
       assert startOffset <= endOffset;
       FloatList result = new FloatArrayList();
-      if (myDocument.getTextLength() == 0) {
+      if (myDocument.length() == 0) {
         int minX = myCorrector.emptyTextX();
         result.add(minX);
         result.add(minX);
       }
       else {
         float lastX = -1;
-        for (VisualLineFragmentsIterator.Fragment fragment : VisualLineFragmentsIterator.create(myView, startOffset, false, true)) {
+        var fragments = VisualLineFragmentsIterator.createAligned(myView, myDocument, startOffset, false, myState);
+        for (var fragment : fragments) {
           int minOffset = fragment.getMinOffset();
           int maxOffset = fragment.getMaxOffset();
           if (startOffset == endOffset) {
             lastX = fragment.getEndX();
-            Inlay<?> inlay = fragment.getCurrentInlay();
+            Inlay<?> inlay = fragment.getInlay();
             if (inlay != null) {
               if (startOffset == minOffset && inlay.isRelatedToPrecedingText()) {
                 float x = fragment.getStartX();
@@ -1436,31 +2029,35 @@ public final class EditorPainter implements TextDrawingCallback {
     private void paintComposedTextDecoration() {
       TextRange composedTextRange = myEditor.getComposedTextRange();
       if (composedTextRange != null) {
-        Point2D p1 = myView.offsetToXY(Math.min(composedTextRange.getStartOffset(), myDocument.getTextLength()), true, false);
-        Point2D p2 = myView.offsetToXY(Math.min(composedTextRange.getEndOffset(), myDocument.getTextLength()), false, true);
+        Point2D p1 = myView.offsetToXY(Math.min(composedTextRange.getStartOffset(), myDocument.length()), true, false);
+        Point2D p2 = myView.offsetToXY(Math.min(composedTextRange.getEndOffset(), myDocument.length()), false, true);
 
         int y = (int)p1.getY() + myAscent + 1 + myYShift;
 
         myGraphics.setStroke(IME_COMPOSED_TEXT_UNDERLINE_STROKE);
-        myGraphics.setColor(myEditor.getColorsScheme().getDefaultForeground());
+        myGraphics.setColor(myColorsScheme.getDefaultForeground());
         LinePainter2D.paint(myGraphics, (int)p1.getX(), y, (int)p2.getX(), y);
       }
     }
 
-    private void paintBlockInlays() {
-      if (!myInlayModel.hasBlockElements()) return;
+    private void paintBlockInlays(Int2ObjectMap<TextAttributes> betweenLinesAttributes) {
+      if (!myInlayModel.hasBlockElements()) {
+        return;
+      }
       int startX = myInsets.left;
-      int lineCount = myView.getVisibleLineCount();
-      VisualLinesIterator visLinesIterator = new VisualLinesIterator(myView, myStartVisualLine);
+      int lineCount = myView.getVisibleLineCount(myDocument);
+      VisualLinesIterator visLinesIterator = new VisualLinesIterator(myDocument, myView, myStartVisualLine);
       while (!visLinesIterator.atEnd()) {
         int visualLine = visLinesIterator.getVisualLine();
-        if (visualLine > myEndVisualLine || visualLine >= lineCount) break;
+        if (visualLine > myEndVisualLine || visualLine >= lineCount) {
+          break;
+        }
         int y = visLinesIterator.getY() + myYShift;
 
         int curY = y;
         List<Inlay<?>> inlaysAbove = visLinesIterator.getBlockInlaysAbove();
         if (!inlaysAbove.isEmpty()) {
-          TextAttributes attributes = getInlayAttributes(visualLine);
+          TextAttributes attributes = getInlayAttributes(betweenLinesAttributes, visualLine);
           for (Inlay<?> inlay : inlaysAbove) {
             if (curY <= myClip.y + myYShift) break;
             int height = inlay.getHeightInPixels();
@@ -1475,7 +2072,7 @@ public final class EditorPainter implements TextDrawingCallback {
         curY = y + visLinesIterator.getLineHeight();
         List<Inlay<?>> inlaysBelow = visLinesIterator.getBlockInlaysBelow();
         if (!inlaysBelow.isEmpty()) {
-          TextAttributes attributes = getInlayAttributes(visualLine + 1);
+          TextAttributes attributes = getInlayAttributes(betweenLinesAttributes, visualLine + 1);
           for (Inlay<?> inlay : inlaysBelow) {
             if (curY >= myClip.y + myClip.height + myYShift) break;
             int height = inlay.getHeightInPixels();
@@ -1490,56 +2087,103 @@ public final class EditorPainter implements TextDrawingCallback {
       }
     }
 
-    private TextAttributes getInlayAttributes(int visualLine) {
-      TextAttributes attributes = myBetweenLinesAttributes.get(visualLine);
+    private static TextAttributes getInlayAttributes(Int2ObjectMap<TextAttributes> betweenLinesAttributes, int visualLine) {
+      TextAttributes attributes = betweenLinesAttributes.get(visualLine);
       if (attributes != null) return attributes;
       // inlay shown below last document line
       return new TextAttributes();
     }
 
-    private @NotNull TextAttributes getBetweenLinesAttributes(boolean selection, int bottomVisualLineStartOffset) {
+    /**
+     * The backgrounds of a block inlay band: the top one, and the top one of those that fill the line.
+     * Each is null when no such background crosses the band.
+     */
+    private record BetweenLinesLayers(@Nullable BackgroundLayer top, @Nullable BackgroundLayer filling) {
+    }
+
+    /**
+     * Gives the backgrounds of the block inlay band above the bottom visual line: of a highlighter, or of the selection.
+     * The band takes the style of the top background that crosses it.
+     * So while the editor rounds, the band joins the shape of the visual lines above and below it.
+     */
+    private @NotNull BetweenLinesLayers getBetweenLinesBackgroundLayers(boolean selection, int bottomVisualLineStartOffset) {
       final class MyProcessor implements Processor<RangeHighlighterEx> {
-        private int layer;
-        private Color backgroundColor;
+        private @Nullable BackgroundLayer top;
+        private @Nullable BackgroundLayer filling;
 
         private MyProcessor(boolean selection) {
-          backgroundColor = selection ? selectionBackgroundColor() : null;
-          layer = backgroundColor == null ? Integer.MIN_VALUE : HighlighterLayer.SELECTION;
+          if (selection && mySelectionLayer != null) {
+            top = mySelectionLayer;
+            if (!top.getHugs()) {
+              filling = top;
+            }
+          }
         }
 
         @Override
         public boolean process(RangeHighlighterEx highlighterEx) {
           int layer = highlighterEx.getLayer();
-          if (layer > this.layer &&
+          boolean exactRange = highlighterEx.getTargetArea() == HighlighterTargetArea.EXACT_RANGE;
+          boolean hugs = myHuggingHighlighting && exactRange;
+          boolean aboveTop = layer > layerOf(top);
+          boolean aboveFilling = !hugs && layer > layerOf(filling);
+          if ((aboveTop || aboveFilling) &&
               highlighterEx.getAffectedAreaStartOffset() < bottomVisualLineStartOffset &&
-              highlighterEx.getAffectedAreaEndOffset() > bottomVisualLineStartOffset -
-                                                         (highlighterEx.getTargetArea() == HighlighterTargetArea.EXACT_RANGE ? 0 : 1)) {
-            TextAttributes attributes = highlighterEx.getTextAttributes(myEditor.getColorsScheme());
+              highlighterEx.getAffectedAreaEndOffset() > bottomVisualLineStartOffset - (exactRange ? 0 : 1)) {
+            TextAttributes attributes = highlighterEx.getTextAttributes(myColorsScheme);
             Color backgroundColor = attributes == null ? null : attributes.getBackgroundColor();
             if (backgroundColor != null) {
-              this.layer = layer;
-              this.backgroundColor = backgroundColor;
+              BackgroundLayer candidate =
+                BackgroundLayer.highlighter(highlighterEx, backgroundColor, myRoundedHighlighting, myHuggingHighlighting);
+              if (aboveTop) {
+                top = candidate;
+              }
+              if (aboveFilling) {
+                filling = candidate;
+              }
             }
           }
           return true;
         }
+
       }
       MyProcessor processor = new MyProcessor(selection);
       myDocMarkup.processRangeHighlightersOverlappingWith(bottomVisualLineStartOffset, bottomVisualLineStartOffset, processor);
       myEditorMarkup.processRangeHighlightersOverlappingWith(bottomVisualLineStartOffset, bottomVisualLineStartOffset, processor);
-      TextAttributes attributes = new TextAttributes();
-      attributes.setBackgroundColor(processor.backgroundColor);
-      return attributes;
+      return new BetweenLinesLayers(processor.top, processor.filling);
     }
 
-    private interface MarginWidthConsumer {
-      void process(float width);
+    /**
+     * Gives the layer index of {@code layer}, or the lowest index for no layer.
+     */
+    private static int layerOf(@Nullable BackgroundLayer layer) {
+      return layer == null ? Integer.MIN_VALUE : layer.getLayer();
+    }
+
+    /**
+     * Gives an iteration over the attributes from {@code start} to {@code end}, with all highlighters and no fold region.
+     */
+    private @NotNull IterationState iterationState(int start, int end, @Nullable CaretData caretData, boolean backwards) {
+      return new IterationState(
+        myEditor,
+        myDocument,
+        myView.getHighlighter(),
+        start,
+        end,
+        caretData,
+        false,
+        false,
+        false,
+        backwards,
+        myIterationAppearance,
+        myIterationAttributesCache
+      );
     }
 
     private void paintLineFragments(VisualLinesIterator visLineIterator,
                                     int y,
-                                    LineFragmentPainter painter,
-                                    MarginWidthConsumer marginWidthConsumer) {
+                                    VisualLineFragmentPainter painter,
+                                    @Nullable FloatConsumer marginWidthConsumer) {
       int visualLine = visLineIterator.getVisualLine();
       float x = myCorrector.startX(visualLine) + (visualLine == 0 ? myView.getPrefixTextWidthInPixels() : 0);
       int offset = visLineIterator.getVisualLineStartOffset();
@@ -1550,34 +2194,45 @@ public final class EditorPainter implements TextDrawingCallback {
       int maxColumn = 0;
       int endLogicalLine = visLineIterator.getEndLogicalLine();
       boolean marginReached = false;
-      for (VisualLineFragmentsIterator.Fragment fragment : VisualLineFragmentsIterator.create(myView, visLineIterator, null, true)) {
+      double visitStartX = myClip.getMinX() - myVisitMargin;
+      double visitEndX = myClip.getMaxX() + myVisitMargin;
+      var fragments = VisualLineFragmentsIterator.createAligned(
+        myView,
+        myDocument,
+        visLineIterator,
+        myState,
+        myComponentScaleContextSupplier
+      );
+      for (var fragment : fragments) {
         int fragmentStartOffset = fragment.getStartOffset();
         int start = fragmentStartOffset;
         int end = fragment.getEndOffset();
         x = fragment.getStartX();
         if (firstFragment) {
           firstFragment = false;
-          SoftWrapEx softWrap = mySoftWrapModel.getSoftWrapEx(offset);
-          if (softWrap != null || myEditor.isRightAligned()) {
+          SoftWrapEx softWrap = visLineIterator.getStartSoftWrap();
+          if (softWrap != null || myState.isRightAligned()) {
             prevEndOffset = offset;
-            it = new IterationState(myEditor, offset == 0 ? 0 : DocumentUtil.getPreviousCodePointOffset(myDocument, offset),
-                                    visualLineEndOffset,
-                                    myCaretData, false, false, false, false);
+            int previousOffset = offset == 0 ? 0 : DocumentTextUtil.getPreviousCodePointOffset(myDocument, offset);
+            it = iterationState(previousOffset, visualLineEndOffset, myCaretData, false);
             if (it.getEndOffset() <= offset) {
               it.advance();
             }
-            if (x >= myClip.getMinX()) {
-              TextAttributes attributes = it.getStartOffset() == offset ? it.getBeforeLineStartBackgroundAttributes() :
-                                          it.getMergedAttributes();
-              painter.paintBeforeLineStart(it, attributes, softWrap, fragment.getStartVisualColumn(), x, y);
+            if (x >= visitStartX) {
+              List<BackgroundLayer> layers;
+              if (it.getStartOffset() == offset) {
+                layers = it.getBreakBackgroundLayers(false);
+              } else {
+                layers = it.getBackgroundLayers();
+              }
+              painter.paintBeforeLineStart(it, layers, softWrap, fragment.getStartVisualColumn(), x, y);
             }
           }
         }
-        FoldRegion foldRegion = fragment.getCurrentFoldRegion();
+        FoldRegion foldRegion = fragment.getFoldRegion();
         if (foldRegion == null) {
           if (start != prevEndOffset) {
-            it = new IterationState(myEditor, start, fragment.isRtl() ? offset : visualLineEndOffset,
-                                    myCaretData, false, false, false, fragment.isRtl());
+            it = iterationState(start, fragment.isRtl() ? offset : visualLineEndOffset, myCaretData, fragment.isRtl());
           }
           prevEndOffset = end;
           assert it != null;
@@ -1585,11 +2240,12 @@ public final class EditorPainter implements TextDrawingCallback {
             if (start == it.getEndOffset() && !it.atEnd()) {
               it.advance();
             }
-            TextAttributes attributes = it.getStartOffset() == start ? it.getBreakAttributes() : it.getMergedAttributes();
-            boolean isSelection = it.isInSelection(it.getStartOffset() == start);
             float xNew = fragment.getEndX();
-            if (xNew >= myClip.getMinX()) {
-              painter.paint(fragment, 0, 0, attributes, isSelection, x, xNew, y);
+            if (xNew >= visitStartX) {
+              boolean atBreak = it.getStartOffset() == start;
+              List<BackgroundLayer> layers = atBreak ? it.getBreakBackgroundLayers(false) : it.getBackgroundLayers();
+              TextAttributes attributes = atBreak ? it.getBreakAttributes() : it.getMergedAttributes();
+              painter.paint(fragment, 0, 0, attributes, layers, x, xNew, y);
             }
             x = xNew;
           }
@@ -1603,26 +2259,26 @@ public final class EditorPainter implements TextDrawingCallback {
                 }
                 it.advance();
               }
-              TextAttributes attributes = it.getMergedAttributes();
-              boolean isSelection = it.isInSelection(false);
               int curEnd = fragment.isRtl() ? Math.max(it.getEndOffset(), end) : Math.min(it.getEndOffset(), end);
               if (fragment.isRtl() ? curEnd >= start : curEnd <= start) {
                 reportBrokenFragmentRange(fragment, it, fragmentStartOffset, start, curEnd, end, visualLineEndOffset);
                 break;
               }
               float xNew = fragment.offsetToX(x, start, curEnd);
-              if (xNew >= myClip.getMinX()) {
+              if (xNew >= visitStartX) {
+                TextAttributes attributes = it.getMergedAttributes();
+                List<BackgroundLayer> layers = it.getBackgroundLayers();
                 painter.paint(fragment,
                               fragment.isRtl() ? fragmentStartOffset - start : start - fragmentStartOffset,
                               fragment.isRtl() ? fragmentStartOffset - curEnd : curEnd - fragmentStartOffset,
-                              attributes, isSelection, x, xNew, y);
+                              attributes, layers, x, xNew, y);
               }
               x = xNew;
               start = curEnd;
             }
             if (marginWidthConsumer != null && fragment.getEndLogicalLine() == endLogicalLine &&
                 fragment.getStartLogicalColumn() <= myMarginColumns && fragment.getEndLogicalColumn() > myMarginColumns) {
-              marginWidthConsumer.process(fragment.visualColumnToX(fragment.logicalToVisualColumn(myMarginColumns)));
+              marginWidthConsumer.accept(fragment.visualColumnToX(fragment.logicalToVisualColumn(myMarginColumns)));
               marginReached = true;
             }
           }
@@ -1632,31 +2288,31 @@ public final class EditorPainter implements TextDrawingCallback {
         }
         else {
           float xNew = fragment.getEndX();
-          if (xNew >= myClip.getMinX()) {
-            painter.paint(fragment, 0, fragment.getVisualLength(), getFoldRegionAttributes(foldRegion), isSelected(foldRegion), x, xNew, y);
+          if (xNew >= visitStartX) {
+            TextAttributes attributes = getFoldRegionAttributes(foldRegion);
+            List<BackgroundLayer> layers = getFoldRegionBackgroundLayers(foldRegion);
+            painter.paint(fragment, 0, fragment.getVisualLength(), attributes, layers, x, xNew, y);
           }
           x = xNew;
           prevEndOffset = -1;
           it = null;
         }
-        if (x > myClip.getMaxX()) return;
+        if (x > visitEndX) return;
         maxColumn = fragment.getEndVisualColumn();
       }
-      if (firstFragment && myEditor.isRightAligned()) {
-        it = new IterationState(myEditor, offset, visualLineEndOffset, myCaretData, false, false, false, false);
+      if (firstFragment && myState.isRightAligned()) {
+        it = iterationState(offset, visualLineEndOffset, myCaretData, false);
         if (it.getEndOffset() <= offset) {
           it.advance();
         }
-        painter.paintBeforeLineStart(it, it.getBeforeLineStartBackgroundAttributes(), null, maxColumn, x, y);
+        painter.paintBeforeLineStart(it, it.getBreakBackgroundLayers(false), null, maxColumn, x, y);
       }
       if (it == null || it.getEndOffset() != visualLineEndOffset) {
-        it = new IterationState(myEditor,
-                                visualLineEndOffset == offset ? visualLineEndOffset
-                                                              : DocumentUtil.getPreviousCodePointOffset(myDocument, visualLineEndOffset),
-                                visualLineEndOffset,
-                                CaretData.copyOf(myCaretData, visLineIterator.isCustomFoldRegionLine() &&
-                                                                             !Registry.is("highlight.caret.line.at.custom.fold")),
-                                false, false, false, false);
+        int lastOffset = visualLineEndOffset == offset
+                         ? visualLineEndOffset
+                         : DocumentTextUtil.getPreviousCodePointOffset(myDocument, visualLineEndOffset);
+        boolean omitCaretRowData = visLineIterator.isCustomFoldRegionLine() && !myRegistry.isCaretLineHighlightedAtCustomFold();
+        it = iterationState(lastOffset, visualLineEndOffset, CaretData.copyOf(myCaretData, omitCaretRowData), false);
       }
       if (!it.atEnd()) {
         it.advance();
@@ -1664,10 +2320,10 @@ public final class EditorPainter implements TextDrawingCallback {
       assert it.atEnd();
       painter.paintAfterLineEnd(it, maxColumn, x, y);
       if (marginWidthConsumer != null && !marginReached &&
-          (visualLine == myCaretModel.getVisualPosition().line || x > myMarginColumns * myView.getPlainSpaceWidth())) {
+          (visualLine == myCaretModel.getVisualPosition().line || x > myMarginColumns * myViewSnapshot.plainSpaceWidth())) {
         int endLogicalColumn = myView.offsetToLogicalPosition(visualLineEndOffset).column;
         if (endLogicalColumn <= myMarginColumns) {
-          marginWidthConsumer.process(x + (myMarginColumns - endLogicalColumn) * myView.getPlainSpaceWidth());
+          marginWidthConsumer.accept(x + (myMarginColumns - endLogicalColumn) * myViewSnapshot.plainSpaceWidth());
         }
       }
     }
@@ -1677,14 +2333,14 @@ public final class EditorPainter implements TextDrawingCallback {
      * <p>
      * A fragment offset comes from {@link VisualLineFragmentsIterator}, and an attribute offset comes from
      * {@link IterationState}. The two agree only while every editor model matches the document. A model that
-     * updates late makes the range invalid. A fragment such as {@code SimpleTextFragment} then draws a negative
+     * updates late makes the range invalid. A fragment such as {@code SimpleGlyphFragment} then draws a negative
      * number of characters, and the graphics rejects the range. The caller drops the rest of the fragment instead.
      * <p>
      * The report holds the editor state, because this state has no known reproduction.
      * One report per paint keeps the log readable.
      */
     private void reportBrokenFragmentRange(
-      VisualLineFragmentsIterator.Fragment fragment,
+      VisualLineFragment fragment,
       IterationState it,
       int fragmentStartOffset,
       int start,
@@ -1725,29 +2381,100 @@ public final class EditorPainter implements TextDrawingCallback {
       if (myFocusModeModel.isInFocusMode(foldRegion)) {
         return ObjectUtils.notNull(myEditor.getUserData(FocusModeModel.FOCUS_MODE_ATTRIBUTES), getDefaultAttributes());
       }
-      TextAttributes foldAttributes = myFoldingModel.getPlaceholderAttributes();
+      TextAttributes foldAttributes = myView.getPlaceholderAttributes(foldRegion);
       if (foldAttributes != null) {
         foldAttributes = debugZombieFoldRegion(foldRegion, foldAttributes);
       }
       TextAttributes result = mergeAttributes(mergeAttributes(selectionAttributes, foldAttributes), defaultAttributes);
-      if (selectionAttributes == null && FoldingKeys.HIDE_PLACEHOLDER_BACKGROUND.isIn(foldRegion)) {
+      if (selectionAttributes == null && FoldingKeys.PLACEHOLDER_ATTRIBUTES.isIn(foldRegion)) {
         result = result.clone();
-        result.setBackgroundColor(ObjectUtils.notNull(getCaretRowBackground(foldRegion), defaultAttributes.getBackgroundColor()));
+        result.setBackgroundColor(ObjectUtils.notNull(getFoldedTextBackground(foldRegion), defaultAttributes.getBackgroundColor()));
       }
       return result;
     }
 
-    private @Nullable Color getCaretRowBackground(FoldRegion foldRegion) {
-      if (myCaretData == null || myEditor.isRendererMode() || myEditor.isStickyLinePainting()) return null;
-      int offset = foldRegion.getStartOffset();
-      return myCaretData.caretRowStart() <= offset && offset < myCaretData.caretRowEnd()
-             ? myCaretModel.getTextAttributes().getBackgroundColor()
-             : null;
+    private @NotNull List<BackgroundLayer> getFoldRegionBackgroundLayers(FoldRegion foldRegion) {
+      boolean rounded = myRoundedHighlighting;
+      if (myFocusModeModel.isInFocusMode(foldRegion)) {
+        TextAttributes focusModeAttributes = myEditor.getUserData(FocusModeModel.FOCUS_MODE_ATTRIBUTES);
+        Color color = focusModeAttributes == null ? null : focusModeAttributes.getBackgroundColor();
+        if (color == null) return List.of();
+        return List.of(BackgroundLayer.syntax(color, rounded, false));
+      }
+      List<BackgroundLayer> layers = new ArrayList<>(2);
+      boolean selected = isSelected(foldRegion);
+      if (selected && mySelectionLayer != null) {
+        layers.add(mySelectionLayer);
+      }
+      Color placeholderColor;
+      if (FoldingKeys.PLACEHOLDER_ATTRIBUTES.isIn(foldRegion)) {
+        placeholderColor = selected ? null : getFoldedTextBackground(foldRegion);
+      }
+      else {
+        TextAttributes placeholderAttributes = myFoldingModel.getPlaceholderAttributes();
+        placeholderColor = placeholderAttributes == null ? null : placeholderAttributes.getBackgroundColor();
+      }
+      if (placeholderColor != null) {
+        layers.add(BackgroundLayer.foldPlaceholder(placeholderColor, rounded));
+      }
+      if (rounded) {
+        addStraightLayersAtStart(foldRegion, layers);
+      }
+      return layers;
+    }
+
+    /**
+     * Adds the straight backgrounds at the start of {@code foldRegion} below the {@code layers} of its placeholder.
+     * These are the caret row and the line highlighters.
+     */
+    private void addStraightLayersAtStart(FoldRegion foldRegion, List<BackgroundLayer> layers) {
+      List<BackgroundLayer> startLayers = fullLineLayersAt(foldRegion.getStartOffset());
+      for (int i = 0; i < startLayers.size(); i++) {
+        BackgroundLayer layer = startLayers.get(i);
+        if (!layer.isRounded()) {
+          layers.add(layer);
+        }
+      }
+    }
+
+    /**
+     * Gives the backgrounds at {@code offset} of the selection, the caret row and the line highlighters.
+     * The calls are cheap while their offsets grow.
+     */
+    private @NotNull List<BackgroundLayer> fullLineLayersAt(int offset) {
+      IterationState state = myFullLineState;
+      if (state == null || offset < state.getStartOffset() || state.atEnd()) {
+        int end = Math.max(offset, myView.visualLineToOffset(myLastVisitedLine + 1));
+        state = new IterationState(
+          myEditor,
+          myDocument,
+          myView.getHighlighter(),
+          offset,
+          end,
+          myCaretData,
+          true,
+          false,
+          false,
+          false,
+          myIterationAppearance,
+          myIterationAttributesCache
+        );
+        myFullLineState = state;
+      }
+      while (state.getEndOffset() <= offset && !state.atEnd()) {
+        state.advance();
+      }
+      return state.getBackgroundLayers();
+    }
+
+    private @Nullable Color getFoldedTextBackground(FoldRegion foldRegion) {
+      IterationState state = iterationState(foldRegion.getStartOffset(), foldRegion.getEndOffset(), myCaretData, false);
+      return state.getMergedAttributes().getBackgroundColor();
     }
 
     @SuppressWarnings("UseJBColor")
     private TextAttributes getDefaultAttributes() {
-      TextAttributes attributes = myEditor.getColorsScheme().getAttributes(HighlighterColors.TEXT);
+      TextAttributes attributes = myColorsScheme.getAttributes(HighlighterColors.TEXT);
       if (attributes.getForegroundColor() == null) attributes.setForegroundColor(Color.black);
       if (attributes.getBackgroundColor() == null) attributes.setBackgroundColor(Color.white);
       return attributes;
@@ -1774,6 +2501,8 @@ public final class EditorPainter implements TextDrawingCallback {
                            primary.getBackgroundColor() == null ? secondary.getBackgroundColor() : primary.getBackgroundColor(),
                            null, null,
                            primary.getFontType() == Font.PLAIN ? secondary.getFontType() : primary.getFontType());
+      FontFamilies fontFamilies = primary.getFontFamilies();
+      result.setFontFamilies(fontFamilies != null ? fontFamilies : secondary.getFontFamilies());
 
       return TextAttributesEffectsBuilder.create(secondary).coverWith(primary).applyTo(result);
     }
@@ -1781,10 +2510,9 @@ public final class EditorPainter implements TextDrawingCallback {
     // local copy of com.intellij.codeInsight.folding.impl.CodeFoldingManagerImpl.FRONTEND_CREATED
     // to avoid circular dependency.
     private static final Key<Boolean> FRONTEND_CREATED = Key.create("FRONTEND_CREATED");
-    private static TextAttributes debugZombieFoldRegion(@NotNull FoldRegion region, @NotNull TextAttributes foldAttributes) {
-      if (Registry.is("cache.markup.debug") && region.getUserData(FoldingKeys.ZOMBIE_REGION_KEY) != null) {
+    private TextAttributes debugZombieFoldRegion(@NotNull FoldRegion region, @NotNull TextAttributes foldAttributes) {
+      if (myRegistry.isMarkupCacheDebugEnabled() && region.getUserData(FoldingKeys.ZOMBIE_REGION_KEY) != null) {
         TextAttributes zombieAttr = foldAttributes.clone();
-        zombieAttr.copyFrom(foldAttributes);
         zombieAttr.setEffectType(EffectType.STRIKEOUT);
         if (FRONTEND_CREATED.isIn(region)) {
           zombieAttr.setEffectColor(JBColor.MAGENTA);

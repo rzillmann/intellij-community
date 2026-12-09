@@ -17,6 +17,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.function.IntConsumer;
+import java.util.function.IntPredicate;
 
 import static com.intellij.vcs.log.graph.api.elements.GraphEdgeType.USUAL;
 
@@ -59,6 +60,39 @@ public class PermanentLinearGraphImpl implements LinearGraph {
     if (mySimpleNodes.get(nodeIndex) && filter.downNormal) result.add(new GraphEdge(nodeIndex, nodeIndex + 1, null, USUAL));
 
     return result;
+  }
+
+  /**
+   * Passes each normal down node of {@code nodeIndex} to {@code processor},
+   * in the order of {@link #getAdjacentEdges} with {@link EdgeFilter#NORMAL_DOWN}.
+   * Stops at the first node for which {@code processor} returns {@code false}.
+   *
+   * @return {@code false} if {@code processor} stopped the iteration, {@code true} otherwise
+   */
+  @ApiStatus.Internal
+  public boolean processDownNodes(int nodeIndex, @NotNull IntPredicate processor) {
+    for (var i = myNodeToEdgeIndex.getInt(nodeIndex); i < myNodeToEdgeIndex.getInt(nodeIndex + 1); i++) {
+      var adjacentNode = myLongEdges.getInt(i);
+      if (adjacentNode >= 0 && nodeIndex < adjacentNode && !processor.test(adjacentNode)) return false;
+    }
+    return !mySimpleNodes.get(nodeIndex) || processor.test(nodeIndex + 1);
+  }
+
+  /**
+   * Passes each normal up node of {@code nodeIndex} to {@code processor},
+   * in the order of {@link #getAdjacentEdges} with {@link EdgeFilter#NORMAL_UP}.
+   * Stops at the first node for which {@code processor} returns {@code false}.
+   *
+   * @return {@code false} if {@code processor} stopped the iteration, {@code true} otherwise
+   */
+  @ApiStatus.Internal
+  public boolean processUpNodes(int nodeIndex, @NotNull IntPredicate processor) {
+    if (nodeIndex != 0 && mySimpleNodes.get(nodeIndex - 1) && !processor.test(nodeIndex - 1)) return false;
+    for (var i = myNodeToEdgeIndex.getInt(nodeIndex); i < myNodeToEdgeIndex.getInt(nodeIndex + 1); i++) {
+      var adjacentNode = myLongEdges.getInt(i);
+      if (adjacentNode >= 0 && nodeIndex > adjacentNode && !processor.test(adjacentNode)) return false;
+    }
+    return true;
   }
 
   /**

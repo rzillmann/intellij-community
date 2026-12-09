@@ -6,6 +6,7 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.PsiElement;
 import com.intellij.util.containers.ContainerUtil;
 import one.util.streamex.StreamEx;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -17,11 +18,13 @@ import java.util.stream.Stream;
 
 import static com.jetbrains.python.psi.PyUtil.as;
 
+@ApiStatus.Internal
 public final class PyUnpackedTupleTypeImpl implements PyUnpackedTupleType {
   public static final PyUnpackedTupleType UNSPECIFIED = new PyUnpackedTupleTypeImpl(Collections.singletonList(PyAnyType.getUnknown()), true);
 
   private final List<PyType> myElementTypes;
   private final boolean myIsHomogeneous;
+  private volatile int myHashCode;
 
   public PyUnpackedTupleTypeImpl(@NotNull List<? extends PyType> elementTypes, boolean isUnbound) {
     elementTypes.forEach(PyAnyType::validate);
@@ -120,7 +123,14 @@ public final class PyUnpackedTupleTypeImpl implements PyUnpackedTupleType {
 
   @Override
   public int hashCode() {
-    return Objects.hash(getElementTypes(), myIsHomogeneous);
+    // UNSPECIFIED is static, so it outlives a change of the PyAnyType flag. Its element types follow the flag.
+    if (this == UNSPECIFIED) return Objects.hash(getElementTypes(), myIsHomogeneous);
+    int hashCode = myHashCode;
+    if (hashCode == 0) {
+      hashCode = Objects.hash(myElementTypes, myIsHomogeneous);
+      myHashCode = hashCode;
+    }
+    return hashCode;
   }
 
   @Override

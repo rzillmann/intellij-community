@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -34,6 +35,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//python/python-exec-service/execService.python",
+        "//python/services/system-python",
+    ],
     deps = [
         # do not sort,
         "//python/python-hatch/common",
@@ -51,64 +57,26 @@ jvm_library(
         "//python/python-sdk/backend",
         "//python/python-pyproject:pyproject",
         "//python/python-pytools/backend",
+        "//python/python-pytools-runtime/backend:python-pytools-backend-runtime",
         "//libraries/kotlinx/serialization/json",
         "//libraries/kotlinx/serialization/core",
         "//libraries/semver",
         "//python/python-sdk/common",
         "//python/common",
-        "//python/python-exec-service/execService.python",
-        "//python/services/system-python",
         "//python/python-process-output/common",
         "//platform/util/jdom",
-    ],
-)
-
-jvm_library(
-    name = "hatch_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_hatch",
-    module_name = "intellij.python.hatch",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":hatch",
-        "//python/python-hatch/common:common_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/eel-provider:eel-provider_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//python/openapi:community_test_lib",
-        "//python/python-exec-service:community-execService_test_lib",
-        "//python/python-sdk/backend:backend_test_lib",
-        "//python/python-pyproject:pyproject_test_lib",
-        "//python/python-pytools/backend:backend_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/semver:semver_test_lib",
-        "//python/python-sdk/common:common_test_lib",
-        "//python/common:common_test_lib",
-        "//python/python-exec-service/execService.python:execService.python_test_lib",
-        "//python/services/system-python:system-python_test_lib",
-        "//python/python-process-output/common:common_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
+        "//python/python-packaging:packaging",
+        "//python/python-requirements/backend",
+        "//python/python-venv:venv",
+        "//platform/util/progress",
     ],
 )
 ### auto-generated section `build intellij.python.hatch` end
 
 ### auto-generated section `iml intellij.python.hatch` start
-exports_files(
-    [
-        "intellij.python.hatch.iml",
-        "resources/intellij.python.hatch.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.hatch",
+    descriptors = ["resources/intellij.python.hatch.xml"],
+    target = "hatch",
 )
 ### auto-generated section `iml intellij.python.hatch` end

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -34,6 +35,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//plugins/yaml"],
     deps = [
         # do not sort,
         "//python/conda/common",
@@ -56,55 +58,34 @@ jvm_library(
         "//libraries/jackson3/jackson:libraries-jackson3",
         "//libraries/jackson3/databind",
         "//libraries/io",
-        "//plugins/yaml",
         "//json/backend",
-    ],
-)
-
-jvm_library(
-    name = "conda_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_conda",
-    module_name = "intellij.python.community.impl.conda",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":conda",
-        "//python/conda/common:common_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//python/python-process-output/common:common_test_lib",
-        "//python/openapi:community_test_lib",
-        "//python/python-requirements/backend:backend_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//python/python-sdk/backend:backend_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//python/python-pytools/backend:backend_test_lib",
-        "//python/installer:installer_test_lib",
-        "//platform/eel:eel_test_lib",
-        "//platform/eel-provider:eel-provider_test_lib",
-        "//libraries/jackson3/dataformat-yaml:libraries-jackson3-dataformat-yaml_test_lib",
-        "//libraries/jackson3/jackson:libraries-jackson3_test_lib",
-        "//libraries/jackson3/databind:databind_test_lib",
-        "//libraries/io:io_test_lib",
-        "//plugins/yaml:yaml_test_lib",
-        "//json/backend:backend_test_lib",
+        "//python/python-packaging:packaging",
+        "//python/python-pyproject:pyproject",
+        "//python/python-exec-service:community-execService",
+        "//python/python-exec-service/execService.python",
+        "//libraries/gson",
+        "//python/python-requirements/common",
+        "//platform/execution",
+        "//libraries/caffeine",
+        "//libraries/commons/compress",
+        "//libraries/kotlinx/serialization/core",
+        "//libraries/kotlinx/serialization/json",
+        "//platform/ide-core",
+        "//python/python-sdk/common",
+        "//python/python-venv:venv",
+        "//platform/remote-core",
+        "//libraries/kotlin/reflect",
+        "//platform/progress/shared:ide-progress",
+        "//python/common",
+        "//platform/statistics",
     ],
 )
 ### auto-generated section `build intellij.python.community.impl.conda` end
 
 ### auto-generated section `iml intellij.python.community.impl.conda` start
-exports_files(
-    [
-        "intellij.python.community.impl.conda.iml",
-        "resources/intellij.python.community.impl.conda.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.community.impl.conda",
+    descriptors = ["resources/intellij.python.community.impl.conda.xml"],
+    target = "conda",
 )
 ### auto-generated section `iml intellij.python.community.impl.conda` end

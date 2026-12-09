@@ -8,7 +8,6 @@ import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.CaretModel;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.editor.EditorSettings;
 import com.intellij.openapi.editor.HighlighterColors;
 import com.intellij.openapi.editor.colors.EditorColors;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
@@ -18,27 +17,30 @@ import com.intellij.openapi.editor.ex.util.EditorUIUtil;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
 import com.intellij.openapi.editor.ex.util.LexerEditorHighlighter;
 import com.intellij.openapi.editor.impl.caret.model.CaretRepaintMetrics;
+import com.intellij.openapi.editor.impl.view.DefaultBackgrounds;
 import com.intellij.openapi.editor.impl.view.EditorPainter;
 import com.intellij.openapi.editor.impl.view.FontLayoutService;
 import com.intellij.openapi.editor.impl.view.IterationState;
 import com.intellij.openapi.editor.markup.EffectType;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.HighlighterLayer;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.editor.markup.TextAttributesEffectsBuilder;
-import com.intellij.openapi.util.registry.Registry;
-import com.intellij.openapi.util.registry.RegistryValue;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.ui.EditorTextField;
 import com.intellij.ui.Gray;
 import com.intellij.ui.IslandsState;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.paint.PaintUtil;
 import com.intellij.ui.scale.JBUIScale;
+import com.intellij.ui.scale.ScaleContext;
 import com.intellij.util.Processor;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.ImageUtil;
 import com.intellij.util.ui.StartupUiUtil;
 import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.Nullable;
 
 import javax.swing.JComponent;
 import java.awt.Color;
@@ -51,6 +53,7 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.Toolkit;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.GeneralPath;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
@@ -69,13 +72,9 @@ public final class ImmediatePainter {
   private static final Logger LOG = Logger.getInstance(ImmediatePainter.class);
   private static final int DEBUG_PAUSE_DURATION = 1000;
 
-  public static final RegistryValue ENABLED = Registry.get("editor.zero.latency.rendering");
-  public static final RegistryValue DOUBLE_BUFFERING = Registry.get("editor.zero.latency.rendering.double.buffering");
-  private static final RegistryValue PIPELINE_FLUSH = Registry.get("editor.zero.latency.rendering.pipeline.flush");
-  private static final RegistryValue DEBUG = Registry.get("editor.zero.latency.rendering.debug");
-
   private final EditorImpl myEditor;
   private Image myImage;
+  private BufferedImage myDeviceImage;
 
   ImmediatePainter(EditorImpl editor) {
     myEditor = editor;
@@ -85,12 +84,15 @@ public final class ImmediatePainter {
         if (myImage != null) {
           myImage.flush();
         }
+        if (myDeviceImage != null) {
+          myDeviceImage.flush();
+        }
       }
     );
   }
 
   boolean paint(final Graphics g, final EditorActionPlan plan) {
-    if (ENABLED.asBoolean() && canPaintImmediately(myEditor)) {
+    if (EditorRegistry.current().isZeroLatencyRenderingEnabled() && canPaintImmediately(myEditor)) {
       if (plan.getCaretShift() != 1) return false;
 
       final List<EditorActionPlan.Replacement> replacements = plan.getReplacements();
@@ -102,8 +104,7 @@ public final class ImmediatePainter {
       final int caretOffset = replacement.getBegin();
       final char c = replacement.getText().charAt(0);
       try {
-        paintImmediately((Graphics2D)g, caretOffset, c);
-        return true;
+        return paintImmediately((Graphics2D)g, caretOffset, c);
       }
       catch (Exception e) {
         LOG.error(e);
@@ -120,14 +121,15 @@ public final class ImmediatePainter {
     return document instanceof DocumentImpl &&
            editor.getHighlighter() instanceof LexerEditorHighlighter &&
            !(editor.getComponent().getParent() instanceof EditorTextField) &&
-           editor.myView.getTopOverhang() <= 0 && editor.myView.getBottomOverhang() <= 0 &&
            !editor.getSelectionModel().hasSelection() &&
            caretModel.getCaretCount() == 1 &&
            !isInVirtualSpace(editor, caret) &&
            !isInsertion(document, caret.getOffset()) &&
            !caret.isAtRtlLocation() &&
            !caret.isAtBidiRunBoundary() &&
-           noBorderEffectPainted(editor, caret);
+           noBorderEffectPainted(editor, caret) &&
+           !editor.myView.hasLetterSpacing() &&
+           !editor.myView.isOverhungByOtherLines(caret.getVisualPosition().line);
   }
 
   private static boolean isInVirtualSpace(final Editor editor, final Caret caret) {
@@ -148,14 +150,18 @@ public final class ImmediatePainter {
     });
   }
 
+  /// Paints the typed character and the caret. Gives false when it paints nothing.
+  ///
   /// @noinspection GraphicsSetClipInspection
-  private void paintImmediately(final Graphics2D g, final int offset, final char c2) {
+  private boolean paintImmediately(final Graphics2D g, final int offset, final char c2) {
     EditorImpl editor = myEditor;
     Document document = editor.getElfDocument();
     LexerEditorHighlighter highlighter = (LexerEditorHighlighter)myEditor.getHighlighter();
-    EditorSettings settings = editor.getSettings();
-    boolean isBlockCursor = editor.isInsertMode() == settings.isBlockCursor();
-    boolean isSmoothCaretMovement = editor.getSettings().isSmoothCaretMovement();
+    SettingsSnapshot settings = editor.getSettingsSnapshot();
+    EditorStateSnapshot state = editor.getStateSnapshot();
+    Color defaultBackground = editor.getBackgroundColor(state);
+    boolean isBlockCursor = state.isInsertMode() == settings.isBlockCursor();
+    boolean isSmoothCaretMovement = settings.isSmoothCaretMovement();
     int lineHeight = editor.getLineHeight();
     int ascent = editor.getAscent();
     CaretRepaintMetrics metrics = editor.myView.getCaretRepaintMetrics();
@@ -173,13 +179,26 @@ public final class ImmediatePainter {
                                  document.getTextLength() + ", highlighter's last offset:" + highlighter.getSegments().getLastValidOffset(),
                                  e);
     }
-    updateAttributes(editor, offset, attributes);
+    final Color typedSyntaxBackground = attributes.get(1).getBackgroundColor();
+    final AfterLineEnd afterLineEnd = updateAttributes(editor, offset, attributes, defaultBackground);
+    final Color backgroundAfterLineEnd = afterLineEnd.background();
 
     final TextAttributes attributes1 = attributes.get(0);
     final TextAttributes attributes2 = attributes.get(1);
 
     if (!(canRender(attributes1) && canRender(attributes2))) {
-      return;
+      return false;
+    }
+    boolean backgroundsRenderable = canRenderBackgrounds(
+      editor,
+      attributes1,
+      attributes2,
+      afterLineEnd,
+      typedSyntaxBackground,
+      defaultBackground
+    );
+    if (!backgroundsRenderable) {
+      return false;
     }
 
     FontLayoutService fontLayoutService = FontLayoutService.getInstance();
@@ -187,7 +206,7 @@ public final class ImmediatePainter {
     final float width2 = fontLayoutService.charWidth2D(editor.getFontMetrics(attributes2.getFontType()), c2);
 
     final Font font1 = EditorUtil.fontForChar(c1, attributes1.getFontType(), editor).getFont();
-    final Font font2 = EditorUtil.fontForChar(c1, attributes2.getFontType(), editor).getFont();
+    final Font font2 = EditorUtil.fontForChar(c2, attributes2.getFontType(), editor).getFont();
 
     final Point2D p2 = editor.offsetToPoint2D(offset);
     float p2x = (float)p2.getX();
@@ -201,10 +220,17 @@ public final class ImmediatePainter {
     final Rectangle2D caretRectangle = new Rectangle2D.Float(p2x + width2 - caretShift, p2y - topOverhang,
                                                              caretWidth, caretHeight);
 
-    final float rectangle2Start = (float)PaintUtil.alignToInt(p2x, g, PaintUtil.RoundingMode.FLOOR);
+    // a buffer has no pixels of the window, so the backgrounds must cover each pixel of the clip.
+    // the clip starts at the previous character or to its right, and the backgrounds start at the clip or to its left.
+    final float clipStart = Math.max(p2x > editor.getContentInsets().left ? p2x - caretShift : p2x, p2x - width1);
+    final float clipStartX = (float)PaintUtil.alignToInt(clipStart, g, PaintUtil.RoundingMode.FLOOR);
+    final float backgroundStartX = Math.min(p2x - width1, clipStartX);
+
     final float rectangle2End = (float)PaintUtil.alignToInt(p2x + width2 + caretWidth - caretShift, g, PaintUtil.RoundingMode.CEIL);
-    final Rectangle2D rectangle1 = new Rectangle2D.Float(p2x - width1, p2y, width1, lineHeight);
-    final Rectangle2D rectangle2 = new Rectangle2D.Float(rectangle2Start, p2y, rectangle2End - rectangle2Start, lineHeight);
+    final Rectangle2D rectangle1 = new Rectangle2D.Float(backgroundStartX, p2y, p2x - backgroundStartX, lineHeight);
+    final Rectangle2D rectangle2 = new Rectangle2D.Float(p2x, p2y, width2, lineHeight);
+    final Rectangle2D afterLineEndRectangle = new Rectangle2D.Float(p2x + width2, p2y, rectangle2End - p2x - width2, lineHeight);
+    final Rectangle2D backgroundRectangle = new Rectangle2D.Float(backgroundStartX, p2y, rectangle2End - backgroundStartX, lineHeight);
 
     final Consumer<Graphics2D> paintCaret = graphics -> {
       if (isBlockCursor) {
@@ -218,31 +244,35 @@ public final class ImmediatePainter {
       EditorUIUtil.setupAntialiasing(graphics);
       graphics.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, UISettings.getEditorFractionalMetricsHint());
 
-      EditorPainter.fillRectExact(graphics, rectangle2, attributes2.getBackgroundColor());
+      EditorPainter.fillRectExact(graphics, backgroundRectangle, defaultBackground);
+      if (!attributes1.getBackgroundColor().equals(defaultBackground)) {
+        EditorPainter.fillRectExact(graphics, rectangle1, attributes1.getBackgroundColor());
+      }
+      if (!attributes2.getBackgroundColor().equals(defaultBackground)) {
+        EditorPainter.fillRectExact(graphics, rectangle2, attributes2.getBackgroundColor());
+      }
+      if (!backgroundAfterLineEnd.equals(defaultBackground)) {
+        EditorPainter.fillRectExact(graphics, afterLineEndRectangle, backgroundAfterLineEnd);
+      }
+      drawChar(graphics, c1, p2x - width1, p2y + ascent, font1, attributes1.getForegroundColor());
       drawChar(graphics, c2, p2x, p2y + ascent, font2, attributes2.getForegroundColor());
 
       if (!isSmoothCaretMovement) paintCaret.accept(graphics);
-
-      EditorPainter.fillRectExact(graphics, rectangle1, attributes1.getBackgroundColor());
-      drawChar(graphics, c1, p2x - width1, p2y + ascent, font1, attributes1.getForegroundColor());
     };
 
     final Shape originalClip = g.getClip();
 
-    float clipStartX = (float)PaintUtil.alignToInt(p2x > editor.getContentComponent().getInsets().left ? p2x - caretShift : p2x,
-                                                   g, PaintUtil.RoundingMode.FLOOR);
     float clipEndX = (float)PaintUtil.alignToInt(p2x + width2 - caretShift + caretWidth,
                                                  g, PaintUtil.RoundingMode.CEIL);
     if (clipEndX > editor.getContentComponent().getWidth()) {
       // we cannot paint beyond component bounds (this will go beyond dev clip in graphics anyway)
-      return;
+      return false;
     }
 
     g.setClip(new Rectangle2D.Float(clipStartX, p2y, clipEndX - clipStartX, lineHeight));
-    // at the moment, lines in editor are not aligned to dev pixel grid along Y axis, when fractional scale is used,
-    // so double buffering is disabled (as it might not produce the same result as direct painting, and will case text jitter)
-    if (DOUBLE_BUFFERING.asBoolean() && !PaintUtil.isFractionalScale(g.getTransform())) {
-      paintWithDoubleBuffering(g, painter);
+    EditorRegistry registry = EditorRegistry.current();
+    if (registry.isZeroLatencyDoubleBufferingEnabled()) {
+      paintBuffered(g, painter);
     }
     else {
       painter.accept(g);
@@ -250,30 +280,127 @@ public final class ImmediatePainter {
 
     g.setClip(originalClip);
 
-    if (PIPELINE_FLUSH.asBoolean()) {
+    if (registry.isZeroLatencyPipelineFlushEnabled()) {
       Toolkit.getDefaultToolkit().sync();
     }
 
-    if (DEBUG.asBoolean()) {
+    if (registry.isZeroLatencyDebugEnabled()) {
       pause();
+    }
+    return true;
+  }
+
+  /**
+   * Whether this painter can draw text with these attributes. It draws with the editor fonts only, so it skips font families.
+   */
+  private static boolean canRender(final TextAttributes attributes) {
+    return (attributes.getEffectType() != EffectType.BOXED || attributes.getEffectColor() == null) &&
+           attributes.getFontFamilies() == null;
+  }
+
+  /**
+   * Whether this painter can draw these backgrounds of the previous character, the typed character and the area after the
+   * line end. It fills straight rectangles, so it skips a change of the background color while the editor rounds the
+   * highlighting. It paints no stub, so while the editor ends the highlighting at the text, it skips a highlighter
+   * background over the line break and a syntax background of the typed character.
+   */
+  private static boolean canRenderBackgrounds(
+    EditorImpl editor,
+    TextAttributes previous,
+    TextAttributes typed,
+    AfterLineEnd afterLineEnd,
+    @Nullable Color typedSyntaxBackground,
+    Color defaultBackground
+  ) {
+    if (editor.isHuggingHighlighting()
+        && (afterLineEnd.exactRangeBackground()
+            || isSyntaxBackground(editor, typedSyntaxBackground, defaultBackground))) {
+      return false;
+    }
+    if (!editor.isRoundedHighlighting()) {
+      return true;
+    }
+    Color background = typed.getBackgroundColor();
+    return background.equals(previous.getBackgroundColor()) && background.equals(afterLineEnd.background());
+  }
+
+  /**
+   * Says that the lexer gives this color as a background that differs from the scheme background and from
+   * {@code defaultBackground}, the background of the editor.
+   */
+  private static boolean isSyntaxBackground(EditorImpl editor, @Nullable Color color, Color defaultBackground) {
+    return color != null && !DefaultBackgrounds.of(editor, defaultBackground).isDefault(color);
+  }
+
+  /**
+   * The background after the line end, and whether a background of an {@link HighlighterTargetArea#EXACT_RANGE}
+   * highlighter covers the line break.
+   */
+  private record AfterLineEnd(Color background, boolean exactRangeBackground) {
+  }
+
+  /**
+   * Paints through a buffer. Java2D paints into the buffer with the pipeline that it uses for the Swing back buffer of the
+   * normal paint. Paints directly at a fractional scale when the pipeline of the editor is accelerated.
+   */
+  private void paintBuffered(Graphics2D graphics, Consumer<? super Graphics2D> painter) {
+    Rectangle bounds = graphics.getClipBounds();
+    createOrUpdateImageBuffer(myEditor.getComponent(), graphics, bounds.getSize());
+    if (!PaintUtil.isFractionalScale(graphics.getTransform())) {
+      paintWithDoubleBuffering(graphics, bounds, painter);
+    }
+    else if (isAccelerated(myImage)) {
+      // the lines are not aligned to device pixels along the Y axis, so a buffer in user space shifts the text,
+      // and a buffer in device pixels paints with the software pipeline
+      painter.accept(graphics);
+    }
+    else {
+      paintWithDeviceBuffering(graphics, painter);
     }
   }
 
-  private static boolean canRender(final TextAttributes attributes) {
-    return attributes.getEffectType() != EffectType.BOXED || attributes.getEffectColor() == null;
-  }
-
-  private void paintWithDoubleBuffering(final Graphics2D graphics, final Consumer<? super Graphics2D> painter) {
-    final Rectangle bounds = graphics.getClipBounds();
-
-    createOrUpdateImageBuffer(myEditor.getComponent(), graphics, bounds.getSize());
-
+  private void paintWithDoubleBuffering(Graphics2D graphics, Rectangle bounds, Consumer<? super Graphics2D> painter) {
     PaintUtil.use((Graphics2D)myImage.getGraphics(), imageGraphics -> {
       imageGraphics.translate(-bounds.x, -bounds.y);
       painter.accept(imageGraphics);
     });
-
     StartupUiUtil.drawImage(graphics, myImage, bounds.x, bounds.y, null);
+  }
+
+  /**
+   * Paints into an opaque buffer in device pixels, and copies the buffer to {@code graphics}. Only the copy reaches
+   * {@code graphics}. Java2D paints into the buffer with the software pipeline. It uses the same pipeline for the Swing back
+   * buffer when the pipeline of the editor is not accelerated.
+   */
+  private void paintWithDeviceBuffering(Graphics2D graphics, Consumer<? super Graphics2D> painter) {
+    AffineTransform transform = graphics.getTransform();
+    Rectangle bounds = transform.createTransformedShape(graphics.getClip()).getBounds();
+    if (myDeviceImage == null || !isLargeEnough(myDeviceImage, bounds.getSize())) {
+      myDeviceImage = ImageUtil.createImage(
+        ScaleContext.createIdentity(),
+        bounds.width,
+        bounds.height,
+        BufferedImage.TYPE_INT_RGB,
+        PaintUtil.RoundingMode.ROUND
+      );
+    }
+    BufferedImage image = myDeviceImage;
+    PaintUtil.use(image.createGraphics(), imageGraphics -> {
+      imageGraphics.translate(-bounds.x, -bounds.y);
+      imageGraphics.transform(transform);
+      painter.accept(imageGraphics);
+    });
+    PaintUtil.useCopy(graphics, deviceGraphics -> {
+      deviceGraphics.setTransform(new AffineTransform());
+      deviceGraphics.drawImage(image, bounds.x, bounds.y, null);
+    });
+  }
+
+  /**
+   * Whether Java2D paints into {@code image} with an accelerated pipeline.
+   */
+  private static boolean isAccelerated(Image image) {
+    return image instanceof VolatileImage volatileImage && volatileImage.getCapabilities().isAccelerated();
   }
 
   private void createOrUpdateImageBuffer(final JComponent component, final Graphics2D graphics, final Dimension size) {
@@ -353,14 +480,24 @@ public final class ImmediatePainter {
     return caretColor == null ? new JBColor(Gray._0, Gray._255) : caretColor;
   }
 
-  private static void updateAttributes(final EditorImpl editor, final int offset, final List<? extends TextAttributes> attributes) {
+  private static AfterLineEnd updateAttributes(
+    final EditorImpl editor,
+    final int offset,
+    final List<? extends TextAttributes> attributes,
+    final Color defaultBackground
+  ) {
     final List<RangeHighlighterEx> list1 = new ArrayList<>();
     final List<RangeHighlighterEx> list2 = new ArrayList<>();
+    final List<RangeHighlighterEx> afterLineEndHighlighters = new ArrayList<>();
 
     final Processor<RangeHighlighterEx> processor = highlighter -> {
       if (!highlighter.isValid()) return true;
 
       final boolean isLineHighlighter = highlighter.getTargetArea() == HighlighterTargetArea.LINES_IN_RANGE;
+
+      if (isLineHighlighter || highlighter.getEndOffset() > offset) {
+        afterLineEndHighlighters.add(highlighter);
+      }
 
       if (isLineHighlighter || highlighter.getStartOffset() < offset) {
         list1.add(highlighter);
@@ -375,16 +512,29 @@ public final class ImmediatePainter {
     };
 
     editor.getFilteredDocumentMarkupModel().processRangeHighlightersOverlappingWith(Math.max(0, offset - 1), offset, processor);
-    editor.getMarkupModel().processRangeHighlightersOverlappingWith(Math.max(0, offset - 1), offset, processor);
+    editor.getEditorModel().getEditorMarkupModel().processRangeHighlightersOverlappingWith(Math.max(0, offset - 1), offset, processor);
 
-    updateAttributes(editor, attributes.get(0), list1);
-    updateAttributes(editor, attributes.get(1), list2);
+    updateAttributes(editor, attributes.get(0), list1, defaultBackground);
+    updateAttributes(editor, attributes.get(1), list2, defaultBackground);
+    var afterLineEndAttributes = new TextAttributes();
+    updateAttributes(editor, afterLineEndAttributes, afterLineEndHighlighters, defaultBackground);
+    boolean exactRangeBackground = false;
+    for (RangeHighlighterEx highlighter : afterLineEndHighlighters) {
+      if (highlighter.getTargetArea() == HighlighterTargetArea.EXACT_RANGE) {
+        TextAttributes highlighterAttributes = highlighter.getTextAttributes(editor.getColorsScheme());
+        if (highlighterAttributes != null && highlighterAttributes.getBackgroundColor() != null) {
+          exactRangeBackground = true;
+        }
+      }
+    }
+    return new AfterLineEnd(afterLineEndAttributes.getBackgroundColor(), exactRangeBackground);
   }
 
   // TODO Unify with com.intellij.openapi.editor.impl.view.IterationState.setAttributes
   private static void updateAttributes(final EditorImpl editor,
                                        final TextAttributes attributes,
-                                       final List<? extends RangeHighlighterEx> highlighters) {
+                                       final List<? extends RangeHighlighterEx> highlighters,
+                                       final Color defaultBackground) {
     if (highlighters.size() > 1) {
       ContainerUtil.quickSort(highlighters, IterationState.createByLayerThenByAttributesComparator(editor.getColorsScheme()));
     }
@@ -429,7 +579,8 @@ public final class ImmediatePainter {
     Color background = null;
     Color effect = null;
     EffectType effectType = null;
-    int fontType = 0;
+    int fontType = Font.PLAIN;
+    FontFamilies fontFamilies = null;
 
     for (int i = 0; i < cachedAttributes.size(); i++) {
       TextAttributes attrs = cachedAttributes.get(i);
@@ -446,6 +597,10 @@ public final class ImmediatePainter {
         fontType = attrs.getFontType();
       }
 
+      if (fontFamilies == null) {
+        fontFamilies = attrs.getFontFamilies();
+      }
+
       if (effect == null) {
         effect = attrs.getEffectColor();
         effectType = attrs.getEffectType();
@@ -453,12 +608,13 @@ public final class ImmediatePainter {
     }
 
     if (foreground == null) foreground = editor.getForegroundColor();
-    if (background == null) background = editor.getBackgroundColor();
+    if (background == null) background = defaultBackground;
     if (effectType == null) effectType = EffectType.BOXED;
     TextAttributes defaultAttributes = editor.getColorsScheme().getAttributes(HighlighterColors.TEXT);
     if (fontType == Font.PLAIN) fontType = defaultAttributes == null ? Font.PLAIN : defaultAttributes.getFontType();
 
     Objects.requireNonNull(attributes).setAttributes(foreground, background, effect, null, effectType, fontType);
+    attributes.setFontFamilies(fontFamilies);
   }
 
   private static void pause() {

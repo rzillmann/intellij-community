@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-jsvg-jsvg"],
     runtime_deps = ["@lib//:libraries-jsvg-jsvg"],
 )
-
-jvm_library(
-    name = "jsvg_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.jsvg",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-jsvg-jsvg"],
-    runtime_deps = [":jsvg"],
-)
 ### auto-generated section `build intellij.libraries.jsvg` end
 
 ### auto-generated section `iml intellij.libraries.jsvg` start
-exports_files(
-    [
-        "intellij.libraries.jsvg.iml",
-        "resources/intellij.libraries.jsvg.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.jsvg",
+    descriptors = ["resources/intellij.libraries.jsvg.xml"],
+    target = "jsvg",
 )
 ### auto-generated section `iml intellij.libraries.jsvg` end

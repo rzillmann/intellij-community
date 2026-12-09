@@ -5,8 +5,6 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.Disposable
-import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.ui.EditorTextField
@@ -15,8 +13,8 @@ import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.UIUtil
 import com.jetbrains.python.PyBundle
+import com.jetbrains.python.PyPsiElementFactory
 import com.jetbrains.python.PythonFileType
-import com.jetbrains.python.psi.impl.PyExpressionCodeFragmentImpl
 import com.jetbrains.python.run.AbstractPyCommonOptionsForm
 import com.jetbrains.python.run.AbstractPythonRunConfiguration
 import com.jetbrains.python.run.PyCommonOptionsFormData
@@ -29,14 +27,9 @@ internal class PyConsoleSpecificOptionsPanel(private val project: Project) {
   private lateinit var editorTextField: EditorTextField
   private lateinit var commonOptionsForm: AbstractPyCommonOptionsForm
 
-  // Owns the SDK-table subscription set up by `commonOptionsForm.subscribe`; disposed in `disposeUIResources`.
-  private val uiDisposable: Disposable = Disposer.newDisposable()
-
   fun createPanel(optionsProvider: PyConsoleOptions.PyConsoleSettings): JComponent {
     consoleSettings = optionsProvider
-    commonOptionsForm = PyCommonOptionsFormFactory.getInstance().createForm(createCommonOptionsFormData(project)).also {
-      it.subscribe(uiDisposable)
-    }
+    commonOptionsForm = PyCommonOptionsFormFactory.getInstance().createForm(createCommonOptionsFormData(project))
     editorTextField = createEditorTextField(optionsProvider.myCustomStartScript)
 
     return createPanel()
@@ -53,10 +46,6 @@ internal class PyConsoleSpecificOptionsPanel(private val project: Project) {
   fun reset() {
     UIUtil.invokeLaterIfNeeded { editorTextField.text = consoleSettings.myCustomStartScript }
     consoleSettings.reset(project, commonOptionsForm)
-  }
-
-  fun disposeUIResources() {
-    Disposer.dispose(uiDisposable)
   }
 
   private fun createPanel(): DialogPanel {
@@ -98,7 +87,7 @@ internal class PyConsoleSpecificOptionsPanel(private val project: Project) {
   }
 
   private fun createDocument(project: Project, text: String): Document {
-    val fragment = PyExpressionCodeFragmentImpl(project, "start_script.py", text.trim(), true)
+    val fragment = PyPsiElementFactory.getInstance().createExpressionCodeFragment(project, "start_script.py", text.trim(), true)
     return requireNotNull(PsiDocumentManager.getInstance(project).getDocument(fragment))
   }
 }

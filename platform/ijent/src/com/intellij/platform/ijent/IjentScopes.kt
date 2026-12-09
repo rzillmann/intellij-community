@@ -12,7 +12,9 @@ import com.intellij.platform.eel.EelUnavailableException
 import com.intellij.platform.eel.SafeDeferred
 import com.intellij.platform.eel.toSafeDeferred
 import com.intellij.platform.ijent.spi.IjentThreadPool
+import com.intellij.platform.util.annotations.VisibleToClasses
 import com.intellij.platform.util.coroutines.childScope
+import com.intellij.util.causeChain
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -93,7 +95,7 @@ class ParentOfIjentScopes(val s: CoroutineScope) {
     // `invokeOnCompletion` is `@InternalCoroutinesApi`, and it is documented as "shouldn't be used by anyone",
     // but it's used in >20 other places in the repository, and "clean" alternatives are worse.
     ijentJob.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { error ->
-      val rootCause = error?.causeSequence()?.find { it !is CancellationException }
+      val rootCause = error?.causeChain()?.find { it !is CancellationException }
       if (rootCause is Exception) {
         ijentScope.handleSessionError(rootCause)
       }
@@ -102,7 +104,7 @@ class ParentOfIjentScopes(val s: CoroutineScope) {
     // It completes only when the scope ends without an exit reason. This happens only after an `Error`, for example `OutOfMemoryError`.
     val fatalError = CompletableDeferred<Throwable>()
     ijentJob.invokeOnCompletion { error ->
-      when (val rootCause = error?.causeSequence()?.find { it !is CancellationException }) {
+      when (val rootCause = error?.causeChain()?.find { it !is CancellationException }) {
         null -> {
           // A cancelled session boundary scope means that the parent is cancelled. It is a normal shutdown, not a bug.
           if (error != null && !sessionBoundaryScope.coroutineContext.job.isCancelled) {
@@ -254,7 +256,7 @@ class IjentScope internal constructor(
     }
 
     /** The scope fails because of a symptom, and the resolver waits for a root cause. */
-    class Destroying(override val exitReasonAwaiter: CompletableDeferred<Exception>) : Pending {
+    class Destroying(override val exitReasonAwaiter: CompletableDeferred<Exception>, val symptom: Exception) : Pending {
       override fun toString(): String = "destroying"
     }
 
@@ -333,10 +335,9 @@ class IjentScope internal constructor(
   }
 
   /**
-   * Awaits the canonical exit reason for at most [timeout].
+   * Awaits the canonical exit reason for at most [timeout]. If the resolver still waits, returns the first symptom instead.
    *
-   * Returns `null` if the reason has not been resolved within the bound, so boundary code can fall back to its
-   * default behavior without blocking indefinitely.
+   * Returns `null` if neither an exit reason nor a symptom is known within the bound.
    *
    * Returns `null` immediately if the IJent scope is not shutting down.
    * The scope shuts down when it is not active, or when [destroy] was called.
@@ -364,7 +365,11 @@ class IjentScope internal constructor(
     val exitReason = when (val current = state.get()) {
       is State.Destroyed -> current.exitReason
       is State.Active if (s.coroutineContext.job.isActive) -> null
-      is State.Pending -> awaitExitReason(timeout, callerJob)
+      is State.Pending -> awaitExitReason(timeout, callerJob) ?: when (val latest = state.get()) {
+        is State.Active -> null
+        is State.Destroying -> latest.symptom
+        is State.Destroyed -> latest.exitReason
+      }
     }
     return when (exitReason) {
       null -> null
@@ -503,7 +508,7 @@ class IjentScope internal constructor(
    */
   private fun preferCallerError(exitReasonCopy: Exception, callerErr: Exception): Exception {
     val exitReason = exitReasonCopy.cause ?: return exitReasonCopy
-    return if (callerErr.causeSequence().drop(1).any { it === exitReason }) callerErr else exitReasonCopy
+    return if (callerErr.causeChain().drop(1).any { it === exitReason }) callerErr else exitReasonCopy
   }
 
   /**
@@ -562,7 +567,7 @@ class IjentScope internal constructor(
     while (true) {
       when (val current = state.get()) {
         is State.Active -> {
-          if (state.compareAndSet(current, State.Destroying(current.exitReasonAwaiter))) {
+          if (state.compareAndSet(current, State.Destroying(current.exitReasonAwaiter, err))) {
             break
           }
         }
@@ -632,6 +637,13 @@ suspend fun IjentScope.resolveExitReasonNonCancellable(
  * Unlike [IjentScope], cancelling [s] directly is allowed.
  */
 @Internal
+@VisibleToClasses(
+  "com.intellij.platform.ijent.impl.base.GrpcIjentChildPosixProcess",
+  "com.intellij.platform.ijent.impl.base.GrpcIjentChildProcessDelegate",
+  "com.intellij.platform.ijent.impl.base.GrpcIjentChildProcessKt",
+  "com.intellij.platform.ijent.impl.base.GrpcIjentChildWindowsProcess",
+  "com.intellij.platform.ijent.impl.base.GrpcIjentExecApiDelegate",
+)
 class IjentChildProcessScope(val ijentScope: IjentScope) {
   /** Intended for usage in coroutine names, toString(), etc. */
   val label: String = "IjentChildProcess #${childProcessCounter.getAndIncrement()}"
@@ -667,11 +679,6 @@ fun <T> IjentScope.asyncSafeInParent(
   block: suspend CoroutineScope.() -> T,
 ): SafeDeferred<T> {
   return toSafeDeferred(parent.s.async(context, start, block))
-}
-
-@PublishedApi
-internal fun Throwable.causeSequence(): Sequence<Throwable> {
-  return generateSequence(this, Throwable::cause)
 }
 
 private fun Job.containsJob(job: Job): Boolean {

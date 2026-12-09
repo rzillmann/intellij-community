@@ -14,7 +14,6 @@ import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.platform.konan.NativePlatformWithTarget
 import org.jetbrains.kotlin.platform.konan.isNative
 import org.jetbrains.kotlin.tooling.core.toKotlinVersion
-import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 import java.io.File
 
 internal fun PrinterContext.foldKonanDist(orderEntries: List<String>, module: Module): List<String> {
@@ -34,7 +33,8 @@ internal fun PrinterContext.foldKonanDist(orderEntries: List<String>, module: Mo
 
     // Some expected content were unmatched, bail out
     if (expectedContent.isNotEmpty()) {
-        error("Expected Native distribution stub for $platform contains more entries then actual: ${expectedContent}")
+        error("Expected Native distribution stub for $platform in ${module.name} module contains more entries then actual: ${expectedContent}. " +
+                "Enabled targets: ${ENABLED_TARGETS.joinToString(", ") { it.name }}")
     }
 
     val stubEntry = NATIVE_DISTRIBUTION_STUB_ENTRY
@@ -80,11 +80,11 @@ private fun PrinterContext.expectedKonanDistForFamily(family: Family, konanTarge
 
     val additionalPathForOldImportTestData = if (newImportFlag == "false") "oldImport" else "."
     val moreSpecificDist = File(PATH_TO_EXPECTED_KONAN_DIST_CONTENTS.resolve(additionalPathForOldImportTestData),
-                                family.name.toLowerCaseAsciiOnly() + "-$versionClassifier.txt")
+                                family.name.lowercase() + "-$versionClassifier.txt")
         .takeIf { it.exists() }
 
     val defaultDist = File(PATH_TO_EXPECTED_KONAN_DIST_CONTENTS.resolve(additionalPathForOldImportTestData),
-                           family.name.toLowerCaseAsciiOnly() + ".txt")
+                           family.name.lowercase() + ".txt")
 
     val chosenDist = moreSpecificDist ?: defaultDist
     check(chosenDist.exists()) {

@@ -157,6 +157,26 @@ public abstract class JsKotlinKmpCompletionTestGenerated extends AbstractKotlinK
             runTest("../../completion/testData/basic/common/annotations/OnlyCompileTimeConstants4.kt");
         }
 
+        @TestMetadata("OnlyCompileTimeConstants5.kt")
+        public void testOnlyCompileTimeConstants5() throws Exception {
+            runTest("../../completion/testData/basic/common/annotations/OnlyCompileTimeConstants5.kt");
+        }
+
+        @TestMetadata("OnlyCompileTimeConstants6.kt")
+        public void testOnlyCompileTimeConstants6() throws Exception {
+            runTest("../../completion/testData/basic/common/annotations/OnlyCompileTimeConstants6.kt");
+        }
+
+        @TestMetadata("OnlyCompileTimeConstants7.kt")
+        public void testOnlyCompileTimeConstants7() throws Exception {
+            runTest("../../completion/testData/basic/common/annotations/OnlyCompileTimeConstants7.kt");
+        }
+
+        @TestMetadata("OnlyCompileTimeConstants8.kt")
+        public void testOnlyCompileTimeConstants8() throws Exception {
+            runTest("../../completion/testData/basic/common/annotations/OnlyCompileTimeConstants8.kt");
+        }
+
         @TestMetadata("ParameterAnnotation1.kt")
         public void testParameterAnnotation1() throws Exception {
             runTest("../../completion/testData/basic/common/annotations/ParameterAnnotation1.kt");
@@ -1044,6 +1064,64 @@ public abstract class JsKotlinKmpCompletionTestGenerated extends AbstractKotlinK
         @TestMetadata("SingleConstructor.kt")
         public void testSingleConstructor() throws Exception {
             runTest("../../completion/testData/basic/common/constructor/SingleConstructor.kt");
+        }
+    }
+
+    @RunWith(JUnit3RunnerWithInners.class)
+    @TestMetadata("../../completion/testData/basic/common/contextArguments")
+    public static class ContextArguments extends AbstractKotlinKmpCompletionTest {
+        @java.lang.Override
+        public KMPTestPlatform getTestPlatform() {
+            return KMPTestPlatform.Js;
+        }
+
+        private void runTest(String testDataFilePath) throws Exception {
+            KotlinTestUtils.runTest(this::doTest, this, testDataFilePath);
+        }
+
+        @TestMetadata("EnclosingContextParameter.kt")
+        public void testEnclosingContextParameter() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/EnclosingContextParameter.kt");
+        }
+
+        @TestMetadata("GenericContextParameter.kt")
+        public void testGenericContextParameter() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/GenericContextParameter.kt");
+        }
+
+        @TestMetadata("MultipleContextArguments.kt")
+        public void testMultipleContextArguments() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/MultipleContextArguments.kt");
+        }
+
+        @TestMetadata("NoContextArguments.kt")
+        public void testNoContextArguments() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/NoContextArguments.kt");
+        }
+
+        @TestMetadata("NullableContextArgument.kt")
+        public void testNullableContextArgument() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/NullableContextArgument.kt");
+        }
+
+        @TestMetadata("ShadowedByMissingContext.kt")
+        public void testShadowedByMissingContext() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/ShadowedByMissingContext.kt");
+        }
+
+        @TestMetadata("SubstitutedContextParameter.kt")
+        public void testSubstitutedContextParameter() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/SubstitutedContextParameter.kt");
+        }
+
+        @TestMetadata("SubtypeContextArgument.kt")
+        public void testSubtypeContextArgument() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/SubtypeContextArgument.kt");
+        }
+
+        @TestMetadata("WithReceiver.kt")
+        public void testWithReceiver() throws Exception {
+            runTest("../../completion/testData/basic/common/contextArguments/WithReceiver.kt");
         }
     }
 
@@ -2687,6 +2765,21 @@ public abstract class JsKotlinKmpCompletionTestGenerated extends AbstractKotlinK
             runTest("../../completion/testData/basic/common/parameterNameAndType/NotImportedJava.kt");
         }
 
+        @TestMetadata("NotInBlockCommentAfterFunctionParameter.kt")
+        public void testNotInBlockCommentAfterFunctionParameter() throws Exception {
+            runTest("../../completion/testData/basic/common/parameterNameAndType/NotInBlockCommentAfterFunctionParameter.kt");
+        }
+
+        @TestMetadata("NotInCommentAfterConstructorParameter.kt")
+        public void testNotInCommentAfterConstructorParameter() throws Exception {
+            runTest("../../completion/testData/basic/common/parameterNameAndType/NotInCommentAfterConstructorParameter.kt");
+        }
+
+        @TestMetadata("NotInCommentAfterFunctionParameter.kt")
+        public void testNotInCommentAfterFunctionParameter() throws Exception {
+            runTest("../../completion/testData/basic/common/parameterNameAndType/NotInCommentAfterFunctionParameter.kt");
+        }
+
         @TestMetadata("ParametersInFile.kt")
         public void testParametersInFile() throws Exception {
             runTest("../../completion/testData/basic/common/parameterNameAndType/ParametersInFile.kt");
@@ -3380,6 +3473,11 @@ public abstract class JsKotlinKmpCompletionTestGenerated extends AbstractKotlinK
             runTest("../../completion/testData/basic/common/smartCastType/DifferentReceiver.kt");
         }
 
+        @TestMetadata("ExplicitCompanionQualifier.kt")
+        public void testExplicitCompanionQualifier() throws Exception {
+            runTest("../../completion/testData/basic/common/smartCastType/ExplicitCompanionQualifier.kt");
+        }
+
         @TestMetadata("FunctionReturnType.kt")
         public void testFunctionReturnType() throws Exception {
             runTest("../../completion/testData/basic/common/smartCastType/FunctionReturnType.kt");
@@ -3403,6 +3501,11 @@ public abstract class JsKotlinKmpCompletionTestGenerated extends AbstractKotlinK
         @TestMetadata("LocalVariable.kt")
         public void testLocalVariable() throws Exception {
             runTest("../../completion/testData/basic/common/smartCastType/LocalVariable.kt");
+        }
+
+        @TestMetadata("NestedObjectQualifier.kt")
+        public void testNestedObjectQualifier() throws Exception {
+            runTest("../../completion/testData/basic/common/smartCastType/NestedObjectQualifier.kt");
         }
 
         @TestMetadata("NoExpectedType.kt")

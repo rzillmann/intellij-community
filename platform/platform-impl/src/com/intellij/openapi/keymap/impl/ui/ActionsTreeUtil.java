@@ -51,13 +51,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public final class ActionsTreeUtil {
   private static final Logger LOG = Logger.getInstance(ActionsTreeUtil.class);
 
-  private static final Set<String> ourBrokenActions = new HashSet<>();
+  private static final Set<String> ourBrokenActions = ConcurrentHashMap.newKeySet();
 
 
   private ActionsTreeUtil() {
@@ -74,16 +75,18 @@ public final class ActionsTreeUtil {
         Presentation presentation2 = action2 == null ? null : action2.getTemplatePresentation();
         String text2 = presentation2 == null ? null : presentation2.getText();
         if (StringUtil.isEmpty(text2)) {
-          LOG.warn("No text in '" + actionId + "' template presentation" +
-                   (boundSourceId != null ? " (bound by " + boundSourceId + ")" : "") +
-                   ". Showing its action-id instead");
+          if (LOG.isDebugEnabled()) {
+            LOG.debug("No text in '" + actionId + "' template presentation" +
+                      (boundSourceId != null ? " (bound by " + boundSourceId + ")" : "") +
+                      ". Showing its action-id instead");
+          }
         }
         else {
           LOG.info("No text in '" + actionId + "' stub template presentation" +
                    (boundSourceId != null ? " (bound by " + boundSourceId + ")" : "") +
                    ". Creating its instance");
         }
-        return presentation2;
+        return presentation2 != null ? presentation2 : presentation;
       }
     }
     return presentation;
@@ -97,6 +100,20 @@ public final class ActionsTreeUtil {
     else {
       return presentation;
     }
+  }
+
+  @Internal
+  public static @NotNull List<String> getStubIdsToInstantiate() {
+    ActionManager actionManager = ActionManager.getInstance();
+    List<String> result = new ArrayList<>();
+    for (String actionId : actionManager.getActionIdList("")) {
+      if (ourBrokenActions.contains(actionId)) continue;
+      AnAction action = actionManager.getActionOrStub(actionId);
+      if (action instanceof ActionStubBase && StringUtil.isEmpty(action.getTemplatePresentation().getText())) {
+        result.add(actionId);
+      }
+    }
+    return result;
   }
 
   public static @NotNull Map<String, String> createPluginActionsMap() {
@@ -314,7 +331,7 @@ public final class ActionsTreeUtil {
   public static String getTextToCompare(@NotNull String id) {
     Presentation presentation = getTemplatePresentation(id, null);
     String text = presentation == null ? null : presentation.getText();
-    return text == null ? id : text;
+    return StringUtil.isEmpty(text) ? id : text;
   }
 
   public static DefaultMutableTreeNode createNode(Group group) {

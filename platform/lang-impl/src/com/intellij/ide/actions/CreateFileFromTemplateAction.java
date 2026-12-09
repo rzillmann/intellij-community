@@ -4,6 +4,7 @@ package com.intellij.ide.actions;
 import com.intellij.ide.fileTemplates.FileTemplate;
 import com.intellij.ide.fileTemplates.FileTemplateManager;
 import com.intellij.ide.fileTemplates.FileTemplateUtil;
+import com.intellij.ide.fileTemplates.PreparedFileTemplate;
 import com.intellij.ide.fileTemplates.actions.CreateFromTemplateActionBase;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.internal.statistic.collectors.fus.fileTypes.FileTypeUsageCounterCollector;
@@ -27,6 +28,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.function.Supplier;
 
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
+
 public abstract class CreateFileFromTemplateAction extends CreateFromTemplateAction<PsiFile> {
 
   protected CreateFileFromTemplateAction() {
@@ -42,6 +45,17 @@ public abstract class CreateFileFromTemplateAction extends CreateFromTemplateAct
                                       @NotNull Supplier<String> dynamicDescription,
                                       @Nullable Icon icon) {
     super(dynamicText, dynamicDescription, icon);
+  }
+
+  /**
+   * Runs {@link #createFile} on the EDT in a command without a write action, so the template is merged under a progress
+   * and {@link #createFileFromTemplate} takes a write command only to create the file.
+   * A subclass that modifies PSI or VFS in {@code createFile} by other means takes the write action itself;
+   * returning {@code true} runs {@code createFile} in a write action, where the template is merged on the EDT.
+   */
+  @Override
+  public boolean startInWriteAction() {
+    return false;
   }
 
   protected PsiFile createFileFromTemplate(final String name, final FileTemplate template, final PsiDirectory dir) {
@@ -83,8 +97,11 @@ public abstract class CreateFileFromTemplateAction extends CreateFromTemplateAct
       Properties templateProperties = FileTemplateManager.getInstance(dir.getProject()).getDefaultProperties();
       templateProperties.putAll(extraTemplateProperties);
 
-      PsiFile psiFile = FileTemplateUtil.createFromTemplate(template, name, templateProperties, dir)
-        .getContainingFile();
+      String fileName = name;
+      PsiDirectory directory = dir;
+      PreparedFileTemplate prepared = FileTemplateUtil.computeUnderModalProgress(
+        project, () -> FileTemplateUtil.prepareFromTemplate(template, fileName, templateProperties, directory));
+      PsiFile psiFile = FileTemplateUtil.createFromPreparedTemplate(prepared).getContainingFile();
       SmartPsiElementPointer<PsiFile> pointer = SmartPointerManager.getInstance(project).createSmartPsiElementPointer(psiFile);
 
       VirtualFile virtualFile = psiFile.getVirtualFile();
@@ -106,12 +123,13 @@ public abstract class CreateFileFromTemplateAction extends CreateFromTemplateAct
       }
     }
     catch (ParseException e) {
-      throw new IncorrectOperationException("Error parsing Velocity template: " + e.getMessage(), (Throwable)e);
+      throw new IncorrectOperationException("Error parsing Velocity template: " + e.getMessage(), e);
     }
     catch (IncorrectOperationException e) {
       throw e;
     }
     catch (Exception e) {
+      rethrowControlFlowException(e);
       Logger.getInstance(CreateFileFromTemplateAction.class).error(e);
     }
 

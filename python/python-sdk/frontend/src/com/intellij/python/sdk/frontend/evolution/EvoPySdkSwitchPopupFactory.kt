@@ -34,9 +34,12 @@ import com.intellij.python.sdk.common.evolution.EvoNodeStats
 import com.intellij.python.sdk.common.evolution.PyEvoWidgetCollector
 import com.intellij.python.sdk.common.evolution.evoRpc
 import com.intellij.python.sdk.common.evolution.evoRpcOrNull
+import com.intellij.python.sdk.common.evolution.requestEvoAssociatedInterpreters
 import com.intellij.python.sdk.common.evolution.requestEvoCurrentRecreate
 import com.intellij.python.sdk.common.evolution.requestEvoNode
 import com.intellij.python.sdk.frontend.PySdkFrontendBundle
+import com.intellij.python.sdk.frontend.evolution.components.EvoTreeMessageLeafElement
+import com.intellij.python.sdk.frontend.evolution.components.State
 import com.intellij.python.sdk.frontend.evolution.components.EvoBasePythonPanel
 import com.intellij.python.sdk.frontend.evolution.components.EvoErrorException
 import com.intellij.python.sdk.frontend.evolution.components.EvoLoadedNode
@@ -60,6 +63,17 @@ import javax.swing.Icon
 import com.intellij.python.sdk.common.evolution.requestEvoShowToolProcessOutput
 import kotlinx.coroutines.launch
 import com.intellij.openapi.util.text.StringUtil
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.ui.Messages
+import com.intellij.platform.ide.progress.withBackgroundProgress
+import com.intellij.python.pytools.common.FusId
+import com.intellij.python.pytools.common.PyToolApi
+import com.intellij.python.pytools.common.PyToolOperationResultDto
+import com.intellij.python.pytools.common.PyToolRequest
+import com.intellij.python.sdk.common.evolution.EvoToolActionDto
+import com.intellij.python.sdk.frontend.evolution.components.EvoTreeToolActionLeafElement
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val managePackagesAction = object : AnAction(
   { PySdkFrontendBundle.message("evo.sdk.python.packaging.interpreter.widget.manage.packages") },
@@ -102,18 +116,30 @@ private fun EvoLeafDto.toStubAction(): AnAction = object : AnAction({ title }, {
 /** Synthetic node id for the "Shortcuts" autoconfigure rows (the backend ignores it for a [EvoRowAction.Autoconfigure] ref). */
 private const val SHORTCUTS_NODE_ID: String = EvoNodeIds.SHORTCUTS
 
-/** The project's Python interpreter settings page, matched by id the way `ShowSettingsUtil` matches one. */
-private const val PY_INTERPRETER_CONFIGURABLE_ID: String = "com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable"
-
 /**
- * The redesigned "Workspace Structure" / "Project Structure" page (PY-89840). Duplicated as a
- * string literal on purpose: `intellij.python.sdk.frontend` has no back-dependency on the
- * `intellij.pycharm.community.ide.impl` module that owns `PyWorkspaceStructureConfigurable`, so
- * we address it the same way `ShowSettingsUtil` does — by its configurable id. Keep in sync with
- * `PyWorkspaceStructureConfigurable.ID`.
+ * The Workspace page, where each module of a Python project sets its interpreter (PY-89840). A string literal on
+ * purpose: `intellij.python.sdk.frontend` has no dependency on `intellij.python.community.impl`, which owns the page,
+ * so it addresses the page by its id, as `ShowSettingsUtil` does. Keep in sync with `PY_WORKSPACE_CONFIGURABLE_ID`.
  */
 private const val PY_WORKSPACE_STRUCTURE_CONFIGURABLE_ID: String =
   "com.intellij.pycharm.community.ide.impl.configuration.interpreter.PyWorkspaceStructureConfigurable"
+
+/**
+ * Updates [tool] as Settings | Python | Package Managers does, and reports a failure in a dialog. The next load of a node
+ * asks the tool again, so a node that failed because the tool was too old lists its environments then.
+ */
+private suspend fun upgradeTool(project: Project, tool: FusId) {
+  val result = withBackgroundProgress(project, PySdkFrontendBundle.message("evo.sdk.status.bar.popup.tool.upgrade.progress", tool.value)) {
+    PyToolApi.getInstance().upgrade(PyToolRequest(project.projectId(), tool))
+  }
+  when (result) {
+    is PyToolOperationResultDto.Success -> Unit
+    is PyToolOperationResultDto.Failure -> withContext(Dispatchers.EDT) {
+      @NlsSafe val message = result.message
+      Messages.showErrorDialog(project, message, PySdkFrontendBundle.message("evo.sdk.status.bar.popup.tool.upgrade.error.title", tool.value))
+    }
+  }
+}
 
 @ApiStatus.Internal
 class EvoPySdkSwitchPopupFactory(
@@ -125,28 +151,39 @@ class EvoPySdkSwitchPopupFactory(
   /** Display name of the workspace it takes part in, or `null` when it is standalone — see [popupTitle]. */
   val workspaceRootName: @NlsSafe String?,
   val currentInterpreter: PyInterpreterDto?,
-  val nodes: List<EvoNodeDto>,
-  val associated: List<PyInterpreterDto>,
+  /** The tools of the popup, or `null` when the backend could not list them. The tool section then says so. */
+  val nodes: List<EvoNodeDto>?,
   /** The "Shortcuts" rows shown when there is no current interpreter — the IDE's autoconfigure suggestion(s). */
   val shortcuts: List<EvoLeafDto>,
+  /** Where the chosen rows run. It outlives the popup. */
   val scope: CoroutineScope,
   /**
    * Reveals the tools the folded list leaves out — what the "Show more…" row runs.
    *
-   * The widget unfolds the tree this built and shows the popup again over it. A popup is laid out and placed once, so a
-   * list this much bigger has to be reopened rather than grown in place, and the widget owns the anchoring.
-   *
-   * One direction only. There is no row to fold the list back, so nothing asks for the opposite.
+   * Runs when the row is chosen, before the popup closes. The widget then shows the same tree again, unfolded: a popup is
+   * laid out once, so a longer list needs a new popup.
    */
   val expandTools: () -> Unit,
   /** The package-manager rows the backend admitted for the current interpreter — see [packageManagerRows]. */
   val packageManagerActions: List<EvoLeafDto>,
+  /**
+   * Whether the tools and their actions are offered here — the backend's answer, see [EvoPyProjectDto.toolsEnabled].
+   *
+   * Asked of the backend and not of this process: the gate is about the project's machine, and this one is the user's
+   * laptop even when the project lives on an SSH host (PY-94224).
+   */
+  val toolsEnabled: Boolean,
+  /**
+   * The interpreters of the "Associated environments" row, when the widget already asked them. The row is not shown for
+   * an empty list. With `null`, the row asks the backend when the user opens it.
+   */
+  val associated: List<PyInterpreterDto>? = null,
 ) {
   /** The tool's own name for [nodeId], as the popup writes it, falling back to the id when no node claims it. */
-  private fun nodeLabel(nodeId: String): @NlsSafe String = nodes.firstOrNull { it.id == nodeId }?.label ?: nodeId
+  private fun nodeLabel(nodeId: String): @NlsSafe String = nodes?.firstOrNull { it.id == nodeId }?.label ?: nodeId
 
   /** The tool's own icon for [nodeId] — what a row of that node wears when it carries no icon of its own. */
-  private fun nodeIcon(nodeId: String): Icon = nodes.firstOrNull { it.id == nodeId }?.icon?.icon() ?: AllIcons.Language.Python
+  private fun nodeIcon(nodeId: String): Icon = nodes?.firstOrNull { it.id == nodeId }?.icon?.icon() ?: AllIcons.Language.Python
 
   /**
    * The statistics identity of [nodeId] among the nodes this popup was built from.
@@ -157,7 +194,7 @@ class EvoPySdkSwitchPopupFactory(
   private fun nodeStats(nodeId: String): EvoNodeStats = when (nodeId) {
     ASSOCIATED_NODE_ID -> EvoNodeStats(EvoNodeKind.ASSOCIATED)
     SHORTCUTS_NODE_ID -> EvoNodeStats(EvoNodeKind.SHORTCUTS)
-    else -> nodes.firstOrNull { it.id == nodeId }?.let { EvoNodeStats.of(it) } ?: EvoNodeStats(EvoNodeKind.OTHER)
+    else -> nodes?.firstOrNull { it.id == nodeId }?.let { EvoNodeStats.of(it) } ?: EvoNodeStats(EvoNodeKind.OTHER)
   }
 
   /**
@@ -223,9 +260,23 @@ class EvoPySdkSwitchPopupFactory(
         )
       }
     }
-    is EvoLoadResultDto.Warning -> throw EvoWarningException(message)
+    is EvoLoadResultDto.Warning -> throw EvoWarningException(message, toolActions.map { it.toRow() })
     is EvoLoadResultDto.Error -> throw EvoErrorException(message)
   }
+
+  /** The row of a tool action that a node warning offers, see [EvoToolActionDto]. */
+  private fun EvoToolActionDto.toRow(): EvoTreeToolActionLeafElement = EvoTreeToolActionLeafElement(when (kind) {
+    EvoToolActionDto.Kind.UPGRADE -> object : AnAction(
+      {
+        targetVersion?.let { PySdkFrontendBundle.message("evo.sdk.status.bar.popup.tool.upgrade.to", tool.value, it) }
+        ?: PySdkFrontendBundle.message("evo.sdk.status.bar.popup.tool.upgrade", tool.value)
+      }, { "" }, AllIcons.Actions.Install,
+    ), DumbAware {
+      override fun actionPerformed(e: AnActionEvent) {
+        scope.launch { upgradeTool(project, tool) }
+      }
+    }
+  })
 
   /**
    * The section's trailing row for the environment it does not have yet, or null when the tool offers no in-widget
@@ -248,7 +299,8 @@ class EvoPySdkSwitchPopupFactory(
    * It wears its tool's own icon, like the environments beside it. What tells the two apart is the version column: an
    * environment that exists reports the version it has, and this one names the Python it would be built on.
    *
-   * The Python it names is the first option, which every provider sorts newest first.
+   * The Python it names is the first option that is not a pre-release, see [EvoAddNewOptionDto.preRelease]. Every
+   * provider sorts the options newest first. When all options are pre-releases, the row names the first one.
    */
   private fun createEnvRow(
     nodeId: String,
@@ -265,7 +317,7 @@ class EvoPySdkSwitchPopupFactory(
     // otherwise the same row — same tool icon, same name — and only the version column separates them: one reports the
     // version it has, this one names the Python it would get.
     val fadedIcon = IconLoader.getTransparentIcon(icon, CREATE_ROW_ICON_ALPHA)
-    val best = options.first()
+    val best = options.firstOrNull { !it.preRelease } ?: options.first()
     fun create(token: String, source: PyEvoWidgetCollector.Source, installVersion: String? = null) =
       createEnv(nodeId, traceId, token, path, defaultName, source, installVersion)
     val action = object : AnAction({ name }, { "" }, fadedIcon), DumbAware, EvoBasePythonPanel {
@@ -480,8 +532,10 @@ class EvoPySdkSwitchPopupFactory(
       // The rebuild leads, because it acts on the environment itself while the rows under it act on its packages. It
       // opens a list of Pythons rather than doing anything, and the confirmation is behind that, so leading costs a
       // mis-click nothing.
+      // A rebuild runs a tool, so it is left out where the tools are (PY-93438). The backend leaves out the
+      // package-manager rows there by itself.
       elements = buildList {
-        add(recreateCurrentEnvNode(traceId))
+        if (toolsEnabled) add(recreateCurrentEnvNode(traceId))
         addAll(packageManagerRows())
         add(EvoTreeLeafElement(managePackagesAction))
       },
@@ -490,23 +544,31 @@ class EvoPySdkSwitchPopupFactory(
     )
   }
 
-  /** A single "Associated environments" node holding the interpreters the classic widget lists, shown inside the tool list. */
-  private fun associatedInterpretersNode(traceId: String): EvoTreeStaticNodeElement =
-    EvoTreeStaticNodeElement(
+  /**
+   * A single "Associated environments" node holding the interpreters the classic widget lists, shown inside the tool list.
+   *
+   * The widget asks the list in the background. Until it has the list, the row asks it when the user opens the row:
+   * reading one interpreter costs a look at it, and a project with several system Pythons kept the whole popup waiting
+   * for that (PY-91967).
+   */
+  private fun associatedInterpretersNode(traceId: String): EvoTreeLazyNodeElement =
+    EvoTreeLazyNodeElement(
       text = PySdkFrontendBundle.message("evo.sdk.status.bar.popup.associated.interpreters"),
       // The chain link, as "Related Symbol" uses it: these interpreters are tied to the module the widget speaks for.
       icon = AllIcons.Nodes.Related,
-      sections = listOf(
-        EvoTreeSection(
-          label = null,
-          elements = associated.map {
-            EvoTreeLeafElement(selectEnvAction(project, pyProjectKey, it, ASSOCIATED_NODE_ID, EvoNodeStats(EvoNodeKind.ASSOCIATED), traceId, scope))
-          },
-        ),
-      ),
-      // A static node, so it never runs the lazy loader that reports every other node's opening.
-      onOpened = { PyEvoWidgetCollector.staticNodeOpened(project, EvoNodeStats(EvoNodeKind.ASSOCIATED)) },
-    ).apply {
+      nodeStats = EvoNodeStats(EvoNodeKind.ASSOCIATED),
+      signsUnavailable = false,
+      loadsOnOpen = true,
+    ) { _ ->
+      val associated = this.associated ?: evoRpc { requestEvoAssociatedInterpreters(project.projectId(), pyProjectKey) }
+      if (associated.isEmpty()) throw EvoWarningException(PySdkFrontendBundle.message("evo.sdk.status.bar.popup.node.empty"))
+      EvoLoadedNode(
+        sections = listOf(EvoTreeSection(elements = associated.map {
+          EvoTreeLeafElement(selectEnvAction(project, pyProjectKey, it, ASSOCIATED_NODE_ID, EvoNodeStats(EvoNodeKind.ASSOCIATED), traceId, scope))
+        })),
+        refreshable = false,
+      )
+    }.apply {
       stepDescription = PySdkFrontendBundle.message("evo.sdk.status.bar.popup.panel.associated.step")
     }
 
@@ -568,7 +630,7 @@ class EvoPySdkSwitchPopupFactory(
     object : AnAction({ PySdkFrontendBundle.message("evo.sdk.status.bar.popup.interpreter.settings") },
                       { "" }, AllIcons.General.Settings), DumbAware {
       override fun actionPerformed(e: AnActionEvent) {
-        ShowSettingsUtilImpl.showSettingsDialog(project, PY_INTERPRETER_CONFIGURABLE_ID, null)
+        ShowSettingsUtilImpl.showSettingsDialog(project, PY_WORKSPACE_STRUCTURE_CONFIGURABLE_ID, null)
       }
     }
 
@@ -592,8 +654,7 @@ class EvoPySdkSwitchPopupFactory(
 
   /**
    * Builds the popup tree. A fresh trace root (`traceId`) is minted here, so all of this tree's backend commands
-   * (tool listing, version probes) group under one "Python Interpreter Widget" root — the widget builds a tree once
-   * per data change and reuses it across re-opens, so a re-open makes no new calls and mints no new root.
+   * (tool listing, version probes) group under one "Python Interpreter Widget" root.
    */
   fun buildTree(): EvoTreeStaticNodeElement {
     val projectId = project.projectId()
@@ -610,7 +671,7 @@ class EvoPySdkSwitchPopupFactory(
     // "Associated environments" lists interpreters already configured and "Custom" opens the full add-interpreter set,
     // so neither switches the interpreter with a tool the project uses. They are never folded away.
     val nonToolNodes = mutableListOf<EvoTreeElement>()
-    for (node in nodes) {
+    for (node in nodes.orEmpty()) {
       val element = EvoTreeLazyNodeElement(node.label, node.icon.icon(), EvoNodeStats.of(node), showOutput = { showToolOutput(node.id, traceId) }) { force ->
         val result = evoRpc { requestEvoNode(projectId, pyProjectKey, node.id, traceId, force) }
         val refreshable = (result as? EvoLoadResultDto.Ok)?.refreshable == true
@@ -623,7 +684,7 @@ class EvoPySdkSwitchPopupFactory(
         if (sections.none { it.elements.isNotEmpty() }) {
           throw EvoWarningException(PySdkFrontendBundle.message("evo.sdk.status.bar.popup.node.empty"))
         }
-        EvoLoadedNode(sections + settingsSection(node.id), refreshable)
+        EvoLoadedNode(sections + settingsSection(node.id), refreshable, stepDescription = (result as? EvoLoadResultDto.Ok)?.stepDescription)
       }
       // No heading of its own: the row the user opened already names the tool, and the line along the bottom says what
       // its list is for.
@@ -638,8 +699,12 @@ class EvoPySdkSwitchPopupFactory(
       // The slot has to be free as well, which guards a backend that named one node twice: the first wins.
       if (node.id == activeNodeId && activeTool == null) activeTool = element
     }
-    // Above "Custom", where it has always sat.
-    if (associated.isNotEmpty()) nonToolNodes.add(0, associatedInterpretersNode(traceId))
+    // Above "Custom", where it has always sat. An empty list known in advance shows no row, as an empty submenu offers nothing.
+    if (associated == null || associated.isNotEmpty()) nonToolNodes.add(0, associatedInterpretersNode(traceId))
+    // The backend could not list the tools. The rest of the popup still works, so only the tool section says so.
+    if (nodes == null) {
+      nonToolNodes.add(0, EvoTreeMessageLeafElement(PySdkFrontendBundle.message("evo.sdk.status.bar.popup.tools.failed"), State.DONE))
+    }
     // Last, under "Custom": it leaves the popup for a settings dialog rather than offering an environment, which is
     // what every row above it does.
     nonToolNodes += EvoTreeLeafElement(settingsAction())
@@ -745,21 +810,17 @@ class EvoPySdkSwitchPopupFactory(
     else PySdkFrontendBundle.message("evo.sdk.status.bar.popup.title.workspace", workspaceRootName, displayName)
 
   /**
-   * Wraps an already-built [tree] into a popup; [onClose] fires when it is dismissed (the widget starts its TTL then).
+   * Wraps an already-built [tree] into a popup. [onClose] runs when the popup is disposed.
    *
-   * [context] is passed through as it stands. It used to have the interpreter's dependency file put in front of it, for
-   * the package-manager rows: they took their file from the context, and the editor's — which has nothing to do with
-   * the interpreter — would have had conda's "export to environment.yml" overwrite an open `pyproject.toml`. Those rows
-   * are now both gated and run on the backend, against the file resolved there, so there is no longer a context here
-   * for them to be driven by.
+   * The submenus load in [loadScope], so a close can cancel them. The chosen rows run in [scope], after the popup closes.
    */
-  fun createPopup(tree: EvoTreeStaticNodeElement, context: DataContext, onClose: () -> Unit): ListPopup =
+  fun createPopup(tree: EvoTreeStaticNodeElement, context: DataContext, loadScope: CoroutineScope, onClose: () -> Unit): ListPopup =
     EvoSdkManagerTreePopup(
       title = popupTitle(),
       evoTreeNodeElement = tree,
       dataContext = context,
       disposeCallback = onClose,
-      scope = scope,
+      scope = loadScope,
     ).apply {
       setExecuteExpandedItemOnClick(true)
     }

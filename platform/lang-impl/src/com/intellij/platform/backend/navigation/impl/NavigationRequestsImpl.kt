@@ -6,8 +6,8 @@ import com.intellij.codeInsight.multiverse.CodeInsightContextManager
 import com.intellij.codeInsight.multiverse.anyContext
 import com.intellij.codeInsight.multiverse.isSharedSourceSupportEnabled
 import com.intellij.codeInsight.navigation.shouldOpenAsNative
-import com.intellij.ide.ui.UISettings
 import com.intellij.ide.util.EditSourceUtil
+import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.editor.LazyRangeMarkerFactory
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -123,7 +123,6 @@ internal class NavigationRequestsImpl : NavigationRequests {
       else -> {
         val project = element.project
         val useCurrentWindow = FileEditorManager.USE_CURRENT_WINDOW.isIn(navigationElement)
-        val usePreviewTab = UISettings.getInstance().openInPreviewTabIfPossible && Registry.`is`("editor.preview.tab.navigation")
         val deferDecompilerOffset = BinaryFileTypeDecompilers.getInstance().hasDecompiler(virtualFile) &&
                                      FileDocumentManager.getInstance().getCachedDocument(virtualFile) == null &&
                                      Registry.`is`("hyperlink.ide.decompiler.open.file")
@@ -136,14 +135,14 @@ internal class NavigationRequestsImpl : NavigationRequests {
             elementRange = null,
             lazyDecompilerElement = SmartPointerManager.getInstance(project).createSmartPsiElementPointer(navigationElement),
             useCurrentWindow = useCurrentWindow,
-            usePreviewTab = usePreviewTab,
           )
         }
         val (offset, elementRange) = withProgressReport {
           navigationElement.textOffset to navigationElement.textRange
         }
         val context = if (isSharedSourceSupportEnabled(project)) {
-          val navigationFileViewProvider = navigationElement.containingFile?.viewProvider
+          // The navigation opens the host file of an injected element, so the request carries the context of the host file.
+          val navigationFileViewProvider = InjectedLanguageManager.getInstance(project).getTopLevelFile(navigationElement)?.viewProvider
           if (navigationFileViewProvider != null) {
             CodeInsightContextManager.getInstance(navigationElement.project).getCodeInsightContext(navigationFileViewProvider)
           }
@@ -161,7 +160,6 @@ internal class NavigationRequestsImpl : NavigationRequests {
           offset = offset,
           elementRange = elementRange,
           useCurrentWindow = useCurrentWindow,
-          usePreviewTab = usePreviewTab,
         )
       }
     }

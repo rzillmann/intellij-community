@@ -28,8 +28,10 @@ import org.jetbrains.intellij.build.USER_HOME
 import org.jetbrains.intellij.build.ZipSource
 import org.jetbrains.intellij.build.buildJar
 import org.jetbrains.intellij.build.checkForNoDiskSpace
+import org.jetbrains.intellij.build.checkModuleManifests
+import org.jetbrains.intellij.build.collectPresignedNativeFiles
 import org.jetbrains.intellij.build.computeModuleSourcesByContent
-import org.jetbrains.intellij.build.dev.DevDistRecipe
+import org.jetbrains.intellij.build.dev.syntheticTestPluginModuleName
 import org.jetbrains.intellij.build.getLibraryFileName
 import org.jetbrains.intellij.build.getLibraryRoots
 import org.jetbrains.intellij.build.impl.projectStructureMapping.CustomAssetEntry
@@ -66,17 +68,19 @@ private fun isJarPreSigned(file: Path, context: BuildContext): Boolean {
   return context.productProperties.presignedNativeLibs.containsKey(getLibNameBySourceFile(file))
 }
 
-/**
- * Selects the jars an assembly actually writes, out of everything the layout put in them.
- *
- * A split dev-distribution fragment lays the whole layout out - that part is metadata, and cheap - and then packs only
- * the jars it owns, so that reading and zipping is what the split divides. Ownership is decided per jar name against
- * an explicit generated set (see `org.jetbrains.intellij.build.dev.PlatformJarSelector`): a name is all a filter sees,
- * because a jar as a whole belongs to one producer regardless of what the layout put into it.
- */
-@ApiStatus.Internal
-fun interface DistributionAssetFilter {
-  fun accept(relativeOutputFile: String): Boolean
+/** What [JarPackager] does with the jars of a layout. */
+internal enum class JarPackMode {
+  /** Writes each jar and unpacks the presigned native files. */
+  WRITE,
+
+  /**
+   * Checks the sources of each jar as [WRITE] does, and registers the presigned native files, but writes no file.
+   * See [BuildOptions.planOnlyPackaging].
+   */
+  PLAN,
+
+  /** Computes the layout only: no jar check, no native file and no custom asset. */
+  LAYOUT_ONLY,
 }
 
 class JarPackager private constructor(
@@ -84,7 +88,7 @@ class JarPackager private constructor(
   private val context: BuildContext,
   private val platformLayout: PlatformLayout?,
   @JvmField internal val moduleOutputPatcher: ModuleOutputPatcher,
-  private val dryRun: Boolean,
+  private val mode: JarPackMode,
 ) {
   private val assets = LinkedHashMap<Path, AssetDescriptor>()
 
@@ -94,13 +98,13 @@ class JarPackager private constructor(
 
   companion object {
     fun pack(includedModules: Collection<ModuleItem>, outputDir: Path, context: BuildContext) {
-      val packager = JarPackager(outDir = outputDir, context = context, platformLayout = null, moduleOutputPatcher = ModuleOutputPatcher(), dryRun = false)
+      val packager = JarPackager(outDir = outputDir, context = context, platformLayout = null, moduleOutputPatcher = ModuleOutputPatcher(), mode = JarPackMode.WRITE)
       packager.computeModuleSources(includedModules = includedModules, layout = null, searchableOptionSet = null, cachedDescriptorWriterProvider = null)
       buildJars(
         assets = packager.assets.values,
         cache = if (context is BuildContextImpl) context.jarCacheManager else NonCachingJarCacheManager,
         isCodesignEnabled = false,
-        dryRun = false,
+        mode = JarPackMode.WRITE,
         layout = null,
         context = context
       )
@@ -116,7 +120,36 @@ class JarPackager private constructor(
       dryRun: Boolean,
       searchableOptionSet: SearchableOptionSetDescriptor? = null,
       descriptorCache: ScopedCachedDescriptorContainer? = null,
-      assetFilter: DistributionAssetFilter? = null,
+      nativeFilesInPluginDir: Boolean = false,
+      context: BuildContext,
+    ): Collection<DistributionFileEntry> {
+      return packWithMode(
+        includedModules = includedModules,
+        outputDir = outputDir,
+        isCodesignEnabled = isCodesignEnabled,
+        layout = layout,
+        platformLayout = platformLayout,
+        moduleOutputPatcher = moduleOutputPatcher,
+        mode = if (dryRun) JarPackMode.LAYOUT_ONLY else JarPackMode.WRITE,
+        searchableOptionSet = searchableOptionSet,
+        descriptorCache = descriptorCache,
+        nativeFilesInPluginDir = nativeFilesInPluginDir,
+        context = context,
+      )
+    }
+
+    internal fun packWithMode(
+      includedModules: Collection<ModuleItem>,
+      outputDir: Path,
+      isCodesignEnabled: Boolean = true,
+      layout: BaseLayout,
+      platformLayout: PlatformLayout?,
+      moduleOutputPatcher: ModuleOutputPatcher,
+      mode: JarPackMode,
+      searchableOptionSet: SearchableOptionSetDescriptor? = null,
+      descriptorCache: ScopedCachedDescriptorContainer? = null,
+      nativeFilesInPluginDir: Boolean = false,
+      pluginNativeFilesTarget: PluginNativeFilesTarget? = null,
       context: BuildContext,
     ): Collection<DistributionFileEntry> {
       val packager = JarPackager(
@@ -124,7 +157,7 @@ class JarPackager private constructor(
         context = context,
         platformLayout = platformLayout,
         moduleOutputPatcher = moduleOutputPatcher,
-        dryRun = dryRun,
+        mode = mode,
       )
       packager.computeModuleSources(
         includedModules = includedModules,
@@ -132,45 +165,44 @@ class JarPackager private constructor(
         searchableOptionSet = searchableOptionSet,
         cachedDescriptorWriterProvider = descriptorCache
       )
-      packager.computeModuleCustomLibrarySources(layout, assetFilter)
+      packager.computeModuleCustomLibrarySources(layout)
 
       packager.computeProjectLibrariesSources(
         outDir = outputDir,
         layout = layout,
         copiedFiles = packager.copiedFiles,
-        assetFilter = assetFilter,
       )
-      // The whole layout is computed above, but only the owned jars are packed and reported: everything downstream -
-      // the built files, the distribution entries, the classpath - must see one consistent subset.
-      val assets = if (assetFilter == null) {
-        packager.assets.values
-      }
-      else {
-        // By the path of the jar and not by `relativePath`, which is empty for a module library jar directly under `lib/`.
-        packager.assets.values.filter { assetFilter.accept(outputDir.relativize(it.file).invariantSeparatorsPathString) }
-      }
+      val assets = packager.assets.values
 
       val cacheManager = if (context is BuildContextImpl) context.jarCacheManager else NonCachingJarCacheManager
       val buildAssetResult = buildJars(
         assets = assets,
         cache = cacheManager,
         isCodesignEnabled = isCodesignEnabled,
-        dryRun = dryRun,
+        mode = mode,
         layout = layout,
         context = context,
       )
 
+      val writesFiles = mode == JarPackMode.WRITE
       return taskScope {
         if (buildAssetResult.sourceToNativeFiles.isNotEmpty()) {
           // A plugin keeps the native tree in its own `lib/`, next to the jar that owns it. Platform content keeps it in `lib/`.
           val libDirPrefix = if (layout is PluginLayout) "$PLUGINS_DIRECTORY/${layout.directoryName}/$LIB_DIRECTORY" else LIB_DIRECTORY
-          packNativePresignedFiles(nativeFiles = buildAssetResult.sourceToNativeFiles, libDirPrefix = libDirPrefix, dryRun = dryRun, context = context)
+          packNativePresignedFiles(
+            nativeFiles = buildAssetResult.sourceToNativeFiles,
+            libDirPrefix = libDirPrefix,
+            pluginLibDir = outputDir.takeIf { (nativeFilesInPluginDir || pluginNativeFilesTarget != null) && layout is PluginLayout },
+            pluginTarget = pluginNativeFilesTarget,
+            dryRun = !writesFiles,
+            context = context,
+          )
         }
 
         val list = mutableListOf<DistributionFileEntry>()
         val hasher = Hashing.xxh3_64().hashStream()
         for (item in assets) {
-          computeDistributionFileEntries(asset = item, hasher = hasher, list = list, dryRun = dryRun, buildAssetResult = buildAssetResult)
+          computeDistributionFileEntries(asset = item, hasher = hasher, list = list, dryRun = !writesFiles, buildAssetResult = buildAssetResult)
         }
         join { list }
       }
@@ -244,6 +276,13 @@ class JarPackager private constructor(
     val moduleName = item.moduleName
     val patchedSources = moduleOutputPatcher.getPatchedSources(moduleName)
 
+    // the synthetic test plugin has no module in the project: its jar holds the patched descriptor only
+    if (moduleName == syntheticTestPluginModuleName()) {
+      val asset = getJarAsset(targetFile = outDir.resolve(item.relativeOutputFile), relativeOutputFile = item.relativeOutputFile)
+      asset.includedModules.computeIfAbsent(item) { mutableListOf() }.addAll(patchedSources.values)
+      return
+    }
+
     val module = context.outputProvider.findRequiredModule(moduleName)
     val useTestModuleOutput = helper.isTestPluginModule(moduleName, module)
     val moduleOutputRoots = context.outputProvider.getModuleOutputRoots(module, forTests = useTestModuleOutput)
@@ -296,10 +335,9 @@ class JarPackager private constructor(
   }
 
   private fun handleCustomAssets(layout: PluginLayout, jarAsset: AssetDescriptor) {
-    // A dry layout packs no jar, and every reader of its entries drops a `CustomAssetEntry`. An asset supplier
-    // resolves the library roots and the files it reads, and a reference fragment declares only the files it packs.
-    // So a dry layout evaluates no custom asset.
-    if (dryRun) {
+    // A layout-only pack evaluates no custom asset, because its readers need no custom asset. A planned pack evaluates
+    // them: the content report names each custom asset, and `CompileServerPluginJarsValidation` reads those names.
+    if (mode == JarPackMode.LAYOUT_ONLY) {
       return
     }
 
@@ -492,7 +530,7 @@ class JarPackager private constructor(
     }
   }
 
-  private fun computeModuleCustomLibrarySources(layout: BaseLayout, assetFilter: DistributionAssetFilter?) {
+  private fun computeModuleCustomLibrarySources(layout: BaseLayout) {
     for (item in layout.includedModuleLibraries) {
       var relativePath = item.relativeOutputPath
       val targetFile: Path
@@ -513,9 +551,6 @@ class JarPackager private constructor(
         }
       }
 
-      // The filter names a jar by its `lib/`-relative path. `relativePath` is empty for a jar directly under `lib/`, so
-      // the filter reads the path of the target file instead.
-      if (assetFilter != null && !assetFilter.accept(outDir.relativize(targetFile).invariantSeparatorsPathString)) continue
       val library = context.outputProvider.findRequiredModule(item.moduleName).libraryCollection.libraries.find { getLibraryFileName(it) == item.libraryName }
                     ?: throw IllegalArgumentException("Cannot find library ${item.libraryName} in '${item.moduleName}' module")
       val asset = getJarAsset(targetFile, relativePath)
@@ -528,7 +563,6 @@ class JarPackager private constructor(
     outDir: Path,
     layout: BaseLayout,
     copiedFiles: LibraryFileCopyTracker,
-    assetFilter: DistributionAssetFilter?,
   ) {
     if (layout.includedProjectLibraries.isEmpty()) {
       return
@@ -545,7 +579,6 @@ class JarPackager private constructor(
       if (outPath != null) {
         if (outPath.endsWith(".jar")) {
           val targetFile = outDir.resolve(outPath)
-          if (assetFilter != null && !assetFilter.accept(outPath)) continue
           val asset = getJarAsset(targetFile, outPath)
           val files = copiedFiles.getLibraryFiles(library = library, targetFile = targetFile, outputProvider = outputProvider)
           filesToSourceWithMapping(asset, files, library, outPath, libraryData)
@@ -563,7 +596,6 @@ class JarPackager private constructor(
       if (libraryData.packMode == LibraryPackMode.STANDALONE_MERGED) {
         val targetFile = libOutputDir.resolve(nameToJarFileName(libName))
         val relativeOutputFile = outDir.relativize(targetFile).invariantSeparatorsPathString
-        if (assetFilter != null && !assetFilter.accept(relativeOutputFile)) continue
         addLibrary(
           targetFile = targetFile,
           relativeOutputFile = relativeOutputFile,
@@ -571,7 +603,6 @@ class JarPackager private constructor(
         )
       }
       else {
-        if (assetFilter != null && !assetFilter.accept(nameToJarFileName(libName))) continue
         for (file in getLibraryRoots(library, outputProvider)) {
           val targetFile = libOutputDir.resolve(file.fileName.toString())
           val relativeOutputFile = outDir.relativize(targetFile).invariantSeparatorsPathString
@@ -682,14 +713,16 @@ private fun buildJars(
   assets: Collection<AssetDescriptor>,
   cache: JarCacheManager,
   isCodesignEnabled: Boolean,
-  dryRun: Boolean,
+  mode: JarPackMode,
   layout: BaseLayout?,
   context: BuildContext,
 ): BuildAssetResult {
   checkAssetUniqueness(assets)
 
-  if (dryRun) {
-    return emptyBuildJarsResult()
+  when (mode) {
+    JarPackMode.WRITE -> {}
+    JarPackMode.PLAN -> return planJars(assets = assets, isCodesignEnabled = isCodesignEnabled, layout = layout, context = context)
+    JarPackMode.LAYOUT_ONLY -> return emptyBuildJarsResult()
   }
 
   val list = assets.mapConcurrent { asset ->
@@ -712,6 +745,44 @@ private fun buildJars(
   return BuildAssetResult(sourceToNativeFiles = sourceToNativeFiles.ifEmpty { emptyMap() }, sourceToMetadata = sourceToMetadata)
 }
 
+/**
+ * Checks the sources of each jar as [buildAsset] does, and collects the presigned native files, but writes no jar.
+ *
+ * A jar gets the same checks: one source at most once, and at most one module manifest with a valid `Boot-Class-Path`.
+ * The native files are those that [NativeFileHandlerImpl] collects, see [collectPresignedNativeFiles]. Each jar with
+ * a source goes to the planned files of the context, see [BuildContext.hasDistributionFile].
+ */
+private fun planJars(
+  assets: Collection<AssetDescriptor>,
+  isCodesignEnabled: Boolean,
+  layout: BaseLayout?,
+  context: BuildContext,
+): BuildAssetResult {
+  val list = assets.mapConcurrent { asset ->
+    val sources = orderedSources(asset, layout)
+    if (sources.isEmpty()) {
+      return@mapConcurrent emptyMap<ZipSource, List<String>>()
+    }
+
+    val uniqueSources = HashSet<Source>(sources.size)
+    for (source in sources) {
+      require(uniqueSources.add(source)) {
+        buildDuplicateSourceErrorMessage(file = asset.file, asset = asset, source = source, metadata = null, includedModules = asset.includedModules)
+      }
+    }
+    checkModuleManifests(sources = sources, targetFile = asset.file, jarName = asset.file.fileName.toString())
+    (context as BuildContextImpl).addPlannedDistributionFile(asset.file)
+    // the same condition as the creation of `NativeFileHandlerImpl` in `buildAsset`
+    if (isCodesignEnabled) collectPresignedNativeFiles(sources) else emptyMap()
+  }
+
+  val sourceToNativeFiles = TreeMap<ZipSource, List<String>>(compareBy { it.file.fileName.toString() })
+  for (item in list) {
+    sourceToNativeFiles.putAll(item)
+  }
+  return BuildAssetResult(sourceToNativeFiles = sourceToNativeFiles.ifEmpty { emptyMap() }, sourceToMetadata = emptyMap())
+}
+
 private data class SizeAndHash(@JvmField val size: Int, @JvmField val hash: Long)
 
 private data class BuildAssetResult(
@@ -719,13 +790,12 @@ private data class BuildAssetResult(
   @JvmField val sourceToMetadata: Map<Source, SizeAndHash>,
 )
 
+/** [metadata] is the size and the hash of the first and of the new occurrence, or `null` when the jar is not written. */
 private fun buildDuplicateSourceErrorMessage(
   file: Path,
   asset: AssetDescriptor,
   source: Source,
-  old: SizeAndHash,
-  size: Int,
-  hash: Long,
+  metadata: Pair<SizeAndHash, SizeAndHash>?,
   includedModules: Map<ModuleItem, MutableList<Source>>,
 ): String = buildString {
   appendLine("Source is duplicated:")
@@ -735,8 +805,11 @@ private fun buildDuplicateSourceErrorMessage(
   if (source is ZipSource) {
     appendLine("  Source file: ${source.file}")
   }
-  appendLine("  Already processed: size=${old.size}, hash=${old.hash}")
-  appendLine("  New occurrence:    size=$size, hash=$hash")
+  if (metadata != null) {
+    val (old, new) = metadata
+    appendLine("  Already processed: size=${old.size}, hash=${old.hash}")
+    appendLine("  New occurrence:    size=${new.size}, hash=${new.hash}")
+  }
   if (includedModules.isEmpty()) {
     appendLine("  Sources being packed into this JAR (no modules, direct library merge):")
     appendLine("    Total sources: ${asset.sources.size}")
@@ -774,21 +847,7 @@ private fun buildAsset(
   layout: BaseLayout?,
 ): BuildAssetResult {
   val includedModules = asset.includedModules
-  val sources = assembleOrderedJarSources(
-    assetSources = asset.sources,
-    includedModuleSources = includedModules.values,
-    descriptorModuleSources = includedModules.entries.find { it.key.moduleName == (layout as? PluginLayout)?.mainModule }?.value,
-  )
-
-  // The merged list, not the two collections it came from: this is the order the jar writer and the jar cache use, so
-  // it is the only order a recipe of this run can state. Recorded before the early return below, because an output with
-  // no sources is a fact about the run too.
-  DevDistRecipe.record(
-    outputFile = asset.file,
-    sources = sources,
-    includedModules = includedModules.keys,
-    layout = layout,
-  )
+  val sources = orderedSources(asset, layout)
 
   if (sources.isEmpty()) {
     return emptyBuildJarsResult()
@@ -838,9 +897,7 @@ private fun buildAsset(
                 file = file,
                 asset = asset,
                 source = source,
-                old = old!!,
-                size = size,
-                hash = hash,
+                metadata = old!! to SizeAndHash(size, hash),
                 includedModules = includedModules,
               )
             }
@@ -853,6 +910,16 @@ private fun buildAsset(
 }
 
 private fun emptyBuildJarsResult() = BuildAssetResult(sourceToNativeFiles = emptyMap(), sourceToMetadata = emptyMap())
+
+/** The sources of [asset] in the order of the jar, see [assembleOrderedJarSources]. */
+private fun orderedSources(asset: AssetDescriptor, layout: BaseLayout?): Collection<Source> {
+  val includedModules = asset.includedModules
+  return assembleOrderedJarSources(
+    assetSources = asset.sources,
+    includedModuleSources = includedModules.values,
+    descriptorModuleSources = includedModules.entries.find { it.key.moduleName == (layout as? PluginLayout)?.mainModule }?.value,
+  )
+}
 
 @ApiStatus.Internal
 /**

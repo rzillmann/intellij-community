@@ -13,12 +13,16 @@ import com.intellij.openapi.vcs.VcsNotifier
 import com.intellij.openapi.vcs.changes.ChangeListManagerImpl
 import com.intellij.openapi.vcs.changes.VcsDirtyScopeManager
 import com.intellij.openapi.vcs.impl.ProjectLevelVcsManagerImpl
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.project.stateStore
 import com.intellij.testFramework.HeavyTestHelper
+import com.intellij.testFramework.TestApplicationManager
 import com.intellij.testFramework.common.runAll
 import com.intellij.testFramework.junit5.fixture.TestFixture
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.replacedServiceFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.junit5.fixture.testFixture
@@ -77,6 +81,14 @@ fun TestFixture<Path>.projectPathFixture(name: String = "project", createDirecto
  */
 fun vcsTestProjectPathFixture(): TestFixture<Path> = vcsTestRootFixture().projectPathFixture()
 
+/**
+ * A project opened in [projectPathFixture] with the VCS test infrastructure set up.
+ */
+fun vcsPlatformContextFixture(
+  projectPathFixture: TestFixture<Path> = vcsTestProjectPathFixture(),
+): TestFixture<VcsPlatformTestContext> =
+  projectFixture(projectPathFixture, openAfterCreation = true).vcsPlatformFixture()
+
 fun TestFixture<Project>.vcsPlatformFixture(): TestFixture<VcsPlatformTestContext> = testFixture {
   val project = init()
 
@@ -92,6 +104,8 @@ fun TestFixture<Project>.vcsPlatformFixture(): TestFixture<VcsPlatformTestContex
     TestVcsNotifier(project)
   }.init()
   val projectNioRoot = project.stateStore.projectBasePath
+  val testNioRoot = projectNioRoot.parent
+  VfsRootAccess.allowRootAccess(project, FileUtil.toSystemIndependentName(testNioRoot.toString()))
   val projectRoot = HeavyTestHelper.getOrCreateProjectBaseDir(project)
   val projectPath = FileUtil.toSystemIndependentName(projectNioRoot.toString())
   val executor = ExecutorContextImpl(projectNioRoot)
@@ -101,7 +115,7 @@ fun TestFixture<Project>.vcsPlatformFixture(): TestFixture<VcsPlatformTestContex
     override val projectRoot = projectRoot
     override val projectNioRoot = projectNioRoot
     override val projectPath: String = projectPath
-    override val testNioRoot: Path = projectNioRoot.parent
+    override val testNioRoot: Path = testNioRoot
     override val changeListManager = changeListManager
     override val vcsManager = vcsManager
     override val vcsNotifier = vcsNotifier
@@ -115,9 +129,17 @@ private fun selfTearDownRunnable(vcsPlatformTestContext: VcsPlatformTestContext)
   runAll(
     { AsyncVfsEventsPostProcessorImpl.waitEventsProcessed() },
     { vcsPlatformTestContext.changeListManager.waitEverythingDoneAndStopInTestMode() },
-    { vcsPlatformTestContext.vcsNotifier.cleanup() }
+    { vcsPlatformTestContext.vcsNotifier.cleanup() },
+    { TestApplicationManager.cleanUpProjectForNextTest(vcsPlatformTestContext.project) },
+    { LocalFileSystem.getInstance().refresh(false) },
   )
 }
+
+/**
+ * [VcsPlatformTestContext.testNioRoot] as a [VirtualFile].
+ */
+val VcsPlatformTestContext.testRoot: VirtualFile
+  get() = requireNotNull(VirtualFileManager.getInstance().refreshAndFindFileByNioPath(testNioRoot))
 
 fun VcsPlatformTestContext.updateChangeListManager() {
   VcsDirtyScopeManager.getInstance(project).markEverythingDirty()

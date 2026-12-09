@@ -1,17 +1,18 @@
-"""Packs one simple plugin of a dev distribution directly, with no plan file and no Kotlin preparation.
+"""Packs one simple plugin of the distribution directly, with no plan file and no Kotlin preparation.
 
 A simple plugin is a plugin whose every asset is a jar or a plain copy. Each jar merges module outputs, library jars and,
 for the jar of the main module, the patched descriptor. A plain copy places one file, every file of a source tree, or
 every file of one directory artifact at a destination as it is. The plugin's own `BUILD.bazel` states the jars on
-`dev_dist_plugin(jars = ...)` and the copies on `dev_dist_plugin(files = ...)`. This file packs the jars with the same
+`dist_plugin(jars = ...)` and the copies on `dist_plugin(files = ...)`. This file packs the jars with the same
 packer `content_module_jar` uses, and it names the copied files to the collector, which hashes them; the composer copies
 their bytes once, into the distribution. The collector walks a directory artifact when it runs, because analysis cannot
 list its files. A plugin with any other asset keeps the plan driven chain of `dev_plugin_remainder.bzl`.
 
-Two rules, because of the product configuration. The consumer reaches `_dev_plugin` in the product's configuration, so
-the descriptor it packs is stamped for that product. The module jars and the copied files must not follow: they are the
-same files for every product, so `_dev_plugin_inputs` resets the product flag and hands them over through a provider.
-That is the reset `dev_plugin_remainder.bzl` applies to its compiled inputs.
+Two rules, because of the stamp class. The consumer reaches `_dev_plugin` in the configuration of its stamp class, so
+the descriptor it packs is stamped for that class. Only a jar that merges the main module holds the descriptor. The module
+jars, the other packed jars and the copied files are the same files for every class, so `_dev_plugin_inputs` resets both
+flags, packs every jar without the main module, and hands them over through a provider. That is the reset
+`dev_plugin_remainder.bzl` applies to its compiled inputs.
 
 The component is platform-neutral. The collector writes a manifest with no os and no arch, so one component serves every
 target platform of the product.
@@ -21,16 +22,17 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_java//java:defs.bzl", "JavaInfo")
 load("@rules_kotlin//kotlin/internal:defs.bzl", _KtJvmInfo = "KtJvmInfo")
 load(":content_module_jar.bzl", "ContentModuleJarInfo", "declare_spans", "library_entries", "merge_order_jars", "module_output_jar", "pack_jar")
-load(":dev_dist_content.bzl", "DevDistContentInfo")
-load(":dev_dist_plugin_descriptor.bzl", "DevDistPluginDescriptorInfo", "DevDistProductInfo", "dev_dist_neutral_product_transition")
 load(":dev_plugin_source_tree.bzl", "source_tree_entries", "source_tree_prefix")
-load(":intellij_dev_dist.bzl", "DevDistPlacementInfo", "IntellijDevFragmentInfo")
+load(":dist_content.bzl", "DistContentInfo")
+load(":dist_plugin_descriptor.bzl", "DIST_STAMP_CLASS_ATTRS", "DIST_STAMP_CLASS_FLAG_ATTR", "DistPluginDescriptorInfo", "dist_check_stamp_class", "dist_mode_refusals", "dist_neutral_product_transition", "dist_stamp_class_transition")
+load(":intellij_dist.bzl", "DistPlacementInfo", "IntellijDevComponentInfo")
+load(":java_glob.bzl", "executable_destinations")
 
-DevDistRuntimeLayoutInfo = provider(
+DistRuntimeLayoutInfo = provider(
     doc = """The layout part of one plugin component: which modules and libraries each of its jars merges.
 
     The runtime module repository of a product reads the parts of its plugins, see `runtime-layout` in
-    `community/build/dev-dist-tools/bins`. A simple plugin writes its part at analysis. A complex plugin derives it
+    `community/build/dist-tools/bins`. A simple plugin writes its part at analysis. A complex plugin derives it
     from its resolved plan file.""",
     fields = {
         "part": "The part `File`, in the part format of `runtime-layout`.",
@@ -48,9 +50,56 @@ DevPluginInputsInfo = provider(
         `content_module_jar` target packed, and what it merges, see `ContentModuleJarInfo`.""",
         "files": """dict of label token to the tuple of `File`s the label produces: regular files, or one directory artifact
         alone. The token is the label string `files` names.""",
-        "content": "`DevDistContentInfo`: every raw module jar and library the plugin merges, the members of a reused content module jar included.",
+        "content": "`DistContentInfo`: every raw module jar and library the plugin merges, the members of a reused content module jar included.",
+        "packed_jars": """dict of destination to `struct(jar, metadata, spans)`: every jar of `jars` that does not merge the main
+        module, packed in the neutral configuration. A jar that names an undeclared token is left out, and the component
+        refuses it.""",
     },
 )
+
+def _resolved_jar_inputs(tokens, module_jars, libraries):
+    """The module jars, the module names and the library entries of one jar, or `None` when a token is not declared."""
+    jars = []
+    names = []
+    entries = []
+    for token in tokens:
+        if is_library_token(token):
+            entry = libraries.get(token)
+            if entry == None:
+                return None
+            entries.append(entry)
+        else:
+            jar = module_jars.get(token)
+            if jar == None or token in names:
+                return None
+            names.append(token)
+            jars.append(jar)
+    return struct(module_jars = jars, module_names = names, library_entries = entries)
+
+def _pack_plugin_jar(ctx, stem, destination, resolved, descriptor = None, descriptor_module = None):
+    """Packs one jar of a simple plugin at `<stem>/<destination>`, its metadata at `<stem>.metadata/<destination>.json`.
+
+    Both rules of this file declare their jars under the stem of the component, so a jar keeps its path whichever rule
+    packs it.
+    """
+    output = ctx.actions.declare_file(stem + "/" + destination)
+    metadata = ctx.actions.declare_file(stem + ".metadata/" + destination + ".json")
+    spans = declare_spans(ctx, stem + "/" + destination[:-len(".jar")])
+    pack_jar(
+        ctx,
+        output = output,
+        spans = spans,
+        module_jars = resolved.module_jars,
+        library_jars = merge_order_jars(resolved.library_entries),
+        merged_module_names = resolved.module_names,
+        mnemonic = "PackDevPluginJar",
+        progress_message = "Packing %s of %%{label}" % destination,
+        extra_flags = ["merge-entities=true"],
+        descriptor = descriptor,
+        descriptor_module = descriptor_module,
+        metadata = metadata,
+    )
+    return struct(jar = output, metadata = metadata, spans = spans)
 
 def _dev_plugin_inputs_impl(ctx):
     module_jars = {}
@@ -114,6 +163,16 @@ def _dev_plugin_inputs_impl(ctx):
                     fail("%s produces directory %s, and a copy takes regular files only, or one directory alone" % (target.label, file.path), attr = "file_targets")
         files[token] = tuple(listed)
 
+    # Every jar without the main module packs here, once for every stamp class. A jar whose every module a mode refuses
+    # is declared too, and no action runs for it unless a component places it.
+    packed_jars = {}
+    for destination, tokens in ctx.attr.jars.items():
+        if ctx.attr.main_module in tokens or not destination.endswith(".jar"):
+            continue
+        resolved = _resolved_jar_inputs(tokens, module_jars, libraries)
+        if resolved != None:
+            packed_jars[destination] = _pack_plugin_jar(ctx, ctx.attr.output_stem, destination, resolved)
+
     return [
         DefaultInfo(files = depset()),
         DevPluginInputsInfo(
@@ -121,14 +180,15 @@ def _dev_plugin_inputs_impl(ctx):
             libraries = libraries,
             content_jars = content_jars,
             files = files,
-            content = DevDistContentInfo(module_jars = depset(content_module_jars), library_jars = depset(content_library_jars)),
+            content = DistContentInfo(module_jars = depset(content_module_jars), library_jars = depset(content_library_jars)),
+            packed_jars = packed_jars,
         ),
     ]
 
 _dev_plugin_inputs = rule(
-    doc = "The compiled inputs of one simple plugin, in the neutral product configuration.",
+    doc = "The compiled inputs of one simple plugin and its jars without the descriptor, in the neutral configuration.",
     implementation = _dev_plugin_inputs_impl,
-    cfg = dev_dist_neutral_product_transition,
+    cfg = dist_neutral_product_transition,
     attrs = {
         "modules": attr.label_keyed_string_dict(
             doc = "Every module a jar merges, valued by its JPS module name.",
@@ -153,8 +213,69 @@ the component.""",
             doc = "Every source file or filegroup `files` copies, valued by the token `files` names it with.",
             allow_files = True,
         ),
+        "jars": attr.string_list_dict(doc = "The `jars` of the component. The rule packs each jar that does not merge `main_module`."),
+        "main_module": attr.string(doc = "The main JPS module. A jar that merges it holds the descriptor, and the component packs it."),
+        "output_stem": attr.string(doc = "The name of the component. Each jar is declared below it, as the component declares its own."),
+        "_packer": attr.label(default = "//platform/build-scripts/bazel-rules:content_module_packer", executable = True, cfg = "exec"),
+        "_trace_spans": attr.label(default = "//platform/build-scripts/bazel-rules:trace_spans", providers = [BuildSettingInfo]),
         "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
     },
+)
+
+DevPluginDescriptorJarsInfo = provider(
+    doc = "The jars of one simple plugin that merge the main module, packed with the descriptor in the class of the leaf.",
+    fields = {
+        "packed_jars": "dict of destination to `struct(jar, metadata, spans)`, as `DevPluginInputsInfo.packed_jars` states it.",
+    },
+)
+
+def _dev_plugin_descriptor_jars_impl(ctx):
+    descriptor_info = ctx.attr.descriptor[DistPluginDescriptorInfo]
+    dist_check_stamp_class(ctx, descriptor_info)
+    if ctx.attr.embed_content_modules != descriptor_info.embeds_content_modules:
+        fail("%s states embed_content_modules = %s, and its descriptor states %s" % (
+            ctx.label,
+            ctx.attr.embed_content_modules,
+            descriptor_info.embeds_content_modules,
+        ), attr = "embed_content_modules")
+    inputs = ctx.attr.inputs[DevPluginInputsInfo]
+    packed_jars = {}
+    for destination, tokens in ctx.attr.jars.items():
+        if ctx.attr.main_module not in tokens or not destination.endswith(".jar"):
+            continue
+        resolved = _resolved_jar_inputs(tokens, inputs.module_jars, inputs.libraries)
+        if resolved != None:
+            packed_jars[destination] = _pack_plugin_jar(
+                ctx,
+                ctx.attr.output_stem,
+                destination,
+                resolved,
+                descriptor = descriptor_info.descriptor,
+                descriptor_module = ctx.attr.main_module,
+            )
+    return [DefaultInfo(files = depset()), DevPluginDescriptorJarsInfo(packed_jars = packed_jars)]
+
+_dev_plugin_descriptor_jars = rule(
+    doc = """The jars of one simple plugin that hold the descriptor, packed in the stamp class of the descriptor leaf.
+
+The incoming transition keeps only what changes the bytes of the descriptor. A leaf that embeds every content module
+reads no mode, so its jar packs once for a monolith and a frontend product. A jar that names an undeclared token is left
+out, and the component refuses it.""",
+    implementation = _dev_plugin_descriptor_jars_impl,
+    cfg = dist_stamp_class_transition,
+    attrs = {
+        "inputs": attr.label(mandatory = True, providers = [DevPluginInputsInfo]),
+        "descriptor": attr.label(mandatory = True, providers = [DistPluginDescriptorInfo]),
+        "jars": attr.string_list_dict(doc = "The `jars` of the component. The rule packs each jar that merges `main_module`."),
+        "main_module": attr.string(mandatory = True),
+        "output_stem": attr.string(mandatory = True, doc = "The name of the component. Each jar is declared below it."),
+        "embed_content_modules": attr.bool(
+            default = True,
+            doc = "Whether the descriptor embeds every content module. Then the incoming transition keeps no mode.",
+        ),
+        "_packer": attr.label(default = "//platform/build-scripts/bazel-rules:content_module_packer", executable = True, cfg = "exec"),
+        "_trace_spans": attr.label(default = "//platform/build-scripts/bazel-rules:trace_spans", providers = [BuildSettingInfo]),
+    } | DIST_STAMP_CLASS_ATTRS,
 )
 
 def is_library_token(token):
@@ -165,14 +286,14 @@ def is_library_token(token):
     """
     return "//" in token
 
-def dev_dist_plugin_directory(main_module, directory_name = ""):
+def dist_plugin_directory(main_module, directory_name = ""):
     """The plugin's directory in the distribution - `("intellij.json", "")` gives `"plugins/json"`.
 
-    The derived name is `convertModuleNameToFileName` of `PluginLayout.kt`: the main module with the `intellij.` prefix
-    removed and every dot replaced by a dash. A layout that states `directory_name` takes it instead. Both plugin tiers
+    The derived name is `convertModuleNameToPluginDirectoryName` of `PluginLayout.kt`: the main module with the
+    `intellij.` prefix and the `.plugin` suffix removed, and every dot replaced by a dash. A layout that states `directory_name` takes it instead. Both plugin tiers
     derive their directory here, so a plugin is placed the same way whichever tier packs it.
     """
-    return "plugins/" + (directory_name if directory_name else main_module.removeprefix("intellij.").replace(".", "-"))
+    return "plugins/" + (directory_name if directory_name else main_module.removeprefix("intellij.").removesuffix(".plugin").replace(".", "-"))
 
 def _check_destination(destination, attr = "jars", jar = True):
     if jar and not destination.endswith(".jar"):
@@ -228,7 +349,7 @@ _REUSED = "reused from a content module jar"
 _COPIED = "copied by `files`"
 
 def _copies(ctx, inputs, destinations):
-    """The copied files as `struct(destination, file, executable, tree)`, sorted by destination.
+    """The copied files as `struct(destination, file, tree)`, sorted by destination.
 
     A destination in `file_prefixes` is a directory copy: every file of the label below the prefix lands at
     `<destination>/<entry>`. A destination in `tree_files` copies the one directory artifact of its label, and the
@@ -242,12 +363,6 @@ def _copies(ctx, inputs, destinations):
             fail("tree_files names '%s', which `files` does not copy" % destination, attr = "tree_files")
         if destination in ctx.attr.file_prefixes:
             fail("tree_files names '%s', which `file_prefixes` also names; a copy takes one directory or one source tree" % destination, attr = "tree_files")
-    for destination in ctx.attr.executable_files:
-        if destination not in ctx.attr.files:
-            fail("executable_files names '%s', which `files` does not copy" % destination, attr = "executable_files")
-        if destination in ctx.attr.file_prefixes or destination in ctx.attr.tree_files:
-            fail("executable_files names '%s', which is a directory copy; the mode of a copied directory is not stated" % destination, attr = "executable_files")
-
     for destination in ctx.attr.file_prefixes:
         _check_destination(destination, attr = "file_prefixes", jar = False)
         _claim_copied_directory(destinations, destination, "file_prefixes")
@@ -265,7 +380,7 @@ def _copies(ctx, inputs, destinations):
         if destination in ctx.attr.tree_files:
             if not directory:
                 fail("tree_files names '%s', and %s produces no single directory" % (destination, token), attr = "tree_files")
-            copies.append(struct(destination = destination, file = sources[0], executable = False, tree = True))
+            copies.append(struct(destination = destination, file = sources[0], tree = True))
             continue
         if directory:
             fail("'%s' copies directory %s of %s; state the destination in `tree_files`" % (destination, sources[0].path, token), attr = "files")
@@ -275,25 +390,20 @@ def _copies(ctx, inputs, destinations):
             if len(sources) != 1:
                 fail("'%s' copies one file, and %s produces %d files; state a directory copy in `file_prefixes`" % (destination, token, len(sources)), attr = "files")
             _claim_destination(destinations, destination, _COPIED, "files")
-            copies.append(struct(destination = destination, file = sources[0], executable = destination in ctx.attr.executable_files, tree = False))
+            copies.append(struct(destination = destination, file = sources[0], tree = False))
             continue
         entries = source_tree_entries(sources, source_tree_prefix(prefix, destination), destination, token)
         for entry in sorted(entries):
             path = destination + "/" + entry
             _claim_destination(destinations, path, _COPIED, "files", directory = destination)
-            copies.append(struct(destination = path, file = entries[entry], executable = False, tree = False))
+            copies.append(struct(destination = path, file = entries[entry], tree = False))
     return copies
 
 def _dev_plugin_impl(ctx):
     inputs = ctx.attr.inputs[DevPluginInputsInfo]
-    descriptor_info = ctx.attr.descriptor[DevDistPluginDescriptorInfo]
-    product = ctx.attr._product_info[DevDistProductInfo]
+    descriptor_info = ctx.attr.descriptor[DistPluginDescriptorInfo]
+    dist_check_stamp_class(ctx, descriptor_info)
     main_module = ctx.attr.main_module
-    if not product.platform_prefix:
-        fail("dev_plugin requires a product configuration: %s states no platform prefix, so no product asked for %s" % (
-            ctx.attr._product_info.label,
-            ctx.label,
-        ))
     if descriptor_info.plugin_main_module != main_module:
         fail("%s describes '%s', not '%s'" % (ctx.attr.descriptor.label, descriptor_info.plugin_main_module, main_module), attr = "descriptor")
     if not ctx.attr.jars:
@@ -314,7 +424,7 @@ def _dev_plugin_impl(ctx):
     # whose every module is refused is not packed, and a reused jar of a refused module is not placed. A jar that merges
     # a refused module with a kept one is packed whole, with the same bytes for every product, and the run time fences
     # the refused packages.
-    refused = {name: True for name in descriptor_info.mode_refused_content_modules}
+    refused = {name: True for name in dist_mode_refusals(ctx, descriptor_info)}
     for destination, tokens in ctx.attr.jars.items():
         _check_destination(destination)
         if not tokens:
@@ -348,31 +458,16 @@ def _dev_plugin_impl(ctx):
                 module_names.append(token)
                 module_jars.append(jar)
 
-        library_jars = merge_order_jars(library_entries)
-        has_main = main_module in module_names
-
-        extra_flags = ["merge-entities=true"]
-        output = ctx.actions.declare_file(ctx.label.name + "/" + destination)
-        metadata = ctx.actions.declare_file(ctx.label.name + ".metadata/" + destination + ".json")
-        jar_spans = declare_spans(ctx, ctx.label.name + "/" + destination[:-len(".jar")])
-        pack_jar(
-            ctx,
-            output = output,
-            spans = jar_spans,
-            module_jars = module_jars,
-            library_jars = library_jars,
-            merged_module_names = module_names,
-            mnemonic = "PackDevPluginJar",
-            progress_message = "Packing %s of %%{label}" % destination,
-            extra_flags = extra_flags,
-            descriptor = descriptor_info.descriptor if has_main else None,
-            descriptor_module = main_module if has_main else None,
-            metadata = metadata,
-        )
-        packed.append(struct(destination = destination, jar = output, metadata = metadata))
+        # Only a jar of the main module holds the descriptor, so only that jar packs in the stamp class of the leaf. The
+        # inputs target packed every other jar in the neutral configuration.
+        if main_module in module_names:
+            jar = ctx.attr.descriptor_jars[DevPluginDescriptorJarsInfo].packed_jars[destination]
+        else:
+            jar = inputs.packed_jars[destination]
+        packed.append(struct(destination = destination, jar = jar.jar, metadata = jar.metadata))
         layout_jars.append({"destination": destination, "members": layout_members})
-        if jar_spans != None:
-            spans.append(jar_spans)
+        if jar.spans != None:
+            spans.append(jar.spans)
 
     if main_module not in module_owner:
         fail("the main module '%s' is merged into no jar" % main_module, attr = "jars")
@@ -423,13 +518,15 @@ def _dev_plugin_impl(ctx):
         ],
     }
 
-    # Absent, and not empty, for a plugin without a copy: the spec of every jar-only plugin stays byte-identical. A tree
-    # states no mode: the collector keeps the mode of each file it finds.
+    # Absent, and not empty, for a plugin without a copy: the spec of every jar-only plugin stays byte-identical. A copy
+    # states no mode, because the collector applies `executables` to every file of the component.
     if copies:
         spec_content["files"] = [
-            {"destination": copy.destination, "source": copy.file.path, "tree": True} if copy.tree else {"destination": copy.destination, "source": copy.file.path, "executable": copy.executable}
+            {"destination": copy.destination, "source": copy.file.path, "tree": True} if copy.tree else {"destination": copy.destination, "source": copy.file.path}
             for copy in copies
         ]
+    if ctx.attr.executables:
+        spec_content["executables"] = ctx.attr.executables
     ctx.actions.write(spec, json.encode(spec_content) + "\n")
 
     manifest = ctx.actions.declare_file(ctx.label.name + ".component.json")
@@ -440,7 +537,6 @@ def _dev_plugin_impl(ctx):
     arguments.add(manifest, format = "--component-manifest=%s")
     arguments.add(classpath, format = "--plugin-classpath-part=%s")
     arguments.add(main_module, format = "--kind=%s")
-    arguments.add(product.platform_prefix, format = "--platform-prefix=%s")
     arguments.add("--platform-neutral")
     if ctx.attr._trace_spans[BuildSettingInfo].value:
         trace = ctx.actions.declare_file(ctx.label.name + ".component.spans.json")
@@ -460,7 +556,6 @@ def _dev_plugin_impl(ctx):
     # Written at analysis, and built only when a runtime module repository asks for it.
     runtime_layout = ctx.actions.declare_file(ctx.label.name + ".runtime-layout.json")
     ctx.actions.write(runtime_layout, json.encode({
-        "version": 1,
         "descriptorModule": main_module,
         "directory": plugin_directory,
         "order": "plugin",
@@ -473,18 +568,15 @@ def _dev_plugin_impl(ctx):
     placed_trees = {}
     for copy in copies:
         (placed_trees if copy.tree else placed_files)[plugin_directory + "/" + copy.destination] = copy.file
-    placement = DevDistPlacementInfo(
-        files = placed_files,
-        trees = placed_trees,
-        executables = [plugin_directory + "/" + copy.destination for copy in copies if copy.executable],
-    )
+    executables = executable_destinations(ctx.attr.executables, "%s: executables" % ctx.label, plugin_directory, placed_files)
+    placement = DistPlacementInfo(files = placed_files, trees = placed_trees, executables = executables)
     return [
         DefaultInfo(files = depset([manifest, classpath]), runfiles = ctx.runfiles(transitive_files = payload)),
-        DevDistRuntimeLayoutInfo(part = runtime_layout, descriptor = classpath_descriptor, descriptor_module = main_module),
-        # The raw content, published beside the packed component: `dev_dist_plugin_content` unions it per product for
+        DistRuntimeLayoutInfo(part = runtime_layout, descriptor = classpath_descriptor, descriptor_module = main_module),
+        # The raw content, published beside the packed component: `dist_plugin_content` unions it per product for
         # the reference that lays the plugin out without packing it.
         inputs.content,
-        IntellijDevFragmentInfo(
+        IntellijDevComponentInfo(
             name = main_module,
             payload = payload,
             manifest = manifest,
@@ -493,8 +585,8 @@ def _dev_plugin_impl(ctx):
         ),
         placement,
         OutputGroupInfo(
-            dev_dist_plugin_outputs = depset([manifest, classpath], transitive = [payload]),
-            dev_dist_plugin_classpath = depset([classpath]),
+            dist_plugin_outputs = depset([manifest, classpath], transitive = [payload]),
+            dist_plugin_classpath = depset([classpath]),
             file_metadata = depset([entry.metadata for entry in packed]),
             trace_spans = depset(spans),
         ),
@@ -503,14 +595,16 @@ def _dev_plugin_impl(ctx):
 _dev_plugin = rule(
     doc = """One simple plugin, packed and collected as a platform-neutral component.
 
-Not transitioned. The consumer reaches it in the product configuration, and `_product_info` reads the product there.""",
+The consumer reaches it in the configuration of its product. The incoming `dist_stamp_class_transition` keeps only
+the stamp class that `stamp_class_modes` states, so one component serves every product of one mode.""",
+    cfg = dist_stamp_class_transition,
     implementation = _dev_plugin_impl,
     attrs = {
         "inputs": attr.label(mandatory = True, providers = [DevPluginInputsInfo]),
         "descriptor": attr.label(
-            doc = "The plugin's `dev_dist_plugin_descriptor` target, stamped for the product this component is built for.",
+            doc = "The plugin's `dist_plugin_descriptor` target, stamped for the product this component is built for.",
             mandatory = True,
-            providers = [DevDistPluginDescriptorInfo],
+            providers = [DistPluginDescriptorInfo],
         ),
         "main_module": attr.string(mandatory = True, doc = "The main JPS module. It names the component."),
         "plugin_directory": attr.string(mandatory = True, doc = "`plugins/<directory>`, the plugin's directory in the distribution."),
@@ -540,23 +634,24 @@ one file the label produces. A copied file is not on the plugin classpath.""",
             doc = """The repository-relative prefix of each directory copy in `files`, keyed by destination. A file of the label
 at `<prefix>/<entry>` lands at `<destination>/<entry>`.""",
         ),
-        "executable_files": attr.string_list(
-            doc = "The single-file destinations of `files` the distribution marks executable, as `withResource*` does with mode 493.",
+        "executables": attr.string_list(
+            doc = """The files the plugin ships with the executable bit, as `java.nio` globs relative to the plugin directory.
+The collector marks each regular file that a pattern matches, in every copy kind, and fails for a pattern that matches
+no file. The placement marks the placed files that a pattern matches.""",
         ),
         "tree_files": attr.string_list(
             doc = """The destinations of `files` whose label produces one directory artifact. The collector walks the directory
-when it runs. Each directory and regular file keeps its mode and lands at `<destination>/<relative path>`. A link is
-refused.""",
+when it runs. Each directory and regular file lands at `<destination>/<relative path>`, a file with the mode 0644 and a
+directory with 0755. A link is refused.""",
         ),
-        "_collector": attr.label(default = "//platform/build-scripts/bazel-rules:dev_dist_collector", executable = True, cfg = "exec"),
-        "_packer": attr.label(default = "//platform/build-scripts/bazel-rules:content_module_packer", executable = True, cfg = "exec"),
+        "_collector": attr.label(default = "//platform/build-scripts/bazel-rules:dist_collector", executable = True, cfg = "exec"),
         "_trace_spans": attr.label(default = "//platform/build-scripts/bazel-rules:trace_spans", providers = [BuildSettingInfo]),
-        "_product_info": attr.label(
-            doc = "The product, read through the flag the consumer's transition sets. The default states no product, and the rule fails on it.",
-            default = Label("//build:dev_dist_product_info"),
-            providers = [DevDistProductInfo],
+        "descriptor_jars": attr.label(
+            doc = "The `_dev_plugin_descriptor_jars` target, which packs the jars that hold the descriptor.",
+            mandatory = True,
+            providers = [DevPluginDescriptorJarsInfo],
         ),
-    },
+    } | DIST_STAMP_CLASS_ATTRS | DIST_STAMP_CLASS_FLAG_ATTR,
 )
 
 def dev_plugin(
@@ -573,17 +668,18 @@ def dev_plugin(
         classpath_jars = [],
         files = {},
         file_prefixes = {},
-        executable_files = [],
+        executables = [],
         tree_files = [],
+        embed_content_modules = True,
         tags = [],
         visibility = ["//visibility:public"],
         **kwargs):
-    """Declares one simple plugin component and its compiled inputs, both `manual`.
+    """Declares one simple plugin component, its compiled inputs and its descriptor jars, all `manual`.
 
     Args:
         name: the component target. `<name>_inputs` holds the compiled inputs.
         main_module: the main JPS module.
-        descriptor: the plugin's `dev_dist_plugin_descriptor` target.
+        descriptor: the plugin's `dist_plugin_descriptor` target.
         plugin_directory: `plugins/<directory>`.
         modules: dict of module target to JPS module name, every module a jar merges except a test-only one.
         test_module_jars: dict of test jar label to JPS module name, every test-only module a jar merges. The label is
@@ -597,8 +693,10 @@ def dev_plugin(
         files: destination to the label of a plain copy, see `_dev_plugin`. The label is a source file, a filegroup or
             another target that produces regular files, or a target that produces one directory artifact.
         file_prefixes: destination to repository-relative prefix, for every entry of `files` that copies a source tree.
-        executable_files: the single-file destinations of `files` that are executable.
+        executables: the `java.nio` globs, relative to the plugin directory, of the files with the executable bit.
         tree_files: the destinations of `files` that copy one directory artifact.
+        embed_content_modules: the `embed_content_modules` of the descriptor. The jar of the main module then packs in
+            the class of the descriptor leaf, see `_dev_plugin_descriptor_jars`.
         tags: extra tags. `manual` is added.
         visibility: the component's visibility, public by default because the product's dist is in another package.
             The inputs target is private.
@@ -608,6 +706,9 @@ def dev_plugin(
     inputs_attrs = {"testonly": kwargs["testonly"]} if "testonly" in kwargs else {}
     _dev_plugin_inputs(
         name = inputs,
+        jars = jars,
+        main_module = main_module,
+        output_stem = name,
         modules = modules,
         test_module_jars = test_module_jars,
         libraries = {library: library for library in libraries},
@@ -617,10 +718,25 @@ def dev_plugin(
         visibility = ["//visibility:private"],
         **inputs_attrs
     )
+    descriptor_jars = name + "_descriptor_jars"
+    _dev_plugin_descriptor_jars(
+        name = descriptor_jars,
+        inputs = ":" + inputs,
+        descriptor = descriptor,
+        jars = jars,
+        main_module = main_module,
+        output_stem = name,
+        embed_content_modules = embed_content_modules,
+        stamp_class_modes = kwargs.get("stamp_class_modes", []),
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+        **inputs_attrs
+    )
     _dev_plugin(
         name = name,
         visibility = visibility,
         inputs = ":" + inputs,
+        descriptor_jars = ":" + descriptor_jars,
         descriptor = descriptor,
         main_module = main_module,
         plugin_directory = plugin_directory,
@@ -629,7 +745,7 @@ def dev_plugin(
         classpath_jars = classpath_jars,
         files = files,
         file_prefixes = file_prefixes,
-        executable_files = executable_files,
+        executables = executables,
         tree_files = tree_files,
         tags = tags + ["manual"],
         **kwargs

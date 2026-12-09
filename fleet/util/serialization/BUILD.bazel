@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -11,10 +12,10 @@ fleet_wasmjs_module(
     visibility = ["//visibility:public"],
     deps = [
         "@community//fleet/multiplatform.shims:wasmjs_module_lib",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_collections_immutable",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_collections_immutable",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -58,34 +59,12 @@ jvm_library(
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
     ],
 )
-
-jvm_library(
-    name = "serialization_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_serialization",
-    module_name = "fleet.util.serialization",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":serialization",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//fleet/multiplatform.shims:multiplatform.shims_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.util.serialization` end
 
 ### auto-generated section `iml fleet.util.serialization` start
-exports_files(
-    [
-        "fleet.util.serialization.iml",
-        "resources/fleet.util.serialization.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.util.serialization",
+    descriptors = ["resources/fleet.util.serialization.xml"],
+    target = "serialization",
 )
 ### auto-generated section `iml fleet.util.serialization` end

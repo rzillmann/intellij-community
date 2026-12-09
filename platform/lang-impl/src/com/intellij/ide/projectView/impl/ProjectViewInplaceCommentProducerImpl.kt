@@ -10,8 +10,8 @@ import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.ide.util.treeView.InplaceCommentAppender
 import com.intellij.internal.visitChildrenInVfsRecursively
 import com.intellij.openapi.components.service
-import com.intellij.openapi.fileEditor.ex.IdeDocumentHistory
-import com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistory
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistoryImpl
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.registry.Registry
@@ -26,7 +26,6 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.tree.project.ProjectFileNode
-import com.intellij.ui.treeStructure.ProjectViewUpdateCause
 import com.intellij.util.text.DateFormatUtil
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndex
 import org.jetbrains.annotations.ApiStatus
@@ -68,12 +67,12 @@ private fun <T> isFile(node: AbstractTreeNode<T>): Boolean = node.getVirtualFile
 
 // To be used in Rider once it migrates from legacy logic, don't change the signature and/or visibility.
 fun appendInplaceComments(appender: InplaceCommentAppender, project: Project?, file: VirtualFile?) {
-  val fileAttributes = getFileAttributes(file)
-  if (fileAttributes != null) {
+  val timeAndSize = getFileTimeAndSize(file)
+  if (timeAndSize != null) {
     appender.append("  ", SimpleTextAttributes.REGULAR_ATTRIBUTES)
     val attributes = SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
-    appender.append(DateFormatUtil.formatDateTime(fileAttributes.lastModifiedTime().toMillis()), attributes)
-    appender.append(", " + StringUtil.formatFileSize(fileAttributes.size()), attributes)
+    appender.append(DateFormatUtil.formatDateTime(timeAndSize.timestamp), attributes)
+    appender.append(", " + StringUtil.formatFileSize(timeAndSize.size), attributes)
   }
 
   if (Registry.`is`("show.last.visited.timestamps") && file != null && project != null) {
@@ -102,7 +101,7 @@ internal class ProjectViewIndexableInfoListener : RegistryValueListener {
   override fun afterValueChanged(value: RegistryValue) {
     if (value.key == "project.view.show.file.indexability") {
       for (project in ProjectManager.getInstance().openProjects) {
-        ProjectView.getInstance(project)?.currentProjectViewPane?.updateFromRoot(true, ProjectViewUpdateCause.DEBUG_INDEXABILITY)
+        ProjectView.getInstance(project)?.currentProjectViewPane?.updateFromRoot(true)
       }
     }
   }

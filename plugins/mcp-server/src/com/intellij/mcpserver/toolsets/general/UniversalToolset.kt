@@ -2,13 +2,16 @@
 
 package com.intellij.mcpserver.toolsets.general
 
+import com.intellij.mcpserver.McpDispatchedToolElement
 import com.intellij.mcpserver.McpExpectedError
 import com.intellij.mcpserver.McpServerBundle
 import com.intellij.mcpserver.McpToolCallId
 import com.intellij.mcpserver.McpToolset
 import com.intellij.mcpserver.annotations.McpDescription
 import com.intellij.mcpserver.annotations.McpTool
-import com.intellij.mcpserver.impl.util.McpServerJson
+import com.intellij.mcpserver.annotations.McpToolApiVersion
+import com.intellij.mcpserver.impl.McpServerServiceImpl
+import com.intellij.mcpserver.impl.util.parseAsStructuredJson
 import com.intellij.mcpserver.mcpCallInfo
 import com.intellij.mcpserver.mcpCallOwnerIdsOf
 import com.intellij.mcpserver.mcpFail
@@ -35,7 +38,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -47,6 +49,13 @@ import kotlin.time.TimeSource
 import com.intellij.mcpserver.McpTool as McpToolDef
 
 private const val FLAG_PREFIX = "--"
+private const val MAX_TOOL_NAME_SUGGESTIONS = 5
+
+private const val LIMIT_PROPERTY = "limit"
+private const val OFFSET_PROPERTY = "offset"
+
+/** Folded flag names for the last line to read. [UniversalToolset.parseArgsToJson] converts them into a limit. */
+private val LAST_LINE_FLAGS = setOf("endline", "lineend")
 
 private val LOG = fileLogger()
 
@@ -122,8 +131,10 @@ class UniversalToolset : McpToolset {
       val tool = findTool(parsedCommand.toolName, resolveRouterTools(), dispatchEvent)
         .also { dispatchEvent.recordFound(it.descriptor.name) }
 
-      val jsonArgs = buildArguments(tool, parsedCommand.args, dispatchEvent)
-      val result = invokeTool(tool, jsonArgs)
+      val result = when (tool.apiVersion) {
+        McpToolApiVersion.V1 -> invokeTool(tool, buildArguments(tool, parsedCommand.args, dispatchEvent))
+        McpToolApiVersion.V2 -> executeV2(tool, command, dispatchEvent)
+      }
 
       dispatchEvent.recordSuccess()
       return result
@@ -150,21 +161,65 @@ class UniversalToolset : McpToolset {
   }
 
   private suspend fun resolveRouterTools(): List<McpToolDef> {
-    val sessionHandler = currentCoroutineContext().mcpCallInfo.sessionHandler
-                         ?: mcpFail("Session handler not available")
-    val directTools = sessionHandler.toolsProvider.mcpTools.value
-    val routerTools = sessionHandler.routerToolsProvider.mcpTools.value
-    return (directTools + routerTools).distinctBy { it.descriptor.name }
+    // No session: the host runs the call outside an MCP session, for example as an LSP command.
+    val routableTools = currentCoroutineContext().mcpCallInfo.routableTools
+                        ?: return McpServerServiceImpl.getInstanceAsync().getMcpToolsAsync(useFiltersFromEP = false)
+    return routableTools()
   }
 
   private fun findTool(name: String, all: List<McpToolDef>, dispatchEvent: ExecuteToolDispatchEvent): McpToolDef {
     LOG.trace { "Available tools: ${all.map { it.descriptor.name }.sorted().joinToString(", ")}" }
     val tool = all.find { it.descriptor.name == name }
-    if (tool == null) {
-      dispatchEvent.recordReject(McpDispatchRejectReason.UNKNOWN_TOOL)
-      mcpFail("Tool '$name' not found")
+    if (tool != null) return tool
+    dispatchEvent.recordReject(McpDispatchRejectReason.UNKNOWN_TOOL)
+    val suggestions = nearestToolNames(name, all)
+    if (suggestions.isEmpty()) mcpFail("Tool '$name' not found")
+    mcpFail("Tool '$name' not found. Did you mean: ${suggestions.joinToString(", ")}?")
+  }
+
+  /** Ranks the known tool names by shared name fragments, closest first. */
+  private fun nearestToolNames(name: String, all: List<McpToolDef>): List<String> {
+    val wanted = name.lowercase().split('_', '-').filter { it.isNotEmpty() }.toSet()
+    if (wanted.isEmpty()) return emptyList()
+    return all.asSequence()
+      .map { it.descriptor.name }
+      .map { candidate ->
+        val parts = candidate.lowercase().split('_', '-').filter { it.isNotEmpty() }.toSet()
+        candidate to parts.count { part -> wanted.any { it == part || it.contains(part) || part.contains(it) } }
+      }
+      .filter { (_, score) -> score > 0 }
+      .sortedByDescending { (_, score) -> score }
+      .map { (candidate, _) -> candidate }
+      .take(MAX_TOOL_NAME_SUGGESTIONS)
+      .toList()
+  }
+
+  private suspend fun executeV2(tool: McpToolDef, command: String, dispatchEvent: ExecuteToolDispatchEvent): String {
+    val properties = tool.descriptor.inputSchema.propertiesSchema
+    val (args, format) = try {
+      val tokens = ExecuteToolV2.tokenizeArgs(command)
+      if (ExecuteToolV2.wantsDescription(properties, tokens)) return ExecuteToolV2.describeTool(tool)
+      ExecuteToolV2.extractFormat(properties, tokens)
     }
-    return tool
+    catch (e: McpExpectedError) {
+      dispatchEvent.recordReject(McpDispatchRejectReason.ARGUMENTS_NOT_PARSEABLE)
+      throw e
+    }
+    val jsonArgs = try {
+      ExecuteToolV2.parseArgs(tool, args)
+    }
+    catch (e: McpExpectedError) {
+      dispatchEvent.recordReject(McpDispatchRejectReason.ARGUMENTS_NOT_PARSEABLE)
+      throw e
+    }
+    val (unknown, missing) = ExecuteToolV2.checkArgs(tool, jsonArgs)
+    if (unknown.isNotEmpty() || missing.isNotEmpty()) {
+      // An unknown flag has no reason of its own, so it shares ARGUMENTS_NOT_PARSEABLE.
+      dispatchEvent.recordReject(if (missing.isNotEmpty()) McpDispatchRejectReason.MISSING_REQUIRED_PARAMETERS
+                                 else McpDispatchRejectReason.ARGUMENTS_NOT_PARSEABLE)
+      mcpFail(ExecuteToolV2.usageError(tool, passed = jsonArgs.keys, unknown = unknown, missing = missing))
+    }
+    return ExecuteToolV2.render(tool, format, invokeTool(tool, jsonArgs))
   }
 
   private fun buildArguments(tool: McpToolDef, rawArgs: List<String>, dispatchEvent: ExecuteToolDispatchEvent): JsonObject {
@@ -178,22 +233,24 @@ class UniversalToolset : McpToolset {
     val missing = tool.descriptor.inputSchema.requiredProperties.filter { it !in jsonArgs }
     if (missing.isNotEmpty()) {
       dispatchEvent.recordReject(McpDispatchRejectReason.MISSING_REQUIRED_PARAMETERS)
-      mcpFail("Missing required parameters: ${missing.joinToString(", ")}")
+      val known = tool.descriptor.inputSchema.propertiesSchema.keys.joinToString(", ") { "--$it" }
+      mcpFail("Missing required parameters: ${missing.joinToString(", ")}. Accepted: $known")
     }
     return jsonArgs
   }
 
   /**
    * Calls the dispatched tool and reports it as a tool call in its own right. The call goes straight to
-   * [McpToolDef.call], bypassing the wrapper in `McpSessionHandler` that reports `mcp.tool.call`, so without this a
-   * routed call produced a dispatch row and no call row.
+   * [McpToolDef.call], bypassing the wrapper `runMcpToolCall` that reports `mcp.tool.call`, so without this a
+   * routed call produced a dispatch row and no call row. The tool sees itself as
+   * [com.intellij.mcpserver.mcpDispatchedToolOrNull], so an elicitation can name it.
    */
   private suspend fun invokeTool(tool: McpToolDef, jsonArgs: JsonObject): String {
     val callMark = TimeSource.Monotonic.markNow()
     var outcome = McpToolCallOutcome.SUCCESS
     var resultBytes: Int? = null
     try {
-      val result = tool.call(jsonArgs)
+      val result = withContext(McpDispatchedToolElement(tool.descriptor)) { tool.call(jsonArgs) }
       resultBytes = result.reportableResultSize()
       if (result.isError) {
         outcome = McpToolCallOutcome.RESULT_ERROR
@@ -237,7 +294,9 @@ class UniversalToolset : McpToolset {
   }
 
   @VisibleForTesting
-  internal fun parseArgsToJson(args: List<String>, propertiesSchema: JsonObject): JsonObject = buildJsonObject {
+  internal fun parseArgsToJson(args: List<String>, propertiesSchema: JsonObject): JsonObject {
+    val resolvedArgs = LinkedHashMap<String, String>()
+    val unresolvedArgs = LinkedHashMap<String, String>()
     var i = 0
     while (i < args.size) {
       val arg = args[i]
@@ -249,10 +308,68 @@ class UniversalToolset : McpToolset {
       }
       val name = arg.substring(FLAG_PREFIX.length)
       val value = args.getOrNull(i + 1) ?: mcpFail("Parameter '$name' requires a value")
-      put(name, convertToJsonValue(name, value, propertiesSchema))
+      val resolved = resolveFlagName(name, propertiesSchema)
+      if (resolved != null) resolvedArgs[resolved] = value else unresolvedArgs[name] = value
       i += 2
     }
+
+    convertLastLineToLimit(resolvedArgs, unresolvedArgs, propertiesSchema)
+
+    // An empty schema has nothing to check a flag against, so it passes all flags through.
+    if (unresolvedArgs.isNotEmpty() && propertiesSchema.isNotEmpty()) {
+      val known = propertiesSchema.keys.joinToString(", ") { "$FLAG_PREFIX$it" }
+      mcpFail("Unknown parameter '$FLAG_PREFIX${unresolvedArgs.keys.first()}'. Accepted: $known")
+    }
+
+    return buildJsonObject {
+      for ((key, value) in resolvedArgs) put(key, convertToJsonValue(key, value, propertiesSchema))
+      for ((key, value) in unresolvedArgs) put(key, convertToJsonValue(key, value, propertiesSchema))
+    }
   }
+
+  /**
+   * Converts a last-line flag such as `--end_line` into the `limit` line count.
+   *
+   * Applies only to a tool that takes both `offset` and `limit`, because the `search_file` limit counts hits.
+   */
+  private fun convertLastLineToLimit(
+    resolvedArgs: MutableMap<String, String>,
+    unresolvedArgs: MutableMap<String, String>,
+    propertiesSchema: JsonObject,
+  ) {
+    if (!propertiesSchema.containsKey(LIMIT_PROPERTY) || !propertiesSchema.containsKey(OFFSET_PROPERTY)) return
+    val lastLineFlag = unresolvedArgs.keys.firstOrNull { foldFlagName(it) in LAST_LINE_FLAGS } ?: return
+    if (resolvedArgs.containsKey(LIMIT_PROPERTY)) {
+      mcpFail(
+        "Pass either '$FLAG_PREFIX$LIMIT_PROPERTY' (a line count) or " +
+        "'$FLAG_PREFIX$lastLineFlag' (a last line), not both."
+      )
+    }
+    val lastLine = unresolvedArgs.getValue(lastLineFlag).toLongOrNull()
+    val offset = resolvedArgs[OFFSET_PROPERTY]?.toLongOrNull() ?: 1L
+    if (lastLine == null || lastLine < offset) {
+      mcpFail(
+        "Parameter '$FLAG_PREFIX$lastLineFlag' must be a line number at or after the offset ($offset)."
+      )
+    }
+    resolvedArgs[LIMIT_PROPERTY] = (lastLine - offset + 1).toString()
+    unresolvedArgs.remove(lastLineFlag)
+  }
+
+  /**
+   * Returns the schema property for a flag, or `null`.
+   *
+   * The order is: the exact name, then the only property with the same folded name.
+   * A folded name is lowercase, without `_` and `-`.
+   */
+  @VisibleForTesting
+  internal fun resolveFlagName(name: String, propertiesSchema: JsonObject): String? {
+    if (propertiesSchema.containsKey(name)) return name
+    val folded = foldFlagName(name)
+    return propertiesSchema.keys.singleOrNull { foldFlagName(it) == folded }
+  }
+
+  private fun foldFlagName(name: String): String = name.lowercase().replace("_", "").replace("-", "")
 
   private fun convertToJsonValue(paramName: String, value: String, propertiesSchema: JsonObject): JsonElement {
     val paramSchema = propertiesSchema[paramName] as? JsonObject
@@ -272,24 +389,6 @@ class UniversalToolset : McpToolset {
       "object" -> parseAsStructuredJson(paramName, value, "object") { it is JsonObject || it is JsonArray }
       else -> JsonPrimitive(value)
     }
-  }
-
-  private fun parseAsStructuredJson(
-    paramName: String,
-    value: String,
-    typeName: String,
-    predicate: (JsonElement) -> Boolean,
-  ): JsonElement {
-    val parsed = try {
-      McpServerJson.parseToJsonElement(value)
-    }
-    catch (e: SerializationException) {
-      mcpFail("Parameter '$paramName' expects a JSON $typeName, got: $value (${e.message})")
-    }
-    if (!predicate(parsed)) {
-      mcpFail("Parameter '$paramName' expects a JSON $typeName, got ${parsed::class.simpleName}: $value")
-    }
-    return parsed
   }
 
   /**

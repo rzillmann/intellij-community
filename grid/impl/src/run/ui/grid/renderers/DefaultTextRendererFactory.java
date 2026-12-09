@@ -1,6 +1,7 @@
 package com.intellij.database.run.ui.grid.renderers;
 
 import com.intellij.codeInsight.daemon.impl.HintRenderer;
+import com.intellij.concurrency.ConcurrentCollectionFactory;
 import com.intellij.database.DataGridBundle;
 import com.intellij.database.datagrid.CoreGrid;
 import com.intellij.database.datagrid.DataGrid;
@@ -17,6 +18,7 @@ import com.intellij.database.extractors.ImageInfo;
 import com.intellij.database.remote.jdbc.LobInfo;
 import com.intellij.database.run.ReservedCellValue;
 import com.intellij.database.run.ResultReference;
+import com.intellij.database.run.ui.ResultViewWithCells;
 import com.intellij.lang.Language;
 import com.intellij.openapi.editor.Inlay;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
@@ -31,7 +33,6 @@ import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.ui.EditorTextFieldCellRenderer.AbbreviatingRendererComponent;
-import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.FactoryMap;
 import com.intellij.util.containers.HashingStrategy;
 import com.intellij.util.ui.JBUI;
@@ -103,7 +104,7 @@ public final class DefaultTextRendererFactory implements GridCellRendererFactory
   public static class TextRenderer extends GridCellRenderer {
     private static final TextAttributes BOLD_TEXT_ATTRIBUTES = new TextAttributes();
     private final Map<Pair<ModelIndex<GridColumn>, Object>, String> myValueTextCache =
-      CollectionFactory.createConcurrentWeakKeySoftValueMap(10, 0.75f, 1, new HashingStrategy<>() {
+      ConcurrentCollectionFactory.createConcurrentWeakKeySoftValueMap(10, 0.75f, 1, new HashingStrategy<>() {
         @Override
         public int hashCode(Pair<ModelIndex<GridColumn>, Object> object) {
           return Objects.hash(object.getFirst(), System.identityHashCode(object.getSecond()));
@@ -232,7 +233,7 @@ public final class DefaultTextRendererFactory implements GridCellRendererFactory
     }
 
     static boolean hasInlay(@Nullable Object value) {
-      return value instanceof LobInfo && ((LobInfo<?>)value).isTruncated();
+      return value instanceof LobInfo<?> lobInfo && lobInfo.isTruncated();
     }
 
     private static @Nullable String getInlayMessage(@Nullable Object value,
@@ -240,8 +241,8 @@ public final class DefaultTextRendererFactory implements GridCellRendererFactory
                                                     DataGrid grid) {
       if (!hasInlay(value)) return null;
       LobInfo<?> info = (LobInfo<?>)value;
-      if (info instanceof LobInfo.ClobInfo && ((LobInfo.ClobInfo)info).data == null ||
-          info instanceof LobInfo.BlobInfo && ((LobInfo.BlobInfo)info).data == null) {
+      if (info instanceof LobInfo.ClobInfo clobInfo && clobInfo.data == null ||
+          info instanceof LobInfo.BlobInfo blobInfo && blobInfo.data == null) {
         GridColumn column = getColumn(modelColumn, grid);
         return (column == null ? "" : "(" + StringUtil.toUpperCase(column.getTypeName()) + ") ") +
                StringUtil.formatFileSize(info.length, "");
@@ -265,13 +266,15 @@ public final class DefaultTextRendererFactory implements GridCellRendererFactory
     }
 
     public static void configureEditor(@NotNull EditorEx editor, @NotNull DataGrid grid) {
+      // Grid cell renderers run only in a view with cells.
+      int cellFontSize = ((ResultViewWithCells)grid.getResultView()).getCellFont().getSize();
       EditorColorsScheme scheme = editor.getColorsScheme();
-      boolean schemeAlreadySet = scheme instanceof DelegateColorScheme &&
-                                 ((DelegateColorScheme)scheme).getDelegate() == grid.getColorsScheme() &&
-                                 scheme.getEditorFontSize() == grid.getPreferredFocusedComponent().getFont().getSize();
+      boolean schemeAlreadySet = scheme instanceof DelegateColorScheme delegateScheme &&
+                                 delegateScheme.getDelegate() == grid.getColorsScheme() &&
+                                 scheme.getEditorFontSize() == cellFontSize;
       if (schemeAlreadySet) return;
       EditorColorsScheme bounded = editor.createBoundColorSchemeDelegate(grid.getColorsScheme());
-      bounded.setEditorFontSize(grid.getPreferredFocusedComponent().getFont().getSize());
+      bounded.setEditorFontSize(cellFontSize);
       editor.setColorsScheme(bounded);
     }
 

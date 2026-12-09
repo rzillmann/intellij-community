@@ -9,7 +9,9 @@ import com.intellij.codeInsight.codeVision.ui.model.PlaceholderCodeVisionEntry
 import com.intellij.codeInsight.codeVision.ui.model.RichTextCodeVisionEntry
 import com.intellij.codeInsight.codeVision.ui.model.richText.RichText
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
+import com.intellij.codeInsight.hints.CodeVisionInlayHintSettingsKey
 import com.intellij.codeInsight.hints.InlayGroup
+import com.intellij.codeInsight.hints.InlayHintSettingsOverrider
 import com.intellij.codeInsight.hints.codeVision.CodeVisionProjectSettings
 import com.intellij.codeInsight.hints.codeVision.ModificationStampUtil
 import com.intellij.codeInsight.hints.settings.language.isInlaySettingsEditor
@@ -18,7 +20,7 @@ import com.intellij.codeInsight.multiverse.EditorContextManager
 import com.intellij.codeInsight.multiverse.isSharedSourceSupportEnabled
 import com.intellij.codeWithMe.ClientId
 import com.intellij.concurrency.JobLauncher
-import com.intellij.concurrency.JobLauncherImpl
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.ide.PowerSaveMode
 import com.intellij.ide.plugins.DynamicPluginListener
 import com.intellij.ide.plugins.IdeaPluginDescriptor
@@ -31,7 +33,6 @@ import com.intellij.openapi.application.readAction
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
@@ -63,7 +64,6 @@ import com.intellij.psi.util.PsiModificationTracker
 import com.intellij.testFramework.TestModeFlags
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.util.application
-import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.update.DebouncedUpdates
 import com.jetbrains.rd.util.lifetime.Lifetime
@@ -116,19 +116,24 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
 
   val invalidateProviderSignal: Signal<LensInvalidateSignal> = Signal()
 
-  var providers: List<CodeVisionProvider<*>> = CodeVisionProviderFactory.createAllProviders(project)
+  /** The providers that apply to the project, see [CodeVisionProviderFactory.createApplicableProviders]. */
+  var providers: List<CodeVisionProvider<*>> = CodeVisionProviderFactory.createApplicableProviders(project)
     private set
+
+  /** The ids of the providers that left [providers]. An editor removes their lenses at its next update. */
+  @Volatile
+  private var removedProviderIds: Set<String> = emptySet()
 
   private val defaultSortedProvidersList = mutableListOf<String>()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun initializeIfNeeded() {
     if (_isInitialised) return
     initialize()
     _isInitialised = true
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected open fun initialize() {
     lifeSettingModel.isRegistryEnabled.whenTrue(codeVisionLifetime) { enableCodeVisionLifetime ->
       runReadActionBlocking {
@@ -248,8 +253,12 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
   }
 
   @ApiStatus.Internal
+  @RequiresEdt
   fun recollectAndRearrangeProviders() {
-    providers = CodeVisionProviderFactory.createAllProviders(project)
+    val oldIds = providers.mapTo(HashSet()) { it.id }
+    providers = CodeVisionProviderFactory.createApplicableProviders(project)
+    val newIds = providers.mapTo(HashSet()) { it.id }
+    removedProviderIds = (removedProviderIds + oldIds) - newIds
     rearrangeProviders()
   }
 
@@ -298,14 +307,17 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
 
   private fun subscribeMetricsPositionChanged() {
     lifeSettingModel.visibleMetricsAboveDeclarationCount.advise(codeVisionLifetime) {
-      invalidateProviderSignal.fire(LensInvalidateSignal(null, emptyList()))
+      invalidateProvider(LensInvalidateSignal(null, emptyList()))
     }
 
     lifeSettingModel.visibleMetricsNextToDeclarationCount.advise(codeVisionLifetime) {
-      invalidateProviderSignal.fire(LensInvalidateSignal(null, emptyList()))
+      invalidateProvider(LensInvalidateSignal(null, emptyList()))
     }
   }
 
+  /**
+   * We also rely on the [com.intellij.codeInsight.hints.InlayHintsTechnologyFilterListener]
+   */
   private fun subscribeDynamicPluginLoaded(enableCodeVisionLifetime: Lifetime) {
     recollectAndRearrangeProviders()
     project.messageBus.connect(enableCodeVisionLifetime.createNestedDisposable())
@@ -334,7 +346,7 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
             ModificationStampUtil.clearModificationStamp(editor)
           }
           DaemonCodeAnalyzer.getInstance(project).restart("CodeVisionHost.providerAvailabilityChanged $id")
-          invalidateProviderSignal.fire(LensInvalidateSignal(null))
+          invalidateProvider(LensInvalidateSignal(null))
         }
       })
   }
@@ -349,7 +361,8 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
     val placeholders = ArrayList<Pair<TextRange, CodeVisionEntry>>()
     val settings = CodeVisionSettings.getInstance()
     for (provider in providers) {
-      if (!settings.isProviderEnabled(provider.groupId)) continue
+      if (!(InlayHintSettingsOverrider.isEnabledByOverriders(CodeVisionInlayHintSettingsKey(provider.groupId))
+            ?: settings.isProviderEnabled(provider.groupId))) continue
       if (getAnchorForProvider(provider) != CodeVisionAnchorKind.Top) continue
       val placeholderCollector: CodeVisionPlaceholderCollector = provider.getPlaceholderCollector(editor, psiFile) ?: continue
       if (placeholderCollector is BypassBasedPlaceholderCollector) {
@@ -410,7 +423,7 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
     editor.putUserData(editorTrackingStart, editorOpenedMark)
     var calcRunning = false
 
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun recalculateLenses(lensesToUpdate: UpdateLensesRequest = UpdateLensesRequest.All) {
       val editorManager = FileEditorManager.getInstance(project)
       if (!isInlaySettingsEditor(editor) && !editorManager.selectedEditors.any {
@@ -512,12 +525,13 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
       it.id to if (shouldSkip) null else it.precomputeOnUiThread(editor)
     }
     val context = editor.lensContext
+
     // dropping all lenses if CV disabled
     if (context == null
         || !lifeSettingModel.isEnabled.value
         || !CodeVisionProjectSettings.getInstance(project).isEnabledForProject()
         || PowerSaveMode.isEnabled()) {
-      consumer(emptyList(), providers.map { it.id })
+      consumer(emptyList(), providers.map { it.id } + removedProviderIds)
       return
     }
 
@@ -534,7 +548,8 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
       for (p in providers) {
         val provider = p as CodeVisionProvider<Any?>
         val providerId = provider.id
-        val isGroupEnabled = !lifeSettingModel.disabledCodeVisionProviderIds.contains(provider.groupId)
+        val isGroupEnabled = InlayHintSettingsOverrider.isEnabledByOverriders(CodeVisionInlayHintSettingsKey(provider.groupId))
+                             ?: !lifeSettingModel.disabledCodeVisionProviderIds.contains(provider.groupId)
 
         if (isGroupEnabled && !isEditorInsideSettingsPanel) {
           val shouldRecompute = shouldRecomputeForEditor(editor, provider, precalculatedUiThings)
@@ -577,6 +592,12 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
         }
       }
 
+      for (providerId in removedProviderIds) {
+        if (context.hasProviderCodeVision(providerId)) {
+          providerWhoWantToUpdate.add(providerId)
+        }
+      }
+
       if (!everyProviderReadyToUpdate || providerWhoWantToUpdate.isEmpty()) {
         context.discardPending()
         return@executeOnPooledThread
@@ -601,10 +622,7 @@ open class CodeVisionHost(val project: Project, protected val coroutineScope: Co
     val indicator = EmptyProgressIndicator()
     indicator.start()
 
-    (JobLauncher.getInstance() as JobLauncherImpl).submitToJobThread(
-      { ProgressManager.getInstance().runProcess(runnable, indicator) },
-      {}
-    )
+    JobLauncher.getInstance().execute { ProgressManager.getInstance().runProcess(runnable, indicator) }
 
     lifetime.onTerminationIfAlive {
       if (indicator.isRunning) indicator.cancel()

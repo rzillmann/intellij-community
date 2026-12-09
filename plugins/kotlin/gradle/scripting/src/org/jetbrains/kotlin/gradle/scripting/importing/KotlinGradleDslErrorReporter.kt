@@ -2,6 +2,7 @@
 
 package org.jetbrains.kotlin.gradle.scripting.importing
 
+import com.intellij.build.BuildViewSettingsProvider
 import com.intellij.build.FilePosition
 import com.intellij.build.SyncViewManager
 import com.intellij.build.events.MessageEvent
@@ -11,9 +12,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.externalSystem.model.task.ExternalSystemTaskId
 import com.intellij.openapi.externalSystem.service.execution.ExternalSystemEventDispatcher
 import com.intellij.openapi.project.Project
-import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
-import org.jetbrains.annotations.TestOnly
 import org.jetbrains.kotlin.gradle.scripting.KotlinGradleScriptingBundle
 import java.io.File
 
@@ -25,7 +24,7 @@ class KotlinGradleDslErrorReporter(
     private val task: ExternalSystemTaskId
 ) {
     private val syncViewManager = project.service<SyncViewManager>()
-    private val buildEventDispatcher = ExternalSystemEventDispatcher(task, syncViewManager)
+    private val buildEventDispatcher = ExternalSystemEventDispatcher(task, syncViewManager, BuildViewSettingsProvider.EMPTY)
 
     fun reportError(
         scriptFile: File,
@@ -38,7 +37,7 @@ class KotlinGradleDslErrorReporter(
             }
             val position = it.position
             if (position == null) {
-                buildEventDispatcher.onEvent(
+                buildEventDispatcher.notifyBuildEvent(
                     task,
                     MessageEventImpl(
                         task,
@@ -49,7 +48,7 @@ class KotlinGradleDslErrorReporter(
                     )
                 )
             } else {
-                buildEventDispatcher.onEvent(
+                buildEventDispatcher.notifyBuildEvent(
                     task,
                     FileMessageEventImpl(
                         task,
@@ -62,12 +61,5 @@ class KotlinGradleDslErrorReporter(
                 )
             }
         }
-    }
-
-    companion object {
-        @get:ApiStatus.Internal
-        val build_script_errors_group: String
-            @TestOnly
-            get() = gradle_build_script_errors_group
     }
 }

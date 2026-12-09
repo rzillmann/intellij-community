@@ -22,7 +22,7 @@ import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.util.concurrency.SynchronizedClearableLazy
-import com.intellij.util.containers.ContainerUtil
+import com.intellij.util.containers.Java11Shim
 import com.intellij.util.containers.orNull
 import com.intellij.util.lang.UrlClassLoader
 import org.jetbrains.annotations.ApiStatus
@@ -41,7 +41,6 @@ import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.JVMConfigurationKeys
 import org.jetbrains.kotlin.config.JvmTarget
-import org.jetbrains.kotlin.extensions.ExtensionPointDescriptor
 import org.jetbrains.kotlin.fir.extensions.FirAssignExpressionAltererExtension
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
@@ -89,7 +88,7 @@ class KtCompilerPluginsCache private constructor(
         }
         return getRegisteredExtensions(
             module = module,
-            extensionType = FirExtensionRegistrarAdapter.Companion
+            extensionClass = FirExtensionRegistrarAdapter::class.java
         )
             .map { (it as FirExtensionRegistrar).configure() }
             .any { it.extensions[extension]?.isNotEmpty() == true }
@@ -97,21 +96,21 @@ class KtCompilerPluginsCache private constructor(
 
     fun <T : Any> getRegisteredExtensions(
         module: KaModule,
-        extensionType: ExtensionPointDescriptor<T>
+        extensionClass: Class<T>
     ): List<T> {
         if (!module.areCompilerPluginsSupported()) return emptyList()
         val classLoader = pluginsClassLoader
         return when (module) {
             is KaSourceModule -> {
                 val registrarForModule = registrarForSourceModule
-                module.getExtensionsForModule(classLoader, registrarForModule, module, extensionType)
+                module.getExtensionsForModule(classLoader, registrarForModule, module, extensionClass)
             }
 
             is KaScriptModule -> {
                 val registrarForModule = registrarForScriptModule.value
                 val cacheKey = module.file.virtualFile.getOriginalOrDelegateFileOrSelf()
 
-                module.getExtensionsForModule(classLoader, registrarForModule, cacheKey, extensionType)
+                module.getExtensionsForModule(classLoader, registrarForModule, cacheKey, extensionClass)
             }
 
             else -> emptyList()
@@ -122,13 +121,16 @@ class KtCompilerPluginsCache private constructor(
         classLoader: ClassLoader,
         registrarForModule: ConcurrentMap<K, Optional<CompilerPluginRegistrar.ExtensionStorage>>,
         cacheKey: K,
-        extensionType: ExtensionPointDescriptor<T>
+        extensionClass: Class<T>
     ): List<T> {
         val extensionStorage = registrarForModule.computeIfAbsent(cacheKey) {
             Optional.ofNullable(computeExtensionStorage(classLoader, this))
         }.orNull() ?: return emptyList()
-        val registrars = extensionStorage.registeredExtensions[extensionType] ?: return emptyList()
-        @Suppress("UNCHECKED_CAST") return registrars as List<T>
+        val extensions = extensionStorage.registeredExtensions
+            .filterKeys { it.extensionClass == extensionClass }
+            .values
+            .flatten()
+        @Suppress("UNCHECKED_CAST") return extensions as List<T>
     }
 
     private fun computeExtensionStorage(
@@ -236,8 +238,8 @@ class KtCompilerPluginsCache private constructor(
             }.get()
             return KtCompilerPluginsCache(
                 pluginsClassLoader = pluginsClassLoader,
-                registrarForSourceModule = ContainerUtil.createConcurrentWeakMap(),
-                registrarForScriptModule = SynchronizedClearableLazy { ContainerUtil.createConcurrentWeakMap() },
+                registrarForSourceModule = Java11Shim.INSTANCE.createConcurrentWeakMap(),
+                registrarForScriptModule = SynchronizedClearableLazy { Java11Shim.INSTANCE.createConcurrentWeakMap() },
                 onlyBundledPluginsEnabled = onlyBundledPluginsEnabled,
                 project = project
             )

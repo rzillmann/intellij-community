@@ -15,10 +15,8 @@ import com.intellij.platform.ijent.IjentSession
 import com.intellij.platform.ijent.ParentOfIjentScopes
 import com.intellij.platform.ijent.currentCoroutineDispatcher
 import com.intellij.platform.ijent.utils.guessVmIdOfWsl
-import com.intellij.util.io.blockingDispatcher
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 
 internal suspend fun WSLDistribution.createIjentSession(
@@ -51,13 +49,14 @@ internal suspend fun WSLDistribution.createIjentSession(
 
 @OptIn(DelicateCoroutinesApi::class)
 private suspend fun initMultipleTransports(wslDistribution: WSLDistribution, ijentSession: IjentSession.Posix) {
-  val vmId = withContext(blockingDispatcher) { guessVmIdOfWsl() } ?: return
+  if (!Registry.`is`("ijent.allow.hyperv.connection") || wslDistribution.version != 2) {
+    CONN_MGR_LOG.info("Skipping Hyper-V transports for WSL distribution ${wslDistribution.id} because Hyper-V transports are disabled or unsupported")
+    return
+  }
 
-  // TODO Looks weird. Why do we need a descriptor for this API call?
-  val descriptor = WslEelDescriptor(wslDistribution)
-  val ijentApi = ijentSession.getIjentInstance(descriptor)
+  val vmId = guessVmIdOfWsl() ?: return
 
-  if (!ijentApi.requestHyperVTransports(vmId)) {
+  if (!ijentSession.requestHyperVTransports(vmId)) {
     CONN_MGR_LOG.warn("Failed to initialize Hyper-V transports for WSL distribution ${wslDistribution.id}." +
                       " It will work, but significantly slower than it could.")
   }

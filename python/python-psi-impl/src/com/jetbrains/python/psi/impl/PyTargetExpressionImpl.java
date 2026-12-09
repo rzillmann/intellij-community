@@ -13,14 +13,15 @@ import com.intellij.psi.search.LocalSearchScope;
 import com.intellij.psi.search.SearchScope;
 import com.intellij.psi.stubs.IStubElementType;
 import com.intellij.psi.stubs.StubElement;
+import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.QualifiedName;
 import com.intellij.ui.IconManager;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.containers.ContainerUtil;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.PyNames;
-import com.jetbrains.python.PyStubElementTypes;
 import com.jetbrains.python.codeInsight.controlflow.ControlFlowCache;
 import com.jetbrains.python.codeInsight.controlflow.ScopeOwner;
 import com.jetbrains.python.codeInsight.dataflow.scope.Scope;
@@ -30,6 +31,7 @@ import com.jetbrains.python.documentation.docstrings.DocStringUtil;
 import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyAssignmentExpression;
 import com.jetbrains.python.psi.PyAssignmentStatement;
+import com.jetbrains.python.psi.PyBoolLiteralExpression;
 import com.jetbrains.python.psi.PyCallExpression;
 import com.jetbrains.python.psi.PyClass;
 import com.jetbrains.python.psi.PyComprehensionElement;
@@ -44,17 +46,16 @@ import com.jetbrains.python.psi.PyForStatement;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyGlobalStatement;
 import com.jetbrains.python.psi.PyImportElement;
-import com.jetbrains.python.psi.PyBoolLiteralExpression;
 import com.jetbrains.python.psi.PyListLiteralExpression;
 import com.jetbrains.python.psi.PyNonlocalStatement;
 import com.jetbrains.python.psi.PyNumericLiteralExpression;
-import com.jetbrains.python.psi.PyPlainStringElement;
-import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PyParenthesizedExpression;
 import com.jetbrains.python.psi.PyPattern;
+import com.jetbrains.python.psi.PyPlainStringElement;
 import com.jetbrains.python.psi.PyReferenceExpression;
 import com.jetbrains.python.psi.PySequenceExpression;
 import com.jetbrains.python.psi.PyStarExpression;
+import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PyTargetExpression;
 import com.jetbrains.python.psi.PyTupleExpression;
 import com.jetbrains.python.psi.PyTypedElement;
@@ -80,13 +81,13 @@ import com.jetbrains.python.psi.types.PyClassLikeType;
 import com.jetbrains.python.psi.types.PyClassType;
 import com.jetbrains.python.psi.types.PyClassTypeImpl;
 import com.jetbrains.python.psi.types.PyCollectionTypeImpl;
+import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser;
 import com.jetbrains.python.psi.types.PyLiteralType;
 import com.jetbrains.python.psi.types.PyNamedTupleType;
 import com.jetbrains.python.psi.types.PyTupleType;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyTypeChecker;
 import com.jetbrains.python.psi.types.PyTypeMember;
-import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser;
 import com.jetbrains.python.psi.types.PyTypeUtil;
 import com.jetbrains.python.psi.types.PyUnionType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
@@ -113,11 +114,17 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
   }
 
   public PyTargetExpressionImpl(final PyTargetExpressionStub stub) {
-    super(stub, PyStubElementTypes.TARGET_EXPRESSION);
+    super(stub, PyElementTypes.TARGET_EXPRESSION);
   }
 
-  public PyTargetExpressionImpl(final PyTargetExpressionStub stub, IStubElementType nodeType) {
+  public PyTargetExpressionImpl(final PyTargetExpressionStub stub, IElementType nodeType) {
     super(stub, nodeType);
+  }
+
+  /** @deprecated use {@link #PyTargetExpressionImpl(PyTargetExpressionStub, IElementType)}. */
+  @Deprecated(forRemoval = true)
+  public PyTargetExpressionImpl(final PyTargetExpressionStub stub, IStubElementType<?, ?> nodeType) {
+    this(stub, (IElementType)nodeType);
   }
 
   @Override
@@ -211,6 +218,10 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
             return literalType;
           }
         }
+        final PyType inheritedDeclaredType = getInheritedDeclaredAttributeType(context);
+        if (inheritedDeclaredType != null) {
+          return inheritedDeclaredType;
+        }
         var resultType = assignedValue.getType(context);
         if (ScopeUtil.getScopeOwner(this) instanceof PyClass) {
           return PyLiteralType.upcastLiteralToClass(resultType);
@@ -239,6 +250,18 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
           }
         }
       }
+      // `with cm as (a, b)` unpacks the value of `__enter__` or `__aenter__`
+      if (nextParent instanceof PyWithItem withItem &&
+          PyPsiUtils.flattenParens(withItem.getTarget()) instanceof PySequenceExpression target &&
+          (target instanceof PyTupleExpression || target instanceof PyListLiteralExpression)) {
+        var enterType = getWithItemVariableType(withItem, context);
+        if (enterType != null) {
+          var positionalItemType = getTargetTypeFromIterableUnpacking(this, target, null, enterType, context);
+          if (positionalItemType != null) {
+            return positionalItemType;
+          }
+        }
+      }
     }
     if (parent instanceof PyWithItem withItem) {
       return getWithItemVariableType(withItem, context);
@@ -248,7 +271,7 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
     }
     if (parent instanceof PyAssignmentExpression) {
       final PyExpression assignedValue = ((PyAssignmentExpression)parent).getAssignedValue();
-      return assignedValue == null ? null : context.getType(assignedValue);
+      return assignedValue == null ? PyAnyType.getUnknown() : context.getType(assignedValue);
     }
     if (parent instanceof PyImportElement importElement) {
       final PyReferenceExpression importedRef = importElement.getImportReferenceExpression();
@@ -273,11 +296,34 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
     if (iterType != null) {
       return iterType;
     }
-    PyType excType = getTypeFromExcept();
+    PyType excType = getTypeFromExcept(context);
     if (excType != null) {
       return excType;
     }
     return PyAnyType.getUnknown();
+  }
+
+  /**
+   * Returns the declared type of an annotated attribute with the same name in an ancestor class.
+   * An unannotated class or instance attribute that overrides such an attribute keeps this type.
+   * Returns {@code null} for an annotated target, for a target that is not an attribute, and when no such ancestor attribute exists.
+   */
+  @ApiStatus.Internal
+  public @Nullable PyType getInheritedDeclaredAttributeType(@NotNull TypeEvalContext context) {
+    if (getAnnotationValue() != null || getTypeCommentAnnotation() != null) return null;
+    if (!PyUtil.isAttribute(this)) return null;
+    final String name = getName();
+    if (name == null) return null;
+    final PyClass containingClass = getContainingClass();
+    if (containingClass == null) return null;
+    for (PyClass ancestor : containingClass.getAncestorClasses(context)) {
+      final PyTargetExpression inherited = ancestor.findClassAttribute(name, false, context);
+      if (inherited == null || inherited == this) continue;
+      if (inherited.getAnnotationValue() != null || inherited.getTypeCommentAnnotation() != null) {
+        return context.getType(inherited);
+      }
+    }
+    return null;
   }
 
   /**
@@ -358,12 +404,11 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
     return PyTypeUtil
       .toStream(withType)
       .select(PyClassType.class)
-      .map(t -> getEnterTypeFromPyClass(withExpression, t, isAsync, context))
+      .map(t -> getEnterTypeFromPyClass(t, isAsync, context))
       .collect(PyTypeUtil.toUnion(withType));
   }
 
-  private static @Nullable PyType getEnterTypeFromPyClass(@NotNull PyExpression withExpression,
-                                                          @NotNull PyClassType withType,
+  private static @Nullable PyType getEnterTypeFromPyClass(@NotNull PyClassType withType,
                                                           boolean isAsync,
                                                           @NotNull TypeEvalContext context) {
     final String enterName = isAsync ? PyNames.AENTER : PyNames.ENTER;
@@ -372,12 +417,6 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
       final PyType enterType = enterCallType.get();
       if (!isUnknown(enterType)) {
         return isAsync ? Ref.deref(PyTypingTypeProvider.coroutineOrGeneratorElementType(enterType)) : enterType;
-      }
-      for (PyTypeProvider provider : PyTypeProvider.EP_NAME.getExtensionList()) {
-        final PyType typeFromProvider = provider.getContextManagerVariableType(withType.getPyClass(), withExpression, context);
-        if (typeFromProvider != null) {
-          return typeFromProvider;
-        }
       }
       // Guess the return type of __enter__
       return PyUnionType.createWeakType(withType);
@@ -544,17 +583,23 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
     return PyCallExpressionHelper.getSpecialMethodCallType(type, nextMethodName, List.of(), context);
   }
 
-  private @Nullable PyType getTypeFromExcept() {
+  private @Nullable PyType getTypeFromExcept(@NotNull TypeEvalContext context) {
     PyExceptPart exceptPart = PsiTreeUtil.getParentOfType(this, PyExceptPart.class);
     if (exceptPart == null || exceptPart.getTarget() != this) {
       return PyAnyType.getUnknown();
     }
-    final PyExpression exceptClass = exceptPart.getExceptClass();
-    if (exceptClass instanceof PyReferenceExpression) {
-      final PsiElement element = ((PyReferenceExpression)exceptClass).getReference().resolve();
-      if (element instanceof PyClass) {
-        return new PyClassTypeImpl((PyClass)element, false);
-      }
+    final PyExpression exceptClass = PyPsiUtils.flattenParens(exceptPart.getExceptClass());
+    if (exceptClass instanceof PyTupleExpression tuple) {
+      List<PyType> members = ContainerUtil.map(tuple.getElements(), element -> getExceptionInstanceType(element, context));
+      return PyUnionType.unionOrUnknown(members);
+    }
+    return getExceptionInstanceType(exceptClass, context);
+  }
+
+  private static @Nullable PyType getExceptionInstanceType(@Nullable PyExpression exceptClass, @NotNull TypeEvalContext context) {
+    if (exceptClass == null) return PyAnyType.getUnknown();
+    if (context.getType(exceptClass) instanceof PyClassType classType && classType.isDefinition()) {
+      return classType.toInstance();
     }
     return PyAnyType.getUnknown();
   }
@@ -796,8 +841,8 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
   /**
    * The textual value of a literal assignment used to rebuild a {@link PyLiteralType} without AST, paired with
    * {@link PyLiteralKind#fromExpression}. Returns {@code null} for kinds that don't carry a literal type
-   * ({@code FLOAT}/{@code NONE}) and for non-plain strings (bytes, f-strings, Python 2), so the stub-based and
-   * AST-based type inference stay consistent.
+   * ({@code FLOAT}/{@code NONE}), for non-plain strings (bytes, f-strings, Python 2) and for a string that
+   * {@link PyEvaluator#evaluateStringLiteral} does not fold, so the stub-based and AST-based type inference stay consistent.
    */
   @ApiStatus.Internal
   public static @Nullable String getAssignedLiteralValueText(@Nullable PyExpression value) {
@@ -813,7 +858,7 @@ public class PyTargetExpressionImpl extends PyBaseElementImpl<PyTargetExpression
         && !LanguageLevel.forElement(string).isPython2()
         && !string.getStringElements().isEmpty()
         && ContainerUtil.and(string.getStringElements(), element -> element instanceof PyPlainStringElement && !element.isBytes())) {
-      return string.getStringValue();
+      return PyEvaluator.evaluateStringLiteral(string);
     }
     return null;
   }

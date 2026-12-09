@@ -5,8 +5,10 @@ import com.intellij.execution.RunContentDescriptorIdImpl
 import com.intellij.execution.rpc.ProcessHandlerDto
 import com.intellij.ide.rpc.AnActionId
 import com.intellij.ide.rpc.FrontendDocumentId
+import com.intellij.ide.rpc.awaitWithOptionalLocalFallback
 import com.intellij.ide.rpc.util.TextRangeDto
 import com.intellij.ide.ui.icons.IconId
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.platform.project.ProjectId
@@ -75,8 +77,7 @@ interface XDebugSessionApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): XDebugSessionApi {
-      // TODO: IJPL-252054
-      return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<XDebugSessionApi>())
+      return LiteRemoteApiProviderService.awaitWithOptionalLocalFallback(remoteApiDescriptor<XDebugSessionApi>()) { serviceOrNull<XDebugSessionApi>() }
     }
   }
 }

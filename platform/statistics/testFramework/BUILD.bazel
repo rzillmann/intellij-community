@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.statistics.testFramework` start
@@ -12,6 +13,10 @@ jvm_library(
         allow_empty = True,
     ),
     module_name = "intellij.platform.statistics.testFramework",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
     visibility = ["//visibility:public"],
     deps = [
         # do not sort,
@@ -22,32 +27,12 @@ jvm_library(
         "//platform/statistics/uploader",
     ],
 )
-
-jvm_library(
-    name = "testFramework_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.statistics.testFramework",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":testFramework",
-        "//platform/util:util_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/statistics/uploader:uploader_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.statistics.testFramework` end
 
 ### auto-generated section `iml intellij.platform.statistics.testFramework` start
-exports_files(
-    [
-        "intellij.platform.statistics.testFramework.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.statistics.testFramework",
+    descriptors = ["resources/intellij.platform.statistics.testFramework.xml"],
+    target = "testFramework",
 )
 ### auto-generated section `iml intellij.platform.statistics.testFramework` end

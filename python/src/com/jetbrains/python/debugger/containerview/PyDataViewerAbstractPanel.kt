@@ -8,6 +8,7 @@ import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.ui.EditorTextField
 import com.jetbrains.python.PyBundle
+import com.jetbrains.python.PydevBundle
 import com.jetbrains.python.debugger.ArrayChunk
 import com.jetbrains.python.debugger.PyDebugValue
 import com.jetbrains.python.debugger.PyDebuggerException
@@ -104,6 +105,12 @@ abstract class PyDataViewerAbstractPanel(
     ApplicationManager.getApplication().executeOnPooledThread {
       @Suppress("PyExceptionTooBroad")
       try {
+        if (strategy.typeName == "Tensor" && !isNumpyAvailable(debugValue.frameAccessor)) {
+          ApplicationManager.getApplication().invokeLater {
+            setError(PyBundle.message("debugger.data.view.numpy.is.not.available"), modifier)
+          }
+          return@executeOnPooledThread
+        }
         doStrategyInitExecution(debugValue.frameAccessor, strategy)
         val arrayChunk = debugValue.frameAccessor.getArrayItems(debugValue, 0, 0, 0, 0, format)
         ApplicationManager.getApplication().invokeLater {
@@ -140,6 +147,14 @@ abstract class PyDataViewerAbstractPanel(
       .mapNotNull { it.trim().toIntOrNull() }
       .takeIf { it.size == shape.count { ch -> ch == ',' } + 1 }
   }
+
+  private fun isNumpyAvailable(frameAccessor: PyFrameAccessor): Boolean =
+    try {
+      frameAccessor.evaluate("__import__('torch').zeros(0).numpy() is not None", false, false)?.value == "True"
+    }
+    catch (_: PyDebuggerException) {
+      false
+    }
 
   @Throws(PyDebuggerException::class)
   protected fun doStrategyInitExecution(frameAccessor: PyFrameAccessor, strategy: DataViewStrategy) {
@@ -178,11 +193,9 @@ abstract class PyDataViewerAbstractPanel(
       val debugValue = dataViewerModel.frameAccessor.evaluate(expression, false, true)
       if (debugValue == null || debugValue.isErrorOnEval) {
         ApplicationManager.getApplication().invokeLater {
-          val debugValueExpression = debugValue.value
-          val errorText = if (debugValue != null && debugValueExpression != null) {
-            debugValueExpression
-          } else {
-            PyBundle.message("debugger.data.view.failed.to.evaluate.expression", expression)
+          val errorText = when (debugValue) {
+            null -> PydevBundle.message("pydev.session.finished")
+            else -> debugValue.value ?: PyBundle.message("debugger.data.view.failed.to.evaluate.expression", expression)
           }
 
           setError(errorText, modifier)

@@ -1,0 +1,77 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `build intellij.testng.rt.tests.ideaTestFrameworks` start
+jvm_library(
+    name = "ideaTestFrameworks_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.testng.rt.tests.ideaTestFrameworks",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//aether-dependency-resolver/plugin",
+        "//platform/structuralsearch/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//platform/testRunner/plugin",
+        "//xml/plugin",
+    ],
+    deps = [
+        # do not sort,
+        "//platform/core-api:core",
+        "//platform/execution",
+        "//java/java-syntax:syntax",
+        "//java/java-psi-api:psi",
+        "//platform/execution-impl",
+        "//jps/model-api:model",
+        "//platform/projectModel-api:projectModel",
+        "//platform/testFramework",
+        "//java/testFramework",
+        "//plugins/testng",
+        "//java/execution/impl",
+        "//platform/lang-core",
+        "//platform/smRunner",
+        "//aether-dependency-resolver",
+        "//java/java-runtime:rt",
+        "//platform/core-ui",
+        "//plugins/testng_rt:testng-rt",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/ide-core",
+        "//platform/testRunner",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/lang-api:lang",
+        "//platform/statistics",
+        "//platform/consoleView",
+        "//libraries/junit6",
+        "//platform/testFramework/junit5",
+        "//plugins/junit/testFramework",
+        "//libraries/assertj-core",
+        "//libraries/junit6-params",
+    ],
+)
+### auto-generated section `build intellij.testng.rt.tests.ideaTestFrameworks` end
+
+### auto-generated section `iml intellij.testng.rt.tests.ideaTestFrameworks` start
+jps_module(
+    name = "intellij.testng.rt.tests.ideaTestFrameworks",
+    resources = False,
+    target = "ideaTestFrameworks_test_lib",
+)
+### auto-generated section `iml intellij.testng.rt.tests.ideaTestFrameworks` end
+
+### auto-generated section `test intellij.testng.rt.tests.ideaTestFrameworks` start
+jps_test(
+    name = "ideaTestFrameworks_test",
+    runtime_deps = [":ideaTestFrameworks_test_lib"],
+)
+### auto-generated section `test intellij.testng.rt.tests.ideaTestFrameworks` end

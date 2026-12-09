@@ -1,7 +1,6 @@
 <idea-plugin visibility="internal">
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
-    <plugin id="org.toml.lang"/>
     <module name="intellij.libraries.tuweni.toml"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.backend.observation"/>
@@ -46,6 +45,10 @@
     <!-- "ask" means "ask user"-->
     <registryKey defaultValue="[off*|on|ask]" description="Load project structure from pyproject.toml" key="intellij.python.pyproject.model"
                  restartRequired="true"/>
+    <registryKey defaultValue="false" key="python.pyproject.model.owns.modules"
+                 description="The pyproject.toml model owns its modules: it renames them and syncs all their dependencies and roots"/>
+    <registryKey defaultValue="false" key="python.pyproject.model.writes.module.dependencies"
+                 description="The pyproject.toml model writes the dependencies of a pyproject.toml as module dependencies"/>
     <notificationGroup id="PyProject.toml" displayType="STICKY_BALLOON" isLogByDefault="true"
                        bundle="messages.PyProjectTomlBundle" key="pyproject.notification.title"/>
     <backgroundPostStartupActivity implementation="com.intellij.python.pyproject.model.internal.platformBridge.PyProjectSyncActivity"/>
@@ -61,12 +64,14 @@
                               implementation="com.intellij.python.pyproject.psi.PyProjectTomlPathReferenceContributor"/>
     <applicationService serviceImplementation="com.intellij.python.pyproject.model.internal.pyProject.PyProjectServiceImpl"
                         serviceInterface="com.jetbrains.python.project.impl.PyProjectService"/>
+    <uiDataRule implementation="com.intellij.python.pyproject.model.internal.pyProject.PyProjectUiDataRule"/>
     <python.pyproject.model.pyprojectmanager implementation="com.intellij.python.pyproject.model.internal.DefaultPyProjectManager"
                                              order="last"/>
   </extensions>
 
   <extensions defaultExtensionNs="Pythonid">
     <pyDependenciesFileProvider implementation="com.intellij.python.pyproject.model.internal.PyProjectTomlFileProvider"/>
+    <interpreterUpdateStep id="sdkGate" order="first" implementation="com.intellij.python.pyproject.model.evolution.PythonInterpreterUpdateGateStep"/>
   </extensions>
 
   <extensionPoints>

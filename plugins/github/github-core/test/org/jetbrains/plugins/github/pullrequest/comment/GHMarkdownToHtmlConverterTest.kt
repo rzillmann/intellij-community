@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.github.pullrequest.comment
 
+import com.intellij.openapi.vcs.IssueNavigationConfiguration
+import com.intellij.openapi.vcs.IssueNavigationLink
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import org.jetbrains.plugins.github.api.GithubServerPath
@@ -26,6 +28,21 @@ class GHMarkdownToHtmlConverterTest {
     assertEquals(
       """<body><p>This is a <a href="https://github.com/JetBrains/intellij-community">link</a> to GitHub repository</p></body>""",
       convertMarkdown)
+  }
+
+  // https://youtrack.jetbrains.com/issue/IJPL-256021
+  @Test
+  fun testConvertMarkdownRemovesRawHtmlThatLoadsResource() {
+    val convertMarkdown = GHMarkdownToHtmlConverter(project).convertMarkdown(
+      """<div style="background-image:url(file:////10.0.0.1/S/a.png)">badge</div>"""
+    )
+    assertEquals("<body><div>badge</div>\n</body>", convertMarkdown)
+  }
+
+  @Test
+  fun testConvertMarkdownRemovesLinkToFile() {
+    val convertMarkdown = GHMarkdownToHtmlConverter(project).convertMarkdown("Open [the report](file:////10.0.0.1/S/a.exe) and #1")
+    assertEquals("""<body><p>Open the report and <a href="ghpullrequest:1">#1</a></p></body>""", convertMarkdown)
   }
 
   @Test
@@ -193,6 +210,46 @@ class GHMarkdownToHtmlConverterTest {
     val expected =
       """<body><p>Here is <a href="@url">@link</a> which is not a mention</p></body>"""
     assertEquals(expected, convertMarkdown)
+  }
+
+  @Test
+  fun testConvertMarkdownWithLineBreaks() {
+    val convertMarkdown = GHMarkdownToHtmlConverter(project).convertMarkdown(
+      """Repository: `ultimate`
+        |From: `branch`
+        |
+        |Changes:
+        |* **first
+        |change**
+        |* second""".trimMargin()
+    )
+    assertEquals(
+      "<body><p>Repository: <code>ultimate</code><br>From: <code>branch</code></p>" +
+      "<p>Changes:</p><ul><li><strong>first<br>change</strong></li><li>second</li></ul></body>",
+      convertMarkdown)
+  }
+
+  @Test
+  fun testConvertMarkdownWithLineBreakAfterTrailingSpaces() {
+    val convertMarkdown = GHMarkdownToHtmlConverter(project).convertMarkdown("first  \nsecond\\\nthird")
+    assertEquals("<body><p>first<br>second<br>third</p></body>", convertMarkdown)
+  }
+
+  @Test
+  fun testConvertToHtmlWithIssueIdInLinkText() {
+    val configuration = IssueNavigationConfiguration.getInstance(project)
+    val oldLinks = configuration.links
+    configuration.links = listOf(IssueNavigationLink("[A-Z]+\\-\\d+", "https://youtrack.jetbrains.com/issue/\$0"))
+    try {
+      val html = """Run "[IJPL-1](https://youtrack.jetbrains.com/issue/IJPL-1) fix" for IJPL-2 and `IJPL-3`""".convertToHtml(project)
+      assertEquals(
+        "<body><p>Run \"<a href=\"https://youtrack.jetbrains.com/issue/IJPL-1\">IJPL-1</a> fix\" for " +
+        "<a href=\"https://youtrack.jetbrains.com/issue/IJPL-2\">IJPL-2</a> and <code>IJPL-3</code></p></body>",
+        html)
+    }
+    finally {
+      configuration.links = oldLinks
+    }
   }
 
   @Test

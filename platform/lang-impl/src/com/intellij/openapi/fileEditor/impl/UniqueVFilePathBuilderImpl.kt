@@ -9,6 +9,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.UniqueVFilePathBuilder
 import com.intellij.openapi.fileEditor.UniqueVFileProjectPathBuilder
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.DumbService.Companion.isDumb
 import com.intellij.openapi.project.Project
@@ -186,7 +187,7 @@ private fun getFilenameIndexModificationTracker(project: Project): ModificationT
   return ModificationTracker {
     disableIndexUpToDateCheckInEdt<Long, RuntimeException> {
       @Suppress("removal", "DEPRECATION")
-      FileBasedIndex.getInstance().getIndexModificationStamp(FilenameIndex.NAME, project)
+      FileBasedIndex.getInstanceIfDefined()?.getIndexModificationStamp(FilenameIndex.NAME, project) ?: 0L
     }
   }
 }
@@ -199,7 +200,7 @@ private fun createAndCacheBuilders(
   skipNonOpenedFiles: Boolean,
   scope: GlobalSearchScope,
 ) {
-  val useIndex = !skipNonOpenedFiles && !LightEdit.owns(project)
+  val useIndex = !skipNonOpenedFiles && !LightEdit.owns(project) && FileBasedIndex.getInstanceIfDefined() != null
   val openFiles = FileEditorManager.getInstance(project).openFiles
   val recentFiles = editorHistoryManager.fileList
 

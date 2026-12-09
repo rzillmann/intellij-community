@@ -1,11 +1,10 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.impl.marker
 
-import com.intellij.openapi.editor.ex.DocumentText
 import com.intellij.openapi.editor.ex.DocumentPatch
-import com.intellij.openapi.util.TextRange
-import com.intellij.util.Processor
-import java.util.function.LongConsumer
+import com.intellij.openapi.editor.ex.DocumentText
+import org.jetbrains.annotations.TestOnly
+import java.util.function.Consumer
 
 /**
  * Immutable persistent marker-state root.
@@ -18,18 +17,39 @@ import java.util.function.LongConsumer
  * with the receiver.
  */
 interface PMarkerRoot {
-  /** Returns an empty root with the same implementation and configuration as this root. */
-  fun emptyRoot(): PMarkerRoot
+  /** Identifies roots with the same marker offsets and validity. This token must not retain a root. */
+  val resolutionCacheIdentity: Any
 
   /**
-   * Resolves [markerId] in this root.
+   * Advances the cached [resolution] of [handle] to this root.
+   * Returns [PMarkerResolution.UNRESOLVED] when the caller must resolve the marker in this root.
    *
-   * @return [PMarkerResolution.Valid], [PMarkerResolution.Invalid], or
-   * [PMarkerResolution.Absent]
-   * @param absentRange range to return when this root has never observed [markerId]; removed markers use their stored
-   * last range instead
+   * @param previousIdentity the cache token of the root that supplied [resolution].
    */
-  fun resolve(markerId: Long, absentRange: TextRange): PMarkerResolution
+  fun advanceResolution(handle: SnapshotMarkerReference<*>, previousIdentity: Any, resolution: Long): Long = PMarkerResolution.UNRESOLVED
+
+  /** Replaces the offsets of existing valid markers and discards stale cached offsets. */
+  fun restoreEntries(entries: List<MarkerEntry>): PMarkerRoot
+
+  /**
+   * Returns `true` when this root contains no valid markers.
+   * Removed and invalid markers do not affect the result.
+   */
+  fun isEmpty(): Boolean
+
+  /** Returns whether [handle] is valid in this root without resolving its offsets. */
+  fun isValid(handle: SnapshotMarkerReference<*>): Boolean
+
+  /**
+   * Resolves [handle] in this root.
+   *
+   * @return offsets and state packed by [PMarkerResolution], or [PMarkerResolution.ABSENT] when the marker is absent or removed
+   */
+  fun resolve(handle: SnapshotMarkerReference<*>): Long
+
+  /** Returns the invalidation reason, or `null` when the marker is valid or absent. */
+  @TestOnly
+  fun invalidationReason(handle: SnapshotMarkerReference<*>): String?
 
   /**
    * Derives the marker root for the document state after [patch].
@@ -44,80 +64,88 @@ interface PMarkerRoot {
    * 6. Returns a new persistent root.
    *
    * Already-invalid markers normally remain invalid.
-   * [invalidatedMarkerConsumer] receives each marker ID that changes from valid to invalid.
-   * [affectedMarkerConsumer] receives each marker ID that remains valid after its marker policy processes the patch.
+   * [invalidatedMarkerConsumer] receives each marker handle that changes from valid to invalid.
+   * [affectedMarkerConsumer] receives each marker handle that remains valid after its marker policy processes the patch.
    */
   fun applyPatch(
     patch: DocumentPatch,
     beforeText: DocumentText,
     afterText: DocumentText,
-    invalidatedMarkerConsumer: LongConsumer = EMPTY_LONG_CONSUMER,
-    affectedMarkerConsumer: LongConsumer = EMPTY_LONG_CONSUMER,
+    invalidatedMarkerConsumer: Consumer<in SnapshotMarkerReference<*>> = EMPTY_HANDLE_CONSUMER,
+    affectedMarkerConsumer: Consumer<in SnapshotMarkerReference<*>> = EMPTY_HANDLE_CONSUMER,
   ): PMarkerRoot
 
   /**
-   * Inserts a marker whose ID is absent from this root.
+   * Inserts a marker with a new handle. Use [restoreEntries] to change the offsets of existing markers.
    *
    * The following range precondition must hold:
    *
    *     0 <= startOffset <= endOffset <= snapshot text length
    *
-   * A duplicate [markerId] should cause [IllegalArgumentException] or a more
+   * A duplicate [handle] should cause [IllegalArgumentException] or a more
    * specific implementation-defined exception.
-   *
+   * [specMask] controls marker flags, see [MarkerSpec].
    * [flavorFlags] is the value obtained from the marker's `RangeMarkerEx.getFlavorFlags()` method at insertion time.
-   * [markerReference] provides the marker handle with either weak or strong ownership. Standalone roots may omit it.
    * [measure] contributes to prefix aggregate queries.
+   * [policy] defines how document edits transform the marker.
    */
   fun insert(
-    markerId: Long,
+    handle: SnapshotMarkerReference<*>,
     startOffset: Int,
     endOffset: Int,
-    spec: MarkerSpec,
+    specMask: Byte,
     flavorFlags: Byte,
-    markerReference: SnapshotMarkerReference? = null,
     measure: Int = 0,
+    policy: MarkerPolicy = DefaultMarkerPolicy,
   ): PMarkerRoot
+
+  /**
+   * Inserts [entries] in list order and returns one new root.
+   * The entry offsets are document offsets and must satisfy the preconditions of [insert].
+   * Duplicate handles cause an exception. An empty list returns the receiver unchanged.
+   */
+  fun insertMany(entries: List<MarkerEntry>): PMarkerRoot
 
   /**
    * Replaces the flavor flags of a valid marker, preserving its range and specification.
    *
-   * If [markerId] is absent or invalid, this method returns the receiver unchanged.
+   * If [handle] is absent or invalid, this method returns the receiver unchanged.
    */
-  fun updateFlavor(markerId: Long, flavorFlags: Byte): PMarkerRoot
+  fun updateFlavor(handle: SnapshotMarkerReference<*>, flavorFlags: Byte): PMarkerRoot
 
   /**
-   * Replaces the specification of a valid marker, preserving its range, flavor flags, and handle reference.
+   * Replaces the specification of a valid marker, preserving its range, flavor flags, handle reference, and policy.
    *
-   * If [markerId] is absent or invalid, this method returns the receiver unchanged.
+   * If [handle] is absent or invalid, this method returns the receiver unchanged.
    */
-  fun updateSpec(markerId: Long, spec: MarkerSpec): PMarkerRoot
+  fun updateSpec(handle: SnapshotMarkerReference<*>, specMask: Byte): PMarkerRoot
 
   /**
    * Replaces the measure of a valid marker, preserving its range and other properties.
    *
-   * If [markerId] is absent or invalid, this method returns the receiver unchanged.
+   * If [handle] is absent or invalid, this method returns the receiver unchanged.
    */
-  fun updateMeasure(markerId: Long, measure: Int): PMarkerRoot
+  fun updateMeasure(handle: SnapshotMarkerReference<*>, measure: Int): PMarkerRoot
 
   /**
-   * Removes the marker's endpoint anchors and secondary-index entries, retaining an absent tombstone with its last
-   * range.
+   * Removes the marker's endpoint anchors and secondary-index entries, and records an absent state without offsets.
    *
-   * If [markerId] is absent, this method should return the receiver
+   * If [handle] is absent, this method should return the receiver
    * unchanged.
    *
    * This is branch-local removal, not global marker disposal.
    */
-  fun remove(markerId: Long): PMarkerRoot
+  fun remove(handle: SnapshotMarkerReference<*>): PMarkerRoot
 
   /**
-   * Removes every trace of [markerId], including its stored resolution.
+   * Removes every trace of [handles], including their stored resolutions.
    *
-   * This operation is intended for garbage-collected marker handles. Unlike [remove], it does not retain an absent
-   * tombstone because no handle remains that could resolve against it.
+   * This operation removes collected marker handles without retaining removal tombstones.
+   * No marker remains that could resolve against a tombstone.
+   *
+   * Repeated or absent handles have no effect. An unchanged batch returns the receiver.
    */
-  fun purge(markerId: Long): PMarkerRoot
+  fun purgeMany(handles: Collection<SnapshotMarkerReference<*>>): PMarkerRoot
 
   /**
    * Keeps this root's marker states and adds valid markers that exist only in [other].
@@ -129,12 +157,12 @@ interface PMarkerRoot {
    *
    * The tree maintains these invariants, where `ancestorDelta` is the sum of pending shifts in ancestor nodes:
    *
-   *     nodeStart + ancestorDelta == resolve(markerId).startOffset
-   *     nodeEnd + ancestorDelta == resolve(markerId).endOffset
+   *     nodeStart + ancestorDelta == resolve(handle).startOffset
+   *     nodeEnd + ancestorDelta == resolve(handle).endOffset
    */
   data class MarkerEntry(
     /** Identifies the marker across roots and snapshots. */
-    val markerId: Long,
+    val handle: SnapshotMarkerReference<*>,
 
     /** Gives the inclusive start stored in the tree node. */
     val nodeStart: Int,
@@ -142,18 +170,22 @@ interface PMarkerRoot {
     /** Gives the exclusive end stored in the tree node. */
     val nodeEnd: Int,
 
-    /** Defines how document edits transform the marker. */
-    val spec: MarkerSpec,
+    /** Controls the marker boundaries at insertions. see [MarkerSpec]*/
+    val specMask: Byte,
 
     /** Selects query categories that the root uses for subtree pruning. */
     val flavorFlags: Byte,
 
-    /** Holds the optional marker handle and its ownership mode. */
-    val markerReference: SnapshotMarkerReference? = null,
-
     /** Contributes this integer to prefix aggregates. Non-empty markers must use the identity measure, zero. */
     val measure: Int = 0,
+
+    /** Defines how document edits transform the marker. */
+    val policy: MarkerPolicy = DefaultMarkerPolicy,
   ) {
+    /** Returns the marker, or null after a weak marker is collected. */
+    val marker: SnapshotRangeMarkerImpl?
+      get() = handle.get()
+
     init {
       require(measure == 0 || nodeStart == nodeEnd) {
         "Only zero-length markers can have a non-zero measure"
@@ -168,25 +200,54 @@ interface PMarkerRoot {
    * Processes valid markers that non-strictly intersect the requested range and contain every bit in [tastePreference].
    * A zero preference matches every marker.
    *
-   * The processor receives the stored entry. Its node range can exclude a lazy shift from an ancestor node. Call [resolve]
-   * when the processor needs actual offsets in the document snapshot.
+   * Add the delta to both entry offsets to get the document offsets.
+   * Returns `false` if the processor stops the traversal.
    */
   fun processRangeMarkersOverlappingWith(
     startOffset: Int,
     endOffset: Int,
     tastePreference: Int,
-    processor: Processor<in MarkerEntry>,
+    processor: MarkerDeltaProcessor,
   ): Boolean
 
   /**
    * Returns a lazy iterator over valid markers that non-strictly intersect `[startOffset, endOffset]` and match [tastePreference].
-   * The iterator orders entries by start offset and marker ID.
+   * The iterator orders entries by start offset and handle ID.
    */
   fun overlappingIterator(startOffset: Int, endOffset: Int, tastePreference: Int): Iterator<MarkerEntry>
 
-  companion object {
-    /** Ignores invalidated marker IDs. */
-    @JvmField
-    val EMPTY_LONG_CONSUMER: LongConsumer = LongConsumer { }
+  /**
+   * Processes all valid markers by increasing actual start offset, then increasing handle ID.
+   * The start offset includes pending shifts in this root.
+   * The end offset, flavor flags, and tree shape do not affect the order.
+   *
+   * Supplies each entry and an offset delta. Add the delta to the node range to get the actual range.
+   * Stops and returns `false` when [processor] returns `false`.
+   */
+  fun processAllRangeMarkers(processor: MarkerDeltaProcessor): Boolean
+
+  /** Processes one marker entry with an offset delta. */
+  fun interface MarkerDeltaProcessor {
+    /** Processes an entry whose actual range is its node range plus [ancestorDelta]. */
+    fun process(entry: MarkerEntry, ancestorDelta: Int): Boolean
   }
+
+  companion object {
+    /** Ignores invalidated marker handles. */
+    @JvmField
+    val EMPTY_HANDLE_CONSUMER: Consumer<SnapshotMarkerReference<*>> = Consumer { }
+
+    /** Returns an empty root with direct links. */
+    @JvmStatic
+    fun empty(): PMarkerRoot = PMarkerDirectRoot.empty()
+  }
+}
+
+/** Checks a patch's source range and resulting text length before a marker update. */
+internal fun validateMarkerPatch(patch: DocumentPatch, beforeText: DocumentText, afterText: DocumentText) {
+  val start = patch.startOffset()
+  val end = patch.endOffset()
+  require(start >= 0 && end in start..beforeText.length()) { "The patch range is outside the source text" }
+  val expectedLength = beforeText.length().toLong() - (end - start) + patch.newFragment().length
+  require(expectedLength == afterText.length().toLong()) { "The patch does not match the target text length" }
 }

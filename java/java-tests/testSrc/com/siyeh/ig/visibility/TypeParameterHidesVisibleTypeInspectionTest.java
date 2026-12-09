@@ -15,16 +15,27 @@
  */
 package com.siyeh.ig.visibility;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class TypeParameterHidesVisibleTypeInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class TypeParameterHidesVisibleTypeInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new TypeParameterHidesVisibleTypeInspection());
 
+  @Test
   public void testSimple() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              import java.util.*;
              abstract class TypeParameterHidesVisibleTypeInspection<List> {
                  private Map map = new HashMap();
@@ -37,8 +48,9 @@ public class TypeParameterHidesVisibleTypeInspectionTest extends LightJavaInspec
              """);
   }
 
+  @Test
   public void testHiddenTypeParameter() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              import java.util.*;
               abstract class MyList<T> extends AbstractList<T> {
                  private List<T> elements;
@@ -49,8 +61,9 @@ public class TypeParameterHidesVisibleTypeInspectionTest extends LightJavaInspec
              """);
   }
 
+  @Test
   public void testCanNotHideFromStaticContext() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class Y<T> {
                  static class X<T> {
                      T t;
@@ -61,8 +74,9 @@ public class TypeParameterHidesVisibleTypeInspectionTest extends LightJavaInspec
              }""");
   }
 
+  @Test
   public void testCannotHideFromImplicitStaticContext() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              interface G<T> {
                  class I {
                      class H<T>  {
@@ -70,10 +84,5 @@ public class TypeParameterHidesVisibleTypeInspectionTest extends LightJavaInspec
                      }
                  }
              }""");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new TypeParameterHidesVisibleTypeInspection();
   }
 }

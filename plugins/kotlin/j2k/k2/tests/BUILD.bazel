@@ -1,6 +1,20 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
+load("@community//plugins/kotlin:kotlin_test_dependencies.bzl", "all_test_dep_targets")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
+
+jps_test(
+    name = "tests_test",
+    data = [
+        "@community//plugins/kotlin/idea/tests:testData",
+        "@community//plugins/kotlin/j2k/shared/tests:testData",
+    ] + all_test_dep_targets,
+    tags = ["kotlin-tests"],
+    runtime_deps = [":tests_test_lib"],
+)
+
+### skip generation section `test intellij.kotlin.j2k.tests`
 
 ### auto-generated section `build intellij.kotlin.j2k.tests` start
 create_kotlinc_options(
@@ -21,24 +35,6 @@ create_kotlinc_options(
 )
 
 jvm_library(
-    name = "tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.kotlin.j2k.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir",
-        "//plugins/kotlin:kotlin-plugin-community-main",
-    ],
-)
-
-jvm_library(
     name = "tests_test_lib",
     testonly = True,
     srcs = glob(
@@ -54,73 +50,48 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":tests",
-        "//plugins/kotlin:kotlin-plugin-community-main_test_lib",
+        "//plugins/kotlin:kotlin-plugin-community-main",
+        "//plugins/lombok/plugin",
     ],
     deps = [
         # do not sort,
         "//java/testFramework",
-        "//java/testFramework:testFramework_test_lib",
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir_test_lib",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-surface:libraries-kotlinc-kotlin-analysis-api-surface",
         "@lib//:kotlinc-kotlin-compiler-tests",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//plugins/kotlin/base/testFramework",
-        "//plugins/kotlin/base/testFramework:testFramework_test_lib",
         "//java/java-psi-api:psi",
-        "//java/java-psi-api:psi_test_lib",
         "//plugins/kotlin/base/analysis",
-        "//plugins/kotlin/base/analysis:analysis_test_lib",
         "//plugins/kotlin/base/plugin",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
         "//plugins/kotlin/refactorings/kotlin.refactorings.common:kotlin-refactorings-base",
-        "//plugins/kotlin/refactorings/kotlin.refactorings.common:kotlin-refactorings-base_test_lib",
         "//plugins/kotlin/base/util",
-        "//plugins/kotlin/base/util:util_test_lib",
         "//plugins/kotlin/code-insight/utils",
-        "//plugins/kotlin/code-insight/utils:utils_test_lib",
-        "//plugins/kotlin/fir/tests",
         "//plugins/kotlin/fir/tests:tests_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
-        "//plugins/kotlin/intellij.kotlin.base.test:base-test",
         "//plugins/kotlin/intellij.kotlin.base.test:base-test_test_lib",
-        "//plugins/kotlin/j2k/shared/tests",
         "//plugins/kotlin/j2k/shared/tests:tests_test_lib",
         "//plugins/kotlin/j2k/k2:kotlin-j2k",
-        "//plugins/kotlin/j2k/k2:kotlin-j2k_test_lib",
         "//plugins/kotlin/test-framework",
-        "//plugins/kotlin/test-framework:test-framework_test_lib",
-        "//plugins/kotlin/tests-common:common-tests",
-        "//plugins/kotlin/tests-common:common-tests_test_lib",
+        "//plugins/kotlin/tests-common:common-testFramework",
         "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//libraries/junit6",
+        "//platform/testFramework/junit5",
+        "//libraries/assertj-core",
+        "//platform/scratch/plugin",
+        "//platform/progress/shared:ide-progress",
+        "//platform/util/progress",
+        "//plugins/kotlin/base/statistics",
     ],
 )
 ### auto-generated section `build intellij.kotlin.j2k.tests` end
 
 ### auto-generated section `iml intellij.kotlin.j2k.tests` start
-exports_files(
-    [
-        "intellij.kotlin.j2k.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.j2k.tests",
+    resources = False,
+    target = "tests_test_lib",
 )
 ### auto-generated section `iml intellij.kotlin.j2k.tests` end
-
-### auto-generated section `test intellij.kotlin.j2k.tests` start
-jps_test(
-    name = "tests_test",
-    runtime_deps = [":tests_test_lib"],
-)
-### auto-generated section `test intellij.kotlin.j2k.tests` end

@@ -7,10 +7,12 @@ import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments;
 import com.intellij.openapi.editor.CustomFoldRegion;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.FoldRegion;
+import com.intellij.openapi.util.TextRange;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.CommonProcessors;
 import com.intellij.util.IntPair;
 import com.intellij.util.ObjectUtils;
+import com.intellij.util.Processor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -55,7 +57,6 @@ abstract class FoldRegionsCache {
   protected abstract int getFoldedBlockInlaysHeight(int foldStartOffset, int foldEndOffset);
 
   protected abstract int getLineHeight();
-
   @NotNull CachedData rebuild() {
     List<FoldRegion> visible = new ArrayList<>(myRegionStorage.size());
 
@@ -70,10 +71,9 @@ abstract class FoldRegionsCache {
                              boolean atStart,
                              @NotNull Collection<? extends FoldRegionMarker> overlapping) {
         if (atStart) {
-          if (lastCollapsedRegion == null || region.getEndOffset() > lastCollapsedRegion.getEndOffset() ||
-              region instanceof CustomFoldRegion &&
-              region.getStartOffset() == lastCollapsedRegion.getStartOffset() &&
-              region.getEndOffset() == lastCollapsedRegion.getEndOffset()) {
+          if (lastCollapsedRegion == null ||
+              region.getEndOffset() > lastCollapsedRegion.getEndOffset() ||
+              region instanceof CustomFoldRegion && TextRange.areSegmentsEqual(region, lastCollapsedRegion)) {
             if (!region.isExpanded()) {
               hideContainedRegions(region);
               lastCollapsedRegion = region;
@@ -84,13 +84,16 @@ abstract class FoldRegionsCache {
         return true;
       }
 
-      private void hideContainedRegions(FoldRegion region) {
-        for (int i = visible.size() - 1; i >= 0; i--) {
-          if (region.getStartOffset() == visible.get(i).getStartOffset()) {
-            visible.remove(i);
-          }
-          else {
-            break;
+      private void hideContainedRegions(@NotNull FoldRegion region) {
+        if (!visible.isEmpty()) {
+          int regionStartOffset = region.getStartOffset();
+          for (int i = visible.size() - 1; i >= 0; i--) {
+            if (regionStartOffset == visible.get(i).getStartOffset()) {
+              visible.remove(i);
+            }
+            else {
+              break;
+            }
           }
         }
       }
@@ -103,8 +106,8 @@ abstract class FoldRegionsCache {
     return updateCachedAndSortOffsets(visibleRegions, true);
   }
 
-  private static @NotNull FoldRegion @NotNull [] toFoldArray(@NotNull List<FoldRegion> topLevels) {
-    return topLevels.isEmpty() ? FoldRegion.EMPTY_ARRAY : topLevels.toArray(FoldRegion.EMPTY_ARRAY);
+  private static @NotNull FoldRegion @NotNull [] toFoldArray(@NotNull List<FoldRegion> regions) {
+    return regions.isEmpty() ? FoldRegion.EMPTY_ARRAY : regions.toArray(FoldRegion.EMPTY_ARRAY);
   }
 
   void updateCachedOffsets() {
@@ -117,13 +120,28 @@ abstract class FoldRegionsCache {
         updateCachedAndSortOffsets(data.visibleRegions, false);
       }
     }
+    else {
+      clearCachedValues();
+    }
+  }
+
+  void updateCachedHeights() {
+    CachedData data = myCachedData;
+    if (data == null) {
+      rebuild();
+    }
+    else {
+      myCachedData = new CachedData(data.visibleRegions, data.topLevelRegions, data.topStartOffsets, data.topEndOffsets,
+                                    data.topFoldedLines, data.topStartVisualLines, computeTopCustomYAdjustment(data.topLevelRegions),
+                                    CachedData.NOT_YET_COMPUTED);
+    }
   }
 
   private @NotNull CachedData updateCachedAndSortOffsets(@NotNull FoldRegion @NotNull [] visibleRegions, boolean fromRebuild) {
     List<FoldRegion> topLevel = new ArrayList<>(visibleRegions.length/2);
 
     for (FoldRegion region : visibleRegions) {
-      if (!region.isValid()) {
+      if (((FoldRegionMarker)region).isDisposed()) {
         if (fromRebuild) {
           throw new RuntimeExceptionWithAttachments("FoldRegionsTree.rebuild() failed",
                                                     new Attachment("visibleRegions.txt", Arrays.toString(visibleRegions)));
@@ -134,70 +152,101 @@ abstract class FoldRegionsCache {
         topLevel.add(region);
       }
     }
-    FoldRegion[] topLevelRegions = topLevel.toArray(FoldRegion.EMPTY_ARRAY);
-    Arrays.sort(topLevelRegions, BY_END_OFFSET);
+    FoldRegion[] topLevelSorted = topLevel.toArray(FoldRegion.EMPTY_ARRAY);
+    Arrays.sort(topLevelSorted, BY_END_OFFSET);
 
-    int[] startOffsets = ArrayUtil.newIntArray(topLevelRegions.length);
-    int[] endOffsets = ArrayUtil.newIntArray(topLevelRegions.length);
-    int[] foldedLines = ArrayUtil.newIntArray(topLevelRegions.length);
-    int[] startVisualLines = ArrayUtil.newIntArray(topLevelRegions.length);
-    int[] customYAdjustment = ArrayUtil.newIntArray(topLevelRegions.length);
+    int[] startOffsets = ArrayUtil.newIntArray(topLevelSorted.length);
+    int[] endOffsets = ArrayUtil.newIntArray(topLevelSorted.length);
+    int[] foldedLines = ArrayUtil.newIntArray(topLevelSorted.length);
+    int[] startVisualLines = ArrayUtil.newIntArray(topLevelSorted.length);
+    int[] customYAdjustment = ArrayUtil.newIntArray(topLevelSorted.length);
 
     int foldedLinesSum = 0;
     int currentCustomYAdjustment = 0;
     int lineHeight = getLineHeight();
-    for (int i = 0; i < topLevelRegions.length; i++) {
-      FoldRegion region = topLevelRegions[i];
-      startOffsets[i] = region.getStartOffset();
-      endOffsets[i] = region.getEndOffset() - 1;
+    for (int i = 0; i < topLevelSorted.length; i++) {
+      FoldRegion region = topLevelSorted[i];
+      TextRange range = region.getTextRange();
+      startOffsets[i] = range.getStartOffset();
+      endOffsets[i] = range.getEndOffset() - 1;
       Document document = region.getDocument();
-      int startLine = document.getLineNumber(region.getStartOffset());
+      int startLine = document.getLineNumber(range.getStartOffset());
       startVisualLines[i] = startLine - foldedLinesSum;
-      foldedLinesSum += document.getLineNumber(region.getEndOffset()) - startLine;
+      foldedLinesSum += document.getLineNumber(range.getEndOffset()) - startLine;
       foldedLines[i] = foldedLinesSum;
-      if (region instanceof CustomFoldRegion) {
-        currentCustomYAdjustment += ((CustomFoldRegion)region).getHeightInPixels() - lineHeight;
-      }
+      currentCustomYAdjustment += getCustomYAdjustment(region, lineHeight);
       customYAdjustment[i] = currentCustomYAdjustment;
     }
 
-    CachedData data = new CachedData(visibleRegions, topLevelRegions, startOffsets, endOffsets, foldedLines, startVisualLines,
-                                     customYAdjustment, computeTopFoldedInlaysHeight(topLevelRegions, startOffsets, endOffsets));
+    CachedData data = new CachedData(visibleRegions, topLevelSorted, startOffsets, endOffsets, foldedLines, startVisualLines,
+                                     customYAdjustment, computeTopFoldedInlaysHeight(topLevelSorted, startOffsets, endOffsets));
     myCachedData = data;
     return data;
   }
 
+  private int @NotNull [] computeTopCustomYAdjustment(@NotNull FoldRegion @NotNull [] topLevelRegions) {
+    int[] customYAdjustment = ArrayUtil.newIntArray(topLevelRegions.length);
+    int currentCustomYAdjustment = 0;
+    int lineHeight = getLineHeight();
+    for (int i = 0; i < topLevelRegions.length; i++) {
+      currentCustomYAdjustment += getCustomYAdjustment(topLevelRegions[i], lineHeight);
+      customYAdjustment[i] = currentCustomYAdjustment;
+    }
+    return customYAdjustment;
+  }
+
+  private static int getCustomYAdjustment(@NotNull FoldRegion region, int lineHeight) {
+    return region instanceof CustomFoldRegion customFoldRegion ? customFoldRegion.getHeightInPixels() - lineHeight : 0;
+  }
+
   boolean checkIfValidToCreate(int start, int end, boolean custom, FoldRegion toIgnore) {
+    return processConflictingRegions(start, end, custom, region -> region == toIgnore);
+  }
+
+  /**
+   * Gives each valid region that conflicts with a new region of the range to the processor.
+   *
+   * @return false when the processor stops the scan
+   */
+  boolean processConflictingRegions(
+    int start,
+    int end,
+    boolean custom,
+    Processor<? super FoldRegion> processor
+  ) {
+    return myRegionStorage.processRegionsOverlappingWith(
+      start,
+      end,
+      region -> !region.isValid() || canCoexist(start, end, custom, region) || processor.process(region)
+    );
+  }
+
+  private static boolean canCoexist(int start, int end, boolean custom, FoldRegion region) {
     // check that range doesn't strictly overlap other regions and is distinct from everything else
     // notes specific to 'custom' fold regions:
     // * we do allow two otherwise identical regions one of which is 'custom' and the other is not - the custom one always takes preference
     //   over 'normal' one in terms of visibility
-    // * regions 'touching' on one of the boundaries are allowed only if both regions are 'normal', or 'custom' region fully contains
+    // * regions 'touching' on the start boundary are always allowed - the 'normal' region shows its marker on the first line of the
+    //   'custom' one
+    // * regions 'touching' on the end boundary are allowed only if both regions are 'normal', or 'custom' region fully contains
     //   the 'normal' one - otherwise, fold region marker would need to be displayed in 'custom' region's area of the gutter, and that's not
     //   currently supported
     int length = end - start;
-    return myRegionStorage.processRegionsOverlappingWith(start, end, region -> {
-      if (region == toIgnore || !region.isValid()) {
-        return true;
-      }
-
-      int rStart = region.getStartOffset();
-      int rEnd = region.getEndOffset();
-      int rLength = rEnd - rStart;
-      boolean rCustom = region instanceof CustomFoldRegion;
-
-      int overlapLength = Math.min(end, rEnd) - Math.max(start, rStart);
-      if (overlapLength == 0) {
-        return !(custom || rCustom);
-      }
-      if (overlapLength < length && overlapLength < rLength) {
-        return false;
-      }
-      if (length == rLength){
-        return custom != rCustom;
-      }
-      return start != rStart && end != rEnd || (length < rLength ? (!custom || rCustom) : (!rCustom || custom));
-    });
+    int rStart = region.getStartOffset();
+    int rEnd = region.getEndOffset();
+    int rLength = rEnd - rStart;
+    boolean rCustom = region instanceof CustomFoldRegion;
+    int overlapLength = Math.min(end, rEnd) - Math.max(start, rStart);
+    if (overlapLength == 0) {
+      return !(custom || rCustom);
+    }
+    if (overlapLength < length && overlapLength < rLength) {
+      return false;
+    }
+    if (length == rLength) {
+      return custom != rCustom;
+    }
+    return end != rEnd || (length < rLength ? (!custom || rCustom) : (!rCustom || custom));
   }
 
   private @Nullable CachedData ensureAvailableDataIfPossible() {

@@ -8,25 +8,22 @@ import com.intellij.collaboration.ui.util.selectedItem
 import com.intellij.collaboration.util.ResultUtil.runCatchingUser
 import com.intellij.collaboration.util.getOrNull
 import com.intellij.openapi.ListSelection
-import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.platform.util.coroutines.childScope
+import git4idea.remote.GitRemoteUrlCoordinates
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.withContext
 import org.jetbrains.plugins.gitlab.api.GitLabProjectCoordinates
 import org.jetbrains.plugins.gitlab.api.dto.GitLabUserDTO
 import org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccount
 import org.jetbrains.plugins.gitlab.data.GitLabImageLoader
+import org.jetbrains.plugins.gitlab.mergerequest.GitLabReviewSettings
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequest
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabProject
 import org.jetbrains.plugins.gitlab.mergerequest.data.loadRevisionsAndParseChanges
@@ -36,12 +33,9 @@ import org.jetbrains.plugins.gitlab.mergerequest.ui.details.model.GitLabMergeReq
 import org.jetbrains.plugins.gitlab.mergerequest.ui.details.model.GitLabMergeRequestDetailsViewModelImpl
 import org.jetbrains.plugins.gitlab.mergerequest.ui.editor.GitLabMergeRequestEditorReviewViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.review.GitLabMergeRequestDiscussionsViewModels
-import org.jetbrains.plugins.gitlab.mergerequest.ui.review.GitLabMergeRequestDiscussionsViewModelsImpl
 import org.jetbrains.plugins.gitlab.mergerequest.ui.timeline.GitLabMergeRequestTimelineViewModel
-import org.jetbrains.plugins.gitlab.mergerequest.ui.timeline.LoadAllGitLabMergeRequestTimelineViewModel
 import org.jetbrains.plugins.gitlab.ui.GitLabMarkdownToHtmlConverter
 import org.jetbrains.plugins.gitlab.ui.GitLabViewModelWithTextCompletion
-import org.jetbrains.plugins.gitlab.ui.GitLabViewModelWithTextCompletionImpl
 import org.jetbrains.plugins.gitlab.util.GitLabStatistics
 
 private val LOG = logger<GitLabMergeRequestViewModels>()
@@ -53,24 +47,25 @@ internal class GitLabMergeRequestViewModels(
   private val project: Project,
   parentCs: CoroutineScope,
   projectData: GitLabProject,
+  private val gitRemote: GitRemoteUrlCoordinates,
   private val avatarIconProvider: IconsProvider<GitLabUserDTO>,
   private val imageLoader: GitLabImageLoader,
   private val mergeRequest: GitLabMergeRequest,
   currentUser: GitLabUserDTO,
   preferredProjectAndAccount: Pair<GitLabProjectCoordinates, GitLabAccount>,
   private val openMergeRequestDetails: (String, GitLabStatistics.ToolWindowOpenTabActionPlace, Boolean) -> Unit,
-  private val openMergeRequestTimeline: (String, Boolean) -> Unit,
-  private val openMergeRequestDiff: (String, Boolean) -> Unit,
+  private val openMergeRequestTimeline: suspend (String, Boolean) -> Unit,
+  private val openMergeRequestDiff: suspend (String, Boolean) -> Unit,
 ) {
 
   private val textCompletionViewModel: GitLabViewModelWithTextCompletion by lazy {
-    GitLabViewModelWithTextCompletionImpl(cs, projectData, mergeRequest, avatarIconProvider)
+    GitLabViewModelWithTextCompletion.create(project, cs, projectData, mergeRequest, avatarIconProvider, preferredProjectAndAccount.second)
   }
 
   private val htmlConverter: GitLabMarkdownToHtmlConverter =
     GitLabMarkdownToHtmlConverter(
       project,
-      projectData.gitRemote.repository,
+      gitRemote.repository.root.toNioPath(),
       projectData.projectCoordinates.serverPath,
       projectData.projectId,
       projectData.projectCoordinates.projectPath
@@ -79,7 +74,7 @@ internal class GitLabMergeRequestViewModels(
   private val cs = parentCs.childScope(javaClass.name)
 
   private val lazyDetailsVm = lazy {
-    GitLabMergeRequestDetailsViewModelImpl(project, cs, currentUser, projectData, mergeRequest, avatarIconProvider, htmlConverter,
+    GitLabMergeRequestDetailsViewModelImpl(project, cs, currentUser, projectData, gitRemote, mergeRequest, avatarIconProvider, htmlConverter,
                                            preferredProjectAndAccount).also {
       setupDetailsVm(it)
     }
@@ -87,24 +82,25 @@ internal class GitLabMergeRequestViewModels(
   val detailsVm: GitLabMergeRequestDetailsViewModel by lazyDetailsVm
 
   val timelineVm: GitLabMergeRequestTimelineViewModel by lazy {
-    LoadAllGitLabMergeRequestTimelineViewModel(project,
-                                               cs,
-                                               projectData,
-                                               project.service(),
-                                               currentUser,
-                                               mergeRequest,
-                                               htmlConverter,
-                                               textCompletionViewModel).also {
+    GitLabMergeRequestTimelineViewModel.create(project,
+                                                cs,
+                                                projectData,
+                                                GitLabReviewSettings.getInstance(project),
+                                                currentUser,
+                                                mergeRequest,
+                                                htmlConverter,
+                                                textCompletionViewModel).also {
       setupTimelineVm(it)
     }
   }
 
   private val discussionsVms: GitLabMergeRequestDiscussionsViewModels by lazy {
-    GitLabMergeRequestDiscussionsViewModelsImpl(project, cs, projectData, currentUser, mergeRequest, htmlConverter, textCompletionViewModel)
+    GitLabMergeRequestDiscussionsViewModels.create(project, cs, projectData, currentUser, mergeRequest, htmlConverter, textCompletionViewModel)
   }
 
   private val _diffVm by lazy {
-    GitLabMergeRequestDiffProcessorViewModelImpl(project, cs, currentUser, mergeRequest, discussionsVms,
+    GitLabMergeRequestDiffProcessorViewModelImpl(project, cs, currentUser, mergeRequest,
+                                                 projectData.localRepository, discussionsVms,
                                                  avatarIconProvider, imageLoader).apply {
       setup()
     }
@@ -113,7 +109,7 @@ internal class GitLabMergeRequestViewModels(
 
   val editorReviewVm: GitLabMergeRequestEditorReviewViewModel by lazy {
     GitLabMergeRequestEditorReviewViewModel(cs, project,
-                                            projectData.gitRemote,
+                                            projectData.localRepository,
                                             currentUser, mergeRequest,
                                             discussionsVms, avatarIconProvider, imageLoader,
                                             openMergeRequestDetails, openMergeRequestDiff).apply {
@@ -140,13 +136,11 @@ internal class GitLabMergeRequestViewModels(
     if (!changes.isNullOrEmpty()) {
       _diffVm.showChanges(ListSelection.createAt(changes, 0))
     }
-    withContext(Dispatchers.EDT) {
-      openMergeRequestDiff(mergeRequest.iid, true)
-    }
+    openMergeRequestDiff(mergeRequest.iid, true)
   }
 
   private fun setupDetailsVm(vm: GitLabMergeRequestDetailsViewModelImpl) {
-    cs.launchNow(Dispatchers.EDT) {
+    cs.launchNow {
       vm.showTimelineRequests.collect {
         openMergeRequestTimeline(mergeRequest.iid, true)
       }
@@ -163,7 +157,7 @@ internal class GitLabMergeRequestViewModels(
       }
     }
 
-    cs.launchNow(Dispatchers.EDT) {
+    cs.launchNow {
       changeListVms.collectLatest {
         it.showDiffRequests.collectLatest {
           openMergeRequestDiff(mergeRequest.iid, true)
@@ -172,13 +166,11 @@ internal class GitLabMergeRequestViewModels(
     }
   }
 
-  private fun setupTimelineVm(vm: LoadAllGitLabMergeRequestTimelineViewModel) {
+  private fun setupTimelineVm(vm: GitLabMergeRequestTimelineViewModel) {
     cs.launchNow {
       vm.diffRequests.collect {
         _diffVm.showChanges(ListSelection.createAt(it.changes, it.selectedIdx), it.location)
-        withContext(Dispatchers.EDT) {
-          openMergeRequestDiff(mergeRequest.iid, true)
-        }
+        openMergeRequestDiff(mergeRequest.iid, true)
       }
     }
   }
@@ -198,9 +190,6 @@ internal class GitLabMergeRequestViewModels(
     cs.launchNow {
       handleDiffRequests { listWithSelection, location ->
         _diffVm.showChanges(listWithSelection, location)
-        runInEdt {
-          openMergeRequestDiff(mergeRequest.iid, true)
-        }
       }
     }
   }

@@ -314,6 +314,8 @@ c:com.intellij.codeInsight.dataflow.map.DFAMap
 - remove(java.lang.String):V
 f:com.intellij.codeInsight.intention.EmptyIntentionAction
 - <init>(java.lang.String):V
+f:com.intellij.codeInsight.intention.impl.config.IntentionActionWrapper
+- getPluginDescriptor():com.intellij.openapi.extensions.PluginDescriptor
 Fa:com.intellij.codeInsight.lookup.Classifier
 - s:empty():com.intellij.codeInsight.lookup.Classifier
 f:com.intellij.codeInsight.lookup.DefaultLookupItemRenderer
@@ -373,6 +375,7 @@ com.intellij.codeInsight.template.TemplateManagerListener
 c:com.intellij.codeInsight.template.impl.MacroCallNode
 - <init>(com.intellij.codeInsight.template.Macro):V
 - addParameter(com.intellij.codeInsight.template.Expression):V
+- calculateQuickResult(com.intellij.codeInsight.template.ExpressionContext):com.intellij.codeInsight.template.Result
 f:com.intellij.codeInsight.template.impl.MacroParser
 - s:parse(java.lang.String):com.intellij.codeInsight.template.Expression
 com.intellij.codeInsight.template.impl.ModCommandAwareTemplateOptionalProcessor
@@ -800,6 +803,7 @@ com.intellij.profile.codeInspection.InspectionProfileManager
 - a:getProfiles():java.util.Collection
 - getScopesManager():com.intellij.psi.search.scope.packageSet.NamedScopesHolder
 - a:getSeverityRegistrar():com.intellij.codeInsight.daemon.impl.SeverityRegistrar
+- s:getToolCopy(com.intellij.psi.PsiElement,com.intellij.codeInspection.InspectionProfileEntry):com.intellij.codeInspection.InspectionProfileEntry
 - s:hasTooLowSeverity(com.intellij.codeInspection.LocalInspectionToolSession,com.intellij.codeInspection.LocalInspectionTool):Z
 - a:setRootProfile(java.lang.String):V
 a:com.intellij.profile.codeInspection.InspectionProjectProfileManager

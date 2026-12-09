@@ -47,8 +47,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -65,7 +68,14 @@ import static java.util.Objects.requireNonNullElse;
 public final class DirectoryLock {
   private static final CollectingLogger LOG = new CollectingLogger(DirectoryLock.class);
 
-  @ApiStatus.Internal
+  public static final class DirectoryAccessException extends IOException {
+    private DirectoryAccessException(Throwable t) {
+      super(t);
+    }
+  }
+
+  public static final class DirectoryConfigurationException extends RuntimeException { }
+
   public static final class CannotActivateException extends Exception implements ExceptionWithAttachments {
     private final @Nls String myMessage;
     private final Attachment[] myAttachments;
@@ -101,6 +111,13 @@ public final class DirectoryLock {
   private static final long WAIT_TIMEOUT_MS = Integer.getInteger("ij.dir.lock.wait", 1_000);
   private static final List<String> ACK_PACKET = List.of("<<ACK>>");
 
+  /**
+   * When {@code true}, the socket goes into the temp directory for a system path of any length, as for a long one.
+   * An IDE in Docker on macOS needs it: a socket on a bind mount of Docker Desktop takes no permission change.
+   */
+  @VisibleForTesting
+  public static final String REDIRECT_PROPERTY = "ij.dir.lock.redirect";
+
   private final long myPid = ProcessHandle.current().pid();
   private final Path myPortFile;
   private final Path myLockFile;
@@ -118,7 +135,7 @@ public final class DirectoryLock {
 
     LOG.debug("portFile=" + myPortFile + " lockFile=" + myLockFile + " fallback=" + myFallbackMode + " PID=" + myPid);
 
-    if (!myFallbackMode && myPortFile.toString().length() > UDS_PATH_LENGTH_LIMIT) {
+    if (!myFallbackMode && (myPortFile.toString().length() > UDS_PATH_LENGTH_LIMIT || Boolean.getBoolean(REDIRECT_PROPERTY))) {
       var baseDir = OS.CURRENT == OS.Windows ? Path.of(System.getenv("SystemRoot"), "Temp") : Path.of("/tmp");
       myRedirectedPortFile = baseDir.resolve(".ij_redirected_port_" + myPid + "_" + COUNT.incrementAndGet());
       LOG.debug("redirectedPortFile=" + myRedirectedPortFile);
@@ -165,10 +182,15 @@ public final class DirectoryLock {
    */
   public @Nullable CliResult lockOrActivate(@NotNull Path currentDirectory, @NotNull List<String> args) throws CannotActivateException, IOException {
     try {
-      var configDir = NioFiles.createDirectories(myLockFile.getParent());
-      var systemDir = NioFiles.createDirectories(myPortFile.getParent());
-      if (Files.isSameFile(systemDir, configDir)) {
-        throw new IllegalArgumentException(BootstrapBundle.message("bootstrap.error.same.directories"));
+      try {
+        var configDir = NioFiles.createDirectories(myLockFile.getParent());
+        var systemDir = NioFiles.createDirectories(myPortFile.getParent());
+        if (Files.isSameFile(systemDir, configDir)) {
+          throw new DirectoryConfigurationException();
+        }
+      }
+      catch (IOException | SecurityException e) {
+        throw new DirectoryAccessException(e);
       }
 
       var suppressed = new ArrayList<Exception>();
@@ -284,6 +306,13 @@ public final class DirectoryLock {
       if (myFallbackMode) {
         var port = ((InetSocketAddress)serverChannel.getLocalAddress()).getPort();
         Files.writeString(myPortFile, String.valueOf(port), StandardOpenOption.TRUNCATE_EXISTING);
+      }
+      else {
+        var portFile = myRedirectedPortFile != null ? myRedirectedPortFile : myPortFile;
+        //noinspection DataFlowIssue
+        if (Files.getFileAttributeView(portFile, PosixFileAttributeView.class) != null) {
+          Files.setPosixFilePermissions(portFile, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        }
       }
 
       Files.writeString(myLockFile, Long.toString(myPid), StandardOpenOption.CREATE_NEW);
@@ -424,7 +453,7 @@ public final class DirectoryLock {
 
   //<editor-fold desc="Helpers">
   private static final class CollectingLogger extends DelegatingLogger<Logger> {
-    private volatile List<String> messages = new ArrayList<>();
+    private List<String> messages = new ArrayList<>();
     private final IdeaLogRecordFormatter formatter = new IdeaLogRecordFormatter(true);
     private final String loggerName;
 
@@ -434,15 +463,12 @@ public final class DirectoryLock {
       loggerName = '#' + klass.getName();
     }
 
-    private String messages() {
-      var messages = this.messages;
+    private synchronized String messages() {
       return messages != null ? String.join("\n", messages) : "-";
     }
 
-    private void reset() {
-      var messages = this.messages;
-      if (messages != null) messages.clear();
-      this.messages = null;
+    private synchronized void reset() {
+      messages = null;
     }
 
     @Override
@@ -470,12 +496,14 @@ public final class DirectoryLock {
     }
 
     private void log(LogLevel level, String message, @Nullable Throwable t) {
-      var messages = this.messages;
-      if (messages != null) {
-        var record = new LogRecord(level.getLevel(), message);
-        record.setThrown(t);
-        record.setLoggerName(loggerName);
-        messages.add(formatter.format(record));
+      var record = new LogRecord(level.getLevel(), message);
+      record.setThrown(t);
+      record.setLoggerName(loggerName);
+      var logLine = formatter.format(record);
+      synchronized (this) {
+        if (messages != null) {
+          messages.add(logLine);
+        }
       }
     }
   }
@@ -508,8 +536,8 @@ public final class DirectoryLock {
         vm.detach();
       }
     }
-    catch (Exception e) {
-      return "Cannot collect thread dump: " + e.getClass().getName() + ": " + e.getMessage();
+    catch (Throwable t) {
+      return "Cannot collect thread dump: " + t.getClass().getName() + ": " + t.getMessage();
     }
   }
 

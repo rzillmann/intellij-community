@@ -5,6 +5,7 @@ import com.intellij.ide.impl.ProjectUtil
 import com.intellij.openapi.application.runWriteActionAndWait
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ex.ProjectManagerEx
 import com.intellij.openapi.project.impl.ProjectRootPersistentStateComponent
 import com.intellij.openapi.project.impl.ProjectRootsSynchronizer
 import com.intellij.openapi.vfs.VfsUtil
@@ -12,12 +13,12 @@ import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
 import com.intellij.project.stateStore
-import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.TemporaryDirectory
 import com.intellij.testFramework.VfsTestUtil
 import com.intellij.testFramework.assertions.Assertions.assertThat
 import com.intellij.testFramework.common.waitUntil
 import com.intellij.testFramework.createTestOpenProjectOptions
+import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.useProjectAsync
 import com.intellij.workspaceModel.ide.ProjectRootEntity
 import com.intellij.workspaceModel.ide.registerProjectRoot
@@ -26,20 +27,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import org.junit.ClassRule
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.name
 import kotlin.time.Duration.Companion.milliseconds
 
+@TestApplication
 class ProjectRootEntityTest {
-  companion object {
-    @ClassRule
-    @JvmField
-    val appRule: ApplicationRule = ApplicationRule()
-  }
-
   @Test
   fun `test project root entity is updated when file is renamed`(): Unit = runBlocking {
     val name = "new project"
@@ -56,6 +51,35 @@ class ProjectRootEntityTest {
 
       val updatedRoots = project.workspaceModel.currentSnapshot.entities(ProjectRootEntity::class.java).toList()
       assertThat(updatedRoots.map { it.root }).containsExactly(renamedProjectFile.toVirtualFileUrl(project))
+    }
+  }
+
+  @Test
+  fun `test project root entity exists when the project is open`(): Unit = runBlocking {
+    val name = "project root entity on init"
+    val projectFile = TemporaryDirectory.generateTemporaryPath(name).createDirectories()
+    val options = createTestOpenProjectOptions().copy(projectName = name)
+    ProjectUtil.openOrImportAsync(projectFile, options)!!.useProjectAsync { project ->
+      // the project init registers the root, so the project view has it from its first update
+      val roots = project.workspaceModel.currentSnapshot.entities(ProjectRootEntity::class.java).toList()
+      assertThat(roots.map { it.root }).containsExactly(projectFile.toVirtualFileUrl(project))
+      assertThat(project.serviceAsync<ProjectRootPersistentStateComponent>().projectRootUrls).containsExactly(projectFile.toVirtualFileUrl(project).url)
+    }
+  }
+
+  @Test
+  fun `test project root entity exists when the project is reopened without a root directory`(): Unit = runBlocking {
+    val name = "project root entity on reopen"
+    val projectFile = TemporaryDirectory.generateTemporaryPath(name).createDirectories()
+    val options = createTestOpenProjectOptions().copy(projectName = name)
+    ProjectUtil.openOrImportAsync(projectFile, options)!!.useProjectAsync { project ->
+      project.stateStore.save(forceSavingAllSettings = true)
+    }
+
+    // the recent projects list reopens a project with no root directory in its options
+    ProjectManagerEx.getInstanceEx().openProjectAsync(projectFile, options)!!.useProjectAsync { project ->
+      val roots = project.workspaceModel.currentSnapshot.entities(ProjectRootEntity::class.java).toList()
+      assertThat(roots.map { it.root }).containsExactly(projectFile.toVirtualFileUrl(project))
     }
   }
 

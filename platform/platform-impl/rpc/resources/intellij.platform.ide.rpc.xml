@@ -10,10 +10,17 @@
     <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.ide"/>
     <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.project"/>
     <module name="intellij.platform.rpc.lite"/>
     <module name="intellij.platform.runtime.product"/>
     <module name="intellij.platform.usageView"/>
     <module name="intellij.platform.util.ui"/>
   </dependencies>
   <!-- endregion -->
+
+  <extensionPoints>
+    <extensionPoint qualifiedName="com.intellij.platform.rpc.backend.documentSync"
+                    interface="com.intellij.ide.rpc.DocumentSync"
+                    dynamic="true"/>
+  </extensionPoints>
 </idea-plugin>

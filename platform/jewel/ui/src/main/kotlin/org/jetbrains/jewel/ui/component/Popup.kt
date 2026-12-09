@@ -19,11 +19,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup as ComposePopup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -385,8 +387,10 @@ public interface PopupRenderer {
      *   dismissal: [InputMode.Keyboard] when a key did, [InputMode.Touch] when a pointer or a lost window focus did. A
      *   menu needs this to tell the two apart, because it refuses a pointer dismissal while the pointer hovers the item
      *   that opened it.
-     * @param onPreviewKeyEvent Preview key handler; return `true` to consume an event.
-     * @param onKeyEvent Key handler; return `true` to consume an event.
+     * @param onPreviewKeyEvent Preview key handler; return `true` to consume an event. A handler that returns `false`
+     *   must have no side effect. A renderer can pass the same key to the popup content next, which repeats the effect.
+     * @param onKeyEvent Key handler; return `true` to consume an event. A handler that returns `false` must have no
+     *   side effect, for the same reason.
      * @param cornerSize Popup corner size.
      * @param windowShape Native shape factory in AWT logical units, or `null` for the default shape.
      * @param content Popup content.
@@ -617,14 +621,13 @@ internal data class AnchorHorizontalMenuPositionProvider(
             )
 
         // The content offset specified using the dropdown offset parameter.
-        val contentOffsetX =
-            with(density) { contentOffset.x.roundToPx() * if (layoutDirection == LayoutDirection.Ltr) 1 else -1 }
-        val contentOffsetY = with(density) { contentOffset.y.roundToPx() }
-
-        // Compute horizontal position.
-        val y = anchorBounds.top + alignment.align(popupContentSize.height, anchorBounds.height) + contentOffsetY
+        val contentOffsetX = with(density) { roundToPxSymmetric(contentOffset.x) }
+        val contentOffsetY = with(density) { roundToPxSymmetric(contentOffset.y) }
 
         // Compute vertical position.
+        val y = anchorBounds.top + alignment.align(popupContentSize.height, anchorBounds.height) + contentOffsetY
+
+        // Compute horizontal position.
         val leftSpacing = anchorBounds.left - contentOffsetX - windowSpaceBounds.left
         val rightSpacing = windowSpaceBounds.right - anchorBounds.right - contentOffsetX
 
@@ -641,6 +644,8 @@ internal data class AnchorHorizontalMenuPositionProvider(
         return IntOffset(popupBounds.left, popupBounds.top)
     }
 }
+
+private fun Density.roundToPxSymmetric(dp: Dp): Int = if (dp < 0.dp) -(-dp).roundToPx() else dp.roundToPx()
 
 internal fun IntRect.constrainedIn(rect: IntRect): IntRect {
     var x = left

@@ -1,16 +1,6 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.platform.editorTabGrouping` start
-dev_dist_plugin(
-    content_modules = ["intellij.platform.editorTabGrouping.impl"],
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/platform-editorTabGrouping.jar": ["intellij.platform.editorTabGrouping"],
-    },
-    main_module = "intellij.platform.editorTabGrouping",
-)
-### auto-generated section `dev intellij.platform.editorTabGrouping` end
 
 ### auto-generated section `build intellij.platform.editorTabGrouping` start
 jvm_library(
@@ -26,26 +16,22 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "editorTabGrouping_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.editorTabGrouping",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":editorTabGrouping"],
-)
 ### auto-generated section `build intellij.platform.editorTabGrouping` end
 
-### auto-generated section `iml intellij.platform.editorTabGrouping` start
-exports_files(
-    [
-        "intellij.platform.editorTabGrouping.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.platform.editorTabGrouping` start
+ij_plugin(
+    name = "editorTabGrouping_plugin",
+    descriptor_module = ":editorTabGrouping",
+    content_modules = ["//plugins/editor-tab-grouping:editorTabGrouping-impl"],
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.platform.editorTabGrouping` end
+
+### auto-generated section `iml intellij.platform.editorTabGrouping` start
+jps_module(
+    name = "intellij.platform.editorTabGrouping",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "editorTabGrouping",
 )
 ### auto-generated section `iml intellij.platform.editorTabGrouping` end

@@ -18,12 +18,13 @@ import org.jetbrains.kotlin.j2k.types.JKType
 import org.jetbrains.kotlin.j2k.types.JKTypeParameterType
 import org.jetbrains.kotlin.j2k.types.JKVarianceTypeParameterType
 import org.jetbrains.kotlin.j2k.types.JKWildCardType
-import org.jetbrains.kotlin.utils.addToStdlib.safeAs
 
 open class JKPrinterBase {
     private val stringBuilder: StringBuilder = StringBuilder()
     var currentIndent = 0
     private val indentSymbol = " ".repeat(4)
+    val currentIndentText: String
+        get() = indentSymbol.repeat(currentIndent)
     var lastSymbolIsLineBreak = false
     private var lastSymbolIsSingleSpace = false
 
@@ -147,7 +148,7 @@ class JKPrinter(
                     JKVarianceTypeParameterType.Variance.IN -> this.print("in ")
                     JKVarianceTypeParameterType.Variance.OUT -> this.print("out ")
                 }
-                renderType(type.boundType)
+                renderType(type.boundType, owner)
             }
 
             else -> this.print("Unit /* TODO: ${type::class} */")
@@ -155,13 +156,13 @@ class JKPrinter(
 
         if (type is JKParametrizedType && type.parameters.isNotEmpty() && renderTypeParameters) {
             par(ParenthesisKind.ANGLE) {
-                renderList(type.parameters, renderElement = { renderType(it) })
+                renderList(type.parameters, renderElement = { renderType(it, owner) })
             }
         }
         // we print undefined types as nullable because we need smartcast to work in nullability inference in post-processing
         if (type !is JKWildCardType
             && (type.nullability == Nullability.Default
-                    && owner?.safeAs<JKLambdaExpression>()?.functionalType?.type != type
+                    && (owner as? JKLambdaExpression)?.functionalType?.type != type
                     || type.nullability == Nullability.Nullable)
         ) {
             this.print("?")

@@ -8,6 +8,7 @@ import com.intellij.debugger.engine.DebugProcess;
 import com.intellij.debugger.engine.DebugProcessImpl;
 import com.intellij.debugger.engine.DebuggerManagerThreadImpl;
 import com.intellij.debugger.engine.DebuggerUtils;
+import com.intellij.debugger.engine.JavaObjectReferenceKey;
 import com.intellij.debugger.engine.evaluation.EvaluateException;
 import com.intellij.debugger.engine.evaluation.EvaluationContextImpl;
 import com.intellij.debugger.impl.DebuggerUtilsAsync;
@@ -28,6 +29,7 @@ import com.intellij.util.ThreeState;
 import com.intellij.util.ui.EmptyIcon;
 import com.intellij.xdebugger.impl.frame.XValueMarkers;
 import com.intellij.xdebugger.impl.ui.tree.ValueMarkup;
+import com.sun.jdi.IncompatibleThreadStateException;
 import com.sun.jdi.InternalException;
 import com.sun.jdi.InvalidStackFrameException;
 import com.sun.jdi.Location;
@@ -146,7 +148,8 @@ public class StackFrameDescriptorImpl extends NodeDescriptorImpl implements Stac
         Throwable exception = DebuggerUtilsAsync.unwrap(throwable);
         if (exception instanceof EvaluateException) {
           // TODO: simplify when only async method left
-          if (!(exception.getCause() instanceof InvalidStackFrameException)) {
+          if (!(exception.getCause() instanceof InvalidStackFrameException) &&
+              !(exception.getCause() instanceof IncompatibleThreadStateException)) {
             LOG.error(new Exception(exception));
           }
           DebuggerManagerThreadImpl.assertIsManagerThread();
@@ -205,7 +208,7 @@ public class StackFrameDescriptorImpl extends NodeDescriptorImpl implements Stac
   public @Nullable ValueMarkup getValueMarkup() {
     Map<?, ValueMarkup> markers = getValueMarkers();
     if (!markers.isEmpty() && myThisObject != null) {
-      return markers.get(myThisObject);
+      return markers.get(new JavaObjectReferenceKey(myThisObject));
     }
     return null;
   }

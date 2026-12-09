@@ -1,18 +1,20 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.vfs.newvfs.persistent;
 
+import com.intellij.ide.plugins.CurrentProductMode;
 import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.newvfs.FileAttribute;
 import com.intellij.openapi.vfs.newvfs.persistent.recovery.ContentStoragesRecoverer;
 import com.intellij.openapi.vfs.newvfs.persistent.recovery.NotClosedProperlyRecoverer;
+import com.intellij.openapi.vfs.newvfs.persistent.recovery.VFSInitializationResult;
+import com.intellij.platform.productMode.ProductMode;
 import com.intellij.platform.util.io.storages.StorageTestingUtils;
 import com.intellij.platform.util.io.storages.blobstorage.StreamlinedBlobStorageOverMMappedFile;
-import com.intellij.testFramework.TemporaryDirectory;
 import org.jetbrains.annotations.NotNull;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -28,9 +30,9 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import static java.nio.file.StandardOpenOption.READ;
 import static java.nio.file.StandardOpenOption.WRITE;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Tests VFS's ability to recover from various corruptions
@@ -39,8 +41,8 @@ public class VFSCorruptionRecoveryTest {
 
   public static final FileAttribute TEST_FILE_ATTRIBUTE = new FileAttribute("VFSCorruptionRecoveryTest.TEST_ATTRIBUTE");
 
-  @Rule
-  public final TemporaryDirectory temporaryDirectory = new TemporaryDirectory();
+  @TempDir
+  public Path temporaryDirectory;
 
   /**
    * All the data files VFS contains, which is worth to mess up for testing corruptions
@@ -48,9 +50,9 @@ public class VFSCorruptionRecoveryTest {
    */
   private List<String> vfsCrucialDataFilesNames;
 
-  @Before
+  @BeforeEach
   public void setup() throws Exception {
-    Path cachesDir = temporaryDirectory.createDir();
+    Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
 
     setupVFSFillSomeDataAndClose(cachesDir);
     vfsCrucialDataFilesNames = Files.list(cachesDir)
@@ -107,7 +109,7 @@ public class VFSCorruptionRecoveryTest {
     for (int i = 0; i < vfsFilesCount; i++) {
       String dataFileNameToCorrupt = vfsFilesToTryCorrupt.get(i);
 
-      Path cachesDir = temporaryDirectory.createDir();
+      Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
 
       setupVFSFillSomeDataAndClose(cachesDir);
 
@@ -141,14 +143,14 @@ public class VFSCorruptionRecoveryTest {
     }
 
     assertTrue(
-      "VFS init must NOT fail if any of " + filesCorruptionsVFSCantOvercome + " is corrupted",
-      filesCorruptionsVFSCantOvercome.isEmpty()
+      filesCorruptionsVFSCantOvercome.isEmpty(),
+      "VFS init must NOT fail if any of " + filesCorruptionsVFSCantOvercome + " is corrupted"
     );
 
     filesCorruptionsVFSCantDetect.removeAll(vfsFilesSilentlyRecovering);
     assertTrue(
-      "VFS must DETECT corruptions in any of " + filesCorruptionsVFSCantDetect + " files (and recover, and report recovery)",
-      filesCorruptionsVFSCantDetect.isEmpty()
+      filesCorruptionsVFSCantDetect.isEmpty(),
+      "VFS must DETECT corruptions in any of " + filesCorruptionsVFSCantDetect + " files (and recover, and report recovery)"
     );
   }
 
@@ -170,7 +172,7 @@ public class VFSCorruptionRecoveryTest {
     for (int i = 0; i < vfsFilesCount; i++) {
       String dataFileNameToDelete = vfsCrucialDataFilesNames.get(i);
 
-      Path cachesDir = temporaryDirectory.createDir();
+      Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
 
       setupVFSFillSomeDataAndClose(cachesDir);
 
@@ -201,9 +203,9 @@ public class VFSCorruptionRecoveryTest {
     }
 
     assertTrue(
+      filesNotLeadingToVFSRebuild.isEmpty(),
       "VFS must be rebuilt when each of it's crucial files is deleted" +
-      " -- but deleting of " + filesNotLeadingToVFSRebuild + " didn't lead to rebuild",
-      filesNotLeadingToVFSRebuild.isEmpty()
+      " -- but deleting of " + filesNotLeadingToVFSRebuild + " didn't lead to rebuild"
     );
   }
 
@@ -216,7 +218,7 @@ public class VFSCorruptionRecoveryTest {
     List<String> filesCorruptionsVFSCantOvercome = new ArrayList<>();
     List<String> filesCorruptionsVFSCantDetect = new ArrayList<>();
 
-    Path cachesDir = temporaryDirectory.createDir();
+    Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
 
     setupVFSFillSomeDataAndClose(cachesDir);
 
@@ -249,13 +251,13 @@ public class VFSCorruptionRecoveryTest {
     }
 
     assertTrue(
-      "VFS init must NOT fail if any of " + filesCorruptionsVFSCantOvercome + " is corrupted",
-      filesCorruptionsVFSCantOvercome.isEmpty()
+      filesCorruptionsVFSCantOvercome.isEmpty(),
+      "VFS init must NOT fail if any of " + filesCorruptionsVFSCantOvercome + " is corrupted"
     );
 
     assertTrue(
-      "VFS must detect if any of " + filesCorruptionsVFSCantDetect + " is corrupted",
-      filesCorruptionsVFSCantDetect.isEmpty()
+      filesCorruptionsVFSCantDetect.isEmpty(),
+      "VFS must detect if any of " + filesCorruptionsVFSCantDetect + " is corrupted"
     );
   }
 
@@ -281,7 +283,7 @@ public class VFSCorruptionRecoveryTest {
 
   @Test
   public void VFS_init_WithoutRecoverers_Fails_If_NotClosedProperly() throws Exception {
-    Path cachesDir = temporaryDirectory.createDir();
+    Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
 
     setupVFSFillSomeDataAndClose(cachesDir);
     emulateImproperClose(cachesDir);
@@ -298,16 +300,16 @@ public class VFSCorruptionRecoveryTest {
     }
     catch (VFSInitException ex) {
       assertEquals(
-        "VFS wasn't closed properly, no recoverers -> VFS init must fail with NOT_CLOSED_PROPERLY",
         VFSInitException.ErrorCategory.NOT_CLOSED_PROPERLY,
-        ex.category()
+        ex.category(),
+        "VFS wasn't closed properly, no recoverers -> VFS init must fail with NOT_CLOSED_PROPERLY"
       );
     }
   }
 
   @Test
   public void VFS_init_WithNotCloseRecoverer_Succeed_If_NotClosedProperly_AndNoOtherSignsOfErrors() throws Exception {
-    Path cachesDir = temporaryDirectory.createDir();
+    Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
 
     setupVFSFillSomeDataAndClose(cachesDir);
     emulateImproperClose(cachesDir);
@@ -321,6 +323,33 @@ public class VFSCorruptionRecoveryTest {
     connection.close();
   }
 
+  @Test
+  public void VFS_connect_InLightMonolith_RebuildsVFS_If_NotClosedProperly() throws Exception {
+    Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
+
+    setupVFSFillSomeDataAndClose(cachesDir);
+    emulateImproperClose(cachesDir);
+
+    VFSInitializationResult result = CurrentProductMode.INSTANCE.withProductMode(
+      ProductMode.LIGHT_MONOLITH,
+      () -> PersistentFSConnector.connect(cachesDir, FSRecordsImpl.currentImplementationVersion())
+    );
+    try {
+      assertEquals(
+        1,
+        result.attemptsFailures.size(),
+        "VFS wasn't closed properly in Light -> the first attempt must fail without a recovery"
+      );
+      assertTrue(
+        result.vfsCreatedAnew,
+        "VFS wasn't closed properly in Light -> VFS must be rebuilt from scratch"
+      );
+    }
+    finally {
+      result.connection.close();
+    }
+  }
+
 
   //================ Content/content hashes inconsistency detection:
 
@@ -330,7 +359,7 @@ public class VFSCorruptionRecoveryTest {
     for (int i = 0; i < contentHashesDataFilesNames.size(); i++) {
       String contentHashesDataFileNameToDelete = contentHashesDataFilesNames.get(i);
 
-      Path cachesDir = temporaryDirectory.createDir();
+      Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
       setupVFSFillSomeDataAndClose(cachesDir);
 
       Path contentHashesFileToDelete = Files.list(cachesDir)
@@ -361,7 +390,7 @@ public class VFSCorruptionRecoveryTest {
     for (int i = 0; i < contentStorageDataFilesNames.size(); i++) {
       String contentStorageDataFileNameToDelete = contentStorageDataFilesNames.get(i);
 
-      Path cachesDir = temporaryDirectory.createDir();
+      Path cachesDir = Files.createTempDirectory(temporaryDirectory, "");
       setupVFSFillSomeDataAndClose(cachesDir);
 
       Path contentHashesFileToDelete = Files.list(cachesDir)
@@ -383,8 +412,8 @@ public class VFSCorruptionRecoveryTest {
       );
       try {
         assertTrue(
-          "contentIds must be invalidated since ContentStorage was cleared",
-          connection.recoveryInfo().invalidateContentIds
+          connection.recoveryInfo().invalidateContentIds,
+          "contentIds must be invalidated since ContentStorage was cleared"
         );
       }
       finally {
@@ -450,7 +479,7 @@ public class VFSCorruptionRecoveryTest {
     }
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws Exception {
   }
 }

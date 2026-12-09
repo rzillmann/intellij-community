@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.community.execService.impl
 
+import com.intellij.execution.ExecutionException
 import com.intellij.execution.target.FullPathOnTarget
 import com.intellij.execution.target.TargetEnvironment
 import com.intellij.execution.target.TargetEnvironmentRequest
@@ -32,8 +33,10 @@ abstract class TargetEnvironmentRequestHandler<T : TargetEnvironmentRequest>(pri
     }
 
   /**
-   * See [mapUploadRoots]
+   * See [mapUploadRoots]. Throws [ExecutionException] when the target cannot be used, such as an SSH target whose
+   * connection is gone.
    */
+  @Throws(ExecutionException::class)
   protected abstract suspend fun mapUploadRootsImpl(
     request: T,
     localDirs: Set<Path>,
@@ -54,12 +57,19 @@ abstract class TargetEnvironmentRequestHandler<T : TargetEnvironmentRequest>(pri
        * If true, call [com.intellij.python.community.execService.impl.processLaunchers.measureUploadTime]
        */
       val uploadVolumeExplicitly: Boolean,
+      /**
+       * True when [root] is a sync folder of the target, see [UploadInfo.persistentPaths].
+       * A sync folder can have files that only the target has.
+       */
+      val isSyncFolder: Boolean,
     )
 
     /**
      * for [request] that needs access to  [localDirs] (with [workingDirToDownload] is a working directory) returns
      * mapping info for each [localDirs]. This info is used to fill upload volumes, and possibly upload them.
+     * Throws [ExecutionException] when the target cannot be used, see [mapUploadRootsImpl].
      */
+    @Throws(ExecutionException::class)
     suspend fun mapUploadRoots(
       request: TargetEnvironmentRequest,
       localDirs: Set<Path>,
@@ -80,7 +90,8 @@ abstract class TargetEnvironmentRequestHandler<T : TargetEnvironmentRequest>(pri
           LocalPathToTargetResult(
             targetPath = TargetEnvironment.TargetPath.Persistent(mightBeHelperRemoteRoot),
             removeAtShutdown = false,
-            uploadVolumeExplicitly = false
+            uploadVolumeExplicitly = false,
+            isSyncFolder = false,
           )
         }
         else {
@@ -91,7 +102,8 @@ abstract class TargetEnvironmentRequestHandler<T : TargetEnvironmentRequest>(pri
           LocalPathToTargetResult(
             targetPath = targetPath,
             removeAtShutdown = removeAtShutdown,
-            uploadVolumeExplicitly = true
+            uploadVolumeExplicitly = true,
+            isSyncFolder = localPath in uploadInfo.persistentPaths,
           )
         }
       }
@@ -104,7 +116,11 @@ abstract class TargetEnvironmentRequestHandler<T : TargetEnvironmentRequest>(pri
           targetRootPath = localPathToTargetRes.targetPath,
           removeAtShutdown = localPathToTargetRes.removeAtShutdown
         )
-        UploadRootWithExplicitUploadInfo(root, uploadVolumeExplicitly = localPathToTargetRes.uploadVolumeExplicitly)
+        UploadRootWithExplicitUploadInfo(
+          root,
+          uploadVolumeExplicitly = localPathToTargetRes.uploadVolumeExplicitly,
+          isSyncFolder = localPathToTargetRes.isSyncFolder,
+        )
       }
     }
   }
@@ -124,4 +140,5 @@ private data class LocalPathToTargetResult(
   val targetPath: TargetEnvironment.TargetPath,
   val removeAtShutdown: Boolean,
   val uploadVolumeExplicitly: Boolean,
+  val isSyncFolder: Boolean,
 )

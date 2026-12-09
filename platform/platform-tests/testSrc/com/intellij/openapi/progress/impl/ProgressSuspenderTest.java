@@ -6,20 +6,36 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.util.ProgressIndicatorBase;
 import com.intellij.openapi.util.Ref;
-import com.intellij.testFramework.LightPlatformTestCase;
+import com.intellij.testFramework.junit5.TestApplication;
 import com.intellij.util.TimeoutUtil;
 import com.intellij.util.concurrency.Semaphore;
+import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
-public class ProgressSuspenderTest extends LightPlatformTestCase {
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@TestApplication
+public class ProgressSuspenderTest {
+  @Test
   public void testSuspendResumeWork() {
+    assertSuspendResumeWork(false);
+  }
+
+  @Test
+  public void testSuspendResumeVirtualThread() {
+    assertSuspendResumeWork(true);
+  }
+
+  private static void assertSuspendResumeWork(boolean virtual) {
     Semaphore mayStop = new Semaphore(1);
     ProgressIndicatorBase progress = new ProgressIndicatorBase();
     Future<?> task = startBackgroundProcess(progress,
                                             () -> ProgressSuspender.markSuspendable(progress, ""),
-                                            () -> workUntilStopped(mayStop, progress));
+                                            () -> workUntilStopped(mayStop, progress), virtual);
 
     suspendProgressAndRun(progress, () -> {
       mayStop.up();
@@ -30,6 +46,30 @@ public class ProgressSuspenderTest extends LightPlatformTestCase {
     assertThreadCompleted(task);
   }
 
+  @Test
+  public void testMonitorPreventsSuspension() {
+    assertMonitorPreventsSuspension(false);
+    assertMonitorPreventsSuspension(true);
+  }
+
+  @SuppressWarnings("resource")
+  private static void assertMonitorPreventsSuspension(boolean virtual) {
+    var mayCheck = new Semaphore(1);
+    var progress = new ProgressIndicatorBase();
+    var monitor = new Object();
+    var task = startBackgroundProcess(progress, () -> ProgressSuspender.markSuspendable(progress, ""), () -> {
+      assertTrue(mayCheck.waitFor(1000));
+      synchronized (monitor) {
+        progress.checkCanceled();
+      }
+    }, virtual);
+    suspendProgressAndRun(progress, () -> {
+      mayCheck.up();
+      assertThreadCompleted(task);
+    });
+  }
+
+  @Test
   public void testForkedThreadsAreSuspendedIfCheckCanceledIsCalledOnSuspendedIndicator() {
     Semaphore mayStop1 = new Semaphore(1);
     Semaphore mayStop2 = new Semaphore(1);
@@ -59,6 +99,7 @@ public class ProgressSuspenderTest extends LightPlatformTestCase {
     assertThreadCompleted(innerTask.get());
   }
 
+  @Test
   public void testUnrelatedThreadsAreNotSuspendedEvenWhenHavingSameNestedIndicator() {
     Semaphore mayStop1 = new Semaphore(1);
     Semaphore mayStop2 = new Semaphore(1);
@@ -102,13 +143,14 @@ public class ProgressSuspenderTest extends LightPlatformTestCase {
   }
 
   private static void suspendProgressAndRun(ProgressIndicatorBase progress, Runnable runnable) {
-    ProgressSuspender suspender = ProgressSuspender.getSuspender(progress);
-    suspender.suspendProcess("");
-    try {
-      runnable.run();
-    }
-    finally {
-      suspender.resumeProcess();
+    try (ProgressSuspender suspender = ProgressSuspender.getSuspender(progress)) {
+      suspender.suspendProcess("");
+      try {
+        runnable.run();
+      }
+      finally {
+        suspender.resumeProcess();
+      }
     }
   }
 
@@ -123,12 +165,22 @@ public class ProgressSuspenderTest extends LightPlatformTestCase {
   }
 
   private static Future<?> startBackgroundProcess(ProgressIndicator progress, Runnable beforeReturn, Runnable runnable) {
+    return startBackgroundProcess(progress, beforeReturn, runnable, false);
+  }
+
+  private static Future<?> startBackgroundProcess(ProgressIndicator progress, Runnable beforeReturn, Runnable runnable, boolean virtual) {
     Semaphore mayReturn = new Semaphore(1);
-    Future<?> future = ApplicationManager.getApplication().executeOnPooledThread(() -> ProgressManager.getInstance().runProcess(() -> {
+    var future = new FutureTask<Void>(() -> ProgressManager.getInstance().runProcess(() -> {
       beforeReturn.run();
       mayReturn.up();
       runnable.run();
-    }, progress));
+    }, progress), null);
+    if (virtual) {
+      Thread.ofVirtual().start(future);
+    }
+    else {
+      ApplicationManager.getApplication().executeOnPooledThread(future);
+    }
     assertTrue(mayReturn.waitFor(1000));
     return future;
   }

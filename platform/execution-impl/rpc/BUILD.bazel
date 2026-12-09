@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -32,34 +33,12 @@ jvm_library(
         "//platform/core-api:core",
     ],
 )
-
-jvm_library(
-    name = "rpc_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.execution.rpc",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":rpc",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//platform/remote-topics/shared:rpc-topics_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.execution.rpc` end
 
 ### auto-generated section `iml intellij.platform.execution.rpc` start
-exports_files(
-    [
-        "intellij.platform.execution.rpc.iml",
-        "resources/intellij.platform.execution.rpc.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.execution.rpc",
+    descriptors = ["resources/intellij.platform.execution.rpc.xml"],
+    target = "rpc",
 )
 ### auto-generated section `iml intellij.platform.execution.rpc` end

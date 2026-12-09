@@ -10,7 +10,6 @@ import com.intellij.codeInsight.completion.scope.CompletionElement;
 import com.intellij.codeInsight.completion.scope.JavaCompletionProcessor;
 import com.intellij.codeInsight.lookup.AutoCompletionPolicy;
 import com.intellij.codeInsight.lookup.LookupElement;
-import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.codeInsight.lookup.LookupElementDecorator;
 import com.intellij.codeInsight.lookup.LookupItem;
 import com.intellij.codeInsight.lookup.PsiTypeLookupItem;
@@ -75,7 +74,6 @@ import com.intellij.psi.PsiForeachStatement;
 import com.intellij.psi.PsiIdentifier;
 import com.intellij.psi.PsiImplicitClass;
 import com.intellij.psi.PsiImportStatement;
-import com.intellij.psi.PsiImportStatementBase;
 import com.intellij.psi.PsiInstanceOfExpression;
 import com.intellij.psi.PsiJavaCodeReferenceCodeFragment;
 import com.intellij.psi.PsiJavaCodeReferenceElement;
@@ -121,12 +119,12 @@ import com.intellij.psi.filters.classes.AssignableFromContextFilter;
 import com.intellij.psi.filters.classes.NoFinalLibraryClassesFilter;
 import com.intellij.psi.filters.element.ExcludeDeclaredFilter;
 import com.intellij.psi.filters.element.ModifierFilter;
-import com.intellij.psi.filters.getters.ClassLiteralGetter;
 import com.intellij.psi.filters.getters.ExpectedTypesGetter;
 import com.intellij.psi.filters.getters.JavaMembersGetter;
 import com.intellij.psi.filters.types.AssignableFromFilter;
 import com.intellij.psi.impl.source.PsiJavaCodeReferenceElementImpl;
 import com.intellij.psi.impl.source.resolve.JavaResolveUtil;
+import com.intellij.psi.javadoc.PsiDocComment;
 import com.intellij.psi.scope.ElementClassFilter;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.util.PsiTreeUtil;
@@ -203,8 +201,6 @@ public final class JavaCompletionContributor extends CompletionContributor imple
   static final PsiJavaElementPattern.Capture<PsiElement> IN_CASE_LABEL_ELEMENT_LIST =
     psiElement().withSuperParent(2, psiElement(PsiCaseLabelElementList.class));
 
-  private static final ElementPattern<PsiElement> IMPORT_REFERENCE =
-    psiElement().withParent(psiElement(PsiJavaCodeReferenceElement.class).withParent(PsiImportStatementBase.class));
   private static final ElementPattern<PsiElement> CATCH_OR_FINALLY = psiElement().afterLeaf(
     psiElement().withText("}").withParent(
       psiElement(PsiCodeBlock.class).afterLeaf(JavaKeywords.TRY)));
@@ -513,6 +509,8 @@ public final class JavaCompletionContributor extends CompletionContributor imple
     boolean mayCompleteReference = true;
 
     if (position instanceof PsiIdentifier) {
+      if (isInsideJavadocType(position)) return;
+
       addIdentifierVariants(parameters, position, result, session, matcher);
       if (JavaMemberNameCompletionContributor.INSIDE_TYPE_PARAMS_PATTERN.accepts(position)) {
         session.flushBatchItems();
@@ -572,12 +570,6 @@ public final class JavaCompletionContributor extends CompletionContributor imple
       if (smart) {
         hasTypeMatchingSuggestions |= smartCompleteExpression(parameters, result, expectedInfos);
         smartCompleteNonExpression(parameters, result);
-      } else {
-        if (!JavaCompletionUtil.AFTER_DOT.accepts(position)) {
-          for (ExpectedTypeInfo info : expectedInfos) {
-            ClassLiteralGetter.addCompletions(new JavaSmartCompletionParameters(parameters, info), result, matcher);
-          }
-        }
       }
 
       if ((!hasTypeMatchingSuggestions || parameters.getInvocationCount() >= 2) &&
@@ -627,10 +619,6 @@ public final class JavaCompletionContributor extends CompletionContributor imple
         parameters.isExtendedCompletion() &&
         StringUtil.isNotEmpty(matcher.getPrefix())) {
       new JavaStaticMemberProcessor(parameters).processStaticMethodsGlobally(matcher, result);
-    }
-
-    if (JavaPatternCompletionUtil.insideDeconstructionList(parameters.getPosition())) {
-      JavaPatternCompletionUtil.suggestFullDeconstructionList(parameters, result);
     }
   }
 
@@ -769,14 +757,7 @@ public final class JavaCompletionContributor extends CompletionContributor imple
       if (!smart) {
         items.addAll(StreamConversion.addToStreamConversion((PsiReferenceExpression)parent, parameters));
       }
-      items.addAll(ArgumentSuggester.suggestArgument((PsiReferenceExpression)parent, smart ? expected : Collections.emptyList()));
     }
-
-    if (IMPORT_REFERENCE.accepts(position)) {
-      items.add(LookupElementBuilder.create("*"));
-    }
-
-    addExpressionVariants(parameters, position, items::add);
 
     return items;
   }
@@ -797,16 +778,17 @@ public final class JavaCompletionContributor extends CompletionContributor imple
            !SmartCastProvider.inCastContext(parameters);
   }
 
-  private static void addExpressionVariants(@NotNull CompletionParameters parameters, PsiElement position, Consumer<? super LookupElement> result) {
-    if (shouldAddExpressionVariants(parameters)) {
-      if (SameSignatureCallParametersProvider.IN_CALL_ARGUMENT.accepts(position)) {
-        new SameSignatureCallParametersProvider().addSignatureItems(position, result);
-      }
-    }
-  }
-
   public static boolean isInJavaContext(PsiElement position) {
     return PsiUtilCore.findLanguageFromElement(position).isKindOf(JavaLanguage.INSTANCE);
+  }
+
+  /// Some java PSI elements are used in Javadoc comment, but should not trigger legacy java-related contributor
+  ///
+  /// @return Whether we are inside the Javadoc and do not desire to run the completion contributor running said method
+  public static boolean isInsideJavadocType(PsiElement position) {
+    PsiElement typeElement = PsiTreeUtil.getParentOfType(position, PsiTypeElement.class);
+    if (typeElement == null) return false;
+    return PsiTreeUtil.getParentOfType(typeElement, PsiDocComment.class) != null;
   }
 
   public static void addAllClasses(CompletionParameters parameters, CompletionResultSet result, JavaCompletionSession session) {

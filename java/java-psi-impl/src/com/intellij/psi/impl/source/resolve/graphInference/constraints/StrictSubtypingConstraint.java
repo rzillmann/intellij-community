@@ -10,12 +10,14 @@ import com.intellij.psi.PsiArrayType;
 import com.intellij.psi.PsiCapturedWildcardType;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiClassType;
+import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiIntersectionType;
 import com.intellij.psi.PsiPrimitiveType;
 import com.intellij.psi.PsiSubstitutor;
 import com.intellij.psi.PsiType;
 import com.intellij.psi.PsiTypeParameter;
 import com.intellij.psi.PsiTypes;
+import com.intellij.psi.PsiWildcardType;
 import com.intellij.psi.impl.source.resolve.graphInference.InferenceBound;
 import com.intellij.psi.impl.source.resolve.graphInference.InferenceSession;
 import com.intellij.psi.impl.source.resolve.graphInference.InferenceVariable;
@@ -35,6 +37,12 @@ public class StrictSubtypingConstraint implements ConstraintFormula {
   private PsiType myS;
   private PsiType myT;
   private final boolean myCapture;
+  /**
+   * False for the component types of arrays: javac does not capture them.
+   *
+   * @see #getCapturedSubstitutor
+   */
+  private final boolean myCaptureSubtype;
 
   //t < s
   public StrictSubtypingConstraint(PsiType t, PsiType s) {
@@ -43,9 +51,14 @@ public class StrictSubtypingConstraint implements ConstraintFormula {
 
   //t < s
   public StrictSubtypingConstraint(PsiType t, PsiType s, boolean capture) {
+    this(t, s, capture, true);
+  }
+
+  private StrictSubtypingConstraint(PsiType t, PsiType s, boolean capture, boolean captureSubtype) {
     myT = t;
     myS = s;
     myCapture = capture;
+    myCaptureSubtype = captureSubtype;
   }
 
   @Override
@@ -90,9 +103,10 @@ public class StrictSubtypingConstraint implements ConstraintFormula {
 
     InferenceVariable inferenceVariable = session.getInferenceVariable(myS);
     if (inferenceVariable != null) {
+      boolean hadUpperBound = inferenceVariable.getBounds(InferenceBound.UPPER).contains(myT);
       PsiType bound = adjustBoundNullity(myT, myS);
       InferenceVariable.addBound(myS, bound, InferenceBound.UPPER, session);
-      recordUsageNullability(session);
+      recordUsageNullability(session, hadUpperBound);
       return true;
     }
     inferenceVariable = session.getInferenceVariable(myT);
@@ -113,7 +127,7 @@ public class StrictSubtypingConstraint implements ConstraintFormula {
       final PsiType tComponentType = ((PsiArrayType)myT).getComponentType();
       final PsiType sComponentType = ((PsiArrayType)sType).getComponentType();
       if (!(tComponentType instanceof PsiPrimitiveType) && !(sComponentType instanceof PsiPrimitiveType)) {
-        constraints.add(new StrictSubtypingConstraint(tComponentType, sComponentType, myCapture));
+        constraints.add(new StrictSubtypingConstraint(tComponentType, sComponentType, myCapture, false));
         return true;
       }
       return sComponentType instanceof PsiPrimitiveType && sComponentType.equals(tComponentType);
@@ -162,9 +176,18 @@ public class StrictSubtypingConstraint implements ConstraintFormula {
         final PsiSubstitutor tSubstitutor = TResult.getSubstitutor();
         final PsiSubstitutor sSubstitutor = TypeConversionUtil.getClassSubstitutor(CClass, SClass, substitutor);
         if (sSubstitutor != null) {
+          PsiSubstitutor capturedSSubstitutor = null;
           for (PsiTypeParameter parameter : PsiUtil.typeParametersIterable(CClass)) {
             final PsiType tSubstituted = tSubstitutor.substitute(parameter);
-            final PsiType sSubstituted = sSubstitutor.substitute(parameter);
+            PsiType sSubstituted = sSubstitutor.substitute(parameter);
+            if (isSuperWildcard(tSubstituted) && isSuperWildcard(sSubstituted)) {
+              if (capturedSSubstitutor == null) {
+                capturedSSubstitutor = getCapturedSubstitutor(session, CClass);
+              }
+              if (capturedSSubstitutor != PsiSubstitutor.EMPTY) {
+                sSubstituted = capturedSSubstitutor.substitute(parameter);
+              }
+            }
             if (tSubstituted == null ^ sSubstituted == null) {
               return false;
             }
@@ -228,13 +251,69 @@ public class StrictSubtypingConstraint implements ConstraintFormula {
    * A nullness inherited from the bound of the type parameter is not recorded. It does not hold for every
    * instantiation. The plain {@code T} of a {@code T get()} declared as {@code T extends @Nullable Lib} is the
    * non-null {@code Lib} once {@code T} is instantiated with the non-null {@code Lib}.
+   * <p>
+   * A plain usage of {@code a} next to a {@code @NonNull a} usage lets each instantiation of {@code a} reach {@code T}.
+   * The recorded usage then joins with the unknown nullness, so {@code T} does not become not-null.
+   * A plain usage that comes first leaves only the {@code a <: T} bound, and a later usage finds this bound.
+   * The case (in a {@code @NullMarked} scope):
+   * <pre>{@code
+   * static <A extends @Nullable Object> Pair<@NonNull A, A> pair(A a) { ... }
+   *
+   * static <B extends @Nullable Object> B right(Pair<? extends B, ? extends B> p) { ... }
+   *
+   * void test(@Nullable String s) {
+   *   // A is @Nullable String, and the right element is @Nullable String, so B must be @Nullable String
+   *   right(pair(s));
+   * }}</pre>
+   *
+   * @param hadUpperBound true if {@code a <: T} was a bound before this constraint
    */
-  private void recordUsageNullability(@NotNull InferenceSession session) {
-    if (session.getInferenceVariable(myT) == null) return;
+  private void recordUsageNullability(@NotNull InferenceSession session, boolean hadUpperBound) {
+    InferenceVariable variable = session.getInferenceVariable(myT);
+    if (variable == null) return;
+    boolean recorded = variable.getBounds(InferenceBound.LOWER).contains(myS);
     TypeNullability nullability = myS.getNullability();
-    if (nullability.nullability() != Nullability.UNKNOWN && !(nullability.source() instanceof NullabilitySource.ExtendsBound)) {
-      InferenceVariable.addBound(myT, myS, InferenceBound.LOWER, session);
+    if (nullability.nullability() == Nullability.UNKNOWN || nullability.source() instanceof NullabilitySource.ExtendsBound) {
+      if (recorded) {
+        // myS.withNullability(UNKNOWN) may have no effect here if it was not ExtendsBound previously.
+        // That's intended.
+        InferenceVariable.addBound(myT, myS.withNullability(TypeNullability.UNKNOWN), InferenceBound.LOWER, session);
+      }
+      return;
     }
+    PsiType usage = hadUpperBound && !recorded ? myS.withNullability(nullability.join(TypeNullability.UNKNOWN)) : myS;
+    InferenceVariable.addBound(myT, usage, InferenceBound.LOWER, session);
+  }
+
+  private static boolean isSuperWildcard(PsiType type) {
+    return type instanceof PsiWildcardType && ((PsiWildcardType)type).isSuper();
+  }
+
+  /**
+   * javac 9+ applies the capture conversion to a proper subtype with wildcard type arguments.
+   * The supertypes of such a type are the supertypes of its capture (JLS 4.10.2).
+   * Thus {@code Predicate<? super T> <: Predicate<? super α>} reduces to {@code α <: CAP of ? super T}, not to {@code α <: T}.
+   * javac creates a fresh capture at each check, so an inference variable with such an upper bound
+   * cannot be instantiated in a consistent way.
+   * <p>
+   * The capture is used only to compare two {@code ? super} type arguments.
+   * The capture variables of this session are not fresh, so other uses would accept the code that javac rejects.
+   *
+   * @return the substitutor of {@code containingClass} for the captured subtype,
+   * or {@link PsiSubstitutor#EMPTY} if the capture is not applicable
+   */
+  private @NotNull PsiSubstitutor getCapturedSubstitutor(@NotNull InferenceSession session, @NotNull PsiClass containingClass) {
+    PsiElement context = session.getContext();
+    if (!myCaptureSubtype || !(myS instanceof PsiClassType) || context == null || !session.isProperType(myS)) {
+      return PsiSubstitutor.EMPTY;
+    }
+    PsiType captured = PsiUtil.captureToplevelWildcards(myS, context);
+    if (captured == myS || !(captured instanceof PsiClassType)) return PsiSubstitutor.EMPTY;
+    PsiClassType.ClassResolveResult capturedResult = ((PsiClassType)captured).resolveGenerics();
+    PsiClass capturedClass = capturedResult.getElement();
+    if (capturedClass == null) return PsiSubstitutor.EMPTY;
+    PsiSubstitutor substitutor = TypeConversionUtil.getClassSubstitutor(containingClass, capturedClass, capturedResult.getSubstitutor());
+    return substitutor == null ? PsiSubstitutor.EMPTY : substitutor;
   }
 
   private static @NotNull PsiType adjustBoundNullity(@NotNull PsiType bound, @NotNull PsiType other) {

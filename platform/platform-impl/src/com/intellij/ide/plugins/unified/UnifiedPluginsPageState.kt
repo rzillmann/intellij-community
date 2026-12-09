@@ -3,6 +3,9 @@ package com.intellij.ide.plugins.unified
 
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.plugins.MarketplaceTabSearchSortByOptions
+import com.intellij.ide.plugins.PluginBundleId
+import com.intellij.ide.plugins.UnifiedPluginBundleItem
+import com.intellij.ide.plugins.newui.PluginInstallationState
 import com.intellij.ide.plugins.newui.PluginUiModel
 import com.intellij.ide.plugins.newui.PluginRowInput
 import com.intellij.openapi.extensions.PluginId
@@ -41,6 +44,7 @@ internal data class PluginItemState(
   val searchVendor: String? = null,
   val searchTags: Set<String> = emptySet(),
   val updateSourceId: PluginUpdateSource? = null,
+  val suggestedGroup: SuggestedPluginGroup = SuggestedPluginGroup.Project,
 ) {
   init {
     require(contentRevision >= 0) { "Plugin content revision must not be negative" }
@@ -49,6 +53,12 @@ internal data class PluginItemState(
     }
     require(rowInput == null || modelHandle != null) { "Plugin row input requires a model handle" }
   }
+}
+
+internal enum class SuggestedPluginGroup {
+  Project,
+  StaffPicks,
+  Marketplace,
 }
 
 internal enum class BundledPluginCategoryAction {
@@ -121,6 +131,8 @@ internal sealed interface PluginSectionStatus {
   data class Failed(val error: PluginSectionError) : PluginSectionStatus
 }
 
+internal data class SessionPluginInstallGroup(val mainPluginId: PluginId, val pluginIds: List<PluginId>)
+
 internal data class PluginSectionState(
   val id: PluginSectionId,
   val title: @Nls String? = null,
@@ -129,6 +141,8 @@ internal data class PluginSectionState(
   val expanded: Boolean = false,
   val categoryGroups: List<BundledPluginCategoryGroupState> = emptyList(),
   val collapsedItemLimit: Int = COLLAPSED_ITEM_LIMIT,
+  val sessionInstallGroups: List<SessionPluginInstallGroup> = emptyList(),
+  val recentInstallGroups: List<SessionPluginInstallGroup> = sessionInstallGroups,
 ) {
   init {
     require(collapsedItemLimit > 0) { "The collapsed item limit must be positive" }
@@ -176,7 +190,19 @@ internal data class UnifiedPluginsPageState(
   val sections: List<PluginSectionState>,
   val selectedOccurrences: List<PluginOccurrenceId>,
   val searchControls: UnifiedPluginsSearchControlsState = UnifiedPluginsSearchControlsState(),
+  val bundles: List<UnifiedPluginBundleItem> = emptyList(),
+  val selectedBundle: PluginBundleId? = null,
+  val bundleMembers: BundleMemberModels = BundleMemberModels(),
 ) {
   val selectedOccurrence: PluginOccurrenceId?
     get() = selectedOccurrences.lastOrNull()
+}
+
+internal data class BundleMemberModels(
+  val installed: Map<PluginId, PluginUiModel> = emptyMap(),
+  val available: Map<PluginId, PluginUiModel> = emptyMap(),
+  val installationStates: Map<PluginId, PluginInstallationState> = emptyMap(),
+  val rows: Map<PluginId, PluginItemState> = emptyMap(),
+) {
+  operator fun get(id: PluginId): PluginUiModel? = installed[id] ?: available[id]
 }

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -42,49 +43,17 @@ jvm_library(
         "//platform/util/base/multiplatform",
     ],
 )
-
-jvm_library(
-    name = "impl_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.pluginSystem.parser.impl",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":impl",
-        "//platform/util/xmlDom:xmlDom_test_lib",
-        "//libraries/aalto-xml:aalto-xml_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.pluginSystem.parser.impl` end
 
 ### auto-generated section `iml intellij.platform.pluginSystem.parser.impl` start
-exports_files(
-    [
-        "intellij.platform.pluginSystem.parser.impl.iml",
-        "resources/intellij.platform.pluginSystem.parser.impl.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.pluginSystem.parser.impl",
+    descriptors = ["resources/intellij.platform.pluginSystem.parser.impl.xml"],
+    target = "impl",
 )
 ### auto-generated section `iml intellij.platform.pluginSystem.parser.impl` end
 
 ### auto-generated section `build intellij.platform.pluginSystem.parser.impl.tests` start
-jvm_library(
-    name = "pluginSystem-parser-impl-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.pluginSystem.parser.impl.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "pluginSystem-parser-impl-tests_test_lib",
     testonly = True,
@@ -96,34 +65,23 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/pluginSystem/parser/impl",
-        "//platform/pluginSystem/parser/impl:impl_test_lib",
-    ],
+    module_name = "intellij.platform.pluginSystem.parser.impl.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [":pluginSystem-parser-impl-tests"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/util/xmlDom",
-        "//platform/util/xmlDom:xmlDom_test_lib",
-        "//libraries/aalto-xml",
-        "//libraries/aalto-xml:aalto-xml_test_lib",
-        "//platform/util",
-        "//platform/util:util_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
         "//libraries/assertj-core",
-        "//libraries/assertj-core:assertj-core_test_lib",
+        "//platform/pluginSystem/parser/impl",
     ],
 )
 ### auto-generated section `build intellij.platform.pluginSystem.parser.impl.tests` end
 
 ### auto-generated section `iml intellij.platform.pluginSystem.parser.impl.tests` start
-exports_files(
-    [
-        "intellij.platform.pluginSystem.parser.impl.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.pluginSystem.parser.impl.tests",
+    resources = False,
+    target = "pluginSystem-parser-impl-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.pluginSystem.parser.impl.tests` end

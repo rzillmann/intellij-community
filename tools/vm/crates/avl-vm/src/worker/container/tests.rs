@@ -112,23 +112,9 @@ mod lifecycle {
 
     use super::*;
     use crate::worker::docker::{Docker, ImageSource};
-    use crate::worker::testing::Fixture;
-    use crate::worker::worker::{PoolCommand, PoolTarget, StartState};
-
-    fn ctx() -> Ctx {
-        Ctx::background()
-    }
-
-    fn docker(fixture: &Fixture) -> &Docker {
-        fixture.manager.machine().docker().expect("a Docker pool")
-    }
-
-    fn position(calls: &[String], prefix: &str) -> usize {
-        calls
-            .iter()
-            .position(|call| call.starts_with(prefix))
-            .unwrap_or_else(|| panic!("no {prefix:?} call in {calls:#?}"))
-    }
+    use crate::worker::pin::PinnedTools;
+    use crate::worker::testing::{Fixture, ctx, docker, position, start_again, start_first};
+    use crate::worker::worker::{PoolCommand, PoolTarget};
 
     const START: &str = "system start --enable-kernel-install";
 
@@ -153,7 +139,7 @@ mod lifecycle {
             .build();
         let backend = docker(&fixture);
         let tag = "air-ui-worker:3d61c9831be6";
-        let url = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/air-ui-worker/3d61c9831be6-linux-arm64.tar";
+        let url = "https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies/air-ui-worker/3d61c9831be6-linux-arm64.tar";
         assert_eq!(backend.mirror_url(tag).as_deref(), Some(url));
         let curl = fixture.settings.host_curl.as_str();
         let archive = Path::new("/runtime/docker-context/3d61c9831be6/3d61c9831be6-linux-arm64.tar");
@@ -213,16 +199,29 @@ mod lifecycle {
         assert_eq!(docker(&off).mirror_url(tag), None);
     }
 
+    /// A Docker pool on the Apple `container` engine whose engine is available.
+    async fn available_container() -> Fixture {
+        let fixture = Fixture::docker_container();
+        docker(&fixture).require_available(&ctx(), "").await.unwrap();
+        fixture
+    }
+
+    /// An available `container` pool whose mirror holds an archive of the image tag of the pool. The image of the
+    /// archive carries the revision label that `revision` gives for the tag. Answers the fixture and the tag.
+    async fn mirror_with_archive(revision: impl FnOnce(&str) -> String) -> (Fixture, String) {
+        let fixture = available_container().await;
+        let tag = docker(&fixture).image_tag();
+        fixture.fake.answer(Answer::MirrorArchive, format!("{tag}\n"));
+        fixture.fake.answer(Answer::ImageRevision, revision(&tag));
+        (fixture, tag)
+    }
+
     /// An archive on the mirror serves the worker: it is downloaded, loaded under the tag, checked against the tag
     /// digest through its revision label, and recorded as pulled. Nothing is built, and the archive is removed.
     #[tokio::test]
     async fn an_archive_on_the_mirror_is_loaded_and_not_built() {
-        let fixture = Fixture::docker_container();
+        let (fixture, tag) = mirror_with_archive(|tag| digest(tag).to_owned()).await;
         let backend = docker(&fixture);
-        backend.require_available(&ctx(), "").await.unwrap();
-        let tag = backend.image_tag();
-        fixture.fake.answer(Answer::MirrorArchive, format!("{tag}\n"));
-        fixture.fake.answer(Answer::ImageRevision, digest(&tag));
         fixture.fake.forget_calls();
         assert_eq!(backend.ensure_image(&ctx()).await.unwrap(), tag);
         let calls = fixture.fake.calls();
@@ -248,20 +247,15 @@ mod lifecycle {
     /// archive that holds no image of the tag is built too.
     #[tokio::test]
     async fn an_archive_of_other_bytes_is_not_trusted_and_the_image_is_built() {
-        let fixture = Fixture::docker_container();
+        let (fixture, tag) = mirror_with_archive(|_| "deadbeefcafe".to_owned()).await;
         let backend = docker(&fixture);
-        backend.require_available(&ctx(), "").await.unwrap();
-        let tag = backend.image_tag();
-        fixture.fake.answer(Answer::MirrorArchive, format!("{tag}\n"));
-        fixture.fake.answer(Answer::ImageRevision, "deadbeefcafe");
         assert_eq!(backend.ensure_image(&ctx()).await.unwrap(), tag);
         let calls = fixture.fake.calls();
         assert!(position(&calls, &format!("image delete {tag}")) < position(&calls, "build "));
         assert_eq!(backend.read_image_record().unwrap().source, ImageSource::Built);
 
-        let fixture = Fixture::docker_container();
+        let fixture = available_container().await;
         let backend = docker(&fixture);
-        backend.require_available(&ctx(), "").await.unwrap();
         fixture.fake.answer(Answer::MirrorArchive, "air-ui-worker:000000000000\n");
         assert_eq!(backend.ensure_image(&ctx()).await.unwrap(), tag);
         let calls = fixture.fake.calls();
@@ -372,9 +366,27 @@ mod lifecycle {
         );
     }
 
-    /// `AIR_VM_DOCKER_ENGINE=container` on macOS 15 is refused `container_macos_too_old` before any `container`
-    /// command runs. A `CONTAINER_BIN` that names no CLI gets the same refusal, so a Mac without the tool gets it too.
-    /// The remedy names the floor and the Lima engine.
+    /// A Docker backend over the settings of `fixture` after `pin` changes a host fact. The settings keep the Apple
+    /// `container` engine, which the engine rule never chooses on such a host.
+    fn pinned_docker(fixture: &Fixture, pin: impl FnOnce(&mut Config)) -> Docker {
+        let mut settings = (*fixture.settings).clone();
+        pin(&mut settings);
+        let settings = Arc::new(settings);
+        let runner = fixture.manager.runner().clone();
+        Docker::new(
+            Arc::clone(&settings),
+            runner.clone(),
+            avl_host_testkit::quiet(),
+            Arc::new(LockManager::new(runner.clone())),
+            Arc::new(PinnedTools::new(settings, runner, None)),
+        )
+    }
+
+    /// The engine rule keeps the host engine on macOS 15, so only settings that pin the engine reach this gate. It
+    /// refuses `container_macos_too_old` before any `container` command runs. A `CONTAINER_BIN` that names no CLI gets
+    /// the same refusal, so a Mac without the tool gets it too. A host that is not Apple silicon is refused as well.
+    /// The remedy names the two ways out: a Docker engine in `DOCKER_BIN` or `DOCKER_HOST`, or a Mac of macOS 26 or
+    /// newer on Apple silicon.
     #[tokio::test]
     async fn an_older_macos_is_refused_before_any_container_command() {
         let macos_15 = MacosHost {
@@ -382,23 +394,42 @@ mod lifecycle {
             apple_silicon: true,
         };
         for container_bin in [None, Some("/nonexistent/bin/container")] {
-            let mut builder = Fixture::docker_builder().container_engine().on_macos(macos_15);
+            let mut builder = Fixture::docker_builder().container_engine();
             if let Some(path) = container_bin {
                 builder = builder.env("CONTAINER_BIN", path);
             }
             let fixture = builder.build();
-            assert!(fixture.settings.runs_container_engine(), "{container_bin:?}");
-            let refusal = docker(&fixture).require_available(&ctx(), "").await.unwrap_err();
+            let backend = pinned_docker(&fixture, |settings| settings.macos = Some(macos_15));
+            assert!(backend.apple().is_some(), "{container_bin:?}");
+            let refusal = backend.require_available(&ctx(), "").await.unwrap_err();
             assert_eq!(
                 (refusal.code.as_ref(), refusal.exit),
                 ("container_macos_too_old", Exit::USAGE),
                 "{container_bin:?}"
             );
-            for named in ["macOS 26 or newer", "runs macOS 15", "AIR_VM_DOCKER_ENGINE=lima"] {
-                assert!(refusal.message.contains(named), "{named:?} in {}", refusal.message);
-            }
+            assert_eq!(
+                refusal.message,
+                "the Apple container engine needs macOS 26 or newer, and this host runs macOS 15; name a Docker engine \
+                 with DOCKER_BIN or DOCKER_HOST, or run the lane on a Mac with macOS 26 or newer on Apple silicon",
+                "{container_bin:?}"
+            );
             assert_eq!(fixture.fake.calls(), Vec::<String>::new(), "{container_bin:?}");
         }
+        let fixture = Fixture::docker_container();
+        let refusal = pinned_docker(&fixture, |settings| settings.guest_arch = GuestArch::X86_64)
+            .require_available(&ctx(), "")
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code, "unsupported_backend_operation");
+        assert!(
+            refusal.message.ends_with(
+                "the Apple container engine runs on Apple silicon only; name a Docker engine with DOCKER_BIN or \
+                 DOCKER_HOST, or run the lane on a Mac with macOS 26 or newer on Apple silicon"
+            ),
+            "{}",
+            refusal.message
+        );
+        assert_eq!(fixture.fake.calls(), Vec::<String>::new());
     }
 
     /// A server of another install with another major version is refused, and the controller does not touch it. One
@@ -437,16 +468,12 @@ mod lifecycle {
     }
 
     /// The whole start in the Apple dialect: the download of the image archive, which the mirror does not hold, then a
-    /// build that names the builder sizes and the nameserver, then a create with the memory, the CPUs and the
+    /// build that names the builder sizes and the nameserver, then the stop of the builder, then a create with the memory, the CPUs and the
     /// nameserver of a worker and without `--hostname`, then the start. A second start keeps the running container.
     #[tokio::test]
     async fn a_start_speaks_the_apple_dialect() {
         let fixture = Fixture::docker_container();
-        let worker = fixture.worker(0);
-        assert_eq!(
-            fixture.manager.start_without_lifecycle_lock(&ctx(), worker).await.unwrap(),
-            StartState::Started
-        );
+        let worker = start_first(&fixture).await;
         let calls = fixture.fake.calls();
         let cpus = fixture.settings.vm_cpu;
         assert!(position(&calls, DOWNLOAD) < position(&calls, "build "));
@@ -469,19 +496,18 @@ mod lifecycle {
             "{create}"
         );
         assert!(!create.contains("--hostname"), "{create}");
+        assert!(position(&calls, "build ") < position(&calls, "builder stop"));
+        assert!(position(&calls, "builder stop") < position(&calls, "create "));
         assert!(position(&calls, "create ") < position(&calls, &format!("start {worker}")));
         let record = docker(&fixture).read_create_record(worker).unwrap();
         assert_eq!(record.container_id, worker);
         assert!(docker(&fixture).container_is_current(&ctx(), worker).await.unwrap());
 
-        let before = fixture.fake.calls().len();
-        assert_eq!(
-            fixture.manager.start_without_lifecycle_lock(&ctx(), worker).await.unwrap(),
-            StartState::AlreadyRunning
-        );
-        let after = &fixture.fake.calls()[before..];
+        let after = start_again(&fixture, worker).await;
         assert!(
-            !after.iter().any(|call| call.starts_with("create ") || call.starts_with("start ")),
+            !after
+                .iter()
+                .any(|call| call.starts_with("create ") || call.starts_with("start ") || call.starts_with("builder ")),
             "{after:#?}"
         );
     }
@@ -513,15 +539,22 @@ mod lifecycle {
         position(&calls, &format!("logs --boot -n 40 {worker}"));
     }
 
+    /// Starts the worker of a `container` pool and runs `command`. Answers the fixture and the engine calls of the
+    /// command.
+    async fn pool_after_a_start(command: PoolCommand) -> (Fixture, Vec<String>) {
+        let fixture = Fixture::docker_container();
+        start_first(&fixture).await;
+        fixture.fake.forget_calls();
+        fixture.run_pool(command).await.unwrap();
+        let calls = fixture.fake.calls();
+        (fixture, calls)
+    }
+
     /// `pool stop` stops the container with `stop -t 10` and leaves the server and the builder alone.
     #[tokio::test]
     async fn a_pool_stop_stops_the_containers_only() {
-        let fixture = Fixture::docker_container();
+        let (fixture, calls) = pool_after_a_start(PoolCommand::Stop(PoolTarget::All)).await;
         let worker = fixture.worker(0);
-        fixture.manager.start_without_lifecycle_lock(&ctx(), worker).await.unwrap();
-        fixture.fake.forget_calls();
-        fixture.manager.pool(&ctx(), PoolCommand::Stop(PoolTarget::All)).await.unwrap();
-        let calls = fixture.fake.calls();
         position(&calls, &format!("stop -t 10 {worker}"));
         assert!(
             !calls
@@ -531,16 +564,23 @@ mod lifecycle {
         );
     }
 
+    /// `pool gc` on a server that is down starts nothing, and it keeps every slot with the word `engine-stopped`.
+    #[tokio::test]
+    async fn a_pool_gc_on_a_stopped_server_starts_nothing() {
+        let fixture = Fixture::docker_container();
+        let outcome = fixture.run_pool(PoolCommand::Gc).await.unwrap();
+        assert_eq!(outcome.data["kept"][fixture.worker(0)], "engine-stopped");
+        assert_eq!(outcome.text, "removed=(none)");
+        let calls = fixture.fake.calls();
+        assert!(!calls.iter().any(|call| call.starts_with("system start")), "{calls:#?}");
+    }
+
     /// `pool recycle all` stops and deletes the builder, deletes the container by force, finds no volume to delete,
     /// and never stops the server.
     #[tokio::test]
     async fn a_pool_recycle_of_all_deletes_the_builder_and_keeps_the_server() {
-        let fixture = Fixture::docker_container();
+        let (fixture, calls) = pool_after_a_start(PoolCommand::Recycle(PoolTarget::All)).await;
         let worker = fixture.worker(0);
-        fixture.manager.start_without_lifecycle_lock(&ctx(), worker).await.unwrap();
-        fixture.fake.forget_calls();
-        fixture.manager.pool(&ctx(), PoolCommand::Recycle(PoolTarget::All)).await.unwrap();
-        let calls = fixture.fake.calls();
         assert!(position(&calls, "builder stop") < position(&calls, "builder delete"));
         assert!(position(&calls, "builder delete") < position(&calls, &format!("delete --force {worker}")));
         position(&calls, &format!("volume inspect air-{worker}-data"));

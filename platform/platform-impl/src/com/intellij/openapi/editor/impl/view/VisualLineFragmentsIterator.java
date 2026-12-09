@@ -2,588 +2,662 @@
 package com.intellij.openapi.editor.impl.view;
 
 import com.intellij.openapi.editor.CustomFoldRegion;
-import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.Inlay;
-import com.intellij.openapi.editor.SoftWrap;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.ex.FoldingModelEx;
+import com.intellij.openapi.editor.ex.InlayModelEx;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
-import com.intellij.openapi.editor.impl.EditorImpl;
+import com.intellij.openapi.editor.impl.EditorStateSnapshot;
 import com.intellij.openapi.editor.impl.SoftWrapModelImpl;
 import com.intellij.openapi.editor.impl.softwrap.CustomWrapToSoftWrapAdapter;
 import com.intellij.openapi.editor.impl.softwrap.SoftWrapEx;
+import com.intellij.openapi.editor.impl.view.VisualLineFragment.FoldRegionFragment;
+import com.intellij.openapi.editor.impl.view.VisualLineFragment.InlayFragment;
+import com.intellij.openapi.editor.impl.view.VisualLineFragment.TextFragment;
 import com.intellij.ui.paint.PaintUtil;
 import com.intellij.ui.scale.ScaleContext;
+import com.intellij.util.ObjectUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.awt.Graphics2D;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Iterator over visual line's fragments. Fragment's text has the same font and directionality. Collapsed fold regions are also represented
  * as fragments.
  */
-final class VisualLineFragmentsIterator implements Iterator<VisualLineFragmentsIterator.Fragment> {
-  static @NotNull Iterable<Fragment> create(@NotNull EditorView view, int offset, boolean beforeSoftWrap) {
-    return create(view, offset, beforeSoftWrap, false);
-  }
-
-  static @NotNull Iterable<Fragment> create(@NotNull EditorView view, int offset, boolean beforeSoftWrap, boolean align) {
-    return () -> new VisualLineFragmentsIterator(view, offset, beforeSoftWrap, align);
+final class VisualLineFragmentsIterator implements Iterator<VisualLineFragment> {
+  /**
+   * Iterates over the fragments of the visual line at {@code offset}. The line starts at the left inset.
+   */
+  static @NotNull Iterable<VisualLineFragment> create(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    int offset,
+    boolean beforeSoftWrap
+  ) {
+    return () -> new VisualLineFragmentsIterator(
+      view,
+      document,
+      offset,
+      beforeSoftWrap,
+      view.getInsets().left,
+      componentScaleContext(view)
+    );
   }
 
   /**
+   * Iterates over the fragments of the visual line at {@code offset}. The line starts where the text alignment of
+   * {@code state} puts it.
+   */
+  static @NotNull Iterable<VisualLineFragment> createAligned(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    int offset,
+    boolean beforeSoftWrap,
+    @NotNull EditorStateSnapshot state
+  ) {
+    return () -> {
+      float xOffset = alignedXOffset(view, state, offset, beforeSoftWrap);
+      return new VisualLineFragmentsIterator(
+        view,
+        document,
+        offset,
+        beforeSoftWrap,
+        xOffset,
+        componentScaleContext(view)
+      );
+    };
+  }
+
+  /**
+   * Iterates over the fragments of the current line of {@code visualLinesIterator}. The line starts at the left inset.
    * If {@code quickEvaluationListener} is provided, quick approximate iteration mode becomes enabled, listener will be invoked
    * if approximation will in fact be used during width calculation.
    */
-  static @NotNull Iterable<Fragment> create(@NotNull EditorView view,
-                                   @NotNull VisualLinesIterator visualLinesIterator,
-                                   @Nullable Runnable quickEvaluationListener,
-                                   boolean align) {
-    return () -> new VisualLineFragmentsIterator(view, visualLinesIterator, quickEvaluationListener, align);
+  static @NotNull Iterable<VisualLineFragment> create(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    @NotNull VisualLinesIterator visualLinesIterator,
+    @Nullable Runnable quickEvaluationListener
+  ) {
+    return () -> {
+      float xOffset = view.getInsets().left;
+      return new VisualLineFragmentsIterator(
+        view,
+        document,
+        visualLinesIterator,
+        quickEvaluationListener,
+        xOffset,
+        componentScaleContext(view)
+      );
+    };
+  }
+
+  /**
+   * Iterates over the fragments of the current line of {@code visualLinesIterator}. The line starts where the text
+   * alignment of {@code state} puts it.
+   * The iteration aligns the inlay widths and the soft wrap indents with the scale context of
+   * {@code scaleContextSupplier}. It asks {@code scaleContextSupplier} only when the line has such a width,
+   * and at most once.
+   */
+  static @NotNull Iterable<VisualLineFragment> createAligned(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    @NotNull VisualLinesIterator visualLinesIterator,
+    @NotNull EditorStateSnapshot state,
+    Supplier<ScaleContext> scaleContextSupplier
+  ) {
+    return () -> {
+      float xOffset = alignedXOffset(view, state, visualLinesIterator.getVisualLine());
+      return new VisualLineFragmentsIterator(
+        view,
+        document,
+        visualLinesIterator,
+        null,
+        xOffset,
+        scaleContextSupplier
+      );
+    };
+  }
+
+  /**
+   * Gives a supplier that creates a new scale context of the editor component on each call.
+   */
+  private static Supplier<ScaleContext> componentScaleContext(EditorView view) {
+    return () -> ScaleContext.create(view.getEditor().getContentComponent());
+  }
+
+  private static float alignedXOffset(
+    @NotNull EditorView view,
+    @NotNull EditorStateSnapshot state,
+    int offset,
+    boolean beforeSoftWrap
+  ) {
+    if (state.isRightAligned()) {
+      int visualLine = view.offsetToVisualLine(offset, beforeSoftWrap);
+      return view.getRightAlignmentLineStartX(visualLine, state);
+    }
+    return view.getInsets().left;
+  }
+
+  private static float alignedXOffset(@NotNull EditorView view, @NotNull EditorStateSnapshot state, int visualLine) {
+    if (state.isRightAligned()) {
+      return view.getRightAlignmentLineStartX(visualLine, state);
+    }
+    return view.getInsets().left;
   }
 
   private final EditorView myView;
-  private final Document myDocument;
-  private final SoftWrapModelImpl mySoftWrapModel;
-  private final FoldingModelEx myFoldingModel;
-  private FoldRegion[] myRegions;
-  private Fragment myFragment = new Fragment();
-  private int myVisualLineStartOffset;
-  private Runnable myQuickEvaluationListener;
+  private final EditorViewSnapshot myViewSnapshot;
+  private final DocumentText myDocument;
+  private final InlayModelEx myInlayModel;
+  private final TextLayoutCache myTextLayoutCache;
+  private final FoldRegion[] myRegions;
+  private final @Nullable SoftWrapEx myNextWrap;
+  private final @Nullable Runnable myQuickEvaluationListener;
+  private final int myVisualLineStartOffset;
+  private final float myXOffset;
+  private final TextFragment myTextFragment;
+  private final Supplier<ScaleContext> myScaleContextSupplier; // asked at the first alignment of a width
+  private @Nullable ScaleContext myScaleContext; // null before the first alignment of a width
+  private @Nullable InlayFragment myInlayFragment; // null before the first inlay
+  private @Nullable FoldRegionFragment myFoldRegionFragment; // null before the first fold region
 
   private int mySegmentStartOffset;
   private int mySegmentEndOffset;
-  private int myCurrentFoldRegionIndex;
-  private Iterator<LineVisualFragment> myFragmentIterator;
+  private float myCurrentX;
+  private int myCurrentVisualColumn;
+  private int myCurrentEndLogicalLine;
+  private Iterator<PositionedLineFragment> myFragmentIterator;
   private List<Inlay<?>> myInlays;
   private int myCurrentInlayIndex;
-  private float myCurrentX;
-  private float myPrevX;
-  private int myCurrentVisualColumn;
-  private LineVisualFragment myDelegate;
-  private FoldRegion myFoldRegion;
-  private int myFoldRegionColumns;
-  private int myCurrentStartLogicalLine;
-  private int myCurrentStartLogicalLineStart;
-  private int myCurrentEndLogicalLine;
-  private SoftWrapEx myNextWrap;
-  private ScaleContext myScaleContext;
+  private int myCurrentFoldRegionIndex;
+  private Step myNextStep;
 
-  private VisualLineFragmentsIterator(EditorView view, int offset, boolean beforeSoftWrap, boolean align) {
-    myView = view;
-    myDocument = view.getDocument();
-    myFoldingModel = view.getFoldingModel();
-    mySoftWrapModel = view.getSoftWrapModel();
-
-    int visualLineStartOffset = EditorUtil.getNotFoldedLineStartOffset(myDocument, myFoldingModel, offset, false);
-
-    List<? extends SoftWrap> softWraps = mySoftWrapModel.getRegisteredSoftWraps();
-    int currentOrPrevWrapIndex = mySoftWrapModel.getSoftWrapIndex(offset);
-    if (currentOrPrevWrapIndex < 0) {
-      currentOrPrevWrapIndex = - currentOrPrevWrapIndex - 2;
-    }
-    else if (beforeSoftWrap) {
-      currentOrPrevWrapIndex--;
-    }
-    SoftWrap currentOrPrevWrap = currentOrPrevWrapIndex < 0 || currentOrPrevWrapIndex >= softWraps.size() ? null :
-                                 softWraps.get(currentOrPrevWrapIndex);
-    if (currentOrPrevWrap != null && currentOrPrevWrap.getStart() > visualLineStartOffset) {
-      visualLineStartOffset = currentOrPrevWrap.getStart();
-    }
-
-    int nextFoldingIndex = myFoldingModel.getLastCollapsedRegionBefore(visualLineStartOffset) + 1;
-
-    init(view,
-         align ? view.offsetToVisualPosition(offset, false, false).line : -1,
-         visualLineStartOffset,
-         myDocument.getLineNumber(visualLineStartOffset),
-         currentOrPrevWrapIndex,
-         nextFoldingIndex,
-         null,
-         align);
-  }
-
-  private VisualLineFragmentsIterator(@NotNull EditorView view, @NotNull VisualLinesIterator visualLinesIterator,
-                                      @Nullable Runnable quickEvaluationListener, boolean align) {
-    assert !visualLinesIterator.atEnd();
-    myView = view;
-    myDocument = view.getDocument();
-    myFoldingModel = view.getFoldingModel();
-    mySoftWrapModel = view.getSoftWrapModel();
-
-    init(view,
-         visualLinesIterator.getVisualLine(),
-         visualLinesIterator.getVisualLineStartOffset(),
-         visualLinesIterator.getStartLogicalLine(),
-         visualLinesIterator.getStartOrPrevWrapIndex(),
-         visualLinesIterator.getStartFoldingIndex(),
-         quickEvaluationListener,
-         align);
-  }
-
-  private void init(EditorView view, int visualLine, int startOffset, int startLogicalLine, int currentOrPrevWrapIndex, int nextFoldingIndex,
-                    @Nullable Runnable quickEvaluationListener, boolean align) {
-    myQuickEvaluationListener = quickEvaluationListener;
-    EditorImpl editor = view.getEditor();
-    myScaleContext = ScaleContext.create(editor.getContentComponent());
-    if (align && visualLine != -1 && editor.isRightAligned()) {
-      myFragment = new RightAlignedFragment(view.getRightAlignmentLineStartX(visualLine) - myView.getInsets().left);
-    }
+  private VisualLineFragmentsIterator(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    int offset,
+    boolean beforeSoftWrap,
+    float xOffset,
+    Supplier<ScaleContext> scaleContextSupplier
+  ) {
     FoldingModelEx foldingModel = view.getFoldingModel();
-    FoldRegion[] regions = foldingModel.fetchTopLevel();
-    myRegions = regions == null ? FoldRegion.EMPTY_ARRAY : regions;
-    List<? extends SoftWrapEx> softWraps = mySoftWrapModel.getRegisteredSoftWrapsEx();
-    SoftWrapEx currentOrPrevWrap = currentOrPrevWrapIndex < 0 || currentOrPrevWrapIndex >= softWraps.size() ? null :
-                                   softWraps.get(currentOrPrevWrapIndex);
-    SoftWrapEx followingWrap = currentOrPrevWrapIndex + 1 < 0 || currentOrPrevWrapIndex + 1 >= softWraps.size() ? null :
-                               softWraps.get(currentOrPrevWrapIndex + 1);
+    SoftWrapModelImpl softWrapModel = view.getSoftWrapModel();
+    int startOrPrevWrapIndex = calculateStartOrPrevWrapIndex(softWrapModel, offset, beforeSoftWrap);
+    int visualLineStartOffset = calculateVisualLineStartOffset(
+      document,
+      foldingModel,
+      softWrapModel,
+      offset,
+      startOrPrevWrapIndex
+    );
+    int startFoldingIndex = foldingModel.getLastCollapsedRegionBefore(visualLineStartOffset) + 1;
+    int startLogicalLine = document.lineNumber(visualLineStartOffset);
+    this(
+      view,
+      document,
+      visualLineStartOffset,
+      startLogicalLine,
+      startOrPrevWrapIndex,
+      startFoldingIndex,
+      null,
+      xOffset,
+      scaleContextSupplier
+    );
+  }
 
-    myVisualLineStartOffset = mySegmentStartOffset = startOffset;
+  private VisualLineFragmentsIterator(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    @NotNull VisualLinesIterator visualLinesIterator,
+    @Nullable Runnable quickEvaluationListener,
+    float xOffset,
+    Supplier<ScaleContext> scaleContextSupplier
+  ) {
+    assert !visualLinesIterator.atEnd();
+    this(
+      view,
+      document,
+      visualLinesIterator.getVisualLineStartOffset(),
+      visualLinesIterator.getStartLogicalLine(),
+      visualLinesIterator.getStartOrPrevWrapIndex(),
+      visualLinesIterator.getStartFoldingIndex(),
+      quickEvaluationListener,
+      xOffset,
+      scaleContextSupplier
+    );
+  }
 
-    myCurrentFoldRegionIndex = nextFoldingIndex;
-    myCurrentEndLogicalLine = startLogicalLine;
-    myCurrentX = myView.getInsets().left;
-    if (mySegmentStartOffset == 0) {
-      myCurrentX += myView.getPrefixTextWidthInPixels();
+  private VisualLineFragmentsIterator(
+    @NotNull EditorView view,
+    @NotNull DocumentText document,
+    int visualLineStartOffset,
+    int startLogicalLine,
+    int startOrPrevWrapIndex,
+    int startFoldingIndex,
+    @Nullable Runnable quickEvaluationListener,
+    float xOffset,
+    Supplier<ScaleContext> scaleContextSupplier
+  ) {
+    myView = view;
+    myViewSnapshot = view.getSnapshotForTextLayout();
+    myDocument = document;
+    myInlayModel = view.getInlayModel();
+    myTextLayoutCache = view.getTextLayoutCache();
+    myQuickEvaluationListener = quickEvaluationListener;
+    myVisualLineStartOffset = visualLineStartOffset;
+    myXOffset = xOffset;
+    myScaleContextSupplier = scaleContextSupplier;
+    myTextFragment = new TextFragment(view, visualLineStartOffset, xOffset);
+    myRegions = fetchTopLevelFoldings(view);
+    var softWraps = view.getSoftWrapModel().getRegisteredSoftWrapsEx();
+    myNextWrap = getSoftWrap(softWraps, startOrPrevWrapIndex + 1);
+    init(visualLineStartOffset, startLogicalLine, startFoldingIndex, getSoftWrap(softWraps, startOrPrevWrapIndex));
+  }
+
+  @Override
+  public boolean hasNext() {
+    return myNextStep != Step.END;
+  }
+
+  @Override
+  public VisualLineFragment next() {
+    if (!hasNext()) {
+      throw new NoSuchElementException();
     }
-    else if (currentOrPrevWrap != null && mySegmentStartOffset == currentOrPrevWrap.getStart()) {
-      //noinspection lossy-conversions
-      myCurrentX += alignToInt(currentOrPrevWrap.getIndentInPixels());
-      myCurrentVisualColumn = currentOrPrevWrap.getIndentInColumns();
+    float startX = myCurrentX;
+    int startLogicalLine = myCurrentEndLogicalLine;
+    VisualLineFragment fragment;
+    if (myNextStep == Step.FOLD_REGION) {
+      fragment = moveToFoldRegion();
+    } else if (myNextStep == Step.INLAY) {
+      fragment = moveToInlay();
+    } else {
+      fragment = moveToText();
     }
-    myNextWrap = followingWrap;
-    setInlaysAndFragmentIterator(currentOrPrevWrap);
+    fragment.setBounds(
+      startX,
+      myCurrentX,
+      myCurrentVisualColumn,
+      startLogicalLine,
+      myCurrentEndLogicalLine
+    );
+    return fragment;
+  }
+
+  private @NotNull VisualLineFragment moveToFoldRegion() {
+    FoldRegion foldRegion = myRegions[myCurrentFoldRegionIndex];
+    assert foldRegion.isValid();
+    int foldRegionColumns = FoldRegionFragment.calculateWidthInColumns(myView, foldRegion);
+    float foldRegionWidth = FoldRegionFragment.calculateWidthInPixels(myView, foldRegion);
+    int segmentStartOffset = foldRegion.getEndOffset();
+    int logicalLine = myDocument.lineNumber(segmentStartOffset);
+    int visualColumn = myCurrentVisualColumn + foldRegionColumns;
+    float x = myCurrentX + foldRegionWidth;
+    if (foldRegion instanceof CustomFoldRegion) {
+      endVisualLine(logicalLine, visualColumn, x);
+    } else {
+      enterSegment(
+        segmentStartOffset,
+        logicalLine,
+        myCurrentFoldRegionIndex + 1,
+        visualColumn,
+        x,
+        null
+      );
+    }
+    FoldRegionFragment fragment = foldRegionFragment();
+    fragment.set(foldRegion, foldRegionColumns);
+    return fragment;
+  }
+
+  private @NotNull FoldRegionFragment foldRegionFragment() {
+    FoldRegionFragment fragment = myFoldRegionFragment;
+    if (fragment == null) {
+      fragment = new FoldRegionFragment(myView, myVisualLineStartOffset, myXOffset);
+      myFoldRegionFragment = fragment;
+    }
+    return fragment;
+  }
+
+  private void endVisualLine(int logicalLine, int visualColumn, float x) {
+    myCurrentEndLogicalLine = logicalLine;
+    myCurrentVisualColumn = visualColumn;
+    myCurrentX = x;
+    myNextStep = Step.END;
+  }
+
+  private @NotNull VisualLineFragment moveToInlay() {
+    Inlay<?> inlay = myInlays.get(myCurrentInlayIndex);
+    float x = (float)(myCurrentX + alignToInt(inlay.getWidthInPixels()));
+    int visualColumn = myCurrentVisualColumn + 1;
+    int inlayIndex = myCurrentInlayIndex + 1;
+    Iterator<PositionedLineFragment> fragmentIterator = Collections.emptyIterator();
+    Step nextStep = Step.INLAY;
+    if (inlayIndex >= myInlays.size() ||
+        myInlays.get(inlayIndex).getOffset() > inlay.getOffset()) {
+      fragmentIterator = createFragmentIterator(
+        mySegmentStartOffset,
+        mySegmentEndOffset,
+        myCurrentEndLogicalLine,
+        myCurrentFoldRegionIndex,
+        myInlays,
+        inlayIndex,
+        visualColumn,
+        x
+      );
+      nextStep = fragmentIterator.hasNext() ? Step.TEXT : Step.END;
+    }
+    myCurrentX = x;
+    myCurrentVisualColumn = visualColumn;
+    myCurrentInlayIndex = inlayIndex;
+    myFragmentIterator = fragmentIterator;
+    myNextStep = nextStep;
+    InlayFragment fragment = inlayFragment();
+    fragment.set(inlay);
+    return fragment;
+  }
+
+  private @NotNull InlayFragment inlayFragment() {
+    InlayFragment fragment = myInlayFragment;
+    if (fragment == null) {
+      fragment = new InlayFragment(myView, myVisualLineStartOffset, myXOffset);
+      myInlayFragment = fragment;
+    }
+    return fragment;
+  }
+
+  private @NotNull VisualLineFragment moveToText() {
+    PositionedLineFragment delegate = myFragmentIterator.next();
+    float x = delegate.getEndX();
+    int visualColumn = delegate.getEndVisualColumn();
+    int lineStartOffset = myDocument.lineStartOffset(myCurrentEndLogicalLine);
+    Step nextStep = Step.TEXT;
+    if (!myFragmentIterator.hasNext()) {
+      if (myCurrentInlayIndex < myInlays.size()) {
+        nextStep = Step.INLAY;
+      } else if (mySegmentEndOffset == getFoldRegionStartOffset(myCurrentFoldRegionIndex)) {
+        nextStep = Step.FOLD_REGION;
+      } else {
+        nextStep = Step.END;
+      }
+    }
+    myCurrentX = x;
+    myCurrentVisualColumn = visualColumn;
+    myNextStep = nextStep;
+    myTextFragment.set(delegate, lineStartOffset);
+    return myTextFragment;
+  }
+
+  private void init(
+    int visualLineStartOffset,
+    int startLogicalLine,
+    int startFoldingIndex,
+    @Nullable SoftWrapEx startOrPrevWrap
+  ) {
+    float startX = calculateStartX(visualLineStartOffset, startOrPrevWrap);
+    int startVisualColumn = calculateStartVisualColumn(visualLineStartOffset, startOrPrevWrap);
+    enterSegment(
+      visualLineStartOffset,
+      startLogicalLine,
+      startFoldingIndex,
+      startVisualColumn,
+      startX,
+      startOrPrevWrap
+    );
+  }
+
+  /**
+   * Returns the x of the start of the visual line, relative to the text origin.
+   */
+  private float calculateStartX(int visualLineStartOffset, @Nullable SoftWrapEx startOrPrevWrap) {
+    if (visualLineStartOffset == 0) {
+      return myView.getPrefixTextWidthInPixels();
+    }
+    if (startOrPrevWrap != null && visualLineStartOffset == startOrPrevWrap.getStart()) {
+      return (float)alignToInt(startOrPrevWrap.getIndentInPixels());
+    }
+    return 0;
+  }
+
+  private void enterSegment(
+    int segmentStartOffset,
+    int logicalLine,
+    int foldRegionIndex,
+    int visualColumn,
+    float x,
+    @Nullable SoftWrapEx startWrap
+  ) {
+    int foldRegionStartOffset = getFoldRegionStartOffset(foldRegionIndex);
+    if (foldRegionStartOffset < segmentStartOffset) {
+      String message = assertMessage(segmentStartOffset, foldRegionStartOffset, foldRegionIndex, null, 0);
+      myView.getEditor().throwEditorInvariantBroken(message);
+    }
+    int segmentEndOffset = foldRegionStartOffset;
+    List<Inlay<?>> inlays = List.of();
+    Iterator<PositionedLineFragment> fragmentIterator = Collections.emptyIterator();
+    Step nextStep = Step.FOLD_REGION;
+    if (segmentStartOffset < foldRegionStartOffset) {
+      segmentEndOffset = calculateSegmentEndOffset(logicalLine, foldRegionStartOffset);
+      inlays = calculateInlays(segmentStartOffset, segmentEndOffset, foldRegionStartOffset, startWrap);
+      nextStep = Step.INLAY;
+      if (inlays.isEmpty() || inlays.getFirst().getOffset() > segmentStartOffset) {
+        fragmentIterator = createFragmentIterator(
+          segmentStartOffset,
+          segmentEndOffset,
+          logicalLine,
+          foldRegionIndex,
+          inlays,
+          0,
+          visualColumn,
+          x
+        );
+        nextStep = fragmentIterator.hasNext() ? Step.TEXT : Step.END;
+      }
+    }
+    mySegmentStartOffset = segmentStartOffset;
+    mySegmentEndOffset = segmentEndOffset;
+    myCurrentEndLogicalLine = logicalLine;
+    myCurrentFoldRegionIndex = foldRegionIndex;
+    myCurrentVisualColumn = visualColumn;
+    myCurrentX = x;
+    myInlays = inlays;
+    myCurrentInlayIndex = 0;
+    myFragmentIterator = fragmentIterator;
+    myNextStep = nextStep;
+  }
+
+  private int calculateSegmentEndOffset(int logicalLine, int foldRegionStartOffset) {
+    int lineEndOffset = myDocument.lineEndOffset(logicalLine);
+    return Math.min(getNextWrapOffset(), Math.min(foldRegionStartOffset, lineEndOffset));
+  }
+
+  private @NotNull List<Inlay<?>> calculateInlays(
+    int segmentStartOffset,
+    int segmentEndOffset,
+    int foldRegionStartOffset,
+    @Nullable SoftWrapEx startWrap
+  ) {
+    boolean normalLineEnd = segmentEndOffset < foldRegionStartOffset &&
+                            (segmentEndOffset < getNextWrapOffset() || myNextWrap instanceof CustomWrapToSoftWrapAdapter);
+    int effectiveEndOffset = normalLineEnd ? segmentEndOffset : segmentEndOffset - 1;
+    int endOffsetForInlays = Math.max(segmentStartOffset, effectiveEndOffset);
+    // including inlays at line end
+    List<Inlay<?>> inlays = myInlayModel.getInlineElementsInRange(segmentStartOffset, endOffsetForInlays);
+    if (myNextWrap instanceof CustomWrapToSoftWrapAdapter customWrap &&
+        customWrap.getStart() == segmentEndOffset) {
+      for (int i = inlays.size() - 1; i >= 0; i--) {
+        Inlay<?> inlay = inlays.get(i);
+        if (inlay.getOffset() < segmentEndOffset) {
+          break;
+        }
+        if (!inlay.isRelatedToPrecedingText()) {
+          inlays.remove(i);
+        }
+      }
+    }
+    if (startWrap instanceof CustomWrapToSoftWrapAdapter customWrap &&
+        customWrap.getStart() == segmentStartOffset) {
+      for (var it = inlays.iterator(); it.hasNext();) {
+        Inlay<?> inlay = it.next();
+        if (inlay.getOffset() > segmentStartOffset) {
+          break;
+        }
+        if (inlay.isRelatedToPrecedingText()) {
+          it.remove();
+        }
+      }
+    }
+    return inlays;
+  }
+
+  private @NotNull Iterator<PositionedLineFragment> createFragmentIterator(
+    int segmentStartOffset,
+    int segmentEndOffset,
+    int logicalLine,
+    int foldRegionIndex,
+    @NotNull List<Inlay<?>> inlays,
+    int inlayIndex,
+    int visualColumn,
+    float x
+  ) {
+    if (logicalLine >= myDocument.lineCount()) {
+      // handle empty document case
+      return Collections.emptyIterator();
+    }
+    int startOffset = inlayIndex > 0 ? inlays.get(inlayIndex - 1).getOffset() : segmentStartOffset;
+    int endOffset = inlayIndex < inlays.size() ? inlays.get(inlayIndex).getOffset() : segmentEndOffset;
+    if (startOffset > endOffset) {
+      String message = assertMessage(segmentStartOffset, segmentEndOffset, foldRegionIndex, inlays, inlayIndex);
+      myView.getEditor().throwEditorInvariantBroken(message);
+    }
+    int lineStartOffset = myDocument.lineStartOffset(logicalLine);
+    DocumentLineLayout lineLayout = myTextLayoutCache.getLineLayout(myViewSnapshot, logicalLine);
+    return lineLayout.getFragmentsInVisualOrder(
+      myView,
+      myViewSnapshot,
+      logicalLine,
+      startOffset - lineStartOffset,
+      endOffset - lineStartOffset,
+      visualColumn,
+      x,
+      myQuickEvaluationListener
+    );
+  }
+
+  private int getFoldRegionStartOffset(int foldRegionIndex) {
+    if (foldRegionIndex >= myRegions.length) {
+      return Integer.MAX_VALUE;
+    }
+    int nextFoldingOffset = myRegions[foldRegionIndex].getStartOffset();
+    if (nextFoldingOffset < getNextWrapOffset()) {
+      return nextFoldingOffset;
+    }
+    return Integer.MAX_VALUE;
   }
 
   private double alignToInt(int width) {
-    return PaintUtil.alignToInt(width, myScaleContext);
+    ScaleContext context = myScaleContext;
+    if (context == null) {
+      context = myScaleContextSupplier.get();
+      myScaleContext = context;
+    }
+    return PaintUtil.alignToInt(width, context);
   }
 
   private int getNextWrapOffset() {
     return myNextWrap == null ? Integer.MAX_VALUE : myNextWrap.getStart();
   }
 
-  private void setInlaysAndFragmentIterator(@Nullable SoftWrapEx startCustomWrap) {
-    mySegmentEndOffset = getCurrentFoldRegionStartOffset();
-    if (mySegmentEndOffset < mySegmentStartOffset) {
-      myView.getEditor().throwEditorInvariantBroken(assertMessage());
+  private static int calculateStartOrPrevWrapIndex(
+    @NotNull SoftWrapModelImpl softWrapModel,
+    int offset,
+    boolean beforeSoftWrap
+  ) {
+    int wrapIndex = softWrapModel.getSoftWrapIndex(offset);
+    if (wrapIndex < 0) {
+      return -wrapIndex - 2;
     }
-    if (mySegmentEndOffset > mySegmentStartOffset) {
-      mySegmentEndOffset = Math.min(getNextWrapOffset(), Math.min(mySegmentEndOffset, myDocument.getLineEndOffset(myCurrentEndLogicalLine)));
-      boolean normalLineEnd = mySegmentEndOffset < getCurrentFoldRegionStartOffset() &&
-                              (mySegmentEndOffset < getNextWrapOffset() || myNextWrap instanceof CustomWrapToSoftWrapAdapter);
-      int endOffset = Math.max(mySegmentStartOffset, mySegmentEndOffset - (normalLineEnd ? 0 : 1));
-      myInlays = myView.getInlayModel().getInlineElementsInRange(mySegmentStartOffset, endOffset); // including inlays at line end
-      if (myNextWrap instanceof CustomWrapToSoftWrapAdapter customWrap && customWrap.getStart() == mySegmentEndOffset) {
-        for (int i = myInlays.size() - 1; i >= 0; i--) {
-          Inlay<?> inlay = myInlays.get(i);
-          if (inlay.getOffset() < mySegmentEndOffset) {
-            break;
-          }
-          if (!inlay.isRelatedToPrecedingText()) {
-            myInlays.remove(i);
-          }
-        }
-      }
-      if (startCustomWrap instanceof CustomWrapToSoftWrapAdapter customWrap && customWrap.getStart() == mySegmentStartOffset) {
-        for (final var it = myInlays.iterator(); it.hasNext();) {
-          Inlay<?> inlay = it.next();
-          if (inlay.getOffset() > mySegmentStartOffset) {
-            break;
-          }
-          if (inlay.isRelatedToPrecedingText()) {
-            it.remove();
-          }
-        }
-      }
-      if (myInlays.isEmpty() || myInlays.getFirst().getOffset() > mySegmentStartOffset) {
-        setFragmentIterator();
-      }
+    if (beforeSoftWrap) {
+      return wrapIndex - 1;
     }
+    return wrapIndex;
   }
 
-  private void setFragmentIterator() {
-    int startOffset = myCurrentInlayIndex > 0 ? myInlays.get(myCurrentInlayIndex - 1).getOffset() : mySegmentStartOffset;
-    int endOffset = myCurrentInlayIndex < myInlays.size() ? myInlays.get(myCurrentInlayIndex).getOffset() : mySegmentEndOffset;
-    int lineStartOffset = myDocument.getLineStartOffset(myCurrentEndLogicalLine);
-    if (myCurrentEndLogicalLine < myDocument.getLineCount()) { // handle empty document case
-      LineLayout lineLayout = myView.getTextLayoutCache().getLineLayout(myCurrentEndLogicalLine);
-      myFragmentIterator = lineLayout.getFragmentsInVisualOrder(
-        myView,
-        myCurrentEndLogicalLine,
-        startOffset - lineStartOffset,
-        endOffset - lineStartOffset,
-        myCurrentVisualColumn,
-        myCurrentX,
-        myQuickEvaluationListener
-      );
-    } else {
-      myFragmentIterator = Collections.emptyIterator();
+  private static int calculateVisualLineStartOffset(
+    @NotNull DocumentText document,
+    @NotNull FoldingModelEx foldingModel,
+    @NotNull SoftWrapModelImpl softWrapModel,
+    int offset,
+    int startOrPrevWrapIndex
+  ) {
+    int notFoldedLineStartOffset = EditorUtil.getNotFoldedLineStartOffset(document, foldingModel, offset, false);
+    SoftWrapEx startOrPrevWrap = getSoftWrap(softWrapModel.getRegisteredSoftWrapsEx(), startOrPrevWrapIndex);
+    if (startOrPrevWrap != null && startOrPrevWrap.getStart() > notFoldedLineStartOffset) {
+      return startOrPrevWrap.getStart();
     }
+    return notFoldedLineStartOffset;
   }
 
-  private int getCurrentFoldRegionStartOffset() {
-    if (myCurrentFoldRegionIndex >= myRegions.length) {
-      return Integer.MAX_VALUE;
+  private static int calculateStartVisualColumn(int visualLineStartOffset, @Nullable SoftWrapEx startOrPrevWrap) {
+    if (visualLineStartOffset != 0 &&
+        startOrPrevWrap != null &&
+        visualLineStartOffset == startOrPrevWrap.getStart()) {
+      return startOrPrevWrap.getIndentInColumns();
     }
-    int nextFoldingOffset = myRegions[myCurrentFoldRegionIndex].getStartOffset();
-    return nextFoldingOffset < getNextWrapOffset() ? nextFoldingOffset : Integer.MAX_VALUE;
+    return 0;
   }
 
-  private float getFoldRegionWidthInPixels() {
-    return myFoldRegion instanceof CustomFoldRegion ? ((CustomFoldRegion)myFoldRegion).getWidthInPixels()
-                                                    : myView.getFoldRegionLayout(myFoldRegion).getWidth();
+  private static @Nullable SoftWrapEx getSoftWrap(@NotNull List<? extends SoftWrapEx> softWraps, int index) {
+    if (0 <= index && index < softWraps.size()) {
+      return softWraps.get(index);
+    }
+    return null;
   }
 
-  private int getFoldRegionWidthInColumns() {
-    int maxVisualColumn = 0;
-    for (LineVisualFragment fragment : myView.getFoldRegionLayout(myFoldRegion).getFragmentsInVisualOrder(0)) {
-      maxVisualColumn = fragment.getEndVisualColumn();
-    }
-    return maxVisualColumn;
+  private static @NotNull FoldRegion @NotNull [] fetchTopLevelFoldings(@NotNull EditorView view) {
+    FoldingModelEx foldingModel = view.getFoldingModel();
+    return ObjectUtils.notNull(foldingModel.fetchTopLevel(), FoldRegion.EMPTY_ARRAY);
   }
 
-  private @NotNull VisualColumn getVisualColumnForXInsideFoldRegion(float x) {
-    LineLayout layout = myView.getFoldRegionLayout(myFoldRegion);
-    for (LineVisualFragment fragment : layout.getFragmentsInVisualOrder(0)) {
-      if (x <= fragment.getEndX()) {
-        return fragment.xToVisualColumn(x);
-      }
-    }
-    return new VisualColumn(myFoldRegionColumns, true);
+  /**
+   * The kind of the fragment that {@link #next()} returns, or {@link #END} when the visual line has no more fragments.
+   */
+  private enum Step {
+    TEXT,
+    INLAY,
+    FOLD_REGION,
+    END
   }
 
-  private float getXForVisualColumnInsideFoldRegion(int column) {
-    LineLayout layout = myView.getFoldRegionLayout(myFoldRegion);
-    for (LineVisualFragment fragment : layout.getFragmentsInVisualOrder(0)) {
-      if (column <= fragment.getEndVisualColumn()) {
-        return fragment.visualColumnToX(column);
-      }
-    }
-    return getFoldRegionWidthInPixels();
-  }
-
-  // offset is absolute
-  private float getXForOffsetInsideFoldRegion(int offset) {
-    return offset < myFoldRegion.getEndOffset() ? 0 : getFoldRegionWidthInPixels();
-  }
-
-  @Override
-  public boolean hasNext() {
-    return !(myFoldRegion instanceof CustomFoldRegion) &&
-           (mySegmentStartOffset == getCurrentFoldRegionStartOffset() || myFragmentIterator == null || myFragmentIterator.hasNext());
-  }
-
-  @Override
-  public Fragment next() {
-    if (!hasNext()) throw new NoSuchElementException();
-    myPrevX = myCurrentX;
-    if (mySegmentStartOffset == getCurrentFoldRegionStartOffset()) {
-      myDelegate = null;
-      myFoldRegion = myRegions[myCurrentFoldRegionIndex];
-      assert myFoldRegion.isValid();
-      myFoldRegionColumns = getFoldRegionWidthInColumns();
-
-      mySegmentStartOffset = myFoldRegion.getEndOffset();
-      myCurrentX += getFoldRegionWidthInPixels();
-      myCurrentVisualColumn += myFoldRegionColumns;
-      myCurrentStartLogicalLine = myCurrentEndLogicalLine;
-      myCurrentEndLogicalLine = myDocument.getLineNumber(mySegmentStartOffset);
-      myCurrentFoldRegionIndex++;
-      myFragmentIterator = null;
-      myCurrentInlayIndex = 0;
-      setInlaysAndFragmentIterator(null);
-    }
-    else if (myFragmentIterator == null) {
-      myDelegate = null;
-      myFoldRegion = null;
-      myCurrentStartLogicalLine = myCurrentEndLogicalLine;
-      Inlay<?> inlay = myInlays.get(myCurrentInlayIndex);
-      //noinspection lossy-conversions
-      myCurrentX += alignToInt(inlay.getWidthInPixels());
-      myCurrentVisualColumn++;
-      myCurrentInlayIndex++;
-      if (myCurrentInlayIndex >= myInlays.size() || myInlays.get(myCurrentInlayIndex).getOffset() > inlay.getOffset()) {
-        setFragmentIterator();
-      }
-    }
-    else {
-      myDelegate = myFragmentIterator.next();
-      myFoldRegion = null;
-      myCurrentX = myDelegate.getEndX();
-      myCurrentVisualColumn = myDelegate.getEndVisualColumn();
-      myCurrentStartLogicalLine = myCurrentEndLogicalLine;
-      if (!myFragmentIterator.hasNext()) {
-        if (myCurrentInlayIndex < myInlays.size()) {
-          myFragmentIterator = null;
-        }
-        else {
-          mySegmentStartOffset = mySegmentEndOffset;
-        }
-      }
-    }
-    myCurrentStartLogicalLineStart = myDocument.getLineStartOffset(myCurrentStartLogicalLine);
-    return myFragment;
-  }
-
-  @Override
-  public void remove() {
-    throw new UnsupportedOperationException();
-  }
-
-  class Fragment {
-    int getVisualLineStartOffset() {
-      return myVisualLineStartOffset;
-    }
-
-    int getMinLogicalColumn() {
-      return myDelegate == null ? myView.offsetToLogicalPosition(getMinOffset()).column : myDelegate.getMinLogicalColumn();
-    }
-
-    int getMaxLogicalColumn() {
-      return myDelegate == null ? myView.offsetToLogicalPosition(getMaxOffset()).column : myDelegate.getMaxLogicalColumn();
-    }
-
-    int getStartLogicalColumn() {
-      return myDelegate == null ? myView.offsetToLogicalPosition(getStartOffset()).column : myDelegate.getStartLogicalColumn();
-    }
-
-    int getEndLogicalColumn() {
-      return myDelegate == null ? myView.offsetToLogicalPosition(getEndOffset()).column : myDelegate.getEndLogicalColumn();
-    }
-
-    int getStartVisualColumn() {
-      return myDelegate != null
-             ? myDelegate.getStartVisualColumn()
-             : myCurrentVisualColumn - (myFoldRegion != null ? myFoldRegionColumns : 1);
-    }
-
-    int getEndVisualColumn() {
-      return myCurrentVisualColumn;
-    }
-
-    int getStartLogicalLine() {
-      return myCurrentStartLogicalLine;
-    }
-
-    int getEndLogicalLine() {
-      return myCurrentEndLogicalLine;
-    }
-
-    float getStartX() {
-      return  myDelegate != null ? myDelegate.getStartX() : myPrevX;
-    }
-
-    float getEndX() {
-      return myCurrentX;
-    }
-
-    // column is expected to be between minLogicalColumn and maxLogicalColumn for this fragment
-    int logicalToVisualColumn(int column) {
-      return myDelegate != null ? myDelegate.logicalToVisualColumn(column)
-             : myFoldRegion != null ? myCurrentVisualColumn - myFoldRegionColumns : getEndVisualColumn();
-    }
-
-    // column is expected to be between startVisualColumn and endVisualColumn for this fragment
-    int visualToLogicalColumn(int column) {
-      return myDelegate != null
-             ? myDelegate.visualToLogicalColumn(column)
-             : myFoldRegion != null
-               ? column == myCurrentVisualColumn ? getEndLogicalColumn(): getStartLogicalColumn()
-               : getEndLogicalColumn();
-    }
-
-    VisualColumn xToVisualColumn(float x) {
-      if (myDelegate != null) {
-        return myDelegate.xToVisualColumn(x);
-      }
-      else if (myFoldRegion != null) {
-        VisualColumn column = getVisualColumnForXInsideFoldRegion(x - getStartX());
-        column.column += getStartVisualColumn();
-        return column;
-      }
-      else {
-        boolean closerToStart = x < (getStartX() + getEndX()) / 2;
-        return new VisualColumn(myCurrentVisualColumn - (closerToStart ? 1 : 0), !closerToStart);
-      }
-    }
-
-    float visualColumnToX(int column) {
-      return myDelegate != null
-             ? myDelegate.visualColumnToX(column)
-             : myFoldRegion != null
-               ? getStartX() + getXForVisualColumnInsideFoldRegion(column - myCurrentVisualColumn + myFoldRegionColumns)
-               : column == myCurrentVisualColumn ? getEndX() : getStartX();
-    }
-
-    int getVisualLength() {
-      if (myDelegate != null) return myDelegate.getLength();
-      if (myFoldRegion != null) {
-        int length = 0;
-        for (LineVisualFragment fragment : myView.getFoldRegionLayout(myFoldRegion).getFragmentsInVisualOrder(0)) {
-          length += fragment.getLength();
-        }
-        return length;
-      }
-      return 0;
-    }
-
-    // returned offset is visual and relative (counted from fragment's start)
-    int visualColumnToOffset(int relativeVisualColumn) {
-      if (myDelegate != null) return myDelegate.visualColumnToOffset(relativeVisualColumn);
-      if (myFoldRegion != null) {
-        int relativeOffset = 0;
-        for (LineVisualFragment fragment : myView.getFoldRegionLayout(myFoldRegion).getFragmentsInVisualOrder(0)) {
-          if (relativeVisualColumn >= fragment.getStartVisualColumn() && relativeVisualColumn <= fragment.getEndVisualColumn()) {
-            return relativeOffset + fragment.visualColumnToOffset(relativeVisualColumn - fragment.getStartVisualColumn());
-          }
-          relativeOffset += fragment.getLength();
-        }
-      }
-      return 0;
-    }
-
-    // absolute
-    int getStartOffset() {
-      return myDelegate != null ? myDelegate.getStartOffset() + myCurrentStartLogicalLineStart
-                                : myFoldRegion != null ? myFoldRegion.getStartOffset() : getCurrentInlay().getOffset();
-    }
-
-    // absolute
-    int getEndOffset() {
-      return myDelegate != null ? myDelegate.getEndOffset() + myCurrentStartLogicalLineStart
-                                : myFoldRegion != null ? myFoldRegion.getEndOffset() : getCurrentInlay().getOffset();
-    }
-
-    // absolute
-    int getMinOffset() {
-      return myDelegate != null ? myDelegate.getMinOffset() + myCurrentStartLogicalLineStart
-                                : myFoldRegion != null ? myFoldRegion.getStartOffset() : getCurrentInlay().getOffset();
-    }
-
-    // absolute
-    int getMaxOffset() {
-      return myDelegate != null ? myDelegate.getMaxOffset() + myCurrentStartLogicalLineStart
-                                : myFoldRegion != null ? myFoldRegion.getEndOffset() : getCurrentInlay().getOffset();
-    }
-
-    // offset is absolute
-    float offsetToX(int offset) {
-      return myDelegate != null
-             ? myDelegate.offsetToX(offset - myCurrentStartLogicalLineStart)
-             : myFoldRegion != null ? getStartX() + getXForOffsetInsideFoldRegion(offset) : getEndX();
-    }
-
-    // offsets are absolute
-    float offsetToX(float startX, int startOffset, int offset) {
-      assert myDelegate != null;
-      int lineStartOffset = myCurrentStartLogicalLineStart;
-      return myDelegate.offsetToX(startX, startOffset - lineStartOffset, offset - lineStartOffset);
-    }
-
-    boolean isRtl() {
-      return myDelegate != null && myDelegate.isRtl();
-    }
-
-    FoldRegion getCurrentFoldRegion() {
-      return myFoldRegion;
-    }
-
-    Inlay<?> getCurrentInlay() {
-      if (myDelegate != null || myFoldRegion != null) return null;
-      return myInlays.get(myCurrentInlayIndex - 1);
-    }
-
-    // offsets are visual (relative to fragment's start)
-    @NotNull
-    Consumer<Graphics2D> draw(float x, float y, int startRelativeOffset, int endRelativeOffset) {
-      if (myDelegate != null) {
-        return myDelegate.draw(x, y, startRelativeOffset, endRelativeOffset);
-      }
-      else if (myFoldRegion != null) {
-        LineLayout foldRegionLayout = myView.getFoldRegionLayout(myFoldRegion);
-        return g -> {
-          int relativeOffset = 0;
-          for (LineVisualFragment fragment : foldRegionLayout.getFragmentsInVisualOrder(x)) {
-            int relativeOffsetEnd = relativeOffset + fragment.getLength();
-            if (relativeOffset < endRelativeOffset && relativeOffsetEnd > startRelativeOffset) {
-              fragment.draw(fragment.getStartX(), y,
-                            Math.max(0, startRelativeOffset - relativeOffset),
-                            Math.min(relativeOffsetEnd, endRelativeOffset) - relativeOffset).accept(g);
-            }
-            relativeOffset = relativeOffsetEnd;
-          }
-        };
-      }
-      return _ -> {};
-    }
-  }
-
-  final class RightAlignedFragment extends Fragment {
-    private final float xOffset;
-
-    RightAlignedFragment(float offset) {
-      xOffset = offset;
-    }
-
-    @Override
-    float offsetToX(int offset) {
-      return super.offsetToX(offset) + xOffset;
-    }
-
-    @Override
-    float offsetToX(float startX, int startOffset, int offset) {
-      return super.offsetToX(startX - xOffset, startOffset, offset) + xOffset;
-    }
-
-    @Override
-    float getEndX() {
-      return super.getEndX() + xOffset;
-    }
-
-    @Override
-    float getStartX() {
-      return super.getStartX() + xOffset;
-    }
-
-    @Override
-    float visualColumnToX(int column) {
-      return super.visualColumnToX(column) + xOffset;
-    }
-
-    @Override
-    VisualColumn xToVisualColumn(float x) {
-      return super.xToVisualColumn(x - xOffset);
-    }
-  }
-
-  private @NotNull String assertMessage() {
-    String startOffset = "startOffset: " + mySegmentStartOffset;
-    String endOffset   = "endOffset: " + mySegmentEndOffset;
-    String foldIndex   = "foldIndex: " + myCurrentFoldRegionIndex;
-    String foldCount   = "foldCount: " + (myRegions != null ? myRegions.length : "null");
-    String foldRegion  = "fold" + ((myRegions != null && myCurrentFoldRegionIndex < myRegions.length) ? myRegions[myCurrentFoldRegionIndex].toString() : "");
-    String inlayIndex  = "inlayIndex: " + myCurrentInlayIndex;
-    String inlayCount  = "inlayCount: " + (myInlays != null ? myInlays.size() : "null");
-    String inlay       = "inlay: " + ((myInlays != null && myCurrentInlayIndex < myInlays.size()) ? myInlays.get(myCurrentInlayIndex).toString() : "");
-    String textLength  = "textLength: " + myDocument.getTextLength();
+  private @NotNull String assertMessage(
+    int segmentStartOffset,
+    int segmentEndOffset,
+    int foldRegionIndex,
+    @Nullable List<Inlay<?>> inlays,
+    int inlayIndex
+  ) {
+    String foldRegion = foldRegionIndex < myRegions.length ? myRegions[foldRegionIndex].toString() : "";
+    String inlayCount = inlays != null ? String.valueOf(inlays.size()) : "null";
+    String inlay = inlays != null && inlayIndex < inlays.size() ? inlays.get(inlayIndex).toString() : "";
     return String.join(
       ", ",
-      startOffset,
-      endOffset,
-      foldIndex,
-      foldCount,
-      foldRegion,
-      inlayIndex,
-      inlayCount,
-      inlay,
-      textLength
+      "startOffset: " + segmentStartOffset,
+      "endOffset: " + segmentEndOffset,
+      "foldIndex: " + foldRegionIndex,
+      "foldCount: " + myRegions.length,
+      "fold: " + foldRegion,
+      "inlayIndex: " + inlayIndex,
+      "inlayCount: " + inlayCount,
+      "inlay: " + inlay,
+      "textLength: " + myDocument.length()
     );
   }
 }

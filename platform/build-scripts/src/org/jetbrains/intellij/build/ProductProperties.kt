@@ -244,8 +244,6 @@ abstract class ProductProperties {
 
   /**
    * Specifies the main module of a frontend variant (JetBrains Client) which distribution should be embedded into the IDE's distribution.
-   * If it is set to a non-null value and [BuildOptions.enableEmbeddedFrontend] is set to `true`,
-   * `product-modules.xml` from the specified module is used to compute [FrontendModuleFilter].
    */
   @ApiStatus.Experimental
   var embeddedFrontendRootModule: String? = null
@@ -273,6 +271,16 @@ abstract class ProductProperties {
   var productMode: ProductMode = ProductMode.MONOLITH
 
   /**
+   * A temporary property for the gradual migration from the module-based loader to the path class loader (IJPL-258583).
+   * Set to `true` to make the module-based loader load every bundled plugin of the distribution, as the path-based loader does.
+   * The build then takes the bundled plugins from [ProductModulesLayout.bundledPluginModules], not from the `product-modules.xml` file,
+   * and the launcher gets `-Dintellij.platform.load.all.bundled.plugins=true`.
+   * This property makes sense only if [rootModuleForModularLoader] is set to a non-null value.
+   */
+  @ApiStatus.Experimental
+  var loadAllBundledPluginsWithModularLoader: Boolean = false
+
+  /**
    * Specifies name of cross-platform ZIP archive if `[buildCrossPlatformDistribution]` is set to `true`.
    */
   open fun getCrossPlatformZipFileName(applicationInfo: ApplicationInfoProperties, buildNumber: String): String {
@@ -280,21 +288,11 @@ abstract class ProductProperties {
   }
 
   /**
-   * A config map for [org.jetbrains.intellij.build.impl.ClassFileChecker], when .class file version verification is necessary.
+   * The rule files of the class file check of the distribution, read in order by
+   * [org.jetbrains.intellij.build.impl.readClassFileRules]. The check skips a product without rule files.
+   * The Bazel validation of the distribution of the product reads the same files.
    */
-  var versionCheckerConfig: Map<String, String> = mapOf()
-
-  /**
-   * Strings that are forbidden as a part of the resulting class file path (e.g., "license").
-   */
-  var forbiddenClassFileSubPaths: PersistentList<String> = persistentListOf()
-
-  /**
-   * Exceptions from [forbiddenClassFileSubPaths].
-   * Must contain a full string with the offending class, including the .jar path.
-   * E.g., "plugins/sample/lib/sample.jar!/com/sample/license/ThirdPartyLicensesDialog.class".
-   */
-  var forbiddenClassFileSubPathExceptions: PersistentList<String> = persistentListOf()
+  var classFileRules: List<Path> = emptyList()
 
   /**
    * Paths to files, the content of which should be appended to the 'idea.properties' file.
@@ -311,11 +309,6 @@ abstract class ProductProperties {
    * and the stdio MCP runner. A product that starts none of them sets it to `false`.
    */
   var launcherCustomCommands: Boolean = true
-
-  /**
-   * Custom frontend module filter
-   */
-  var frontendModuleFilter: ((BuildContext) -> FrontendModuleFilter)? = null
 
   /**
    * Maps each native library name (as extracted by `getLibNameBySourceFile`) to its output folder name under `lib/`.
@@ -355,6 +348,12 @@ abstract class ProductProperties {
    * or `null` if the product doesn't have macOS distribution.
    */
   abstract fun createMacCustomizer(projectHome: Path): MacDistributionCustomizer?
+
+  /**
+   * @return an instance of the class containing properties specific for OHOS distribution,
+   * or `null` if the product doesn't have OHOS distribution.
+   */
+  open fun createOhosCustomizer(projectHome: Path): OhosDistributionCustomizer? = null
 
   /**
    * If `true`, a .zip archive containing sources of modules included in the product will be produced.
@@ -403,7 +402,7 @@ abstract class ProductProperties {
    * Registers product-specific runtime files for complete dev builds and production packaging.
    *
    * The files a downloaded dependency contributes are not registered here. They are declared on the platform layout with
-   * [PlatformLayout.withDistFiles], so that the dev distribution packs them from the same declaration.
+   * [PlatformLayout.withDistFiles], so that the distribution packs them from the same declaration.
    * Source-only derivation and split fragments do not call this hook.
    */
   open fun registerDistFiles(context: BuildContext) { }
@@ -411,7 +410,7 @@ abstract class ProductProperties {
   /**
    * The additional OS- and arch-specific files of the product, as data.
    *
-   * [copyAdditionalOsSpecificFiles] copies them. A split dev distribution places the same files without build code,
+   * [copyAdditionalOsSpecificFiles] copies them. A split distribution places the same files without build code,
    * so a product declares its files here instead of copying them.
    */
   open fun additionalOsSpecificFiles(os: OsFamily, arch: JvmArchitecture): List<OsSpecificDistFile> = emptyList()
@@ -419,7 +418,7 @@ abstract class ProductProperties {
   /**
    * Copies the [additionalOsSpecificFiles] into [runDir].
    *
-   * A split dev distribution does not call this method, so the dev distribution plan generator refuses a product that
+   * A split distribution does not call this method, so the distribution plan generator refuses a product that
    * overrides it.
    */
   open fun copyAdditionalOsSpecificFiles(runDir: Path, os: OsFamily, arch: JvmArchitecture, context: BuildContext) {

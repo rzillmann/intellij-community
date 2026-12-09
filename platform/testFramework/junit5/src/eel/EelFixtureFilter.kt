@@ -10,10 +10,11 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.extension.ExtensionContext
 
 /**
- * Definition of filtering for Eel tests. This class lets omitting running tests for specific eels,
- * i.e., without local Eel, without WSL, etc.
+ * Defines filtering for Eel tests through the `eel.test.fixtures` system property.
+ * Positive labels (`local`, `local-eel`, `local-ijent`, `docker`, `wsl`, `ssh`) include only the listed fixtures.
+ * Labels prefixed with `-` (for example, `-docker`) exclude those fixtures from the enabled set.
  *
- * `@TestApplicationWithEel` and `eelFixture` already use [instance] for filtering.
+ * `@TestApplicationWithEel` and `eelFixtures` already use [instance] for filtering.
  */
 @TestOnly
 class EelFixtureFilter(
@@ -21,6 +22,13 @@ class EelFixtureFilter(
   val isLocalIjentEnabled: Boolean = true,
   val isDockerEnabled: Boolean = true,
   val isWslEnabled: Boolean = true,
+  /**
+   * Unlike [isDockerEnabled], this flag defaults to `false`.
+   * The SSH fixture starts an isolated `jetbrainsd`, downloads its bundle, and runs an `sshd` container.
+   * Default local runs leave it off unless `eel.test.fixtures` lists `ssh`.
+   * [isDefault] omits this flag.
+   */
+  val isSshEnabled: Boolean = false,
 ) {
   /**
    * The default case is optimized for local runs, where it's convenient to verify everything at once.
@@ -32,6 +40,16 @@ class EelFixtureFilter(
   @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
   @ExtendWith(DockerEnabledCondition::class)
   annotation class OnlyWhenDockerEnabled
+
+  /**
+   * Runs a test only when [isSshEnabled] is `true`. The `ssh` label in `eel.test.fixtures` turns it on.
+   *
+   * Another annotation can carry this annotation, such as an annotation that starts an isolated `jetbrainsd`.
+   */
+  @TestOnly
+  @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.ANNOTATION_CLASS)
+  @ExtendWith(SshEnabledCondition::class)
+  annotation class OnlyWhenSshEnabled
 
   @TestOnly
   @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
@@ -59,13 +77,15 @@ class EelFixtureFilter(
     isLocalEelEnabled == other.isLocalEelEnabled &&
     isLocalIjentEnabled == other.isLocalIjentEnabled &&
     isDockerEnabled == other.isDockerEnabled &&
-    isWslEnabled == other.isWslEnabled
+    isWslEnabled == other.isWslEnabled &&
+    isSshEnabled == other.isSshEnabled
 
   override fun hashCode(): Int =
     (if (isLocalIjentEnabled) 1 else 0) +
     (if (isLocalEelEnabled) 2 else 0) +
     (if (isDockerEnabled) 4 else 0) +
-    (if (isWslEnabled) 8 else 0)
+    (if (isWslEnabled) 8 else 0) +
+    (if (isSshEnabled) 16 else 0)
 
   override fun toString(): String {
     return "EelFixtureFilter" +
@@ -73,6 +93,7 @@ class EelFixtureFilter(
            ", isLocalIjentEnabled=$isLocalIjentEnabled" +
            ", isDockerEnabled=$isDockerEnabled" +
            ", isWslEnabled=$isWslEnabled" +
+           ", isSshEnabled=$isSshEnabled" +
            ", isDefault=$isDefault" +
            ")"
   }
@@ -98,31 +119,46 @@ class EelFixtureFilter(
 
     @TestOnly
     internal fun parse(value: String): EelFixtureFilter {
-      val labels: MutableSet<String> = value.split(",").map(String::trim).filter(String::isNotEmpty).toMutableSet()
+      val rawLabels: List<String> = value.split(",").map(String::trim).filter(String::isNotEmpty)
+      val (rawExclusions, rawInclusions) = rawLabels.partition { it.startsWith("-") }
+      val inclusions = rawInclusions.toMutableSet()
+      val exclusions = rawExclusions.toMutableSet()
 
-      var isLocalEelEnabled = labels.isEmpty()
-      var isLocalIjentEnabled = labels.isEmpty()
-      var isDockerEnabled = labels.isEmpty()
-      var isWslEnabled = labels.isEmpty()
+      val defaultEnabled = inclusions.isEmpty()
+      var isLocalEelEnabled = defaultEnabled
+      var isLocalIjentEnabled = defaultEnabled
+      var isDockerEnabled = defaultEnabled
+      var isWslEnabled = defaultEnabled
+      var isSshEnabled = false
 
-      val setters: Map<String, () -> Unit> = mapOf(
-        "local" to { isLocalIjentEnabled = true; isLocalEelEnabled = true },
-        "local-eel" to { isLocalEelEnabled = true },
-        "local-ijent" to { isLocalIjentEnabled = true },
-        "docker" to { isDockerEnabled = true },
-        "wsl" to { isWslEnabled = true },
+      val setters: Map<String, (Boolean) -> Unit> = mapOf(
+        "local" to { enabled -> isLocalIjentEnabled = enabled; isLocalEelEnabled = enabled },
+        "local-eel" to { enabled -> isLocalEelEnabled = enabled },
+        "local-ijent" to { enabled -> isLocalIjentEnabled = enabled },
+        "docker" to { enabled -> isDockerEnabled = enabled },
+        "wsl" to { enabled -> isWslEnabled = enabled },
+        "ssh" to { enabled -> isSshEnabled = enabled },
       )
       for ((label, setter) in setters) {
-        if (labels.remove(label)) {
-          setter()
+        if (inclusions.remove(label)) {
+          setter(true)
         }
       }
-      if (labels.isNotEmpty()) {
-        error("Unknown labels: ${labels.joinToString()}. Possible labels are: ${setters.keys.sorted().joinToString()}")
+      for ((label, setter) in setters) {
+        if (exclusions.remove("-$label")) {
+          setter(false)
+        }
+      }
+      val unknownLabels = inclusions + exclusions
+      if (unknownLabels.isNotEmpty()) {
+        val possibleLabels = setters.keys.sorted().joinToString()
+        error("Unknown labels: ${unknownLabels.joinToString()}. Possible labels are: $possibleLabels (prefix with '-' to exclude)")
       }
 
       if (System.getProperty("ijent.test.skip.docker") != null) {
         isDockerEnabled = false
+        // The SSH fixture runs sshd in a Docker container.
+        isSshEnabled = false
       }
 
       return EelFixtureFilter(
@@ -130,6 +166,7 @@ class EelFixtureFilter(
         isLocalIjentEnabled = isLocalIjentEnabled,
         isDockerEnabled = isDockerEnabled,
         isWslEnabled = isWslEnabled,
+        isSshEnabled = isSshEnabled,
       )
     }
   }
@@ -143,6 +180,18 @@ private class DockerEnabledCondition : ExecutionCondition {
     }
     else {
       ConditionEvaluationResult.disabled("Docker is disabled")
+    }
+  }
+}
+
+@TestOnly
+private class SshEnabledCondition : ExecutionCondition {
+  override fun evaluateExecutionCondition(context: ExtensionContext): ConditionEvaluationResult {
+    return if (EelFixtureFilter.instance.isSshEnabled) {
+      ConditionEvaluationResult.enabled("SSH is enabled")
+    }
+    else {
+      ConditionEvaluationResult.disabled("SSH is disabled")
     }
   }
 }

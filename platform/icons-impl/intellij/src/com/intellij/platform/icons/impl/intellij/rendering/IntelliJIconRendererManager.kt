@@ -1,7 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.icons.impl.intellij.rendering
 
-import com.intellij.util.ui.StartupUiUtil
 import kotlinx.coroutines.CoroutineScope
 import com.intellij.platform.icons.impl.intellij.rendering.images.IntelliJImageResourceProvider
 import com.intellij.platform.icons.rendering.ImageModifiers
@@ -18,7 +17,7 @@ import com.intellij.platform.icons.impl.rendering.DefaultRenderingContext
 @Suppress("UNCHECKED_CAST")
 class IntelliJIconRendererManager: DefaultIconRendererManager() {
   private val imageProvider = IntelliJImageResourceProvider()
-  private val themeContext = IntelliJThemeContext()
+  private val themeContext = intelliJThemeContext
 
   override fun createRenderer(layer: IconLayer, renderingContext: RenderingContext): IconLayerRenderer {
     if (layer is SwingIconLayer) {
@@ -29,10 +28,12 @@ class IntelliJIconRendererManager: DefaultIconRendererManager() {
   }
 
   override fun createUpdateFlow(scope: CoroutineScope?, onUpdate: (suspend (Int) -> Unit)?): MutableIconUpdateFlow {
+    // Swing icons paint again on `updateUI` after a LaF change. A Compose icon caches its drawing, so its update flow
+    // also emits after a LaF change.
     if (scope != null) {
-      return CoroutineBasedMutableIconUpdateFlow(scope, onUpdate)
+      return ThemeAwareIconUpdateFlow(CoroutineBasedMutableIconUpdateFlow(scope, onUpdate))
     } else {
-      return IntelliJMutableIconUpdateFlowImpl(onUpdate)
+      return ThemeAwareIconUpdateFlow(IntelliJMutableIconUpdateFlowImpl(onUpdate))
     }
   }
 
@@ -40,17 +41,6 @@ class IntelliJIconRendererManager: DefaultIconRendererManager() {
     updateFlow: MutableIconUpdateFlow,
     defaultImageModifiers: ImageModifiers?,
   ): RenderingContext {
-    val knownModifiers = defaultImageModifiers as? DefaultImageModifiers
-    return DefaultRenderingContext(
-      updateFlow,
-      DefaultImageModifiers(
-        knownModifiers?.colorFilter,
-        knownModifiers?.svgPatcher,
-        StartupUiUtil.isDarkTheme,
-        knownModifiers?.stroke
-      ),
-      themeContext,
-      imageProvider
-    )
+    return DefaultRenderingContext(updateFlow, defaultImageModifiers as? DefaultImageModifiers, themeContext, imageProvider)
   }
 }

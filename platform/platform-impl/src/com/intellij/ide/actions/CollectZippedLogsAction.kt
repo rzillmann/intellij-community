@@ -11,7 +11,6 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.DumbAware
@@ -21,14 +20,15 @@ import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.platform.ide.progress.ModalTaskOwner
-import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.platform.ide.progress.withBackgroundProgress
+import com.intellij.platform.ide.progress.withModalProgress
+import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.IoErrorText
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
+import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
 
 @ApiStatus.Internal
@@ -40,7 +40,7 @@ internal class CollectZippedLogsAction : AnAction(), DumbAware {
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
   override fun actionPerformed(e: AnActionEvent) = perform(e.project)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun perform(project: Project?) {
     val doNotShowDialog = PropertiesComponent.getInstance().getBoolean(CONFIRMATION_DIALOG)
     if (!doNotShowDialog) {
@@ -68,18 +68,16 @@ internal class CollectZippedLogsAction : AnAction(), DumbAware {
 
   private suspend fun collectLogs(project: Project?) {
     try {
+      val directory = Path.of(SystemProperties.getUserHome())
       val logs = if (project == null) {
-        withContext(Dispatchers.EDT) {
-          runWithModalProgressBlocking(
-            owner = ModalTaskOwner.guess(),
-            title = @Suppress("DialogTitleCapitalization") IdeBundle.message("collect.logs.progress.title"),
-            action = { LogPacker.packLogs(project) },
-          )
+        @Suppress("DialogTitleCapitalization")
+        withModalProgress(ModalTaskOwner.guess(), IdeBundle.message("collect.logs.progress.title"), TaskCancellation.cancellable()) {
+          LogPacker.packLogs(project, directory)
         }
       }
       else {
         withBackgroundProgress(project, IdeBundle.message("collect.logs.progress.title")) {
-          LogPacker.packLogs(project)
+          LogPacker.packLogs(project, directory)
         }
       }
 

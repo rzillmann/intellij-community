@@ -1,12 +1,5 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
-
-### auto-generated section `dev intellij.platform.coverage.agent` start
-content_module_jar(
-    libraries = ["@lib//:platform-coverage-agent-intellij-coverage"],
-    module = ":coverage-agent",
-)
-### auto-generated section `dev intellij.platform.coverage.agent` end
 
 ### auto-generated section `build intellij.platform.coverage.agent` start
 jvm_library(
@@ -15,6 +8,11 @@ jvm_library(
         [],
         allow_empty = True,
     ),
+    manifest_lines = [
+        "Premain-Class: com.intellij.rt.coverage.main.CoveragePremain",
+        "Boot-Class-Path: intellij.platform.coverage.agent.jar",
+        "Can-Retransform-Classes: true",
+    ],
     module_name = "intellij.platform.coverage.agent",
     resource_strip_prefix = "resources",
     resources = glob(
@@ -24,28 +22,12 @@ jvm_library(
     exports = ["@lib//:platform-coverage-agent-intellij-coverage"],
     runtime_deps = ["@lib//:platform-coverage-agent-intellij-coverage"],
 )
-
-jvm_library(
-    name = "coverage-agent_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.coverage.agent",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:platform-coverage-agent-intellij-coverage"],
-    runtime_deps = [":coverage-agent"],
-)
 ### auto-generated section `build intellij.platform.coverage.agent` end
 
 ### auto-generated section `iml intellij.platform.coverage.agent` start
-exports_files(
-    [
-        "intellij.platform.coverage.agent.iml",
-        "resources/intellij.platform.coverage.agent.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.coverage.agent",
+    descriptors = ["resources/intellij.platform.coverage.agent.xml"],
+    target = "coverage-agent",
 )
 ### auto-generated section `iml intellij.platform.coverage.agent` end

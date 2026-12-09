@@ -40,7 +40,7 @@ import javax.swing.JComponent
 
 @ApiStatus.Internal
 class PluginManagerConfigurable() : SearchableConfigurable, Configurable.NoScroll, Configurable.NoMargin, Configurable.TopComponentProvider {
-  private var myPanel: PluginsPageSession? = null
+  private var myPanel: UnifiedPluginsPageSession? = null
   private var openSource: PluginManagerOpenSourceEnum? = null
   private var isStandaloneConfigurable = false
   private var useWideStandaloneDefault = false
@@ -51,19 +51,12 @@ class PluginManagerConfigurable() : SearchableConfigurable, Configurable.NoScrol
   @Deprecated("Use PluginManagerConfigurable()", replaceWith = ReplaceWith("PluginManagerConfigurable()"))
   constructor(project: Project?) : this()
 
-  override fun getId(): String {
-    return ID
-  }
+  override fun getId(): String = ID
+  override fun getDisplayName(): String = IdeBundle.message("title.plugins")
+  override fun isSearchableInActions(): Boolean = false
+  override fun getHelpTopic(): String = ID
 
-  override fun getDisplayName(): String {
-    return IdeBundle.message("title.plugins")
-  }
-
-  override fun getHelpTopic(): String {
-    return ID
-  }
-
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun getCenterComponent(controller: Configurable.TopComponentController): JComponent {
     val panel = createPanelIfNeeded()
     return panel.getCenterComponent(controller)
@@ -84,7 +77,7 @@ class PluginManagerConfigurable() : SearchableConfigurable, Configurable.NoScrol
     }
 
     val component = panel.getComponent()
-    if (useWideStandaloneDefault && panel is UnifiedPluginsPageSession) {
+    if (useWideStandaloneDefault) {
       val preferredSize = component.preferredSize
       component.preferredSize = Dimension(JBUI.scale(900), preferredSize.height)
     }
@@ -93,28 +86,24 @@ class PluginManagerConfigurable() : SearchableConfigurable, Configurable.NoScrol
 
   override fun getPreferredFocusedComponent(): JComponent? = myPanel?.getPreferredFocusedComponent()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  private fun createPanelIfNeeded(
-    searchQuery: String? = null,
-    initialNavigation: PluginsPageInitialNavigation? = null,
-  ): PluginsPageSession {
+  @RequiresEdt
+  private fun createPanelIfNeeded(initialNavigation: PluginsPageInitialNavigation? = null): UnifiedPluginsPageSession {
     if (myPanel == null) {
-      myPanel = createPluginsPageSession(
-        searchQuery,
+      myPanel = UnifiedPluginsPageSession(
+        initialNavigation,
         openSource ?: PluginManagerOpenSourceEnum.OTHER,
         isStandaloneConfigurable,
-        initialNavigation,
       )
     }
     return myPanel!!
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun setOpenSource(source: PluginManagerOpenSourceEnum) {
     openSource = source
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun setOpenSourceFromSettings() {
     if (openSource == null) {
       openSource = PluginManagerOpenSourceEnum.SETTINGS
@@ -157,88 +146,69 @@ class PluginManagerConfigurable() : SearchableConfigurable, Configurable.NoScrol
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Deprecated("Use Settings.select with an option or a plugin navigation method.")
   override fun enableSearch(option: String?): Runnable? {
-    return createPanelIfNeeded(option).enableSearch(option)
+    return createPanelIfNeeded().enableSearch(option)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Deprecated("Use Settings.select with an option or a plugin navigation method.")
   fun enableSearch(option: String?, ignoreTagMarketplaceTab: Boolean): Runnable? {
-    return createPanelIfNeeded(option).enableSearch(option, ignoreTagMarketplaceTab)
+    return createPanelIfNeeded().enableSearch(option, ignoreTagMarketplaceTab)
   }
 
   fun isMarketplaceTabShowing(): Boolean {
-    return myPanel != null && myPanel!!.isMarketplaceTabShowing()
+    return myPanel != null
   }
 
   fun isInstalledTabShowing(): Boolean {
-    return myPanel != null && myPanel!!.isInstalledTabShowing()
+    return myPanel != null
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun navigateToMarketplace(query: String) {
     createPanelIfNeeded(
       initialNavigation = PluginsPageInitialNavigation(query, PluginsPageInitialNavigationTarget.Marketplace),
     ).openMarketplaceTab(query)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun navigateToInstalled(query: String) {
-    val search = openInstalledTabWithSearch(query)
-    if (search != null) {
-      ApplicationManager.getApplication().invokeLater(search)
-    }
+    createPanelIfNeeded(
+      initialNavigation = PluginsPageInitialNavigation(query, PluginsPageInitialNavigationTarget.Installed),
+    ).openInstalledTab(query)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Deprecated("Use navigateToMarketplace(option).", ReplaceWith("navigateToMarketplace(option)"))
   fun openMarketplaceTab(option: String) {
-    createPanelIfNeeded(
-      searchQuery = option,
-      initialNavigation = PluginsPageInitialNavigation(option, PluginsPageInitialNavigationTarget.Marketplace),
-    ).openMarketplaceTab(option)
+    navigateToMarketplace(option)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Deprecated("Use navigateToInstalled(option).", ReplaceWith("navigateToInstalled(option)"))
   fun openInstalledTab(option: String) {
-    createPanelIfNeeded(
-      searchQuery = option,
-      initialNavigation = PluginsPageInitialNavigation(option, PluginsPageInitialNavigationTarget.Installed),
-    ).openInstalledTab(option)
+    navigateToInstalled(option)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  internal fun openInstalledTabWithSearch(option: String): Runnable? {
-    return createPanelIfNeeded(
-      initialNavigation = PluginsPageInitialNavigation(option, PluginsPageInitialNavigationTarget.Installed),
-    ).openInstalledTabWithSearch(option)
-  }
-
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun setInstallSource(source: FUSEventSource?) {
     createPanelIfNeeded().setInstallSource(source)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun selectAndEnable(descriptors: Set<IdeaPluginDescriptor>) {
     createPanelIfNeeded().selectAndEnable(descriptors)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun select(pluginIds: Collection<PluginId>) {
     createPanelIfNeeded().select(pluginIds)
   }
 
-  override fun isSearchableInActions(): Boolean {
-    return false
-  }
-
   companion object {
     const val ID: String = "preferences.pluginManager"
-    const val SELECTION_TAB_KEY: String = "PluginConfigurable.selectionTab"
     private const val STANDALONE_DIALOG_DIMENSION_KEY: String = "UnifiedPluginsPage.StandaloneDialog"
 
     @JvmField

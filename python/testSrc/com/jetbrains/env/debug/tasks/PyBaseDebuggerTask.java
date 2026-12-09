@@ -53,11 +53,12 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.concurrency.Promise;
-import org.junit.Assert;
+import org.junit.jupiter.api.Assertions;
 
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -82,7 +83,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
   }
 
   protected void waitForPause() throws InterruptedException {
-    Assert.assertTrue("Debugger didn't stopped within timeout\nOutput:" + output(), waitFor(myPausedSemaphore));
+    Assertions.assertTrue(waitFor(myPausedSemaphore), "Debugger didn't stopped within timeout\nOutput:" + output());
 
     XDebuggerTestUtil.waitForSwing();
   }
@@ -90,7 +91,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
   protected void waitForTerminate() throws InterruptedException {
     setProcessCanTerminate(true);
 
-    Assert.assertTrue("Debugger didn't terminated within timeout\nOutput:" + output(), waitFor(myTerminateSemaphore));
+    Assertions.assertTrue(waitFor(myTerminateSemaphore), "Debugger didn't terminated within timeout\nOutput:" + output());
     XDebuggerTestUtil.waitForSwing();
   }
 
@@ -133,8 +134,8 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
   protected void smartStepInto(String funcName, int callOrder) {
     XDebugSession currentSession = XDebuggerManager.getInstance(getProject()).getCurrentSession();
 
-    Assert.assertTrue(currentSession.isSuspended());
-    Assert.assertEquals(0, myPausedSemaphore.availablePermits());
+    Assertions.assertTrue(currentSession.isSuspended());
+    Assertions.assertEquals(0, myPausedSemaphore.availablePermits());
 
     getSmartStepIntoVariantsAsync().onSuccess(smartStepIntoVariants -> {
       ApplicationManager.getApplication().invokeAndWait(() -> {
@@ -274,11 +275,11 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
   }
 
   protected void outputContains(String substring) {
-    Assert.assertTrue(output().contains(substring));
+    Assertions.assertTrue(output().contains(substring));
   }
 
   protected void outputContains(String substring, int times) {
-    Assert.assertEquals(times, StringUtil.getOccurrenceCount(output(), substring));
+    Assertions.assertEquals(times, StringUtil.getOccurrenceCount(output(), substring));
   }
 
   public void setProcessCanTerminate(boolean processCanTerminate) {
@@ -315,11 +316,11 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
   protected void toggleBreakpointInEgg(final String file, final String innerPath, final int line) {
     UIUtil.invokeAndWaitIfNeeded(() -> {
       VirtualFile f = StandardFileSystems.local().findFileByPath(file);
-      Assert.assertNotNull(f);
+      Assertions.assertNotNull(f);
       final VirtualFile jarRoot = JarFileSystem.getInstance().getJarRootForLocalFile(f);
-      Assert.assertNotNull(jarRoot);
+      Assertions.assertNotNull(jarRoot);
       VirtualFile innerFile = jarRoot.findFileByRelativePath(innerPath);
-      Assert.assertNotNull(innerFile);
+      Assertions.assertNotNull(innerFile);
       XDebuggerTestUtil.toggleBreakpoint(getProject(), innerFile, line);
     });
   }
@@ -328,12 +329,12 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
 
     // May be relative or not
     final VirtualFile vFile = getFileByPath(file);
-    Assert.assertNotNull(String.format("There is no %s", file), vFile);
+    Assertions.assertNotNull(vFile, String.format("There is no %s", file));
     return ReadAction.compute(() -> XDebuggerUtil.getInstance().canPutBreakpointAt(project, vFile, line));
   }
 
   private void doToggleBreakpoint(String file, int line) {
-    Assert.assertTrue(canPutBreakpointAt(getProject(), file, line));
+    Assertions.assertTrue(canPutBreakpointAt(getProject(), file, line));
     XDebuggerTestUtil.toggleBreakpoint(getProject(),getFileByPath(file), line);
   }
 
@@ -465,9 +466,9 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
   }
 
   protected Variable eval(String name) {
-    Assert.assertTrue("Eval works only while suspended", mySession.isSuspended());
+    Assertions.assertTrue(mySession.isSuspended(), "Eval works only while suspended");
     XValue var = XDebuggerTestUtil.evaluate(mySession, name).first;
-    Assert.assertNotNull("There is no variable named " + name, var);
+    Assertions.assertNotNull(var, "There is no variable named " + name);
     return new Variable(var);
   }
 
@@ -513,7 +514,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
 
     while ((matches = StringUtil.getOccurrenceCount(output(), string)) != times) {
       if (System.currentTimeMillis() - started > NORMAL_TIMEOUT) {
-        Assert.fail("The substring '" + string + "' appeared in the output " + matches + " times, must be " + times + " times.\n" +
+        Assertions.fail("The substring '" + string + "' appeared in the output " + matches + " times, must be " + times + " times.\n" +
                     output());
       }
       Thread.sleep(2000);
@@ -525,7 +526,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
 
     while (!containsOneOf(output(), string)) {
       if (System.currentTimeMillis() - started > NORMAL_TIMEOUT) {
-        Assert.fail("None of '" + StringUtil.join(string, ", ") + "'" + " is not present in output.\n" + output());
+        Assertions.fail("None of '" + StringUtil.join(string, ", ") + "'" + " is not present in output.\n" + output());
       }
       Thread.sleep(2000);
     }
@@ -575,12 +576,12 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
 
   public @NotNull Promise<? extends List<?>> getSmartStepIntoVariantsAsync() {
       XSourcePosition position = XDebuggerManager.getInstance(getProject()).getCurrentSession().getCurrentPosition();
-      return myDebugProcess.getSmartStepIntoHandler().computeSmartStepVariantsAsync(position);
+      return Objects.requireNonNull(myDebugProcess.getSmartStepIntoHandler()).computeSmartStepVariantsAsync(position);
   }
 
   public List<?> getSmartStepIntoVariants() {
     XSourcePosition position = XDebuggerManager.getInstance(getProject()).getCurrentSession().getCurrentPosition();
-    return myDebugProcess.getSmartStepIntoHandler().computeSmartStepVariants(position);
+    return Objects.requireNonNull(myDebugProcess.getSmartStepIntoHandler()).computeSmartStepVariants(position);
   }
 
   @Override
@@ -669,7 +670,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
       else {
         myTerminateSemaphore.release();
         if (event.getExitCode() != 0 && !myProcessCanTerminate) {
-          Assert.fail("Process terminated unexpectedly\n" + out);
+          Assertions.fail("Process terminated unexpectedly\n" + out);
         }
       }
     }
@@ -677,8 +678,8 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
 
   protected void checkSessionPaused() {
     XDebugSession currentSession = XDebuggerManager.getInstance(getProject()).getCurrentSession();
-    Assert.assertNotNull(currentSession);
-    Assert.assertTrue(currentSession.isSuspended());
+    Assertions.assertNotNull(currentSession);
+    Assertions.assertTrue(currentSession.isSuspended());
 
     if (myPausedSemaphore.availablePermits() != 0) {
       myLogger.warn("Session was paused twice");
@@ -701,7 +702,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
     }
 
     public Pair<T, String> waitFor(long timeoutInMilliseconds) {
-      Assert.assertTrue("timed out", XDebuggerTestUtil.waitFor(myFinished, timeoutInMilliseconds));
+      Assertions.assertTrue(XDebuggerTestUtil.waitFor(myFinished, timeoutInMilliseconds), "timed out");
       return Pair.create(myResult, myErrorMessage);
     }
   }
@@ -714,7 +715,7 @@ public abstract class PyBaseDebuggerTask extends PyExecutionFixtureTestTask {
     }
 
     public Variable hasValue(String value) {
-      Assert.assertEquals(value, getValue());
+      Assertions.assertEquals(value, getValue());
       return this;
     }
 

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -49,56 +50,13 @@ jvm_library(
         "//libraries/fastutil",
     ],
 )
-
-jvm_library(
-    name = "core_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.core",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//platform/extensions",
-        "//platform/extensions:extensions_test_lib",
-        "//platform/util/multiplatform",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/util/base/multiplatform",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
-        "//platform/util/base",
-        "//platform/util/base:base_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":core",
-        "//platform/util:util_test_lib",
-        "//platform/extensions:extensions_test_lib",
-        "//platform/util/progress:progress_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/util/xmlDom:xmlDom_test_lib",
-        "//platform/diagnostic:diagnostic_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.core` end
 
 ### auto-generated section `iml intellij.platform.core` start
-exports_files(
-    [
-        "intellij.platform.core.iml",
-        "resources/META-INF/Core.analyzer.xml",
-        "resources/intellij.platform.core.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.core",
+    descriptors = ["resources/intellij.platform.core.xml"],
+    target = "core",
+    exports = ["resources/META-INF/Core.analyzer.xml"],
 )
 ### auto-generated section `iml intellij.platform.core` end

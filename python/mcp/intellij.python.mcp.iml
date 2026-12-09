@@ -9,8 +9,8 @@
         <compilerArguments>
           <stringArguments>
             <stringArg name="jvmTarget" arg="25" />
-            <stringArg name="apiVersion" arg="2.4" />
-            <stringArg name="languageVersion" arg="2.4" />
+            <stringArg name="apiVersion" arg="2.5" />
+            <stringArg name="languageVersion" arg="2.5" />
           </stringArguments>
           <arrayArguments>
             <arrayArg name="pluginClasspaths">
@@ -31,6 +31,7 @@
     <orderEntry type="sourceFolder" forTests="false" />
     <orderEntry type="library" name="kotlin-stdlib" level="project" />
     <orderEntry type="module" module-name="intellij.mcpserver" />
+    <orderEntry type="module" module-name="intellij.mcpserver.skills" />
     <orderEntry type="module" module-name="intellij.libraries.kotlinx.serialization.core" />
     <orderEntry type="module" module-name="intellij.platform.core" />
     <orderEntry type="module" module-name="intellij.platform.projectModel" />
@@ -39,8 +40,8 @@
     <orderEntry type="module" module-name="intellij.python.community.impl" />
     <orderEntry type="module" module-name="intellij.python.pyproject" />
     <orderEntry type="module" module-name="intellij.python.community.common" />
-    <orderEntry type="module" module-name="intellij.python.community.impl.poetry.backend" />
-    <orderEntry type="module" module-name="intellij.python.hatch" />
-    <orderEntry type="module" module-name="intellij.python.uv.backend" />
+    <orderEntry type="module" module-name="intellij.python.community.impl.poetry.backend" scope="RUNTIME" />
+    <orderEntry type="module" module-name="intellij.python.hatch" scope="RUNTIME" />
+    <orderEntry type="module" module-name="intellij.python.uv.backend" scope="RUNTIME" />
   </component>
 </module>

@@ -1,7 +1,6 @@
 // Copyright 2000-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.jetbrains.python.console
 
-import com.intellij.python.sdk.backend.getSdkAPI
 import com.intellij.execution.target.TargetEnvironment
 import com.intellij.execution.target.value.TargetEnvironmentFunction
 import com.intellij.execution.target.value.constant
@@ -11,27 +10,31 @@ import com.intellij.execution.target.value.joinToStringFunction
 import com.intellij.execution.target.value.targetPath
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.util.PathMapper
-import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.SystemProperties
 import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.python.sdk.backend.targetEnvironmentRequest
+import com.intellij.python.sdk.backend.createMapper
 import com.jetbrains.python.console.PyConsoleOptions.PyConsoleSettings
 import com.jetbrains.python.debugger.PyDebuggerOptionsProvider
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.PyProject.Companion.asPyProject
+import com.jetbrains.python.project.pyProject
+import com.jetbrains.python.project.contentRoots
 import com.jetbrains.python.remote.PyRemotePathMapper
 import com.jetbrains.python.run.EnvironmentController
 import com.jetbrains.python.run.PlainEnvironmentController
 import com.jetbrains.python.run.PythonRunConfiguration
 import com.jetbrains.python.run.collectPythonPath
 import com.jetbrains.python.run.toStringLiteral
+import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.PythonEnvUtil
+import com.jetbrains.python.sdk.destructured
+import com.jetbrains.python.sdk.moduleIfExists
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
@@ -42,7 +45,7 @@ import kotlin.io.path.exists
 open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
   @ApiStatus.Experimental
   protected sealed class ConsoleParameters(val project: Project,
-                                           val sdk: Sdk?,
+                                           val interpreter: PythonInterpreter?,
                                            @ApiStatus.ScheduledForRemoval
                                            @Deprecated("Use `ConstantConsoleParameters.workingDir`")
                                            open val workingDir: String?,
@@ -55,74 +58,57 @@ open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
 
   @ApiStatus.Experimental
   protected class ConstantConsoleParameters(project: Project,
-                                            sdk: Sdk?,
+                                            interpreter: PythonInterpreter?,
                                             @Suppress("OVERRIDE_DEPRECATION") override val workingDir: String?,
                                             envs: Map<String, String>,
                                             consoleType: PyConsoleType,
                                             settingsProvider: PyConsoleSettings,
                                             val setupFragment: Array<String>)
-    : ConsoleParameters(project, sdk, workingDir, envs, consoleType, settingsProvider)
+    : ConsoleParameters(project, interpreter, workingDir, envs, consoleType, settingsProvider)
 
   @ApiStatus.Experimental
   protected class TargetedConsoleParameters private constructor(project: Project,
-                                                                sdk: Sdk?,
+                                                                interpreter: PythonInterpreter?,
                                                                 workingDir: String?,
                                                                 val workingDirFunction: TargetEnvironmentFunction<String>?,
                                                                 envs: Map<String, String>,
                                                                 consoleType: PyConsoleType,
                                                                 settingsProvider: PyConsoleSettings,
                                                                 val setupScript: TargetEnvironmentFunction<String>)
-    : ConsoleParameters(project, sdk, workingDir, envs, consoleType, settingsProvider) {
-    constructor(project: Project, sdk: Sdk?, workingDirFunction: TargetEnvironmentFunction<String>?, envs: Map<String, String>,
-                consoleType: PyConsoleType, settingsProvider: PyConsoleSettings, setupScript: TargetEnvironmentFunction<String>)
-      : this(project, sdk, null, workingDirFunction, envs, consoleType, settingsProvider, setupScript)
-
-    @Suppress("DEPRECATION") // The console runner still takes an Sdk.
-    constructor(project: Project, interpreter: PythonInterpreter, workingDirFunction: TargetEnvironmentFunction<String>?,
+    : ConsoleParameters(project, interpreter, workingDir, envs, consoleType, settingsProvider) {
+    constructor(project: Project, interpreter: PythonInterpreter?, workingDirFunction: TargetEnvironmentFunction<String>?,
                 envs: Map<String, String>, consoleType: PyConsoleType, settingsProvider: PyConsoleSettings,
                 setupScript: TargetEnvironmentFunction<String>)
-      : this(project, interpreter.getSdkAPI(), null, workingDirFunction, envs, consoleType, settingsProvider, setupScript)
+      : this(project, interpreter, null, workingDirFunction, envs, consoleType, settingsProvider, setupScript)
   }
 
-  /**
-   * @deprecated override [createConsoleParametersAsync]. This one blocks, and choosing the interpreter waits for the
-   * project model.
-   *
-   * Nothing inside this repository calls it, so an override here no longer decides what a console runs on.
-   */
-  @Deprecated("Blocks. Override createConsoleParametersAsync.", ReplaceWith("createConsoleParametersAsync(project, contextModule)"))
-  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
-  protected open fun createConsoleParameters(project: Project, contextModule: Module?): ConsoleParameters =
-    runBlockingMaybeCancellable { createConsoleParametersAsync(project, contextModule) }
-
-  protected open suspend fun createConsoleParametersAsync(project: Project, contextModule: Module?): ConsoleParameters {
-    val sdkAndModule = findPythonSdkAndModule(project, contextModule)
-    val module = sdkAndModule.second
-    val sdk = sdkAndModule.first
+  protected open suspend fun createConsoleParametersAsync(moduleOrProject: ModuleOrProject): ConsoleParameters {
+    val (interpreter, target) = findPythonSdkAndModule(moduleOrProject)
+    val project = target.project
     val settingsProvider = PyConsoleOptions.getInstance(project).pythonConsoleSettings
-    val pathMapper = getPathMapper(project, sdk, settingsProvider)
+    val pathMapper = interpreter?.createMapper(settingsProvider.mappingSettings) ?: PyRemotePathMapper()
     val envs = settingsProvider.envs.toMutableMap()
     putIPythonEnvFlag(project, envs)
     // Both read the module's content and source roots, and this now runs on a background thread rather than on the
     // EDT, which held read access on its own. This read action is what the former runReadActionBlocking around the
     // whole creation stood for.
     val (workingDirFunction, setupScriptFunction) = readAction {
-      val workingDir = getWorkingDirFunction(project, module, pathMapper, settingsProvider)
-      workingDir to createSetupScriptFunction(project, module, workingDir, pathMapper, settingsProvider)
+      val workingDir = getWorkingDirFunction(target, pathMapper, settingsProvider)
+      workingDir to createSetupScriptFunction(target, interpreter, workingDir, pathMapper, settingsProvider)
     }
-    return TargetedConsoleParameters(project, sdk, workingDirFunction, envs, PyConsoleType.PYTHON, settingsProvider, setupScriptFunction)
-      .also { it.module = module }
+    return TargetedConsoleParameters(project, interpreter, workingDirFunction, envs, PyConsoleType.PYTHON, settingsProvider, setupScriptFunction)
+      .also { it.module = target.moduleIfExists }
   }
 
-  override suspend fun createConsoleRunnerAsync(project: Project, contextModule: Module?): PydevConsoleRunner {
-    val module = PyConsoleCustomizer.EP_NAME.extensionList.firstNotNullOfOrNull { it.guessConsoleModule(project, contextModule) }
-    return when (val consoleParameters = createConsoleParametersAsync(project, module)) {
-      is ConstantConsoleParameters -> PydevConsoleRunnerImpl(project, consoleParameters.sdk, consoleParameters.consoleType,
+  override suspend fun createConsoleRunnerAsync(project: Project, contextPyProject: PyProject?): PydevConsoleRunner {
+    val pyProject = PyConsoleCustomizer.EP_NAME.extensionList.firstNotNullOfOrNull { it.guessConsolePyProject(project, contextPyProject) }
+    return when (val consoleParameters = createConsoleParametersAsync(consoleTargetOf(project, pyProject))) {
+      is ConstantConsoleParameters -> PydevConsoleRunnerImpl(project, consoleParameters.interpreter, consoleParameters.consoleType,
                                                              consoleParameters.workingDir,
                                                              consoleParameters.envs, consoleParameters.settingsProvider,
                                                              *consoleParameters.setupFragment)
-      is TargetedConsoleParameters -> PydevConsoleRunnerImpl(project, consoleParameters.sdk, consoleParameters.consoleType,
-                                                             consoleTabTitle(project, consoleParameters.module,
+      is TargetedConsoleParameters -> PydevConsoleRunnerImpl(project, consoleParameters.interpreter, consoleParameters.consoleType,
+                                                             consoleTabTitle(consoleParameters.module?.asPyProject(),
                                                                              consoleParameters.consoleType.title),
                                                              consoleParameters.workingDirFunction,
                                                              consoleParameters.envs, consoleParameters.settingsProvider,
@@ -131,17 +117,17 @@ open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
   }
 
   override suspend fun createConsoleRunnerWithFileAsync(project: Project, config: PythonRunConfiguration): PydevConsoleRunner {
-    val consoleParameters = createConsoleParametersAsync(project, config.module)
-    val sdk = config.sdk ?: consoleParameters.sdk
+    val consoleParameters = createConsoleParametersAsync(toModuleOrProject(project, config.module))
+    val interpreter = config.pythonInterpreter ?: consoleParameters.interpreter
     val consoleEnvs = mutableMapOf<String, String>()
     consoleEnvs.putAll(consoleParameters.envs)
     consoleEnvs.putAll(config.envs)
     return when (consoleParameters) {
-      is ConstantConsoleParameters -> PydevConsoleWithFileRunnerImpl(project, sdk, consoleParameters.consoleType, config.name,
+      is ConstantConsoleParameters -> PydevConsoleWithFileRunnerImpl(project, interpreter, consoleParameters.consoleType, config.name,
                                                                      config.workingDirectory ?: consoleParameters.workingDir, consoleEnvs,
                                                                      consoleParameters.settingsProvider, config,
                                                                      *consoleParameters.setupFragment)
-      is TargetedConsoleParameters -> PydevConsoleWithFileRunnerImpl(project, sdk, consoleParameters.consoleType, config.name,
+      is TargetedConsoleParameters -> PydevConsoleWithFileRunnerImpl(project, interpreter, consoleParameters.consoleType, config.name,
                                                                      config.workingDirectory?.let { targetPath(Path.of(it)) }
                                                                      ?: consoleParameters.workingDirFunction, consoleEnvs,
                                                                      consoleParameters.settingsProvider, config,
@@ -173,20 +159,17 @@ open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
       environmentController.putFixedValue(PythonEnvUtil.IPYTHONENABLE, if (enabled) "True" else "False")
     }
 
-    fun getWorkingDir(project: Project, module: Module?, pathMapper: PathMapper?, settingsProvider: PyConsoleSettings): String {
-      var workingDir = getWorkingDirFromSettings(project, module, settingsProvider)
-      if (pathMapper != null) {
-        workingDir = pathMapper.convertToRemote(workingDir)
-      }
+    fun getWorkingDir(moduleOrProject: ModuleOrProject, pathMapper: PathMapper, settingsProvider: PyConsoleSettings): String {
+      var workingDir = getWorkingDirFromSettings(moduleOrProject,  settingsProvider)
+      workingDir = pathMapper.convertToRemote(workingDir)
       return workingDir
     }
 
-    fun getWorkingDirFunction(project: Project,
-                              module: Module?,
-                              pathMapper: PathMapper?,
+    fun getWorkingDirFunction(moduleOrProject: ModuleOrProject,
+                              pathMapper: PathMapper,
                               settingsProvider: PyConsoleSettings): TargetEnvironmentFunction<String>? {
-      val workingDir = getWorkingDirFromSettings(project, module, settingsProvider)
-      if (pathMapper != null && pathMapper.canReplaceLocal(workingDir)) {
+      val workingDir = getWorkingDirFromSettings(moduleOrProject, settingsProvider)
+      if (pathMapper.canReplaceLocal(workingDir)) {
         return constant(pathMapper.convertToRemote(workingDir))
       }
 
@@ -204,15 +187,16 @@ open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
       return path?.let { targetPath(it) } ?: if (workingDir.isNotBlank()) constant(workingDir) else null
     }
 
-    private fun getWorkingDirFromSettings(project: Project, module: Module?, settingsProvider: PyConsoleSettings): String {
+    private fun getWorkingDirFromSettings(moduleOrProject: ModuleOrProject, settingsProvider: PyConsoleSettings): String {
       val workingDirectoryInSettings = settingsProvider.workingDirectory
       if (workingDirectoryInSettings.isNotEmpty()) {
         return workingDirectoryInSettings
       }
-      if (module != null && ModuleRootManager.getInstance(module).contentRoots.isNotEmpty()) {
-        return ModuleRootManager.getInstance(module).contentRoots[0].path
+      val moduleContentRoot = moduleOrProject.moduleIfExists?.pyProject?.contentRoots?.firstOrNull()
+      if (moduleContentRoot != null) {
+        return moduleContentRoot.path
       }
-      val projectRoots = ProjectRootManager.getInstance(project).contentRoots
+      val projectRoots = ProjectRootManager.getInstance(moduleOrProject.project).contentRoots
       for (root in projectRoots) {
         if (root.isInLocalFileSystem) {
           // we can't start Python Console in remote folder without additional connection configurations
@@ -227,13 +211,14 @@ open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
       return "\n" + line
     }
 
-    private fun createSetupScriptFunction(project: Project,
-                                          module: Module?,
+    private fun createSetupScriptFunction(moduleOrProject: ModuleOrProject,
+                                          interpreter: PythonInterpreter?,
                                           workingDir: TargetEnvironmentFunction<String>?,
                                           pathMapper: PyRemotePathMapper?,
                                           settingsProvider: PyConsoleSettings): TargetEnvironmentFunction<String> {
       val customStartScript = makeStartWithEmptyLine(settingsProvider.myCustomStartScript)
-      val pythonPathFuns = collectPythonPath(project, module, settingsProvider.mySdkHome, pathMapper,
+      val (project, module) = moduleOrProject.destructured
+      val pythonPathFuns = collectPythonPath(project, module, interpreter, pathMapper,
                                              settingsProvider.shouldAddContentRoots(), settingsProvider.shouldAddSourceRoots()
       ).toMutableSet()
       return constructPyPathAndWorkingDirCommand(pythonPathFuns, workingDir, customStartScript)
@@ -246,7 +231,7 @@ open class PydevConsoleRunnerFactory : PyConsoleRunnerFactoryAsync() {
       val paths = ArrayList<Function<TargetEnvironment, String>>()
       paths.add(getTargetEnvironmentValueForLocalPath(Path.of(projectRoot)))
 
-      val targetEnvironmentRequest = interpreter.targetEnvironmentRequest(project)
+      val targetEnvironmentRequest = interpreter.targetEnvironmentRequest()
       val communityHelpers = targetEnvironmentRequest.preparePyCharmHelpers().helpers.find { it.localPath.endsWith("helpers") }
       if (communityHelpers != null) {
         for (helper in listOf("pycharm", "pydev")) {

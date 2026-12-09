@@ -43,6 +43,7 @@ import com.intellij.ui.dsl.builder.selected
 import com.intellij.ui.dsl.builder.toNullableProperty
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.layout.ValidationInfoBuilder
+import com.intellij.ui.layout.selectedValueMatches
 import com.intellij.util.application
 import org.intellij.plugins.markdown.MarkdownBundle
 import org.intellij.plugins.markdown.editor.tables.ui.alignment.MarkdownTableAlignmentSettingsListener
@@ -51,7 +52,7 @@ import org.intellij.plugins.markdown.extensions.MarkdownConfigurableExtension
 import org.intellij.plugins.markdown.extensions.MarkdownExtensionWithDownloadableFiles
 import org.intellij.plugins.markdown.extensions.MarkdownExtensionWithExternalFiles
 import org.intellij.plugins.markdown.extensions.MarkdownExtensionsUtil
-import org.intellij.plugins.markdown.extensions.jcef.commandRunner.CommandRunnerExtension
+import org.intellij.plugins.markdown.extensions.jcef.commandRunner.MarkdownCommandRunnerPreviewExtension
 import org.intellij.plugins.markdown.settings.pandoc.PandocSettingsPanel
 import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanelProvider
 import org.intellij.plugins.markdown.ui.preview.PreviewLAFThemeStyles
@@ -98,20 +99,33 @@ internal class MarkdownSettingsConfigurable(private val project: Project) : Boun
     return panel {
       showPreviewUnavailableWarningIfNeeded()
       previewDependentOptionsBlock {
+        lateinit var previewModeComboBox: Cell<ComboBox<MarkdownPreviewMode>>
+        row(MarkdownBundle.message("markdown.settings.render.preview.in.label")) {
+          previewModeComboBox = comboBox(
+            model = DefaultComboBoxModel(MarkdownPreviewMode.entries.toTypedArray()),
+            renderer = textListCellRenderer("", ::previewModeText)
+          ).bindItem(settings::previewMode.toNullableProperty()).widthGroup(comboBoxWidthGroup)
+        }
+        val isJcefPreviewSelected = previewModeComboBox.component.selectedValueMatches { mode ->
+          when (mode) {
+            MarkdownPreviewMode.JCEF -> true
+            MarkdownPreviewMode.EDITOR, null -> false
+          }
+        }
         htmlPanelProvidersRow(MarkdownHtmlPanelProvider.getAvailableProviders())
         row(MarkdownBundle.message("markdown.settings.preview.layout.label")) {
           comboBox(
             model = DefaultComboBoxModel(arrayOf(false, true)),
             renderer = textListCellRenderer("", ::presentSplitLayout)
           ).bindItem(settings::isVerticalSplit.toNullableProperty()).widthGroup(comboBoxWidthGroup)
-        }.bottomGap(BottomGap.SMALL)
+        }.bottomGap(BottomGap.SMALL).enabledIf(isJcefPreviewSelected)
         row(label = MarkdownBundle.message("markdown.settings.preview.font.size")) {
           previewFontSizeField()
         }
         row {
           checkBox(MarkdownBundle.message("markdown.settings.preview.auto.scroll.checkbox"))
             .bindSelected(settings::isAutoScrollEnabled)
-        }
+        }.enabledIf(isJcefPreviewSelected)
       }
       row {
         checkBox(MarkdownBundle.message("markdown.settings.align.table.cells.visually"))
@@ -143,8 +157,8 @@ internal class MarkdownSettingsConfigurable(private val project: Project) : Boun
       row {
         checkBox(MarkdownBundle.message("markdown.settings.commandrunner.text")).apply {
           bindSelected(
-            getter = { CommandRunnerExtension.isExtensionEnabled() },
-            setter = { MarkdownExtensionsSettings.getInstance().extensionsEnabledState[CommandRunnerExtension.extensionId] = it }
+            getter = { MarkdownCommandRunnerPreviewExtension.isEnabled() },
+            setter = { MarkdownExtensionsSettings.getInstance().extensionsEnabledState[MarkdownCommandRunnerPreviewExtension.EXTENSION_ID] = it }
           )
           onApply { notifyExtensionsChanged() }
         }
@@ -428,6 +442,13 @@ internal class MarkdownSettingsConfigurable(private val project: Project) : Boun
       return when (splitLayout) {
         false -> MarkdownBundle.message("markdown.settings.preview.layout.horizontal")
         true -> MarkdownBundle.message("markdown.settings.preview.layout.vertical")
+      }
+    }
+
+    private fun previewModeText(mode: MarkdownPreviewMode): @Nls String {
+      return when (mode) {
+        MarkdownPreviewMode.JCEF -> MarkdownBundle.message("markdown.settings.render.preview.in.jcef")
+        MarkdownPreviewMode.EDITOR -> MarkdownBundle.message("markdown.settings.render.preview.in.editor")
       }
     }
 

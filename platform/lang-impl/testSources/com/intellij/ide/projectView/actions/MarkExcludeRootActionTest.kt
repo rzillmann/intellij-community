@@ -1,7 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.projectView.actions
 
+import com.intellij.ide.analysisignore.ANALYSIS_IGNORE_FILE_NAME
 import com.intellij.ide.ui.VirtualFileAppearanceListener
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -12,6 +14,8 @@ import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ContentEntry
@@ -19,37 +23,31 @@ import com.intellij.openapi.roots.ModuleRootModificationUtil
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.testFramework.ApplicationRule
-import com.intellij.testFramework.DisposableRule
 import com.intellij.testFramework.ExtensionTestUtil
 import com.intellij.testFramework.IndexingTestUtil
-import com.intellij.testFramework.rules.ProjectModelRule
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.rules.ProjectModelExtension
 import com.intellij.workspaceModel.ide.OptionalExclusionContributor
 import org.assertj.core.api.Assertions.assertThat
-import org.junit.Before
-import org.junit.ClassRule
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.RegisterExtension
 
+@TestApplication
 class MarkExcludeRootActionTest {
-  companion object {
-    @JvmField
-    @ClassRule
-    val appRule = ApplicationRule()
-  }
-
-  @Rule
   @JvmField
-  val projectModel = ProjectModelRule()
+  @RegisterExtension
+  val projectModel = ProjectModelExtension()
 
-  @Rule
-  @JvmField
-  val disposableRule = DisposableRule()
+  @TestDisposable
+  lateinit var testDisposable: Disposable
 
   private lateinit var module: Module
   private lateinit var contentRoot: VirtualFile
 
-  @Before
+  @BeforeEach
   fun setUp() {
     module = projectModel.createModule()
     contentRoot = projectModel.baseProjectDir.newVirtualDirectory("module/content")
@@ -90,25 +88,38 @@ class MarkExcludeRootActionTest {
   }
 
   @Test
-  fun `unmark restores a file that was excluded via the action`() {
+  fun `unmark selects the line that excluded the file and keeps the file as it is`() {
     val file = projectModel.baseProjectDir.newVirtualFile("module/content/generated.bin")
     val fileIndex = ProjectFileIndex.getInstance(projectModel.project)
 
+    // The .analysisignore contributor takes the exclusion, and the file of the content root gets the line.
     invoke(MarkExcludeRootAction(), file)
     assertThat(runReadActionBlocking { fileIndex.isExcluded(file) }).isTrue()
+    val ignoreFile = requireNotNull(contentRoot.findChild(ANALYSIS_IGNORE_FILE_NAME)) {
+      "No $ANALYSIS_IGNORE_FILE_NAME in the content root"
+    }
+    assertThat(VfsUtilCore.loadText(ignoreFile)).isEqualTo("/generated.bin\n")
 
+    // Cancel Exclusion leaves the line to the user: it opens the file with the line selected.
     assertEnabled(UnmarkRootAction(), file)
     invoke(UnmarkRootAction(), file)
+    ApplicationManager.getApplication().invokeAndWait { PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue() }
 
-    assertThat(runReadActionBlocking { fileIndex.isExcluded(file) }).isFalse()
-    assertThat(runReadActionBlocking { fileIndex.isInContent(file) }).isTrue()
+    assertThat(runReadActionBlocking { fileIndex.isExcluded(file) }).isTrue()
+    assertThat(VfsUtilCore.loadText(ignoreFile)).isEqualTo("/generated.bin\n")
+    val editorManager = FileEditorManager.getInstance(projectModel.project)
+    ApplicationManager.getApplication().invokeAndWait {
+      val editor = (editorManager.getSelectedEditor(ignoreFile) as? TextEditor)?.editor
+      assertThat(editor?.selectionModel?.selectedText).isEqualTo("/generated.bin")
+      editorManager.closeFile(ignoreFile)
+    }
   }
 
   @Test
   fun `excluding a file fires a virtual-file-appearance event for it`() {
     val file = projectModel.baseProjectDir.newVirtualFile("module/content/generated.bin")
     val changed = mutableListOf<VirtualFile>()
-    ApplicationManager.getApplication().messageBus.connect(disposableRule.disposable)
+    ApplicationManager.getApplication().messageBus.connect(testDisposable)
       .subscribe(VirtualFileAppearanceListener.TOPIC, VirtualFileAppearanceListener { changed.add(it) })
 
     invoke(MarkExcludeRootAction(), file)
@@ -122,7 +133,7 @@ class MarkExcludeRootActionTest {
     invoke(MarkExcludeRootAction(), file)
 
     val changed = mutableListOf<VirtualFile>()
-    ApplicationManager.getApplication().messageBus.connect(disposableRule.disposable)
+    ApplicationManager.getApplication().messageBus.connect(testDisposable)
       .subscribe(VirtualFileAppearanceListener.TOPIC, VirtualFileAppearanceListener { changed.add(it) })
 
     invoke(UnmarkRootAction(), file)
@@ -163,7 +174,7 @@ class MarkExcludeRootActionTest {
     ExtensionTestUtil.maskExtensions(
       ExtensionPointName<OptionalExclusionContributor>("com.intellij.workspaceModel.optionalExclusionContributor"),
       listOf(FakeExclusionContributor(canCancel)),
-      disposableRule.disposable,
+      testDisposable,
     )
   }
 

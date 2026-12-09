@@ -1,16 +1,20 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.requirements.widget
 
+import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.module.Module
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
+import com.intellij.openapi.fileEditor.TextEditor
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.name
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ModuleRootEvent
-import com.intellij.openapi.roots.ModuleRootListener
 import com.intellij.openapi.wm.IconWidgetPresentation
 import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.openapi.wm.WidgetPresentation
 import com.intellij.openapi.wm.WidgetPresentationDataContext
 import com.intellij.openapi.wm.WidgetPresentationFactory
+import com.intellij.openapi.workspace.workspace
+import com.intellij.python.pyproject.model.evolution.EvoPyProjectModel
 import com.intellij.python.pyproject.model.evolution.findEvoPyProject
 import com.intellij.python.pyproject.model.evolution.findMainEvoPyProject
 import com.jetbrains.python.packaging.management.PythonPackageManager
@@ -18,12 +22,11 @@ import com.jetbrains.python.requirements.PyDependenciesFile
 import com.jetbrains.python.requirements.PyRequirementsBundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onStart
 import java.awt.event.MouseEvent
 import javax.swing.Icon
 
@@ -40,27 +43,19 @@ internal class PyDependenciesFileStatusBarWidgetFactory : StatusBarWidgetFactory
 }
 
 private class PyDependenciesFileWidget(private val context: WidgetPresentationDataContext) : IconWidgetPresentation {
-  private val project: Project = context.project
-
   @Volatile
   private var currentState: State? = null
 
-  private data class State(val module: Module, val file: PyDependenciesFile)
+  private data class State(val project: Project, val pyProject: PyProject, val file: PyDependenciesFile)
 
   override fun icon(): Flow<Icon?> {
-    val rootsChangedTicks = callbackFlow {
-      val connection = project.messageBus.connect(this)
-      connection.subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
-        override fun rootsChanged(event: ModuleRootEvent) {
-          trySend(Unit)
-        }
-      })
-      awaitClose { connection.disconnect() }
-    }.onStart { emit(Unit) }
-
     @OptIn(ExperimentalCoroutinesApi::class)
-    return merge(context.currentFileEditor, rootsChangedTicks).mapLatest {
-      val state = computeState()
+    return context.currentFileEditor.flatMapLatest { fileEditor ->
+      val project = (fileEditor as? TextEditor)?.editor?.project
+                    ?: context.project.workspace.projects.singleOrNull()
+                    ?: return@flatMapLatest flowOf(null)
+      EvoPyProjectModel.getInstance(project).snapshotFlow().mapLatest { computeState(project, fileEditor) }
+    }.map { state ->
       currentState = state
       state?.file?.icon
     }
@@ -69,22 +64,22 @@ private class PyDependenciesFileWidget(private val context: WidgetPresentationDa
   override suspend fun getTooltipText(): String? {
     val state = currentState ?: return null
     return PyRequirementsBundle.message("python.requirements.dependencies.file.widget.tooltip.with.module",
-                                        state.module.name,
+                                        state.pyProject.name,
                                         state.file.virtualFile.name)
   }
 
   override fun getClickConsumer(): (MouseEvent) -> Unit = {
     currentState?.let { state ->
-      FileEditorManager.getInstance(project).openFile(state.file.virtualFile, true)
+      FileEditorManager.getInstance(state.project).requestOpenFile(state.file.virtualFile, FileEditorOpenRequest.withFocus(true))
     }
   }
 
-  private suspend fun computeState(): State? {
-    val virtualFile = context.currentFileEditor.value?.file
+  private suspend fun computeState(project: Project, fileEditor: FileEditor?): State? {
+    val virtualFile = fileEditor?.file
     val evoPyProject = (if (virtualFile == null) project.findMainEvoPyProject() else project.findEvoPyProject(virtualFile)) ?: return null
     val interpreter = evoPyProject.interpreter ?: return null
-    val packageManager = PythonPackageManager.forPythonInterpreter(project, interpreter)
+    val packageManager = PythonPackageManager.forPythonInterpreter(interpreter)
     val depFile = packageManager.getRootDependenciesFile() ?: return null
-    return State(evoPyProject.pyProject.residesOnModule, depFile)
+    return State(project, evoPyProject.pyProject, depFile)
   }
 }

@@ -18,10 +18,11 @@ import com.intellij.refactoring.util.CanonicalTypes
 import com.intellij.usageView.UsageInfo
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.components.asPsiType
-import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
-import org.jetbrains.kotlin.analysis.api.renderer.render
+import org.jetbrains.kotlin.analysis.api.rendering.KaRenderer
+import org.jetbrains.kotlin.analysis.api.rendering.renderToString
 import org.jetbrains.kotlin.analysis.api.resolution.errors
 import org.jetbrains.kotlin.analysis.api.resolution.function
 import org.jetbrains.kotlin.analysis.api.resolution.simple
@@ -62,6 +63,7 @@ import org.jetbrains.kotlin.idea.k2.refactoring.changeSignature.KotlinParameterI
 import org.jetbrains.kotlin.idea.k2.refactoring.changeSignature.KotlinTypeInfo
 import org.jetbrains.kotlin.idea.k2.refactoring.changeSignature.defaultValOrVar
 import org.jetbrains.kotlin.idea.refactoring.changeSignature.KotlinValVar
+import org.jetbrains.kotlin.idea.util.withQualifiedDenotableSubtypes
 import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
@@ -75,7 +77,6 @@ import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.resolution.KtResolvableCall
-import org.jetbrains.kotlin.types.Variance
 
 object ChangeSignatureFixFactory {
 
@@ -296,8 +297,10 @@ object ChangeSignatureFixFactory {
         val ktCallableDeclaration = psiElement as? KtNamedDeclaration ?: return null
 
         val changeInfo = KotlinChangeInfo(KotlinMethodDescriptor(ktCallableDeclaration))
-        val index = input.idx + if ((ktCallableDeclaration as? KtCallableDeclaration)?.receiverTypeReference != null) 1 else 0
+        val receiverOffset = if ((ktCallableDeclaration as? KtCallableDeclaration)?.receiverTypeReference != null) 1 else 0
+        val valueParameterOffset = receiverOffset + changeInfo.newParameters.count { it.isContextParameter }
         if (input.type == ChangeType.REMOVE) {
+            val index = input.idx + receiverOffset
             assert(index >= 0)
             changeInfo.removeParameter(index)
         } else {
@@ -322,7 +325,7 @@ object ChangeSignatureFixFactory {
             val currentArgument = psi.parentOfType<KtValueArgument>(true) ?: return null
             if (input.type == ChangeType.TYPE_MISMATCH) {
                 val parameterInfo = getNewParameterInfo(currentArgument) ?: return null
-                changeInfo.addParameter(parameterInfo, index)
+                changeInfo.addParameter(parameterInfo, input.idx + valueParameterOffset)
             } else {
                 val parameters = (ktCallableDeclaration as? KtCallableDeclaration)?.valueParameters ?: emptyList()
                 val arguments = callElement.valueArguments
@@ -342,8 +345,8 @@ object ChangeSignatureFixFactory {
                         val parameterType = substitutor.substitute(parameters[i].returnType)
 
                         if (argumentType != null && !argumentType.isSubtypeOf(parameterType)) {
-                            changeInfo.newParameters[i + if ((ktCallableDeclaration as? KtCallableDeclaration)?.receiverTypeReference != null) 1 else 0].setType(
-                                argumentType.render(position = Variance.IN_VARIANCE)
+                            changeInfo.newParameters[i + valueParameterOffset].setType(
+                                KaRenderer.withQualifiedDenotableSubtypes.renderToString(argumentType)
                             )
                         }
                     } else {
@@ -423,11 +426,14 @@ object ChangeSignatureFixFactory {
         val functionType = this as KaFunctionType
         return typeCreator.functionType {
             isSuspend = typeFamily.isSuspend
+            functionType.receiverType?.let { receiverType ->
+                valueParameter(null, receiverType)
+            }
             for (originalParameter in functionType.parameters) {
                 valueParameter(originalParameter.name, originalParameter.type)
             }
             returnType = functionType.returnType
-        }
+        } as? KaFunctionType
     }
 
     context(_: KaSession)
@@ -555,7 +561,7 @@ object ChangeSignatureFixFactory {
             ?.map {
                 ParameterInfo(
                     KotlinNameSuggester().suggestTypeNames(it).firstOrNull() ?: "param",
-                    it.render(position = Variance.IN_VARIANCE)
+                    KaRenderer.withQualifiedDenotableSubtypes.renderToString(it)
                 )
             }
 

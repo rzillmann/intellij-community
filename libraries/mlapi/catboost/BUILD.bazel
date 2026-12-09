@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -36,32 +37,12 @@ jvm_library(
         "@lib//:libraries-mlapi-catboost-jetbrains-mlapi-catboost-shadow-need-slf4j",
     ],
 )
-
-jvm_library(
-    name = "catboost_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.mlapi.catboost",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "@lib//:libraries-mlapi-catboost-jetbrains-mlapi-catboost",
-        "@lib//:libraries-mlapi-catboost-jetbrains-mlapi-catboost-shadow-need-slf4j",
-    ],
-    runtime_deps = [":catboost"],
-)
 ### auto-generated section `build intellij.libraries.mlapi.catboost` end
 
 ### auto-generated section `iml intellij.libraries.mlapi.catboost` start
-exports_files(
-    [
-        "intellij.libraries.mlapi.catboost.iml",
-        "resources/intellij.libraries.mlapi.catboost.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.mlapi.catboost",
+    descriptors = ["resources/intellij.libraries.mlapi.catboost.xml"],
+    target = "catboost",
 )
 ### auto-generated section `iml intellij.libraries.mlapi.catboost` end

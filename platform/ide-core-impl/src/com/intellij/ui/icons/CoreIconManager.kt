@@ -17,6 +17,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.DummyIcon
 import com.intellij.openapi.util.Iconable
 import com.intellij.openapi.util.Iconable.ICON_FLAG_FAST_ONLY
 import com.intellij.openapi.util.findIconUsingDeprecatedImplementation
@@ -135,6 +136,26 @@ class CoreIconManager : IconManager, CoreAwareIconManager {
                               toolTip = IconDescriptionLoader(path))
   }
 
+  override fun loadRasterizedIcon(
+    path: String,
+    expUIPath: String,
+    classLoader: ClassLoader,
+    cacheKey: Int,
+    flags: Int,
+    expUICacheKey: Int,
+    expUIFlags: Int,
+  ): Icon {
+    assert(!path.startsWith('/'))
+    return loadRasterizedIcon(path = path,
+                              expUIPath = expUIPath,
+                              classLoader = classLoader,
+                              cacheKey = cacheKey,
+                              flags = flags,
+                              expUICacheKey = expUICacheKey,
+                              expUIFlags = expUIFlags,
+                              toolTip = IconDescriptionLoader(path))
+  }
+
   override fun createEmptyIcon(icon: Icon): Icon = EmptyIcon.create(icon)
 
   override fun <T : Any> createDeferredIcon(base: Icon?, param: T, iconProducer: (T) -> Icon?): Icon {
@@ -193,8 +214,8 @@ class CoreIconManager : IconManager, CoreAwareIconManager {
 
   override fun createLayered(vararg icons: Icon): Icon = LayeredIcon.layeredIcon(icons)
 
-  override fun createIconWithOverlay(mainIcon: Icon, overlayIcon: Icon): Icon {
-    return IconWithAutoOverlayLowLevelFactory.createIconWithAutoOverlay(mainIcon, overlayIcon)
+  override fun createIconWithOverlay(mainIcon: Icon, overlayIcon: Icon, options: OverlayIconOptions): Icon {
+    return IconWithAutoOverlayLowLevelFactory.createIconWithAutoOverlay(mainIcon, overlayIcon, options)
   }
 
   override fun getIcon(file: VirtualFile, flags: Int, project: Project?): Icon = IconUtil.getIcon(file, flags, project)
@@ -204,6 +225,10 @@ class CoreIconManager : IconManager, CoreAwareIconManager {
   override fun withIconBadge(icon: Icon, color: Paint): Icon = BadgeIcon(icon, color)
 
   override fun colorizedIcon(baseIcon: Icon, colorProvider: () -> Color): Icon {
+    // A test JVM that loaded the icon before it activated the icon manager holds a dummy icon. There is nothing to colorize.
+    if (baseIcon is DummyIcon) {
+      return baseIcon
+    }
     if (baseIcon !is CachedImageIcon) {
       thisLogger().error("$baseIcon must be instance of CachedImageIcon (actualClass=${baseIcon::class.java})")
       return baseIcon

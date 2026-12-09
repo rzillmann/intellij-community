@@ -1,9 +1,11 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.inspection;
 
 import com.intellij.codeInspection.LocalQuickFix;
 import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.codeInspection.ProblemsHolder;
 import com.intellij.codeInspection.RemoveAnnotationQuickFix;
+import com.intellij.lombok.shared.LombokBundle;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.JavaElementVisitor;
 import com.intellij.psi.PsiAnnotation;
@@ -17,7 +19,6 @@ import com.intellij.psi.PsiParameter;
 import com.intellij.psi.PsiTypeElement;
 import com.intellij.psi.PsiVariable;
 import com.intellij.psi.util.PsiTreeUtil;
-import de.plushnikov.intellij.plugin.LombokBundle;
 import de.plushnikov.intellij.plugin.LombokClassNames;
 import de.plushnikov.intellij.plugin.intention.valvar.from.ReplaceValWithExplicitTypeIntentionAction;
 import de.plushnikov.intellij.plugin.lombokconfig.ConfigDiscovery;
@@ -52,7 +53,8 @@ public class LombokFlagUsageInspection extends LombokJavaInspectionBase {
         checkAnnotationAndFlagUsage(psiAnnotation, LombokClassNames.EQUALS_AND_HASHCODE, ConfigKey.EQUALS_AND_HASHCODE_FLAG_USAGE);
         checkAnnotationAndFlagUsage(psiAnnotation, LombokClassNames.TO_STRING, ConfigKey.TOSTRING_FLAG_USAGE);
 
-        checkAnnotationAndFlagUsage(psiAnnotation, LombokClassNames.SUPER_BUILDER, ConfigKey.SUPER_BUILDER_FLAG_USAGE,
+        checkAnnotationAndFlagUsage(psiAnnotation, LombokClassNames.SUPER_BUILDER, ConfigKey.SUPER_BUILDER_FLAG_USAGE);
+        checkAnnotationAndFlagUsage(psiAnnotation, LombokClassNames.EXPERIMENTAL_SUPER_BUILDER, ConfigKey.SUPER_BUILDER_FLAG_USAGE,
                                     ConfigKey.EXPERIMENTAL_FLAG_USAGE);
         checkAnnotationAndFlagUsage(psiAnnotation, LombokClassNames.HELPER, ConfigKey.HELPER_FLAG_USAGE,
                                     ConfigKey.EXPERIMENTAL_FLAG_USAGE);

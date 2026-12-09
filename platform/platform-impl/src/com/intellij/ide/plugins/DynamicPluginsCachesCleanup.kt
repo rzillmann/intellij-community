@@ -3,6 +3,7 @@ package com.intellij.ide.plugins
 
 import com.intellij.codeInsight.daemon.impl.InspectionVisitorOptimizer
 import com.intellij.configurationStore.jdomSerializer
+import com.intellij.diagnostic.DialogAppender
 import com.intellij.diagnostic.MessagePool
 import com.intellij.diagnostic.PerformanceWatcher
 import com.intellij.ide.DataManager
@@ -20,6 +21,7 @@ import com.intellij.openapi.application.impl.LaterInvocator
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.impl.ExtensionsAreaImpl
+import com.intellij.openapi.fileEditor.impl.forgetClosedTabsOf
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.impl.ProjectManagerImpl
 import com.intellij.openapi.util.Disposer
@@ -37,6 +39,7 @@ import com.intellij.util.ReflectionUtil
 import com.intellij.util.application
 import com.intellij.util.containers.WeakList
 import com.intellij.util.messages.impl.MessageBusEx
+import com.intellij.util.xmlb.clearKotlinxSerializationCache
 import com.intellij.util.xmlb.clearPropertyCollectorCache
 import java.awt.KeyboardFocusManager
 import java.awt.Window
@@ -56,6 +59,7 @@ internal object DynamicPluginsCachesCleanup {
     clearCachedValues()
 
     jdomSerializer.clearSerializationCaches()
+    clearKotlinxSerializationCache()
     clearPropertyCollectorCache()
     InspectionVisitorOptimizer.clearCache()
     TopHitCache.getInstance().clear()
@@ -64,6 +68,7 @@ internal object DynamicPluginsCachesCleanup {
     TouchbarSupport.reloadAllActions()
     ApplicationNotificationsModel.expireAll()
     MessagePool.getInstance().clearErrors()
+    DialogAppender.clearEarlyEventsOfRootLogger()
     LaterInvocator.purgeExpiredItems()
     FileAttribute.resetRegisteredIds()
     resetFocusCycleRoot()
@@ -73,6 +78,10 @@ internal object DynamicPluginsCachesCleanup {
 
     for (classLoader in classLoaders) {
       IconLoader.detachClassLoader(classLoader)
+    }
+    val classLoaderSet = classLoaders.toCollection(HashSet<ClassLoader>())
+    for (project in ProjectUtil.getOpenProjects()) {
+      forgetClosedTabsOf(project, classLoaderSet)
     }
     serviceIfCreated<IconDeferrer>()?.clearCache()
 

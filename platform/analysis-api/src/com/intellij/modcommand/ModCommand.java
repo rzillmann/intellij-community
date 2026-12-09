@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.modcommand;
 
+import com.intellij.analysis.AnalysisBundle;
 import com.intellij.codeInspection.InspectionProfileEntry;
 import com.intellij.codeInspection.options.OptMultiSelector;
 import com.intellij.codeInspection.options.OptPane;
@@ -17,19 +18,25 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
+import com.intellij.psi.PsiPlace;
+import com.intellij.psi.SmartPointerManager;
+import com.intellij.psi.SmartPsiElementPointer;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A transparent command that modifies the project/workspace state (writes file, changes setting, moves editor caret, etc.).
@@ -59,7 +66,7 @@ import java.util.function.Function;
 public sealed interface ModCommand
   permits ModChooseAction, ModCompositeCommand, ModCopyToClipboard, ModCreateFile, ModDeleteFile, ModDisplayMessage, ModEditOptions,
           ModHighlight, ModLaunchEditorAction, ModMoveFile, ModNavigate, ModNothing, ModOpenUrl, ModRegisterTabOut, ModShowConflicts,
-          ModStartRename, ModStartTemplate, ModUpdateFileText, ModUpdateReferences, ModUpdateSystemOptions {
+          ModStartRename, ModStartTemplate, ModUpdateFileText, ModUpdateReferences, ModUpdateSystemOptions, ModTriggerFeatureUsed {
 
   /**
    * @return true if the command does nothing
@@ -476,13 +483,56 @@ public sealed interface ModCommand
   }
 
   /**
+   *
+   * @param element an element to capture
+   * @param title user-readable title to display in UI
+   * @param containerSupplier a stateless supplier capable of producing identical options containers to edit. The supplier is necessary,
+   *                          as the command must be immutable, so we cannot simply store a container inside the command.
+   * @param canUseDefaults if true, then it's allowed to skip the interactive editing in the batch mode, accepting the
+   *                       default container state. If false, the command will not be available in the batch mode.
+   * @param nextCommand a function that generates the next command to execute after the editing is finished.
+   *                    The function will be executed in background read action. It also accepts a supplied element, restored from a
+   *                    smart pointer.
+   * @param <T> type of the option container. Must have properly defined {@link OptionContainer#getOptionsPane()} method, so
+   *           it should be possible to generate the editing UI.
+   * @param <E> type of the element.
+   * @return A command that allows to interactively edit the option container and issue a next command after the editing is done.
+   * Does nothing if the editing was cancelled by user.
+   */
+  static <T extends OptionContainer, E extends PsiElement> @NotNull ModCommand editOptions(@NotNull E element,
+                                                                                           @NotNull @NlsContexts.PopupTitle String title,
+                                                                                           @NotNull Supplier<@NotNull T> containerSupplier,
+                                                                                           boolean canUseDefaults,
+                                                                                           @NotNull BiFunction<? super @NotNull E, ? super @NotNull T, ? extends @NotNull ModCommand> nextCommand) {
+    SmartPsiElementPointer<@NotNull E> pointer = SmartPointerManager.createPointer(element);
+    return new ModEditOptions<>(title, containerSupplier, canUseDefaults, container -> {
+      E deref = pointer.getElement();
+      if (deref == null) {
+        return error(AnalysisBundle.message("tooltip.element.not.valid.anymore.try.again"));
+      }
+      return nextCommand.apply(deref, container);
+    });
+  }
+
+  /**
    * Creates a command that displays conflicts during interactive execution and requires user confirmation to proceed to the next step.
    * Not executed in batch; skipped in preview.
    *
    * @param conflicts conflicts to show
    */
   static @NotNull ModCommand showConflicts(@NotNull Map<@NotNull PsiElement, ModShowConflicts.@NotNull Conflict> conflicts) {
-    return conflicts.isEmpty() ? nop() : new ModShowConflicts(conflicts);
+    Map<PsiPlace, ModShowConflicts.Conflict> conflictsByPlace = new LinkedHashMap<>();
+    conflicts.forEach((element, conflict) -> conflictsByPlace.put(new PsiPlace(element, null), conflict));
+    return showConflictsAtPlaces(conflictsByPlace);
+  }
+
+  /**
+   * Creates a command that displays conflicts, each at its place, see {@link #showConflicts(Map)}.
+   *
+   * @param conflictsByPlace conflicts to show
+   */
+  static @NotNull ModCommand showConflictsAtPlaces(@NotNull Map<@NotNull PsiPlace, ModShowConflicts.@NotNull Conflict> conflictsByPlace) {
+    return conflictsByPlace.isEmpty() ? nop() : new ModShowConflicts(conflictsByPlace);
   }
 
   /**

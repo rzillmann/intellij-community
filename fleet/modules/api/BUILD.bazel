@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -7,7 +8,7 @@ fleet_wasmjs_module(
     kotlinc_opts = ":custom_api",
     module_name = "fleet.modules.api",
     visibility = ["//visibility:public"],
-    deps = ["@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib"],
+    deps = ["@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib"],
 )
 
 ### auto-generated section `build fleet.modules.api` start
@@ -38,26 +39,11 @@ jvm_library(
     visibility = ["//visibility:public"],
     deps = ["@lib//:kotlin-stdlib"],
 )
-
-jvm_library(
-    name = "api_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_api",
-    module_name = "fleet.modules.api",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":api"],
-)
 ### auto-generated section `build fleet.modules.api` end
 
 ### auto-generated section `iml fleet.modules.api` start
-exports_files(
-    [
-        "fleet.modules.api.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.modules.api",
+    target = "api",
 )
 ### auto-generated section `iml fleet.modules.api` end

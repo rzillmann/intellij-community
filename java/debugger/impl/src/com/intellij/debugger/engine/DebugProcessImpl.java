@@ -21,9 +21,12 @@ import com.intellij.debugger.engine.events.DebuggerContextCommandImpl;
 import com.intellij.debugger.engine.events.SuspendContextCommandImpl;
 import com.intellij.debugger.engine.jdi.ThreadReferenceProxy;
 import com.intellij.debugger.engine.jdi.VirtualMachineProxy;
-import com.intellij.debugger.engine.requests.MethodReturnValueWatcher;
+import com.intellij.debugger.engine.requests.CaptureScope;
+import com.intellij.debugger.engine.requests.MethodReturnValue;
 import com.intellij.debugger.engine.requests.RequestManagerImpl;
+import com.intellij.debugger.engine.requests.ReturnValueWatcher;
 import com.intellij.debugger.engine.requests.StepRequestor;
+import com.intellij.debugger.impl.DebugUtilsKt;
 import com.intellij.debugger.impl.DebuggerCompletableFuture;
 import com.intellij.debugger.impl.DebuggerContextImpl;
 import com.intellij.debugger.impl.DebuggerContextUtil;
@@ -63,11 +66,13 @@ import com.intellij.execution.process.ProcessOutputTypes;
 import com.intellij.execution.runners.ExecutionUtil;
 import com.intellij.idea.ActionsBundle;
 import com.intellij.java.debugger.impl.shared.engine.NodeRendererId;
+import com.intellij.notification.NotificationType;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ApplicationNamesInfo;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.diagnostic.Attachment;
+import com.intellij.openapi.diagnostic.ControlFlowException;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
@@ -82,7 +87,6 @@ import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.util.CheckedDisposable;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.NlsContexts;
-import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.util.UserDataHolderBase;
@@ -99,6 +103,7 @@ import com.intellij.ui.classFilter.DebuggerClassFilterProvider;
 import com.intellij.util.Alarm;
 import com.intellij.util.BazelEnvironmentUtil;
 import com.intellij.util.EventDispatcher;
+import com.intellij.util.ExceptionUtil;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.concurrency.EdtScheduler;
 import com.intellij.util.concurrency.Semaphore;
@@ -107,6 +112,7 @@ import com.intellij.util.containers.DisposableWrapperList;
 import com.intellij.util.lang.JavaVersion;
 import com.intellij.util.system.OS;
 import com.intellij.util.ui.UIUtil;
+import com.intellij.xdebugger.DapMode;
 import com.intellij.xdebugger.XDebugSession;
 import com.intellij.xdebugger.XDebuggerBundle;
 import com.intellij.xdebugger.XDebuggerManager;
@@ -119,6 +125,8 @@ import com.intellij.xdebugger.impl.ui.DebuggerUIUtil;
 import com.jetbrains.jdi.ClassLoaderReferenceImpl;
 import com.jetbrains.jdi.ExactClassNotLoadedException;
 import com.jetbrains.jdi.MethodImpl;
+import com.jetbrains.jdi.SocketAttachingConnector;
+import com.jetbrains.jdi.SocketTransportService;
 import com.jetbrains.jdi.VirtualMachineImpl;
 import com.jetbrains.jdi.VirtualMachineManagerImpl;
 import com.sun.jdi.ArrayReference;
@@ -151,6 +159,8 @@ import com.sun.jdi.connect.Connector;
 import com.sun.jdi.connect.IllegalConnectorArgumentsException;
 import com.sun.jdi.connect.ListeningConnector;
 import com.sun.jdi.connect.VMStartException;
+import com.sun.jdi.connect.spi.ClosedConnectionException;
+import com.sun.jdi.connect.spi.Connection;
 import com.sun.jdi.event.LocatableEvent;
 import com.sun.jdi.request.EventRequest;
 import com.sun.jdi.request.EventRequestManager;
@@ -174,6 +184,7 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
@@ -190,6 +201,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -201,15 +213,22 @@ import java.util.stream.Stream;
 import static com.intellij.debugger.engine.DebuggerUtils.forEachSafe;
 import static com.intellij.debugger.engine.EvaluationUtilsKt.BREAKPOINT_CHECK_FN_KEY;
 import static com.intellij.debugger.engine.MethodInvokeUtilsKt.tryInvokeWithHelper;
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
 import static com.intellij.platform.util.coroutines.CoroutineScopeKt.childScope;
 
 public abstract class DebugProcessImpl extends UserDataHolderBase implements DebugProcess {
   private static final Logger LOG = Logger.getInstance(DebugProcessImpl.class);
 
+  static {
+    VirtualMachineImpl.setBlockingOperationChecker(DebugUtilsKt::checkBlockingDebuggerOperation);
+  }
+
   private final Project project;
   private final RequestManagerImpl requestManager;
 
   private final Deque<VirtualMachineData> myStashedVirtualMachines = new LinkedList<>();
+  /** Manager thread only: the pending {@link #releaseVirtualMachine(Runnable) release}. */
+  private @Nullable Release myRelease;
 
   protected final CheckedDisposable disposable = Disposer.newCheckedDisposable();
   protected final DisposableWrapperList<DebugProcessListener> myDebugProcessListeners = new DisposableWrapperList<>(); // propagate exceptions from listeners
@@ -224,9 +243,13 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
 
   private volatile ExecutionResult myExecutionResult;
   private volatile RemoteConnection myConnection;
+  /** Set once by {@link #attachVirtualMachine}: see {@link #isVirtualMachineAdopted()}. */
+  private volatile boolean myVirtualMachineAdopted;
   private JavaDebugProcess myXDebugProcess;
 
   private volatile Map<String, Connector.Argument> myArguments;
+  /** The thread that connects and handshakes a socket attach in progress; a stop interrupts it: see {@link #attachSocket}. */
+  private volatile @Nullable Thread mySocketConnect;
 
   private final List<NodeRenderer> myRenderers = new ArrayList<>();
   private final MutableSharedFlow<Unit> myRenderersUpdated = CoroutineUtilsKt.createMutableSharedFlow(1, 1);
@@ -240,10 +263,12 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
 
   private final Semaphore myWaitFor = new Semaphore();
   private final AtomicBoolean myIsFailed = new AtomicBoolean(false);
+  private volatile @Nullable ExecutionException myAttachException;
   private final AtomicBoolean myIsStopped = new AtomicBoolean(false);
+  private final AtomicBoolean myIsTerminateRequested = new AtomicBoolean(false);
   private final AtomicBoolean myRootProcessClosed = new AtomicBoolean(false);
   protected volatile DebuggerSession mySession;
-  protected @Nullable MethodReturnValueWatcher myReturnValueWatcher;
+  protected @Nullable ReturnValueWatcher myReturnValueWatcher;
   private final CoroutineScope myCoroutineScope;
   private final CompletableJob myWorkJob = SupervisorKt.SupervisorJob(null);
   private final ShowStatusManager myShowStatusManager;
@@ -339,22 +364,9 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     });
   }
 
-  public @Nullable Pair<Method, Value> getLastExecutedMethod() {
-    final MethodReturnValueWatcher watcher = myReturnValueWatcher;
-    if (watcher == null) {
-      return null;
-    }
-    final Method method = watcher.getLastExecutedMethod();
-    if (method == null) {
-      return null;
-    }
-    return Pair.create(method, watcher.getLastMethodReturnValue());
-  }
-
-  public void setWatchMethodReturnValuesEnabled(boolean enabled) {
-    if (myReturnValueWatcher != null) {
-      myReturnValueWatcher.setEnabled(enabled);
-    }
+  public @Nullable MethodReturnValue getLastMethodReturnValue() {
+    final ReturnValueWatcher watcher = myReturnValueWatcher;
+    return watcher != null ? watcher.getLastMethodReturnValue() : null;
   }
 
   public boolean canGetMethodReturnValue() {
@@ -529,8 +541,12 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
   }
 
   private void stopConnecting() {
+    Thread socketConnect = mySocketConnect;
     Map<String, Connector.Argument> arguments = myArguments;
     try {
+      if (socketConnect != null) {
+        socketConnect.interrupt();
+      }
       if (arguments == null) {
         return;
       }
@@ -862,7 +878,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     throws IOException, IllegalConnectorArgumentsException, CantRunException {
     forEachSafe(myDebugProcessListeners, it -> it.connectorIsReady());
     try {
-      return connector.attach(myArguments);
+      return attach(connector);
     }
     catch (IOException e) {
       // It's impossible to connect to IPv4 127.0.0.1 in Bazel hermetic macOS sandbox.
@@ -870,12 +886,13 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       // https://github.com/bazelbuild/bazel/issues/5206#issuecomment-402398624
       // This code tries to keep involvement with production flow to a bare minimum
       String localAddress = getConnectorArgument("hostname");
-      if (BazelEnvironmentUtil.isBazelTestRun() &&
+      if (!myIsStopped.get() &&
+          BazelEnvironmentUtil.isBazelTestRun() &&
           OS.CURRENT == OS.macOS &&
           ("localhost".equals(localAddress) || "127.0.0.1".equals(localAddress))) {
 
         setConnectorArgument("hostname", "::1");
-        return connector.attach(myArguments);
+        return attach(connector);
       }
       else {
         throw e;
@@ -884,6 +901,84 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     catch (IllegalArgumentException e) {
       throw new CantRunException(e.getLocalizedMessage());
     }
+  }
+
+  /** A socket attach of jb-jdi goes through {@link #attachSocket}, so a stop can end it; any other connector attaches itself. */
+  private VirtualMachine attach(AttachingConnector connector) throws IOException, IllegalConnectorArgumentsException {
+    if (!(connector instanceof SocketAttachingConnector)) {
+      return connector.attach(myArguments);
+    }
+    // the address and the timeout as SocketAttachingConnector.attach reads them
+    String host = checkedConnectorArgument("hostname");
+    String address = (host.isEmpty() ? "" : host + ":") + checkedConnectorArgument("port");
+    String timeout = checkedConnectorArgument("timeout");
+    return attachSocket(address, timeout.isEmpty() ? 0 : Integer.decode(timeout));
+  }
+
+  /** The check {@code connector.attach} makes on an argument, so a bad one fails as it fails there. */
+  private @NotNull String checkedConnectorArgument(String name) throws IllegalConnectorArgumentsException {
+    Connector.Argument argument = myArguments.get(name);
+    if (argument == null) {
+      throw new IllegalConnectorArgumentsException("Argument missing", name);
+    }
+    String value = StringUtil.notNullize(argument.value());
+    if (value.isEmpty() ? argument.mustSpecify() : !argument.isValid(value)) {
+      throw new IllegalConnectorArgumentsException(value.isEmpty() ? "Argument unspecified" : "Argument invalid", name);
+    }
+    return value;
+  }
+
+  /**
+   * Connects and handshakes on a virtual thread, then creates the VM on this thread. The JDWP handshake has no timeout,
+   * and an interrupt does not end a socket read of a platform thread, so a peer that never answered kept the manager
+   * thread after a stop. The interrupt of a virtual thread closes the socket it waits on; that thread does socket I/O only.
+   * {@link #stopConnecting} interrupts the connect and the handshake only. It does not close the connection while the VM
+   * is created: jb-jdi creates it under the lock of the VM manager, and the reader of a closed connection takes that lock
+   * before it wakes the creation, so both would hang, and every later attach with them. A peer that answers the handshake
+   * but not JDWP still keeps this thread after a stop.
+   */
+  private VirtualMachine attachSocket(String address, long attachTimeout) throws IOException {
+    SocketTransportService transport = new SocketTransportService();
+    CompletableFuture<Connection> connected = new CompletableFuture<>();
+    Thread connecting = Thread.ofVirtual().name("JDWP connect " + address).start(() -> {
+      try {
+        Connection connection = transport.attach(address, attachTimeout, 0);
+        if (!connected.complete(connection)) {
+          connection.close(); // given up
+        }
+      }
+      catch (Throwable e) {
+        connected.completeExceptionally(e);
+      }
+    });
+    Connection connection;
+    try {
+      mySocketConnect = connecting;
+      if (myIsStopped.get()) {
+        connecting.interrupt(); // a stop before the field was set
+      }
+      connection = connected.get();
+    }
+    catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      connecting.interrupt();
+      if (!connected.cancel(false) && connected.state() == Future.State.SUCCESS) {
+        connected.resultNow().close(); // connected before the cancel
+      }
+      throw new InterruptedIOException();
+    }
+    catch (java.util.concurrent.ExecutionException e) {
+      ExceptionUtil.rethrowUnchecked(e.getCause());
+      throw e.getCause() instanceof IOException ioException ? ioException : new IOException(e.getCause());
+    }
+    finally {
+      mySocketConnect = null;
+    }
+    if (myIsStopped.get()) {
+      connection.close(); // a stop after the handshake
+      throw new ClosedConnectionException();
+    }
+    return VirtualMachineManagerImpl.virtualMachineManager().createVirtualMachine(connection);
   }
 
   public void showStatusText(final @Nls String text) {
@@ -1044,6 +1139,24 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     return myState.get() == State.ATTACHED;
   }
 
+  /**
+   * True for a process that attached to the VM another process released ({@link DebugEnvironment#getVirtualMachineToAdopt()}),
+   * not to a VM it connected itself: the user saw the connection once, at the attach of the first process.
+   */
+  @ApiStatus.Internal
+  public boolean isVirtualMachineAdopted() {
+    return myVirtualMachineAdopted;
+  }
+
+  /**
+   * The failure of the last connect attempt of this process, set before the process stops for it; {@code null} if no
+   * attempt failed. A failed attach that polls no more stops the process with no other trace of the reason.
+   */
+  @ApiStatus.Internal
+  public @Nullable ExecutionException getAttachException() {
+    return myAttachException;
+  }
+
   @Override
   public boolean isDetached() {
     return myState.get() == State.DETACHED;
@@ -1129,6 +1242,11 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     DebuggerManagerThreadImpl.assertIsManagerThread();
 
     if (myState.compareAndSet(State.INITIAL, State.DETACHING) || myState.compareAndSet(State.ATTACHED, State.DETACHING)) {
+      Release release = myRelease;
+      myRelease = null;
+      if (release != null) {
+        release.future.completeExceptionally(new IllegalStateException("The debug process stopped during the release"));
+      }
       DebuggerManagerThreadImpl managerThread = myDebuggerManagerThread;
       try {
         if (!keepManagerThread) {
@@ -1189,6 +1307,130 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       myDebuggerManagerThread.closeAndCancel();
       myWaitFor.up();
     }
+  }
+
+  private record Release(@NotNull VirtualMachine vm, @NotNull Runnable beforeDetach,
+                         @NotNull CompletableFuture<@NotNull ReleasedVirtualMachine> future) {
+  }
+
+  /**
+   * The VM a {@link #releaseVirtualMachine(Runnable) release} handed over. {@code clean} is false when a step after
+   * {@code beforeDetach} threw (a resume of a suspend context, the detach): the VM may still hold a suspend of the released
+   * process, so the caller disposes it instead of adopting it.
+   */
+  @ApiStatus.Internal
+  public record ReleasedVirtualMachine(@NotNull VirtualMachine vm, boolean clean) {
+  }
+
+  /**
+   * Detaches this process from its live VM without disposing it, for another process to adopt through
+   * {@link DebugEnvironment#getVirtualMachineToAdopt()}; the session stops. Manager thread only.
+   * <p>
+   * Later, in one command between two event sets, suspends the VM, runs {@code beforeDetach}, resumes every suspend context and
+   * detaches: the VM comes out suspended exactly once, by this release. Requests are left to {@code beforeDetach}. A throw from it
+   * resumes the VM and fails the future with it; the process goes on. A detach or stop before that fails the future.
+   * <p>
+   * Once {@code beforeDetach} returned, the release cannot be undone: each context gets its own resume, and the detach runs even
+   * if a resume threw. Such a throw is logged and completes the future with an unclean {@link ReleasedVirtualMachine}.
+   * <p>
+   * Throws {@link IllegalStateException}, changing nothing, for a process that is not attached, a read-only VM, stashed VMs and
+   * another release in progress. A call with the {@code beforeDetach} of the pending release wakes the event reader again and returns
+   * the pending future.
+   */
+  @ApiStatus.Internal
+  public @NotNull CompletableFuture<@NotNull ReleasedVirtualMachine> releaseVirtualMachine(@NotNull Runnable beforeDetach) {
+    DebuggerManagerThreadImpl.assertIsManagerThread();
+    VirtualMachineProxyImpl vmProxy = myDebuggerManagerThread.getVmProxy();
+    if (!isAttached() || vmProxy == null) {
+      throw new IllegalStateException("Cannot release the VM of a debug process that is not attached: " + myState.get());
+    }
+    if (!vmProxy.canBeModified()) {
+      throw new IllegalStateException("Cannot release a read-only VM");
+    }
+    if (!myStashedVirtualMachines.isEmpty()) {
+      throw new IllegalStateException("Cannot release the VM of a debug process with stashed VMs");
+    }
+    if (myRelease != null && myRelease.beforeDetach != beforeDetach) {
+      throw new IllegalStateException("Cannot release the VM while another release of it is in progress");
+    }
+    if (myRelease == null) {
+      myRelease = new Release(vmProxy.getVirtualMachine(), beforeDetach, new CompletableFuture<>());
+    }
+    if (!wakeEventReaderForRelease(myRelease.vm)) {
+      myDebuggerManagerThread.schedule(PrioritizedTask.Priority.HIGH, this::commitRelease);
+    }
+    return myRelease.future;
+  }
+
+  /** Manager thread only, between two event sets: commits the pending release; true if this process detached for it. */
+  boolean commitRelease() {
+    Release release = myRelease;
+    if (release == null) {
+      return false;
+    }
+    myRelease = null;
+    try {
+      VirtualMachineProxyImpl vmProxy = myDebuggerManagerThread.getVmProxy();
+      if (!isAttached() || vmProxy == null || vmProxy.getVirtualMachine() != release.vm) {
+        throw new IllegalStateException("The debug process stopped during the release: " + myState.get());
+      }
+      release.vm.suspend();
+      try {
+        release.beforeDetach.run();
+      }
+      catch (Throwable e) {
+        release.vm.resume();
+        throw e;
+      }
+    }
+    catch (Throwable e) {
+      release.future.completeExceptionally(e);
+      rethrowControlFlowException(e);
+      return false;
+    }
+    // From here on the release cannot be undone: each step runs even if one before it threw; a throw makes the VM unclean.
+    Throwable failure = null;
+    // Every listed context still holds its suspend, as a resume pops it first; one going to resume too: its queued resume
+    // dies with the manager thread the detach closes.
+    for (SuspendContextImpl context : mySuspendManager.getEventContextsAsItIs()) {
+      // A fixed label: the context's toString reads JDI, which may throw outside the step's guard.
+      failure = firstFailure(failure, runReleaseStep(() -> mySuspendManager.resume(context), "resume a suspend context"));
+    }
+    // the detach of closeCurrentProcess, minus the dispose of the VM
+    failure = firstFailure(failure, runReleaseStep(() -> detachProcess(true, false, vmData -> {
+      DebuggerManagerThreadImpl.getCurrentThread().setVmProxy(null);
+      closeRootProcess();
+    }), "detach"));
+    release.future.complete(new ReleasedVirtualMachine(release.vm, failure == null));
+    // Only after the release finished: a control-flow exception goes on, any other failure is in the unclean result.
+    if (failure != null) rethrowControlFlowException(failure);
+    return true;
+  }
+
+  private static @Nullable Throwable firstFailure(@Nullable Throwable first, @Nullable Throwable next) {
+    return first != null ? first : next;
+  }
+
+  /** A step of a release after {@code beforeDetach}: logs a throw and returns it instead of passing it on; null if none. */
+  private static @Nullable Throwable runReleaseStep(@NotNull Runnable step, @NotNull String name) {
+    try {
+      step.run();
+      return null;
+    }
+    catch (Throwable e) {
+      if (e instanceof ControlFlowException) {
+        LOG.warn("The VM release could not " + name + ": " + e);
+      }
+      else {
+        LOG.warn("The VM release could not " + name, e);
+      }
+      return e;
+    }
+  }
+
+  /** Manager thread only: makes the event reader of {@code vm} call {@link #commitRelease()}; false if it has none. */
+  boolean wakeEventReaderForRelease(@NotNull VirtualMachine vm) {
+    return false;
   }
 
   @Contract(pure = true)
@@ -1965,11 +2207,14 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
 
   /**
    * Loads and initializes a class by its qualified name in the given evaluation context and using the specified class loader.
+   * The evaluation context must allow class loading.
    */
   public ReferenceType loadClass(@NotNull EvaluationContextImpl evaluationContext, String qName, ClassLoaderReference classLoader)
     throws InvocationException, ClassNotLoadedException, IncompatibleThreadStateException, InvalidTypeException, EvaluateException {
 
     DebuggerManagerThreadImpl.assertIsManagerThread();
+    LOG.assertTrue(evaluationContext.isAutoLoadClasses(), "Class loading is disabled: " + qName);
+
     qName = reformatArrayName(qName);
     VirtualMachineProxyImpl virtualMachine = getCurrentVm(evaluationContext.getSuspendContext());
     ClassType classClassType = (ClassType)ContainerUtil.getFirstItem(virtualMachine.classesByName(CommonClassNames.JAVA_LANG_CLASS));
@@ -2033,6 +2278,9 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
 
   @Override
   public void stop(boolean forceTerminate) {
+    if (forceTerminate) {
+      myIsTerminateRequested.set(true); // a VM that connects after this stop is killed, not let go
+    }
     myIsStopped.set(true);
     stopConnecting(); // does this first place in case debugger manager hanged accepting debugger connection (forever)
     getManagerThread().terminateAndInvoke(createStopCommand(forceTerminate), ApplicationManager.getApplication().isUnitTestMode() ? 0 : DebuggerManagerThreadImpl.COMMAND_TIMEOUT);
@@ -2116,7 +2364,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       final ThreadReferenceProxyImpl thread = getContextThread();
       RequestHint hint = getHint(suspendContext, thread, null);
       applyThreadFilter(getThreadFilterFromContext(suspendContext));
-      startWatchingMethodReturn(thread);
+      startWatchingMethodReturn(thread, CaptureScope.BASE_FRAME);
       step(suspendContext, thread, hint, createCommandToken());
       super.contextAction(suspendContext);
     }
@@ -2165,6 +2413,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       }
       hint.setIgnoreFilters(myForcedIgnoreFilters || mySession.shouldIgnoreSteppingFilters());
       applyThreadFilter(getThreadFilterFromContext(suspendContext));
+      startWatchingMethodReturn(stepThread, CaptureScope.WITH_CALLS);
       if (myBreakpoint != null) {
         prepareAndSetSteppingBreakpoint(suspendContext, myBreakpoint, hint, false);
       }
@@ -2246,7 +2495,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
 
       applyThreadFilter(getThreadFilterFromContext(suspendContext));
 
-      startWatchingMethodReturn(stepThread);
+      startWatchingMethodReturn(stepThread, CaptureScope.WITH_CALLS);
 
       step(suspendContext, stepThread, hint, createCommandToken());
     }
@@ -2373,7 +2622,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
         ThreadSteppingMonitor.startTrackThreadStepping(myContextThread, placeholderSuspendContext);
 
         // We need to mark this thread as explicitly resumed because underhood evaluations should leave it in resumed state at the end
-        mySuspendManager.myExplicitlyResumedThreads.add(myContextThread);
+        mySuspendManager.addExplicitlyResumedThread(myContextThread);
 
         placeholderSuspendContext.mySteppingThreadForResumeOneSteppingCurrentMode = myContextThread;
         getSuspendManager().resumeThread(placeholderSuspendContext, myContextThread);
@@ -2438,6 +2687,9 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     @Override
     public void contextAction(@NotNull SuspendContextImpl suspendContext) {
       showStatusText(JavaDebuggerBundle.message("status.process.resumed"));
+      if (myReturnValueWatcher != null) {
+        myReturnValueWatcher.clear();
+      }
       if (!(this instanceof StepCommand)) {
         forEachSafe(SteppingListener.getExtensions(), listener -> listener.beforeResume(suspendContext));
       }
@@ -2629,7 +2881,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
         else {
           DebuggerManagerEx.getInstanceEx(project).getBreakpointManager().removeThreadFilter(context.getDebugProcess());
           mySuspendManager.resumeThread(suspendContext, myThread);
-          mySuspendManager.myExplicitlyResumedThreads.add(myThread);
+          mySuspendManager.addExplicitlyResumedThread(myThread);
         }
       }
     }
@@ -2707,8 +2959,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       }
 
       if (myStackFrame.isBottom()) {
-        DebuggerInvocationUtil.invokeLaterAnyModality(project, () -> Messages.showMessageDialog(project, JavaDebuggerBundle
-          .message("error.pop.bottom.stackframe"), XDebuggerBundle.message("xdebugger.reset.frame.title"), Messages.getErrorIcon()));
+        showError(JavaDebuggerBundle.message("error.pop.bottom.stackframe"));
         return;
       }
 
@@ -2727,6 +2978,13 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     }
 
     private void showError(@NlsContexts.DialogMessage String message) {
+      // A DAP server cannot show a modal dialog: it relays the "Debugger messages" notification to the client
+      if (DapMode.isDap()) {
+        XDebuggerManagerImpl.getNotificationGroup()
+          .createNotification(XDebuggerBundle.message("xdebugger.reset.frame.title"), message, NotificationType.ERROR)
+          .notify(project);
+        return;
+      }
       DebuggerInvocationUtil.invokeLaterAnyModality(project, () ->
         Messages.showMessageDialog(project, message,
                                    XDebuggerBundle.message("xdebugger.reset.frame.title"), Messages.getErrorIcon()));
@@ -2827,9 +3085,12 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     LOG.assertTrue(isInInitialState());
 
     myConnection = environment.getRemoteConnection();
+    VirtualMachine vmToAdopt = environment.getVirtualMachineToAdopt();
+    myVirtualMachineAdopted = vmToAdopt != null;
 
     // in client mode start target process before the debugger to reduce polling
-    if (!(myConnection instanceof RemoteConnectionStub) &&
+    if (vmToAdopt == null &&
+        !(myConnection instanceof RemoteConnectionStub) &&
         !(myConnection instanceof DelayedRemoteConnection) &&
         myConnection.isServerMode()) {
       createVirtualMachine(environment);
@@ -2863,7 +3124,21 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       throw e;
     }
 
-    if (myConnection instanceof DelayedRemoteConnection connection) {
+    if (vmToAdopt != null) {
+      // commits the VM another process released, as createVirtualMachine commits a connected one
+      afterProcessStarted(() -> myDebuggerManagerThread.schedule(new DebuggerCommandImpl(PrioritizedTask.Priority.HIGH) {
+        @Override
+        protected void action() {
+          try {
+            commitVM(vmToAdopt);
+          }
+          catch (VMDisconnectedException e) {
+            fail();
+          }
+        }
+      }));
+    }
+    else if (myConnection instanceof DelayedRemoteConnection connection) {
       connection.setAttachRunnable(() -> createVirtualMachine(environment));
     }
     else if (!(myConnection instanceof RemoteConnectionStub) && !myConnection.isServerMode()) {
@@ -2913,11 +3188,20 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
         try {
           final long time = System.currentTimeMillis();
           do {
+            // a stop ends the poll: stopConnecting() ends only a connect in progress
+            if (myIsStopped.get()) {
+              break;
+            }
             try {
               vm = createVirtualMachineInt();
               break;
             }
             catch (final ExecutionException e) {
+              // a stop ended the connect: nothing to report
+              if (myIsStopped.get()) {
+                break;
+              }
+              myAttachException = e;
               if (pollTimeout > 0 && !myConnection.isServerMode() && e.getCause() instanceof IOException) {
                 synchronized (this) {
                   try {
@@ -2969,6 +3253,30 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
               }
               catch (VMDisconnectedException e) {
                 fail();
+              }
+            }
+
+            // A stop closed the manager thread first, so nobody commits the VM, and the stop decides its end: a terminate
+            // kills it, else it is let go, so the debuggee runs and its agent listens again. It may run on the thread
+            // that scheduled the command, so it touches no manager thread state.
+            @Override
+            protected void commandCancelled() {
+              try {
+                if (myIsTerminateRequested.get()) {
+                  vm1.exit(-1);
+                }
+                else {
+                  try {
+                    vm1.resume();
+                  }
+                  finally {
+                    vm1.dispose();
+                  }
+                }
+              }
+              catch (Throwable e) {
+                rethrowControlFlowException(e);
+                LOG.debug(e);
               }
             }
           }));
@@ -3032,9 +3340,6 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
       @Override
       public void contextAction(@NotNull SuspendContextImpl suspendContext) {
         breakpointManager.removeThreadFilter(DebugProcessImpl.this); // clear the filter on resume
-        if (myReturnValueWatcher != null) {
-          myReturnValueWatcher.clear();
-        }
         super.contextAction(suspendContext);
       }
 
@@ -3172,9 +3477,9 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
     return mySuspendManager.hasPausedContext(suspendContext);
   }
 
-  public void startWatchingMethodReturn(ThreadReferenceProxyImpl thread) {
-    if (myReturnValueWatcher != null) {
-      myReturnValueWatcher.enable(thread.getThreadReference());
+  public void startWatchingMethodReturn(ThreadReferenceProxyImpl thread, CaptureScope scope) {
+    if (myReturnValueWatcher != null && DebuggerSettings.getInstance().WATCH_RETURN_VALUES) {
+      myReturnValueWatcher.startCapture(thread.getThreadReference(), scope);
     }
   }
 
@@ -3195,7 +3500,7 @@ public abstract class DebugProcessImpl extends UserDataHolderBase implements Deb
 
   void stopWatchingMethodReturn() {
     if (myReturnValueWatcher != null) {
-      myReturnValueWatcher.disable();
+      myReturnValueWatcher.stopCapture();
     }
   }
 

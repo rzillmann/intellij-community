@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.ide.plugins
 
 import com.intellij.core.CoreBundle
@@ -7,6 +7,7 @@ import com.intellij.ide.plugins.PluginInitializationContext.EnvironmentConfigure
 import com.intellij.ide.plugins.PluginInitializationContext.RemainingCandidatesView
 import com.intellij.ide.plugins.PluginManagerCore.CORE_ID
 import com.intellij.ide.plugins.PluginManagerCore.JAVA_PLUGIN_ALIAS_ID
+import com.intellij.ide.plugins.PluginManagerCore.JAVA_PLUGIN_ID
 import com.intellij.ide.plugins.PluginManagerCore.getPluginNameAndVendor
 import com.intellij.ide.plugins.PluginManagerCore.logger
 import com.intellij.ide.plugins.ProductModeCapabilities.computeEssentialPlugins
@@ -196,7 +197,7 @@ class ProductPluginInitContext(
     val text = CoreBundle.message("third.party.plugins.privacy.note.text", pluginList, ApplicationInfoImpl.getShadowInstance().shortCompanyName)
     val buttons = arrayOf(CoreBundle.message("third.party.plugins.privacy.note.accept"), CoreBundle.message("third.party.plugins.privacy.note.disable"))
     val icon = IconManager.getInstance().getPlatformIcon(PlatformIcons.WarningDialog)
-    val choice = JOptionPane.showOptionDialog(null, text, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, icon, buttons, buttons.get(0))
+    val choice = JOptionPane.showOptionDialog(null, text, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, icon, buttons, buttons[0])
     return choice == 0
   }
 
@@ -273,10 +274,13 @@ class ProductPluginInitContext(
                 yieldIfResolves(DependencyRef.of(moduleId))
               }
             }
-            yieldIfResolves(DependencyRef.of(COLLABORATION_TOOLS_MODULE_ID))
           }
 
           /* Compatibility Layer */
+
+          if (isExternalNonBundledDescriptor && doesRequirePlugin(descriptor, PHP_PLUGIN_ID)) {
+            yieldIfResolves(DependencyRef.of(PHP_BACKEND_MODULE_ID))
+          }
 
           if (doesDependOnPluginAlias(descriptor, JAVA_PLUGIN_ALIAS_ID)) {
             yieldIfResolves(DependencyRef.of(JAVA_BACKEND_MODULE_ID))
@@ -293,6 +297,9 @@ class ProductPluginInitContext(
           }
         }
 
+        if (descriptor is DependsSubDescriptor && descriptor.dependsTargetId == PHP_PLUGIN_ID && isExternalNonBundledPlugin(descriptor)) {
+          yieldIfResolves(DependencyRef.of(PHP_BACKEND_MODULE_ID))
+        }
       }
     }
 
@@ -322,15 +329,33 @@ class ProductPluginInitContext(
           for (vcsModule in vcsApiContentModules) {
             yieldIfResolves(DependencyRef.of(vcsModule))
           }
+          yieldIfResolves(DependencyRef.of(COLLABORATION_TOOLS_MODULE_ID))
+          if (javaBasicModulesExtractedFromJavaPlugin.any { doesDependOnModule(descriptor, it) }) {
+            yieldIfResolves(DependencyRef.of(JAVA_PLUGIN_ID))
+          }
+          if (phpBasicModulesExtractedFromPhpPlugin.any { doesDependOnModule(descriptor, it) }) {
+            yieldIfResolves(DependencyRef.of(PHP_PLUGIN_ID))
+          }
+          if (javaScriptBasicModulesExtractedFromJavaScriptPlugin.any { doesDependOnModule(descriptor, it) }) {
+            yieldIfResolves(DependencyRef.of(JAVASCRIPT_PLUGIN_ID))
+          }
+          if (cssBasicModulesExtractedFromCssPlugin.any { doesDependOnModule(descriptor, it) }) {
+            yieldIfResolves(DependencyRef.of(CSS_PLUGIN_ID))
+          }
+          if (sassBasicModulesExtractedFromSassPlugin.any { doesDependOnModule(descriptor, it) }) {
+            yieldIfResolves(DependencyRef.of(SASS_PLUGIN_ID))
+          }
+          if (descriptor.moduleDependencies.modules.any(::isDatabaseBasicModuleExtractedFromDatabasePlugin)) {
+            yieldIfResolves(DependencyRef.of(DATABASE_PLUGIN_ID))
+          }
         }
-        if (descriptor !is PluginMainDescriptor || descriptor.pluginId != CORE_ID) { // FIXME violator: DesignedCorePlugin.xml which is xi:included from IdeaPlugin.xml
-          for (depends in descriptor.pluginDependencies) {
-            if (depends.subDescriptor != null) { // will be processed when invoked for the sub-descriptor
-              continue
-            }
-            if ((depends.pluginId == PLATFORM_PLUGIN_ALIAS_ID || depends.pluginId == LANG_PLUGIN_ALIAS_ID) && remainingCandidates.resolvePluginId(depends.pluginId) != null) {
-              yieldPlatformAliasCompatibilityDependencies()
-            }
+        for (depends in descriptor.pluginDependencies) {
+          if (depends.subDescriptor != null) { // will be processed when invoked for the sub-descriptor
+            continue
+          }
+          if ((depends.pluginId == PLATFORM_PLUGIN_ALIAS_ID || depends.pluginId == LANG_PLUGIN_ALIAS_ID) && remainingCandidates.resolvePluginId(depends.pluginId) != null) {
+            yieldPlatformAliasCompatibilityDependencies()
+            break
           }
         }
 
@@ -375,18 +400,22 @@ class ProductPluginInitContext(
 }
 
 // alias in most cases points to Core plugin, so we cannot use computed dependencies to check
-private fun doesDependOnPluginAlias(plugin: IdeaPluginDescriptorImpl, aliasId: PluginId): Boolean {
-  return plugin.dependencies.any { it.pluginId == aliasId } || plugin.moduleDependencies.plugins.any { it == aliasId }
-}
+private fun doesDependOnPluginAlias(plugin: IdeaPluginDescriptorImpl, aliasId: PluginId): Boolean =
+  plugin.dependencies.any { it.pluginId == aliasId } || plugin.moduleDependencies.plugins.any { it == aliasId }
 
-private fun doesDependOnModule(plugin: IdeaPluginDescriptorImpl, moduleId: PluginModuleId): Boolean {
-  return plugin.moduleDependencies.modules.any { it == moduleId }
-}
+private fun doesDependOnModule(plugin: IdeaPluginDescriptorImpl, moduleId: PluginModuleId): Boolean =
+  plugin.moduleDependencies.modules.any { it == moduleId }
 
-private fun isExternalNonBundledPlugin(plugin: IdeaPluginDescriptorImpl): Boolean {
-  return !plugin.isBundled && !PluginManagerCore.isVendorJetBrains(plugin.vendor ?: "") ||
-         plugin.pluginId.idString == "com.intellij.monorepo.devkit"
-}
+/**
+ * Returns `true` when [plugin] declares a mandatory `<depends>` or a `<plugin>` dependency on [pluginId].
+ * An optional `<depends>` does not count.
+ */
+private fun doesRequirePlugin(plugin: IdeaPluginDescriptorImpl, pluginId: PluginId): Boolean =
+  plugin.dependencies.any { it.pluginId == pluginId && !it.isOptional } || plugin.moduleDependencies.plugins.any { it == pluginId }
+
+private fun isExternalNonBundledPlugin(plugin: IdeaPluginDescriptorImpl): Boolean =
+  !plugin.isBundled && !PluginManagerCore.isVendorJetBrains(plugin.vendor) ||
+  plugin.pluginId.idString == "com.intellij.monorepo.devkit"
 
 private val JAVA_BACKEND_MODULE_ID = PluginModuleId("intellij.java.backend", PluginModuleId.JETBRAINS_NAMESPACE)
 private val VCS_ALIAS_ID = PluginId.getId("com.intellij.modules.vcs")
@@ -395,7 +424,6 @@ private val RIDER_MODULE_ID = PluginModuleId("intellij.rider", PluginModuleId.JE
 private val JSON_ALIAS_ID = PluginId.getId("com.intellij.modules.json")
 private val CWM_PLUGIN_ID = PluginId.getId("com.jetbrains.codeWithMe")
 private val CWM_RIDER_PLUGIN_ID = PluginId.getId("intellij.rider.plugins.cwm")
-private val REMOTE_DEVELOPMENT_RIDER_PLUGIN_ID: PluginId = PluginId.getId("intellij.rider.plugins.remoteDevelopment")
 private val JSON_BACKEND_MODULE_ID = PluginModuleId("intellij.json.backend", PluginModuleId.JETBRAINS_NAMESPACE)
 private val REMOTE_DEVELOPMENT_MODULE_ID = PluginModuleId("intellij.remoteDevelopment.plugin", PluginModuleId.JETBRAINS_NAMESPACE)
 private val REMOTE_DEVELOPMENT_RIDER_MODULE_ID = PluginModuleId("intellij.rider.plugins.cwm", PluginModuleId.JETBRAINS_NAMESPACE)
@@ -423,6 +451,7 @@ private val externalNonBundledPluginCompatibilityDependencies = listOf(
   "intellij.platform.todo",
   "intellij.platform.bookmarks",
   "intellij.platform.smRunner",
+  "intellij.platform.scratch",
 ).map { DependencyRef.of(PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE)) }
 
 /**
@@ -440,6 +469,75 @@ private val vcsApiContentModules = arrayOf(
   "intellij.platform.vcs.log.graph",
   "intellij.platform.vcs.log.impl",
 ).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+/**
+ * Content modules that moved from the Java plugin `com.intellij.java` to the plugin `com.intellij.java.basic`.
+ * The Java plugin embedded them, so a dependency on one of them gave the class loader of the Java main module.
+ * To keep compatibility, an external plugin that depends on one of them gets a soft dependency on the Java plugin.
+ */
+private val javaBasicModulesExtractedFromJavaPlugin = arrayOf(
+  "intellij.java.syntax",
+  "intellij.java.frontback.psi",
+  "intellij.java.frontback.psi.impl",
+  "intellij.java.psi",
+  "intellij.java.psi.impl",
+  "intellij.java.frontback.impl",
+).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+private val PHP_PLUGIN_ID = PluginId.getId("com.jetbrains.php")
+
+/**
+ * The backend module of the PHP plugin `com.jetbrains.php`. It loads only when `intellij.platform.backend` is available.
+ * An external plugin that requires the PHP plugin gets a hard dependency on it.
+ */
+private val PHP_BACKEND_MODULE_ID = PluginModuleId("intellij.php.backend", PluginModuleId.JETBRAINS_NAMESPACE)
+
+/**
+ * Content modules that moved from the PHP plugin `com.jetbrains.php` to the plugin `com.jetbrains.php.basic`.
+ * The PHP plugin embedded them, so a dependency on one of them gave the class loader of the PHP main module.
+ * To keep compatibility, an external plugin that depends on one of them gets a soft dependency on the PHP plugin.
+ */
+private val phpBasicModulesExtractedFromPhpPlugin = arrayOf(
+  "intellij.php.frontback.impl",
+).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+/**
+ * Content modules that moved from the plugin `JavaScript` to the plugin `com.intellij.javascript.basic`.
+ * `JavaScript` embedded them, so a dependency on one of them gave the class loader of the main module of `JavaScript`.
+ * To keep compatibility, an external plugin that depends on one of them gets a soft dependency on `JavaScript`.
+ */
+private val javaScriptBasicModulesExtractedFromJavaScriptPlugin = arrayOf(
+  "intellij.javascript.parser",
+  "intellij.javascript.psi.impl",
+  "intellij.javascript.common",
+).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+private val JAVASCRIPT_PLUGIN_ID = PluginId.getId("JavaScript")
+
+/**
+ * Content modules that moved from the plugin `com.intellij.css` to the plugin `com.intellij.css.basic`.
+ * `com.intellij.css` embedded them, so a dependency on one of them gave the class loader of the main module of `com.intellij.css`.
+ * To keep compatibility, an external plugin that depends on one of them gets a soft dependency on `com.intellij.css`.
+ */
+private val cssBasicModulesExtractedFromCssPlugin = arrayOf(
+  "intellij.css",
+  "intellij.css.common",
+  "intellij.css.common.psi",
+).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+private val CSS_PLUGIN_ID = PluginId.getId("com.intellij.css")
+
+/**
+ * Content modules that moved from the plugin `org.jetbrains.plugins.sass` to the plugin `org.jetbrains.plugins.sass.basic`.
+ * `org.jetbrains.plugins.sass` embedded them, so a dependency on one of them gave the class loader of the main module of `org.jetbrains.plugins.sass`.
+ * To keep compatibility, an external plugin that depends on one of them gets a soft dependency on `org.jetbrains.plugins.sass`.
+ */
+private val sassBasicModulesExtractedFromSassPlugin = arrayOf(
+  "intellij.sass",
+  "intellij.sass.common",
+).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+private val SASS_PLUGIN_ID = PluginId.getId("org.jetbrains.plugins.sass")
 
 private val COLLABORATION_TOOLS_MODULE_ID = PluginModuleId("intellij.platform.collaborationTools", PluginModuleId.JETBRAINS_NAMESPACE)
 
@@ -491,6 +589,7 @@ private val contentModulesExtractedInCorePluginWhichCanBeUsedFromExternalPlugins
   "intellij.platform.tasks.impl",
   "intellij.platform.remoteServers",
   "intellij.platform.remoteServers.impl",
+  "intellij.platform.scratch",
   "intellij.platform.scriptDebugger.ui",
   "intellij.platform.scriptDebugger.backend",
   "intellij.platform.scriptDebugger.protocolReaderRuntime",
@@ -531,3 +630,30 @@ private val contentModulesExtractedInCorePluginInGateway = arrayOf(
   "intellij.gateway.ssh",
   "intellij.gateway.standalone",
 ).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+private val DATABASE_PLUGIN_ID = PluginId.getId("com.intellij.database")
+
+private val databaseBasicBaseModulesExtractedFromDatabasePlugin = arrayOf(
+  "intellij.database.dbms",
+  "intellij.database.util",
+  "intellij.database.dasModel",
+  "intellij.database.dbPsi",
+  "intellij.database.basicModel",
+  "intellij.database.basicModel.type",
+  "intellij.database.sql.syntax",
+  "intellij.database.sql.psi",
+).map { PluginModuleId(it, PluginModuleId.JETBRAINS_NAMESPACE) }
+
+private val databaseBasicDialectModuleSuffixes = arrayOf(".syntax", ".model", ".psi")
+
+/**
+ * Tells if the module moved from the database plugin `com.intellij.database` to the plugin `com.intellij.database.basic`.
+ * The moved modules are the base modules and the `syntax`, `model` and `psi` modules of the SQL dialects.
+ * They were required content modules of the database plugin, so a dependency on one of them implied the database plugin.
+ * To keep compatibility, an external plugin that depends on one of them gets a soft dependency on the database plugin.
+ */
+private fun isDatabaseBasicModuleExtractedFromDatabasePlugin(moduleId: PluginModuleId): Boolean =
+  moduleId in databaseBasicBaseModulesExtractedFromDatabasePlugin ||
+  moduleId.namespace == PluginModuleId.JETBRAINS_NAMESPACE &&
+  moduleId.name.startsWith("intellij.database.dialects.") &&
+  databaseBasicDialectModuleSuffixes.any { moduleId.name.endsWith(it) }

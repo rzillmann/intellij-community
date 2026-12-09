@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -39,34 +40,12 @@ jvm_library(
         "//libraries/kotlinx/coroutines/core",
     ],
 )
-
-jvm_library(
-    name = "workspace_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_workspace",
-    module_name = "intellij.platform.backend.workspace",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":workspace",
-        "//platform/util:util_test_lib",
-        "//platform/workspace/storage:storage_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.backend.workspace` end
 
 ### auto-generated section `iml intellij.platform.backend.workspace` start
-exports_files(
-    [
-        "intellij.platform.backend.workspace.iml",
-        "resources/intellij.platform.backend.workspace.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.backend.workspace",
+    descriptors = ["resources/intellij.platform.backend.workspace.xml"],
+    target = "workspace",
 )
 ### auto-generated section `iml intellij.platform.backend.workspace` end

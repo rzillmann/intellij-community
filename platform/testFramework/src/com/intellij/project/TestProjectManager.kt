@@ -137,8 +137,8 @@ open class TestProjectManager : ProjectManagerImpl() {
   }
 
   // method is not used and will be deprecated soon but still have to ensure that every created Project instance is tracked
-  override fun loadProject(path: Path): Project {
-    val project = super.loadProject(path)
+  override fun loadProject(path: Path, beforeInit: ((Project) -> Unit)?): Project {
+    val project = super.loadProject(path, beforeInit)
     trackProject(project)
     return project
   }
@@ -153,8 +153,13 @@ open class TestProjectManager : ProjectManagerImpl() {
     }
   }
 
-  override suspend fun instantiateProject(identityFle: Path, projectName: String?, beforeInit: ((Project) -> Unit)?): ProjectImpl {
-    val project = super.instantiateProject(identityFle, projectName, beforeInit)
+  override suspend fun instantiateProject(
+    identityFle: Path,
+    projectName: String?,
+    beforeInit: ((Project) -> Unit)?,
+    frameOwner: Project?,
+  ): ProjectImpl {
+    val project = super.instantiateProject(identityFle, projectName, beforeInit, frameOwner)
     totalCreatedProjectCount++
     trackProject(project)
     return project

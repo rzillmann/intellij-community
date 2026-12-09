@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.workspaceModel.ide.impl
 
 import com.intellij.diagnostic.PerformanceWatcher
@@ -14,7 +14,6 @@ import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.platform.diagnostic.telemetry.helpers.MillisecondsMeasurer
-import com.intellij.platform.workspace.storage.EntityStorageSerializer
 import com.intellij.platform.workspace.storage.EntityTypesResolver
 import com.intellij.platform.workspace.storage.ImmutableEntityStorage
 import com.intellij.platform.workspace.storage.MutableEntityStorage
@@ -26,6 +25,7 @@ import com.intellij.util.io.basicAttributesIfExists
 import com.intellij.util.io.write
 import io.opentelemetry.api.metrics.Meter
 import org.jetbrains.annotations.ApiStatus
+import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -36,7 +36,7 @@ import kotlin.io.path.getLastModifiedTime
 
 @ApiStatus.Internal
 class WorkspaceModelCacheSerializer(vfuManager: VirtualFileUrlManager, urlRelativizer: UrlRelativizer?) {
-  private val serializer: EntityStorageSerializer =
+  private val serializer: EntityStorageSerializerImpl =
     EntityStorageSerializerImpl(
       typesResolver = PluginAwareEntityTypesResolver,
       virtualFileManager = vfuManager,
@@ -48,6 +48,7 @@ class WorkspaceModelCacheSerializer(vfuManager: VirtualFileUrlManager, urlRelati
     file: Path,
     invalidateGlobalCachesMarkerFile: Path,
     invalidateCachesMarkerFile: Path,
+    populateChangeLog: Boolean = true,
   ): MutableEntityStorage? = loadCacheFromFileTimeMs.addMeasuredTime {
     val start = System.currentTimeMillis()
     val cacheFileAttributes = file.basicAttributesIfExists() ?: return@addMeasuredTime null
@@ -62,7 +63,7 @@ class WorkspaceModelCacheSerializer(vfuManager: VirtualFileUrlManager, urlRelati
 
     LOG.debug("Loading cache from $file")
 
-    val cache = serializer.deserializeCache(file)
+    val cache = serializer.deserializeCache(file, populateChangeLog)
       .onSuccess {
         if (it != null) {
           LOG.debug("Loaded cache from $file in ${System.currentTimeMillis() - start}ms")

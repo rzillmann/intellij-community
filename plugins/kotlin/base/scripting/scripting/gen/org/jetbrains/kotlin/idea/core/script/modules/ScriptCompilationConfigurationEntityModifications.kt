@@ -12,9 +12,10 @@ import org.jetbrains.kotlin.idea.core.script.modules.impl.ScriptCompilationConfi
 
 @GeneratedCodeApiVersion(3)
 interface ScriptCompilationConfigurationEntityBuilder : WorkspaceEntityBuilder<ScriptCompilationConfigurationEntity> {
-    override var entitySource: EntitySource
     var data: ByteArray
     var identity: ScriptCompilationConfigurationId
+    val symbolicId: ScriptCompilationConfigurationId
+        get() = identity
 }
 
 internal object ScriptCompilationConfigurationEntityType :

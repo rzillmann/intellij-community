@@ -6,6 +6,7 @@ import com.intellij.diagnostic.PluginException;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.extensions.TechnologyAware;
 import com.intellij.openapi.project.PossiblyDumbAware;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
@@ -56,6 +57,7 @@ import static com.intellij.openapi.util.NlsActions.ActionText;
  * @see com.intellij.openapi.actionSystem.ex.ActionUtil
  * @see com.intellij.openapi.project.DumbAwareAction
  */
+@TechnologyAware
 public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadAware {
   private static final Logger LOG = Logger.getInstance(AnAction.class);
 
@@ -143,7 +145,7 @@ public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadA
   /**
    * Creates a new action with the given text, description and both icon flavors.
    * {@code iconDescriptor} is rendered when the experimental icons pipeline is on
-   * ({@link ExperimentalIcons}), {@code icon} otherwise; pass both during the migration.
+   * ({@link ExperimentalIconRendering}), {@code icon} otherwise; pass both during the migration.
    *
    * @param text           serves as a tooltip when the presentation is a button,
    *                       and the name of the menu item when the presentation is a menu item (with mnemonic)
@@ -162,9 +164,13 @@ public abstract class AnAction implements PossiblyDumbAware, ActionUpdateThreadA
     if (description != null) {
       presentation.setDescription(description);
     }
-    presentation.setIconDescriptor(iconDescriptor);
+    // the icon first: a later icon replaces the descriptor
     if (icon != null) {
       presentation.setIcon(icon);
+    }
+    // without a descriptor, the bridge of the icon stays the descriptor
+    if (iconDescriptor != null) {
+      presentation.setIconDescriptor(iconDescriptor);
     }
   }
 

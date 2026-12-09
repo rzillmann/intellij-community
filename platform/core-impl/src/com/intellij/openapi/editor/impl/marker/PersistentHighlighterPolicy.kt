@@ -5,13 +5,12 @@ import com.intellij.openapi.editor.ex.DocumentText
 import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.impl.lineDiff
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot.MarkerEntry
+import com.intellij.openapi.editor.impl.marker.PersistentMarkerPolicy.shouldTranslateViaDiff
 import com.intellij.util.diff.FilesTooBigForDiffException
-import org.jetbrains.annotations.ApiStatus
 
 /**
  * Persistent line translation for an exact-range or line-range highlighter.
  */
-@ApiStatus.Internal
 enum class PersistentHighlighterPolicy(private val wholeLineRange: Boolean) : MarkerPolicy {
   EXACT_RANGE(false),
   LINES_IN_RANGE(true);
@@ -32,46 +31,39 @@ enum class PersistentHighlighterPolicy(private val wholeLineRange: Boolean) : Ma
         val changeStartLine = afterText.lineNumber(lineDiff.changeStartOffset)
         val translatedLine = lineDiff.translateLineStrict(startLine, changeStartLine, afterText.chars())
         if (translatedLine !in 0..<afterText.lineCount()) {
-          return MarkerTransformResult(entry, INVALIDATED_BY_EDIT)
+          return MarkerTransformResult(MarkerTransformError.INVALIDATED_BY_EDIT)
         }
-        return MarkerTransformResult(normalizeLine(entry, afterText, translatedLine))
+        return normalizeLine(afterText, translatedLine)
       }
       catch (_: FilesTooBigForDiffException) {
       }
     }
 
     val transformed = DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
-    if (transformed.errorReason != null) return transformed
+    if (!transformed.isValid) return transformed
 
-    val transformedEntry = transformed.entry
-    val startLine = afterText.lineNumber(transformedEntry.nodeStart)
-    val endLine = afterText.lineNumber(transformedEntry.nodeEnd)
+    val startLine = afterText.lineNumber(transformed.startOffset)
+    val endLine = afterText.lineNumber(transformed.endOffset)
     return if (wholeLineRange) {
-      MarkerTransformResult(normalizeLine(transformedEntry, afterText, startLine))
+      normalizeLine(afterText, startLine)
     }
     else if (endLine != startLine) {
-      MarkerTransformResult(transformedEntry.copy(nodeEnd = afterText.lineEndOffset(startLine)))
+      MarkerTransformResult(transformed.startOffset, afterText.lineEndOffset(startLine))
     }
     else {
       transformed
     }
   }
 
-  private fun normalizeLine(entry: MarkerEntry, text: DocumentText, line: Int): MarkerEntry {
+  /**
+   * Ends the range at the line end. Starts exact-range highlighters at the line start.
+   * Starts line-range highlighters after indentation when the line contains other characters.
+   */
+  private fun normalizeLine(text: DocumentText, line: Int): MarkerTransformResult {
     val lineStart = text.lineStartOffset(line)
     val lineEnd = text.lineEndOffset(line)
-    val startOffset = if (wholeLineRange) firstNonSpaceOffset(text.cachedChars(), lineStart, lineEnd) else lineStart
-    return entry.copy(nodeStart = startOffset, nodeEnd = lineEnd)
-  }
-
-  private fun MarkerEntry.shouldTranslateViaDiff(
-      patch: DocumentPatch,
-      beforeText: DocumentText,
-      afterText: DocumentText,
-  ): Boolean {
-    if (beforeText.length() != 0 && patch.originStartOffset() == 0 && patch.originEndOffset() == beforeText.length()) return true
-    if (patch.startOffset() >= nodeEnd || patch.endOffset() <= nodeStart) return false
-    return PersistentMarkerPolicy.requiresFullTraversal(patch, beforeText, afterText)
+    val startOffset = if (wholeLineRange) firstNonSpaceOffset(text.luckyChars(), lineStart, lineEnd) else lineStart
+    return MarkerTransformResult(startOffset, lineEnd)
   }
 
   private fun firstNonSpaceOffset(text: CharSequence, lineStart: Int, lineEnd: Int): Int {
@@ -80,9 +72,5 @@ enum class PersistentHighlighterPolicy(private val wholeLineRange: Boolean) : Ma
       if (character != ' ' && character != '\t') return offset
     }
     return lineStart
-  }
-
-  private companion object {
-    private const val INVALIDATED_BY_EDIT: String = "Marker was invalidated by a document edit"
   }
 }

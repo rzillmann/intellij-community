@@ -1,17 +1,17 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.toml` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.toml.core",
-        "intellij.toml.backend",
-        "intellij.toml.frontend",
-        "intellij.toml.json",
-        "intellij.toml.grazie",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.toml.backend": "//plugins/toml/backend",
+        "intellij.toml.json": "//plugins/toml/json",
+        "intellij.toml.grazie": "//plugins/toml/grazie",
+    },
     main_module = "intellij.toml",
+    module_labels = {"intellij.toml": "//plugins/toml"},
 )
 ### auto-generated section `dev intellij.toml` end
 
@@ -28,27 +28,34 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-)
-
-jvm_library(
-    name = "toml_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.toml",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":toml"],
+    runtime_deps = ["//plugins/toml/basic-plugin"],
 )
 ### auto-generated section `build intellij.toml` end
 
-### auto-generated section `iml intellij.toml` start
-exports_files(
-    [
-        "intellij.toml.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.toml` start
+ij_plugin(
+    name = "toml_plugin",
+    descriptor_module = ":toml",
+    content_modules = [
+        # do not sort,
+        "//plugins/toml/backend",
+        "//plugins/toml/json",
+        "//plugins/toml/grazie",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//remote-dev/cwm-guest/plugins/toml-frontend:toml-frontend-split",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.toml` end
+
+### auto-generated section `iml intellij.toml` start
+jps_module(
+    name = "intellij.toml",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "toml",
 )
 ### auto-generated section `iml intellij.toml` end

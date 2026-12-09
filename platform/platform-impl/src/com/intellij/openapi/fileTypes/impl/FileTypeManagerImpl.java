@@ -14,6 +14,7 @@ import com.intellij.ide.scratch.ScratchUtil;
 import com.intellij.lang.Language;
 import com.intellij.model.SideEffectGuard;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
@@ -34,9 +35,11 @@ import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeConsumer;
 import com.intellij.openapi.fileTypes.FileTypeEvent;
 import com.intellij.openapi.fileTypes.FileTypeFactory;
+import com.intellij.openapi.fileTypes.FileTypeListener;
 import com.intellij.openapi.fileTypes.FileTypesBundle;
 import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.fileTypes.PlainTextFileType;
+import com.intellij.openapi.fileTypes.StdFileTypes;
 import com.intellij.openapi.fileTypes.UnknownFileType;
 import com.intellij.openapi.fileTypes.UserBinaryFileType;
 import com.intellij.openapi.fileTypes.UserFileType;
@@ -131,6 +134,8 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   @ApiStatus.Internal
   public static final ExtensionPointName<FileTypeBean> EP_NAME = new ExtensionPointName<>("com.intellij.fileType");
   private static final Logger LOG = Logger.getInstance(FileTypeManagerImpl.class);
+  @SuppressWarnings("deprecation")
+  private static final FileTypeListener STD_FILE_TYPES_UPDATER = new StdFileTypes.StdFileTypesUpdater();
 
   // You must update all existing default configurations accordingly
   @ApiStatus.Internal
@@ -170,13 +175,16 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   private final Map<String, String> unresolvedHashBangs = new HashMap<>(); // hashbang string -> file type
   private final RemovedMappingTracker removedMappingTracker = new RemovedMappingTracker();
   private final ConflictingFileTypeMappingTracker conflictingMappingTracker = new ConflictingFileTypeMappingTracker(removedMappingTracker);
+  /// rw-guarded by [myPendingInitializationLock]
   private final Map<String, FileTypeBean> pendingFileTypes = new LinkedHashMap<>();
+  /// rw-guarded by [myPendingInitializationLock]
   private final FileTypeAssocTable<FileTypeBean> pendingAssociations = FileTypeAssocTableUtil.newScalableFileTypeAssocTable();
   private final ReadWriteLock myPendingInitializationLock = new ReentrantReadWriteLock();
 
   // maps pluginId -> duplicates for this plugin
   private final Map<PluginDescriptor, Set<FileTypeWithDescriptor>> fileTypesPerPlugin = new ConcurrentHashMap<>();
   private final MutableSharedFlow<Unit> checkDuplicatedAlarm;
+  private @Nullable List<FileTypeEvent> myDeferredFileTypeEvents;
 
   private @Nullable Consumer<? super ConflictingFileTypeMappingTracker.ResolveConflictResult> conflictResultConsumer;
 
@@ -280,18 +288,67 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   public void extensionAdded(@NotNull FileTypeBean fileTypeBean, @NotNull PluginDescriptor pluginDescriptor) {
     fireBeforeFileTypesChanged();
     initializeMatchers(pluginDescriptor, fileTypeBean);
-    FileTypeBean pendingFileTypeBean = withReadLock(() -> pendingFileTypes.get(fileTypeBean.name));
-    if (pendingFileTypeBean != null) {
-      // a new matcher is being added to the already existing but not yet instantiated file type
-      instantiateFileTypeBean(pendingFileTypeBean);
+    FileType fileType;
+    myPendingInitializationLock.writeLock().lock();
+    try {
+      StandardFileType type = standardFileTypes.get(fileTypeBean.name);
+      if (type != null) {
+        fileType = mergeOrInstantiateFileTypeBean(fileTypeBean);
+      }
+      else {
+        FileTypeBean pendingBean = pendingFileTypes.get(fileTypeBean.name);
+        if (pendingBean != null) {
+          pendingBean.addMatchers(fileTypeBean.getMatchers());
+          for (FileNameMatcher matcher : fileTypeBean.getMatchers()) {
+            pendingAssociations.addAssociation(matcher, pendingBean);
+          }
+        }
+        else if (fileTypeBean.implementationClass != null) {
+          registerPendingFileType(fileTypeBean);
+        }
+        else {
+          LOG.error(new PluginException("Trying to add extensions to non-registered file type " + fileTypeBean.name,
+                                        pluginDescriptor.getPluginId()));
+        }
+        fileType = null;
+      }
     }
-    FileType fileType = mergeOrInstantiateFileTypeBean(fileTypeBean);
-    fireFileTypesChanged(fileType, null);
+    finally {
+      myPendingInitializationLock.writeLock().unlock();
+    }
+    fireFileTypesChanged(new FileTypeEvent(this, fileType, null, fileTypeBean.name));
   }
 
   @Override
   @ApiStatus.Internal
   public void extensionRemoved(@NotNull FileTypeBean extension, @NotNull PluginDescriptor pluginDescriptor) {
+    if (withReadLock(() -> pendingFileTypes.containsKey(extension.name))) {
+      fireBeforeFileTypesChanged();
+      FileTypeBean pendingBean;
+      myPendingInitializationLock.writeLock().lock();
+      try {
+        pendingBean = pendingFileTypes.get(extension.name);
+        if (pendingBean != null) {
+          if (extension.implementationClass != null) {
+            pendingFileTypes.remove(extension.name);
+            pendingAssociations.removeAllAssociations(pendingBean);
+          }
+          else {
+            pendingBean.removeMatchers(extension.getMatchers());
+            for (FileNameMatcher matcher : extension.getMatchers()) {
+              pendingAssociations.removeAssociation(matcher, pendingBean);
+            }
+          }
+        }
+      }
+      finally {
+        myPendingInitializationLock.writeLock().unlock();
+      }
+      if (pendingBean != null) {
+        fireFileTypesChanged(null, null);
+        return;
+      }
+    }
     if (extension.implementationClass != null) {
       FileType fileType = findFileTypeByName(extension.name);
       if (fileType != null) {
@@ -364,6 +421,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
       stdFileType.matchers.removeAll(extension.getMatchers());
       for (FileNameMatcher matcher : extension.getMatchers()) {
         patternsTable.removeAssociation(matcher, stdFileType.getDescriptor());
+        initialAssociations.removeAssociation(matcher, stdFileType.fileType);
       }
       fireFileTypesChanged(stdFileType.fileType, null);
     });
@@ -496,10 +554,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
         continue;
       }
 
-      pendingFileTypes.put(bean.name, bean);
-      for (FileNameMatcher matcher : bean.getMatchers()) {
-        pendingAssociations.addAssociation(matcher, bean);
-      }
+      registerPendingFileType(bean);
     }
 
     // Register additional extensions for file types
@@ -514,6 +569,13 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
       for (FileNameMatcher matcher : bean.getMatchers()) {
         pendingAssociations.addAssociation(matcher, oldBean);
       }
+    }
+  }
+
+  private void registerPendingFileType(@NotNull FileTypeBean bean) {
+    pendingFileTypes.put(bean.name, bean);
+    for (FileNameMatcher matcher : bean.getMatchers()) {
+      pendingAssociations.addAssociation(matcher, bean);
     }
   }
 
@@ -545,7 +607,8 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   }
 
   private void instantiatePendingFileTypes() {
-    Collection<FileTypeBean> fileTypes = withReadLock(() -> new ArrayList<>(pendingFileTypes.values()));
+    Collection<FileTypeBean> fileTypes =
+      withReadLock(() -> pendingFileTypes.isEmpty() ? Collections.emptyList() : new ArrayList<>(pendingFileTypes.values()));
     for (FileTypeBean fileTypeBean : fileTypes) {
       mergeOrInstantiateFileTypeBean(fileTypeBean);
     }
@@ -558,14 +621,27 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
       if (type == null) {
         return getFileTypeOrUnknown(instantiateFileTypeBean(fileTypeBean));
       }
-      type.matchers.addAll(fileTypeBean.getMatchers());
-      for (FileNameMatcher matcher : fileTypeBean.getMatchers()) {
-        patternsTable.addAssociation(matcher, type.getDescriptor());
-      }
+      addBeanMatchers(type, fileTypeBean);
       return type.fileType;
     }
     finally {
       myPendingInitializationLock.writeLock().unlock();
+    }
+  }
+
+  /**
+   * Adds matchers of an extension-only {@code bean} to the registered {@code type}, except the ones the user removed from it.
+   * The caller holds the {@link #myPendingInitializationLock} write lock.
+   */
+  private void addBeanMatchers(@NotNull StandardFileType type, @NotNull FileTypeBean bean) {
+    type.matchers.addAll(bean.getMatchers());
+    List<FileNameMatcher> removedByUser = removedMappingTracker.getMappingsForFileType(type.fileType.getName());
+    for (FileNameMatcher matcher : bean.getMatchers()) {
+      if (removedByUser.contains(matcher)) {
+        continue;
+      }
+      patternsTable.addAssociation(matcher, type.getDescriptor());
+      initialAssociations.addAssociation(matcher, type.fileType);
     }
   }
 
@@ -579,10 +655,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
       // DCL
       StandardFileType type = standardFileTypes.get(fileTypeName);
       if (type != null) {
-        type.matchers.addAll(bean.getMatchers());
-        for (FileNameMatcher matcher : bean.getMatchers()) {
-          patternsTable.addAssociation(matcher, type.getDescriptor());
-        }
+        addBeanMatchers(type, bean);
         return type.getDescriptor();
       }
 
@@ -604,9 +677,10 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
         }
         if (fileType == null) {
           if (INSTANTIATED != null && !INSTANTIATED.add(fileTypeName)) {
-            throw new IllegalStateException("File type '" + fileTypeName + "' instantiated twice. Descriptor=" + bean.getPluginDescriptor() + "; fieldName=" + bean.fieldName + "." +
-                                            " Maybe adding this to the class '" + bean.implementationClass + "' will help: `private static final " +
-                                            bean.implementationClass + " INSTANCE = new " + bean.implementationClass + "()`");
+            throw new IllegalStateException("File types are singletons but '" + fileTypeName + "' was instantiated twice. " +
+                                            "Descriptor=" + bean.getPluginDescriptor() + "; fieldName=" + bean.fieldName + "." +
+                                            " Add static final instance field to the class '" + bean.implementationClass + "', like this: `private static final " +
+                                            bean.implementationClass + " INSTANCE = new " + bean.implementationClass + "()` to avoid double instantiation");
           }
           fileType = ApplicationManager.getApplication().instantiateClass(bean.implementationClass, bean.getPluginDescriptor());
         }
@@ -796,23 +870,55 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   public @NotNull FileType getFileTypeByFileName(@NotNull CharSequence fileName) {
     FileTypeBean pendingFileType = withReadLock(() -> pendingAssociations.findAssociatedFileType(fileName));
     if (pendingFileType != null) {
-      return getFileTypeOrUnknown(instantiateFileTypeBean(pendingFileType));
+      instantiateFileTypeBean(pendingFileType);
     }
     FileTypeWithDescriptor ftd = withReadLock(() -> patternsTable.findAssociatedFileType(fileName));
     return getFileTypeOrUnknown(ftd);
   }
 
+  /**
+   * True when {@code fileName} is Plain Text now and a Plain Text matcher that accepts it comes from the user,
+   * not from a plugin or default mapping.
+   */
+  @ApiStatus.Internal
+  public boolean isPlainTextReassignedByUser(@NotNull CharSequence fileName) {
+    if (getFileTypeByFileName(fileName) != PlainTextFileType.INSTANCE) return false;
+    return !withReadLock(() -> getUserPlainTextMatchers(fileName)).isEmpty();
+  }
+
+  /**
+   * Removes the user Plain Text matchers that accept {@code fileName}; plugin and default mappings stay.
+   */
   public void removePlainTextAssociationsForFile(@NotNull CharSequence fileName) {
     ThreadingAssertions.assertEventDispatchThread();
     SideEffectGuard.checkSideEffectAllowed(SideEffectGuard.EffectType.SETTINGS);
     myPendingInitializationLock.writeLock().lock();
     try {
-      makeFileTypesChange("removePlainTextAssociationsForFile("+fileName+")", () ->
-        patternsTable.removeAssociationsForFile(fileName, FileTypeWithDescriptor.allFor(PlainTextFileType.INSTANCE)));
+      makeFileTypesChange("removePlainTextAssociationsForFile(" + fileName + ")", () -> {
+        FileTypeWithDescriptor plainText = FileTypeWithDescriptor.allFor(PlainTextFileType.INSTANCE);
+        for (FileNameMatcher matcher : getUserPlainTextMatchers(fileName)) {
+          patternsTable.removeAssociation(matcher, plainText);
+        }
+      });
     }
     finally {
       myPendingInitializationLock.writeLock().unlock();
     }
+  }
+
+  /**
+   * Plain Text matchers that accept {@code fileName} and do not come from a plugin or default mapping.
+   * The caller holds {@link #myPendingInitializationLock}.
+   */
+  private @NotNull List<FileNameMatcher> getUserPlainTextMatchers(@NotNull CharSequence fileName) {
+    List<FileNameMatcher> initial = initialAssociations.getAssociations(PlainTextFileType.INSTANCE);
+    List<FileNameMatcher> result = new ArrayList<>();
+    for (FileNameMatcher matcher : patternsTable.getAssociations(FileTypeWithDescriptor.allFor(PlainTextFileType.INSTANCE))) {
+      if (matcher.acceptsCharSequence(fileName) && !initial.contains(matcher)) {
+        result.add(matcher);
+      }
+    }
+    return result;
   }
 
   @Override
@@ -845,6 +951,8 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
     //MAYBE RC: shouldn't we first check file.isValid() and return false eagerly?
     FileType temporarilyFixedFileType = getTemporarilyFixedFileType(virtualFile);
     if (temporarilyFixedFileType != null) return temporarilyFixedFileType.equals(requestedFileType);
+
+    instantiatePendingFileTypes();
 
     FileTypeOverrider[] overriders = fileTypeOverriderCache;
     if (overriders == null) {
@@ -969,6 +1077,8 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
     FileType temporarilyFixedFileType = getTemporarilyFixedFileType(file);
     if (temporarilyFixedFileType != null) return temporarilyFixedFileType;
 
+    instantiatePendingFileTypes();
+
     if (file instanceof VirtualFileWithAssignedFileType) {
       FileType fileType = ((VirtualFileWithAssignedFileType)file).getAssignedFileType();
       if (fileType != null) {
@@ -1051,8 +1161,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   public @NotNull FileTypeWithDescriptor getFileTypeWithDescriptorByExtension(@NotNull String extension) {
     FileTypeBean pendingFileType = withReadLock(() -> pendingAssociations.findByExtension(extension));
     if (pendingFileType != null) {
-      FileTypeWithDescriptor type = instantiateFileTypeBean(pendingFileType);
-      return type == null ? coreDescriptorFor(UnknownFileType.INSTANCE) : type;
+      instantiateFileTypeBean(pendingFileType);
     }
     FileTypeWithDescriptor descriptor = withReadLock(() -> patternsTable.findByExtension(extension));
     return descriptor == null ? coreDescriptorFor(UnknownFileType.INSTANCE) : descriptor;
@@ -1066,7 +1175,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
     Disposer.register(disposable, () -> doUnregisterFileType(type, pluginDescriptor));
   }
 
-  private void doRegisterFileType(FileType type, List<? extends FileNameMatcher> defaultAssociations) {
+  private void doRegisterFileType(@NotNull FileType type, @NotNull List<? extends FileNameMatcher> defaultAssociations) {
     PluginAdvertiserExtensionsStateService pluginAdvertiserExtensionsStateService =
       PluginAdvertiserExtensionsStateService.Companion.getInstance();
 
@@ -1201,7 +1310,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
 
   @Override
   public void fireBeforeFileTypesChanged() {
-    FileTypeEvent event = new FileTypeEvent(this, null, null);
+    FileTypeEvent event = new FileTypeEvent(this, null, null, null);
     ApplicationManager.getApplication().getMessageBus().syncPublisher(TOPIC).beforeFileTypesChanged(event);
   }
 
@@ -1224,9 +1333,52 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
   }
 
   private void fireFileTypesChanged(@Nullable FileType addedFileType, @Nullable FileType removedFileType) {
+    fireFileTypesChanged(new FileTypeEvent(this, addedFileType, removedFileType, null));
+  }
+
+  private void fireFileTypesChanged(@NotNull FileTypeEvent event) {
     detectionService.clearCaches();
     CachedFileType.clearCache();
-    ApplicationManager.getApplication().getMessageBus().syncPublisher(TOPIC).fileTypesChanged(new FileTypeEvent(this, addedFileType, removedFileType));
+    List<FileTypeEvent> deferred = myDeferredFileTypeEvents;
+    if (deferred == null) {
+      ApplicationManager.getApplication().getMessageBus().syncPublisher(TOPIC).fileTypesChanged(event);
+    }
+    else {
+      STD_FILE_TYPES_UPDATER.fileTypesChanged(event);
+      deferred.add(event);
+    }
+  }
+
+  /**
+   * Defers file type notifications until the token finishes.
+   * File type cache invalidation and legacy field updates remain immediate.
+   * Call this method in an EDT write action. Finish the token in a write action.
+   */
+  @ApiStatus.Internal
+  public @NotNull AccessToken deferFileTypesChanged() {
+    ThreadingAssertions.assertEventDispatchThread();
+    ThreadingAssertions.assertWriteAccess();
+    if (myDeferredFileTypeEvents != null) {
+      return AccessToken.EMPTY_ACCESS_TOKEN;
+    }
+    List<FileTypeEvent> deferred = new ArrayList<>();
+    myDeferredFileTypeEvents = deferred;
+    return AccessToken.create(() -> {
+      ThreadingAssertions.assertWriteAccess();
+      if (myDeferredFileTypeEvents != deferred) {
+        return;
+      }
+      myDeferredFileTypeEvents = null;
+      try {
+        FileTypeListener publisher = ApplicationManager.getApplication().getMessageBus().syncPublisher(TOPIC);
+        for (FileTypeEvent event : deferred) {
+          publisher.fileTypesChanged(event);
+        }
+      }
+      finally {
+        deferred.clear();
+      }
+    });
   }
 
   @Override
@@ -1602,7 +1754,7 @@ public class FileTypeManagerImpl extends FileTypeManagerEx implements Persistent
         result = new ConflictingFileTypeMappingTracker.ResolveConflictResult(newFtd, "", "", true);
       }
       else {
-        result = conflictingMappingTracker.warnAndResolveConflict(newMatcher, oldFtd, newFtd);
+        result = conflictingMappingTracker.warnAndResolveConflict(this, newMatcher, oldFtd, newFtd);
         if (oldFtd != null) {
           LOG.debug(newMatcher + " had a conflict between " + oldFtd + " and " + newFtd + " and the winner is ... ... ... " + result);
         }

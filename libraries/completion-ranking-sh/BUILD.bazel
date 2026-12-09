@@ -1,13 +1,15 @@
-load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
 
 ### auto-generated section `build intellij.libraries.completion.ranking.sh` start
-jvm_library(
+ij_plugin_module(
     name = "completion-ranking-sh",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.libraries.completion.ranking.sh",
+    packed_deps = ["@lib//:libraries-completion-ranking-sh-completion-ranking-sh"],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
@@ -16,27 +18,12 @@ jvm_library(
     exports = ["@lib//:libraries-completion-ranking-sh-completion-ranking-sh"],
     runtime_deps = ["@lib//:libraries-completion-ranking-sh-completion-ranking-sh"],
 )
-
-jvm_library(
-    name = "completion-ranking-sh_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.libraries.completion.ranking.sh",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-completion-ranking-sh-completion-ranking-sh"],
-    runtime_deps = [":completion-ranking-sh"],
-)
 ### auto-generated section `build intellij.libraries.completion.ranking.sh` end
 
 ### auto-generated section `iml intellij.libraries.completion.ranking.sh` start
-exports_files(
-    [
-        "intellij.libraries.completion.ranking.sh.iml",
-        "resources/intellij.libraries.completion.ranking.sh.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.completion.ranking.sh",
+    descriptors = ["resources/intellij.libraries.completion.ranking.sh.xml"],
+    target = "completion-ranking-sh",
 )
 ### auto-generated section `iml intellij.libraries.completion.ranking.sh` end

@@ -1,6 +1,7 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.gradle.multiplatformTests
 
+import com.intellij.gradle.testFramework.importing.GradleImportingTestCase
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.externalSystem.importing.ImportSpec
 import com.intellij.openapi.externalSystem.importing.ImportSpecBuilder
@@ -55,7 +56,6 @@ import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.tooling.core.KotlinToolingVersion
 import org.jetbrains.kotlin.tooling.core.isDev
-import org.jetbrains.plugins.gradle.importing.GradleImportingTestCase
 import org.junit.Assert
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -158,6 +158,9 @@ abstract class AbstractKotlinMppGradleImportingTest : GradleImportingTestCase(),
 
     final override val agpVersion: TestVersion<String>?
         get() = context.testProperties.agpVersion
+
+    override val isWarningsAllowed: Boolean
+        get() = true
 
     // Temporary hack allowing to reuse new test runner in selected smoke tests for runs on linux-hosts
     open val allowOnNonMac: Boolean = false

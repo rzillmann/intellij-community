@@ -11,11 +11,15 @@ import com.intellij.openapi.editor.SoftWrapModel;
 import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.event.DocumentListener;
+import com.intellij.openapi.editor.ex.DocumentText;
+import com.intellij.openapi.editor.ex.FoldingListener;
 import com.intellij.openapi.editor.ex.FoldingModelEx;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
+import com.intellij.openapi.editor.impl.FoldingModelImpl;
 import com.intellij.openapi.editor.impl.softwrap.mapping.IncrementalCacheUpdateEvent;
 import com.intellij.openapi.editor.impl.softwrap.mapping.SoftWrapParsingListener;
 import com.intellij.openapi.util.Segment;
+import com.intellij.openapi.util.TextRange;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.DocumentEventUtil;
 import org.jetbrains.annotations.ApiStatus;
@@ -67,12 +71,13 @@ public final class SoftWrapHelper {
   }
 
   public static int getEndOffsetUpperEstimate(@NotNull Editor editor,
-                                              @NotNull Document document,
+                                              @NotNull DocumentText document,
                                               @NotNull IncrementalCacheUpdateEvent event) {
-    int endOffsetUpperEstimate = EditorUtil.getNotFoldedLineEndOffset(editor, event.getMandatoryEndOffset());
-    int line = document.getLineNumber(endOffsetUpperEstimate);
-    if (line < document.getLineCount() - 1) {
-      endOffsetUpperEstimate = document.getLineStartOffset(line + 1);
+    int offset = event.getMandatoryEndOffset();
+    int endOffsetUpperEstimate = EditorUtil.getNotFoldedLineEndOffset(document, editor.getFoldingModel(), offset, false);
+    int line = document.lineNumber(endOffsetUpperEstimate);
+    if (line < document.lineCount() - 1) {
+      endOffsetUpperEstimate = document.lineStartOffset(line + 1);
     }
     return endOffsetUpperEstimate;
   }
@@ -108,6 +113,49 @@ public final class SoftWrapHelper {
     VisualPosition afterWrapPosition = editor.offsetToVisualPosition(offset, false, false);
     VisualPosition caretPosition = caret.getVisualPosition();
     return caretPosition.line == afterWrapPosition.line && caretPosition.column <= afterWrapPosition.column;
+  }
+
+  /**
+   * The offset, the old length and the new length of a document change.
+   */
+  public record DocumentChange(int offset, int oldLength, int newLength) {
+    public DocumentChange(@NotNull DocumentEvent event) {
+      this(event.getOffset(), event.getOldLength(), event.getNewLength());
+    }
+  }
+
+  /**
+   * Returns a range of the text after {@code change} that covers {@code region} and the new text of the change.
+   * Call it from {@link FoldingListener#beforeFoldRegionDisposed} during the change.
+   */
+  public static @NotNull TextRange getRangeAfterDocumentChange(
+    @NotNull FoldingModelImpl foldingModel,
+    @NotNull FoldRegion region,
+    @NotNull DocumentChange change
+  ) {
+    int startOffset = region.getStartOffset();
+    int endOffset = region.getEndOffset();
+    if (foldingModel.canReportRangeBeforeDocumentChange(region)) {
+      startOffset = moveOffsetThroughDocumentChange(startOffset, change);
+      endOffset = moveOffsetThroughDocumentChange(endOffset, change);
+    }
+    int newTextEndOffset = change.offset() + change.newLength();
+    return new TextRange(Math.min(startOffset, change.offset()), Math.max(endOffset, newTextEndOffset));
+  }
+
+  /**
+   * Moves {@code offset} of the text before {@code change} to the text after it.
+   * An offset inside the replaced text moves to the end of the new text.
+   */
+  private static int moveOffsetThroughDocumentChange(int offset, @NotNull DocumentChange change) {
+    int changeStart = change.offset();
+    if (offset <= changeStart) {
+      return offset;
+    }
+    if (offset >= changeStart + change.oldLength()) {
+      return offset + change.newLength() - change.oldLength();
+    }
+    return changeStart + change.newLength();
   }
 
   public static int coerceToValidOffset(int offset, Document document) {

@@ -15,35 +15,40 @@
  */
 package com.siyeh.ig.threading;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
+@AnalysisHostTest
 @SuppressWarnings("AtomicFieldUpdaterNotStaticFinal")
-public class AtomicFieldUpdaterNotStaticFinalInspectionTest extends LightJavaInspectionTestCase {
+public class AtomicFieldUpdaterNotStaticFinalInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new AtomicFieldUpdaterNotStaticFinalInspection());
 
+  @Test
   public void testSimple() {
-    doTest("import java.util.concurrent.atomic.AtomicLongFieldUpdater;" +
+    inspectionFixture.get().doTest("import java.util.concurrent.atomic.AtomicLongFieldUpdater;" +
            "class A {" +
            "  private volatile long l = 0;" +
            "  private AtomicLongFieldUpdater /*AtomicLongFieldUpdater field 'updater' is not declared 'static final'*/updater/**/ = AtomicLongFieldUpdater.newUpdater(A.class, \"l\");" +
            "}");
   }
 
+  @Test
   public void testNoWarning() {
-    doTest("import java.util.concurrent.atomic.AtomicLongFieldUpdater;" +
+    inspectionFixture.get().doTest("import java.util.concurrent.atomic.AtomicLongFieldUpdater;" +
            "class A {" +
            "  private volatile long l = 0;" +
            "  private static final AtomicLongFieldUpdater updater = AtomicLongFieldUpdater.newUpdater(A.class, \"l\");" +
            "}");
-  }
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new AtomicFieldUpdaterNotStaticFinalInspection();
   }
 }

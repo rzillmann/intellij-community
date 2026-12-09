@@ -1,6 +1,7 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.colors;
 
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.options.Scheme;
 import com.intellij.openapi.options.SchemeMetaInfo;
@@ -10,9 +11,12 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.awt.Color;
 import java.awt.Font;
+import java.util.HashSet;
+import java.util.Set;
 
 public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Scheme, SchemeMetaInfo {
 
@@ -28,13 +32,29 @@ public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Sch
     return getAttributes(key);
   }
 
-  @NotNull
-  Color getDefaultBackground();
-  @NotNull
-  Color getDefaultForeground();
+  /**
+   * Returns the font families that the text attributes of this scheme can have, see {@link TextAttributes#getFontFamilies()}.
+   * The set covers the attributes that the scheme defines and the attributes of its parent schemes.
+   * It can have values that no key has now, and it can leave out the default attributes of a key.
+   */
+  @ApiStatus.Internal
+  default @Unmodifiable Set<FontFamilies> getTextAttributesFontFamilies() {
+    Set<FontFamilies> result = new HashSet<>();
+    for (TextAttributesKey key : TextAttributesKey.getAllKeys()) {
+      TextAttributes attributes = getAttributes(key);
+      if (attributes != null && attributes.getFontFamilies() != null) {
+        result.add(attributes.getFontFamilies());
+      }
+    }
+    return Set.copyOf(result);
+  }
 
-  @Nullable
-  Color getColor(ColorKey key);
+  @NotNull Color getDefaultBackground();
+
+  @NotNull Color getDefaultForeground();
+
+  @Nullable Color getColor(ColorKey key);
+
   void setColor(ColorKey key, Color color);
 
   /**
@@ -49,16 +69,16 @@ public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Sch
    *
    * @return    font preferences to use
    */
-  @NotNull
-  FontPreferences getFontPreferences();
+  @NotNull FontPreferences getFontPreferences();
+
   void setFontPreferences(@NotNull FontPreferences preferences);
 
-  @NlsSafe
-  String getEditorFontName();
+  @NlsSafe String getEditorFontName();
 
   void setEditorFontName(String fontName);
 
   int getEditorFontSize();
+
   /**
    * Floating-point version of {@link #getEditorFontSize()}
    */
@@ -73,6 +93,7 @@ public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Sch
    * @see com.intellij.application.options.EditorFontsConstants
    */
   void setEditorFontSize(int fontSize);
+
   /**
    * Floating-point version of {@link #setEditorFontSize(int)}
    */
@@ -81,7 +102,7 @@ public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Sch
   }
 
   @NotNull
-  Font getFont(EditorFontType key);
+  Font getFont(@Nullable EditorFontType key);
 
   float getLineSpacing();
 
@@ -109,27 +130,38 @@ public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Sch
    */
   @NotNull
   FontPreferences getConsoleFontPreferences();
+
   void setConsoleFontPreferences(@NotNull FontPreferences preferences);
 
-  default void setUseEditorFontPreferencesInConsole() {}
-  default boolean isUseEditorFontPreferencesInConsole() {return false;}
+  default void setUseEditorFontPreferencesInConsole() {
+  }
 
-  default void setUseAppFontPreferencesInEditor() {}
-  default boolean isUseAppFontPreferencesInEditor() {return false;}
+  default boolean isUseEditorFontPreferencesInConsole() {
+    return false;
+  }
 
-  @NlsSafe
-  String getConsoleFontName();
+  default void setUseAppFontPreferencesInEditor() {
+  }
+
+  default boolean isUseAppFontPreferencesInEditor() {
+    return false;
+  }
+
+  @NlsSafe String getConsoleFontName();
 
   void setConsoleFontName(String fontName);
 
   int getConsoleFontSize();
+
   /**
    * Floating-point version of {@link #getConsoleFontSize()}
    */
   default float getConsoleFontSize2D() {
     return getConsoleFontSize();
   }
+
   void setConsoleFontSize(int fontSize);
+
   /**
    * Floating-point version of {@link #setConsoleFontSize(int)}
    */
@@ -138,6 +170,7 @@ public interface EditorColorsScheme extends Cloneable, TextAttributesScheme, Sch
   }
 
   float getConsoleLineSpacing();
+
   void setConsoleLineSpacing(float lineSpacing);
 
   void readExternal(Element parentNode);

@@ -46,7 +46,10 @@ import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.DslComponentProperty
 import com.intellij.ui.dsl.builder.IntelliJSpacingConfiguration
+import com.intellij.ui.dsl.builder.MAX_LINE_LENGTH_WORD_WRAP
 import com.intellij.ui.dsl.builder.VerticalComponentGap
+import com.intellij.ui.dsl.builder.components.DslLabel
+import com.intellij.ui.dsl.builder.components.DslLabelType
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.gridLayout.UnscaledGaps
 import com.intellij.ui.dsl.gridLayout.UnscaledGapsY
@@ -66,6 +69,7 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.Point
 import java.awt.Rectangle
 import java.awt.RenderingHints
 import java.awt.event.ActionEvent
@@ -112,7 +116,7 @@ internal class IterativeMergeFlowDelegate(
 
   private lateinit var descriptionLabel: JLabel
   private lateinit var resolveAutomaticallyButton: JButton
-  private lateinit var resolveStatusLabel: JLabel
+  private lateinit var resolveStatusLabel: ResolveStatusLabel
   private lateinit var reviewOrResolveButton: JButton
   private lateinit var acceptAndFinishButton: JButton
   private var resolveActionControllers: List<MergeResolveActionComponentController> = emptyList()
@@ -142,8 +146,8 @@ internal class IterativeMergeFlowDelegate(
       }
       acceptForResolution(resolution, SideAppliedFrom.BUTTON)
     }
-    table.toolTipTextProvider = { file ->
-      iterativeDataHolder.getMergeConflictModel(file)?.let {
+    table.toolTipTextProvider = { e ->
+      table.getBadgeFileAt(e.point)?.let { iterativeDataHolder.getMergeConflictModel(it) }?.let {
         VcsBundle.message("multiple.file.iterative.merge.tooltip", it.getResolvedChanges().size, it.getAllChanges().size)
       }
     }
@@ -181,20 +185,25 @@ internal class IterativeMergeFlowDelegate(
         }
       }.customize(UnscaledGapsY(top = 8, bottom = 4))
       row {
+        resolveActionControllers.forEach { controller ->
+          cell(controller.component)
+            .customize(UnscaledGaps(right = defaultSpacingConfiguration.segmentedButtonHorizontalGap))
+        }
+
+        // The status cell sets the gap to the right. Keep the default vertical gaps, so the row keeps its height.
+        val verticalGap = defaultSpacingConfiguration.verticalComponentGap
         resolveAutomaticallyButton =
           button(VcsBundle.message(if (isResolvingConflicts) "multiple.file.merge.dialog.progress.title.resolving.conflicts"
                                    else "multiple.file.iterative.merge.resolve.automatically"),
                  actionListener = { onResolveAutomaticallyClick() }).applyToComponent {
             icon = AllIcons.Diff.MagicResolve
-          }.align(AlignX.LEFT).component
+          }.customize(UnscaledGaps(top = verticalGap, bottom = verticalGap)).component
 
-        for (controller in resolveActionControllers) {
-          cell(controller.component)
-            .customize(UnscaledGaps(left = defaultSpacingConfiguration.segmentedButtonHorizontalGap))
-        }
-
-        resolveStatusLabel = label("")
+        resolveStatusLabel = cell(ResolveStatusLabel())
+          .align(Align.FILL)
           .resizableColumn()
+          .customize(UnscaledGaps(left = defaultSpacingConfiguration.segmentedButtonHorizontalGap,
+                                  right = defaultSpacingConfiguration.horizontalSmallGap))
           .component
         cell(createViewOptionsToolbar().component)
           .align(AlignX.RIGHT)
@@ -206,9 +215,9 @@ internal class IterativeMergeFlowDelegate(
       }.resizableRow()
     }.apply {
       // If the width is smaller than this, then buttons don't render properly
-      minimumSize = JBUI.size(550, 240)
+      minimumSize = JBUI.size(710, 240)
 
-      preferredSize = JBUI.size(850, if (files.size <= 6) 400 else 500)
+      preferredSize = JBUI.size(890, if (files.size <= 6) 400 else 500)
     }
   }
 
@@ -218,17 +227,7 @@ internal class IterativeMergeFlowDelegate(
       cell(JPanel()).resizableColumn()
       val closeAction = object : AbstractAction(CommonBundle.getCloseButtonText()) {
         override fun actionPerformed(e: ActionEvent) {
-          val hasPartiallyResolvedFiles = files.any {
-            val model = iterativeDataHolder.getMergeConflictModel(it) ?: return@any false
-            model.getResolvedChanges().isNotEmpty() && model.getUnresolvedChanges().isNotEmpty()
-          }
-          if (!hasPartiallyResolvedFiles || MessageDialogBuilder.yesNo(VcsBundle.message("multiple.file.iterative.merge.close.confirmation.title"),
-                                                                       VcsBundle.message("multiple.file.iterative.merge.close.confirmation.message"))
-              .yesText(VcsBundle.message("multiple.file.iterative.merge.close.confirmation.yes"))
-              .noText(VcsBundle.message("multiple.file.iterative.merge.close.confirmation.no"))
-              .ask(project)) {
-            onClose()
-          }
+          onClose()
         }
       }
       cell(DialogWrapper.createJButtonForAction(closeAction, rootPane))
@@ -385,9 +384,22 @@ internal class IterativeMergeFlowDelegate(
     }.build()
   }
 
+  override fun confirmClose(): Boolean {
+    val hasPartiallyResolvedFiles = files.any {
+      val model = iterativeDataHolder.getMergeConflictModel(it) ?: return@any false
+      model.getResolvedChanges().isNotEmpty() && model.getUnresolvedChanges().isNotEmpty()
+    }
+    return !hasPartiallyResolvedFiles ||
+           MessageDialogBuilder.yesNo(VcsBundle.message("multiple.file.iterative.merge.close.confirmation.title"),
+                                      VcsBundle.message("multiple.file.iterative.merge.close.confirmation.message"))
+             .yesText(VcsBundle.message("multiple.file.iterative.merge.close.confirmation.yes"))
+             .noText(VcsBundle.message("multiple.file.iterative.merge.close.confirmation.no"))
+             .ask(project)
+  }
+
   private fun TreeTable.installTableContextMenu() {
     val group = DefaultActionGroup().apply {
-      val (yoursLabel, theirsLabel) = MergeUIUtil.getYoursAndTheirsLabes(columnNames)
+      val [yoursLabel, theirsLabel] = MergeUIUtil.getYoursAndTheirsLabes(columnNames)
       add(object : DumbAwareAction(VcsBundle.message("multiple.file.iterative.merge.accept", yoursLabel)) {
         override fun actionPerformed(e: AnActionEvent) {
           acceptForResolution(MergeSession.Resolution.AcceptedYours, SideAppliedFrom.CONTEXT_MENU)
@@ -454,7 +466,6 @@ internal class IterativeMergeFlowDelegate(
 
   private fun clearAutoResolveStatus() {
     resolveStatusLabel.text = ""
-    resolveStatusLabel.isVisible = false
   }
 
   private fun onResolveAutomaticallyClick() {
@@ -503,7 +514,6 @@ internal class IterativeMergeFlowDelegate(
                                   totalUnresolved,
                                   filesWithUnresolved)
       }
-      resolveStatusLabel.isVisible = true
       updateButtonsState()
     }
   }
@@ -607,7 +617,7 @@ private fun TreeTable.createCellRenderer(
     }
 
     override fun doPaintFragmentBackground(g: Graphics2D, index: Int, bgColor: Color, x: Int, y: Int, width: Int, height: Int) {
-      val yOffset = JBUI.scale(6)
+      val yOffset = JBUI.scale(BADGE_VERTICAL_INSET)
       val badgeHeight = height - 2 * yOffset
       g.color = bgColor
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -632,7 +642,7 @@ private fun TreeTable.createCellRenderer(
                                                 null,
                                                 SimpleTextAttributes.STYLE_OPAQUE)
           // Pad to get the capsule look without having to worry about horizontal alignment
-          append("  ${extraText.value}  ", badgeAttrs)
+          append("  ${extraText.value}  ", badgeAttrs, BadgeFragmentTag)
         }
       }
 
@@ -643,11 +653,26 @@ private fun TreeTable.createCellRenderer(
   }
 }
 
+/**
+ * Returns the file whose badge capsule contains [point], or `null` if no capsule is there.
+ */
+private fun MergeConflictsTreeTable.getBadgeFileAt(point: Point): VirtualFile? {
+  if (getTreeFragmentTagAt(point) !== BadgeFragmentTag) return null
+  val row = rowAtPoint(point)
+  val rowBounds = getCellRect(row, 0, true)
+  val inset = JBUI.scale(BADGE_VERTICAL_INSET)
+  if (point.y < rowBounds.y + inset || point.y >= rowBounds.y + rowBounds.height - inset) return null
+  return MergeUIUtil.getFileAtRow(this, row)
+}
+
+private object BadgeFragmentTag
+
 private data class ColoredString(val value: @Nls String, val background: JBColor, val foreground: JBColor)
 private data class ButtonRectKey(val row: Int, val column: Int)
 
 private const val ROW_HEIGHT = 28
 private const val MIN_COLUMN_WIDTH = 160
+private const val BADGE_VERTICAL_INSET = 6
 
 private fun MergeConflictsTreeTable.installButtonRenderer(
   iterativeDataHolder: MergeConflictIterativeDataHolder,
@@ -797,6 +822,37 @@ private data class IterativeMergeDialogState(
   val allSelectedFilesResolved: Boolean,
   val allFilesResolvedAndReviewed: Boolean,
 )
+
+private class ResolveStatusLabel : JPanel(null) {
+  private val textPane = DslLabel(DslLabelType.LABEL).apply {
+    maxLineLength = MAX_LINE_LENGTH_WORD_WRAP
+  }
+
+  var text: @Nls String = ""
+    set(value) {
+      field = value
+      textPane.text = value
+      revalidate()
+      repaint()
+    }
+
+  init {
+    isOpaque = false
+    add(textPane)
+    putClientProperty(DslComponentProperty.VISUAL_PADDINGS, UnscaledGaps(top = 4, bottom = 4))
+  }
+
+  override fun doLayout() {
+    val textHeight = getTextHeight()
+    textPane.setBounds(0, (height - textHeight) / 2, width, textHeight)
+  }
+
+  private fun getTextHeight(): Int {
+    // The text pane wraps the text to its current width when it calculates the preferred height
+    textPane.setSize(width, textPane.height.coerceAtLeast(1))
+    return textPane.preferredSize.height
+  }
+}
 
 private class DisabledStateLayerUI(private val table: MergeConflictsTreeTable) : LayerUI<JComponent>() {
   override fun paint(g: Graphics, layer: JComponent) {

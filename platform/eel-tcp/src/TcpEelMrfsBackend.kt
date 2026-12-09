@@ -1,17 +1,18 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.eel.tcp
 
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.platform.eel.EelDescriptorWithInteractiveDeployment
-import com.intellij.platform.eel.EelMachineWithConnectionState
+import com.intellij.platform.eel.EelMachine
 import com.intellij.platform.eel.EelOsFamily
-import com.intellij.platform.util.annotations.paths.NioPath
+import com.intellij.platform.eel.nioFs.impl.EelMachineNioFsUriProvider
 import com.intellij.platform.eel.nioFs.impl.MultiRoutingFileSystemBackend
 import com.intellij.platform.eel.provider.getResolvedEelMachine
 import com.intellij.platform.eel.provider.utils.WindowsPathUtils
 import com.intellij.platform.ijent.community.impl.ijentFailSafeFileSystemApi
 import com.intellij.platform.ijent.community.impl.nio.IjentNioFileSystemProvider
 import com.intellij.platform.ijent.community.impl.nio.fs.IjentEphemeralRootAwareFileSystemProvider
+import com.intellij.platform.util.annotations.paths.NioPath
 import kotlinx.coroutines.CoroutineScope
 import java.net.URI
 import java.nio.file.FileStore
@@ -20,7 +21,7 @@ import java.nio.file.FileSystemAlreadyExistsException
 import java.util.concurrent.ConcurrentHashMap
 
 
-class TcpEelMrfsBackend(private val scope: CoroutineScope) : MultiRoutingFileSystemBackend {
+internal class TcpEelMrfsBackend(private val scope: CoroutineScope) : MultiRoutingFileSystemBackend {
   companion object {
     private val LOG = logger<TcpEelMrfsBackend>()
   }
@@ -50,7 +51,7 @@ class TcpEelMrfsBackend(private val scope: CoroutineScope) : MultiRoutingFileSys
   private fun createFilesystem(internalName: String, localFS: FileSystem, descriptor: TcpEelDescriptor): FileSystem {
     val localPath = localFS.getPath(descriptor.rootPathString)
 
-    val ijentUri = URI("ijent", "tcp", "/$internalName", null, null)
+    val ijentUri = getTcpNioFsUri(internalName)
     val ijentDefaultProvider = IjentNioFileSystemProvider.getInstance()
 
     try {
@@ -63,7 +64,7 @@ class TcpEelMrfsBackend(private val scope: CoroutineScope) : MultiRoutingFileSys
         scope,
         descriptor,
         checkIsIjentInitialized = if (descriptor is EelDescriptorWithInteractiveDeployment) {
-          { (descriptor.getResolvedEelMachine() as? EelMachineWithConnectionState)?.isConnected == true }
+          { descriptor.getResolvedEelMachine()?.isConnected == true }
         }
         else null,
       )
@@ -100,3 +101,15 @@ class TcpEelMrfsBackend(private val scope: CoroutineScope) : MultiRoutingFileSys
     return cache.values.flatMap { it.fileStores }
   }
 }
+
+internal class TcpEelMachineNioFsUriProvider : EelMachineNioFsUriProvider {
+  override fun getNioFsUri(machine: EelMachine): URI? {
+    if (machine !is TcpEelMachine && TcpEelPathParser.EP_NAME.extensionList.none { it.isInternalNameCompatible(machine.internalName) }) {
+      return null
+    }
+    return getTcpNioFsUri(machine.internalName)
+  }
+}
+
+private fun getTcpNioFsUri(internalName: String): URI =
+  URI("ijent", "tcp", "/$internalName", null, null)

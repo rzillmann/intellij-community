@@ -3,8 +3,7 @@ package org.jetbrains.kotlin.idea.compiler.configuration
 
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
-import com.intellij.openapi.application.runInEdt
-import com.intellij.openapi.application.runWriteAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
@@ -89,6 +88,17 @@ class KotlinJpsPluginSettings(project: Project) : BaseKotlinCompilerSettings<Jps
         @JvmStatic
         val jpsMaximumSupportedVersion: KotlinVersion = LanguageVersion.values().last().toKotlinVersion()
 
+        /**
+         * @return whether JPS can build with Kotlin [version] in the current IDE configuration.
+         * @see checkJpsVersion
+         */
+        @JvmStatic
+        fun isJpsVersionSupported(version: KotlinVersion): Boolean =
+            version in jpsMinimumSupportedVersion..jpsMaximumSupportedVersion && isCompilerAvailable(version)
+
+        private fun isCompilerAvailable(version: KotlinVersion): Boolean =
+            KotlinArtifactsDownloader.isBuildToolsApiEnabled(version) || KotlinArtifactsDownloader.isLegacyCompilerSupported(version)
+
         fun validateSettings(project: Project) {
             val jpsPluginSettings = getInstance(project)
 
@@ -151,6 +161,17 @@ class KotlinJpsPluginSettings(project: Project) : BaseKotlinCompilerSettings<Jps
                 )
             }
 
+            if (!isCompilerAvailable(parsedKotlinVersion)) {
+                return NewCompilerVersion(
+                    KotlinBasePluginBundle.message(
+                        "kotlin.jps.compiler.legacy.maximum.supported.version.not.satisfied",
+                        KotlinArtifactsDownloader.FIRST_VERSION_WITHOUT_LEGACY_COMPILER,
+                        jpsVersion,
+                        KotlinArtifactsDownloader.USE_BUILD_TOOLS_API_REGISTRY_KEY,
+                    )
+                )
+            }
+
             // There was a major bug because the `JavaVersion` enum was only defined until Java 25 and caused exceptions with
             // larger versions.
             // The K1 compiler (and up to Kotlin 2.1.10) uses this enum and will throw a compilation error if used with JDK 25+.
@@ -193,20 +214,16 @@ class KotlinJpsPluginSettings(project: Project) : BaseKotlinCompilerSettings<Jps
                 }
         }
 
-        fun supportedJpsVersion(
-            project: Project,
-            onUnsupportedVersion: (@Nls(capitalization = Nls.Capitalization.Sentence) String) -> Unit,
-        ): String? {
+        /**
+         * The project's JPS version to build with, after the checks of [checkJpsVersion].
+         * An outdated compiler version maps to [fallbackVersionForOutdatedCompiler].
+         */
+        fun supportedJpsVersion(project: Project): JpsVersionSupport = runReadActionBlocking {
             val version = jpsVersion(project)
-            return when (val error = checkJpsVersion(version, project, fromFile = true)) {
-                is OutdatedCompilerVersion -> fallbackVersionForOutdatedCompiler
-
-                is NewCompilerVersion, is ParsingError, is IncompatibleJdkVersion -> {
-                    onUnsupportedVersion(error.message)
-                    null
-                }
-
-                null -> version
+            when (val error = checkJpsVersion(version, project, fromFile = true)) {
+                is OutdatedCompilerVersion -> JpsVersionSupport.Supported(fallbackVersionForOutdatedCompiler)
+                is NewCompilerVersion, is ParsingError, is IncompatibleJdkVersion -> JpsVersionSupport.Unsupported(error.message)
+                null -> JpsVersionSupport.Supported(version)
             }
         }
 
@@ -222,11 +239,7 @@ class KotlinJpsPluginSettings(project: Project) : BaseKotlinCompilerSettings<Jps
             val instance = getInstance(project)
             val externalSystemIdValidated = validateExternalSystemId(externalSystemId)
             if (rawVersion == rawBundledVersion) {
-                runInEdt {
-                    runWriteAction {
-                        instance.setVersion(rawVersion, externalSystemIdValidated)
-                    }
-                }
+                instance.setVersion(rawVersion, externalSystemIdValidated)
                 return
             }
 
@@ -279,11 +292,9 @@ class KotlinJpsPluginSettings(project: Project) : BaseKotlinCompilerSettings<Jps
                 downloadKotlinJpsInBackground(project, version)
             }
 
-            runInEdt {
-                runWriteAction {
-                    instance.setVersion(version, externalSystemIdValidated)
-                }
-            }
+            // Set the version synchronously: the Gradle import handlers and the data services that run later
+            // in the same import read it.
+            instance.setVersion(version, externalSystemIdValidated)
         }
 
         private fun downloadKotlinJpsInBackground(project: Project, version: String) {
@@ -337,6 +348,15 @@ class ParsingError(message: @Nls(capitalization = Nls.Capitalization.Sentence) S
 class OutdatedCompilerVersion(message: @Nls(capitalization = Nls.Capitalization.Sentence) String) : UnsupportedJpsVersionError(message)
 class NewCompilerVersion(message: @Nls(capitalization = Nls.Capitalization.Sentence) String) : UnsupportedJpsVersionError(message)
 class IncompatibleJdkVersion(message: @Nls(capitalization = Nls.Capitalization.Sentence) String) : UnsupportedJpsVersionError(message)
+
+/**
+ * The result of the JPS version checks of [KotlinJpsPluginSettings.checkJpsVersion]:
+ * the version to build with, or the message that rejects the configured version.
+ */
+sealed interface JpsVersionSupport {
+    data class Supported(val version: String) : JpsVersionSupport
+    data class Unsupported(val message: @Nls(capitalization = Nls.Capitalization.Sentence) String) : JpsVersionSupport
+}
 
 @get:NlsSafe
 val JpsPluginSettings.versionWithFallback: String get() = version.ifEmpty { KotlinJpsPluginSettings.rawBundledVersion }

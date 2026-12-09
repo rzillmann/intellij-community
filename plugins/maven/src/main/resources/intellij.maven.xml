@@ -35,6 +35,7 @@
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.concurrency"/>
     <module name="intellij.platform.consoleView"/>
+    <module name="intellij.platform.consoleView.impl"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>
@@ -148,7 +149,6 @@
     <registryKey key="MAVEN.system.in.process" defaultValue="true"
                  description="Whether IDEA should use 'in-process' mode for interaction with Maven API"/>
 
-    <pathMacroContributor implementation="org.jetbrains.idea.maven.utils.MavenPathMacroContributor"/>
     <projectPathMacroContributor implementation="org.jetbrains.idea.maven.utils.MavenProjectPathMacroContributor"/>
     <buildProcess.parametersProvider implementation="org.jetbrains.idea.maven.utils.MavenBuildProcessParameterProvider"/>
     <customJavadocTagProvider implementation="org.jetbrains.idea.maven.javadoc.MojoClassAnnotationTagProvider"/>
@@ -162,7 +162,6 @@
     <externalSystemUnlinkedProjectAware implementation="org.jetbrains.idea.maven.project.MavenUnlinkedProjectAware"/>
     <externalSystemDependencyAnalyzer implementation="org.jetbrains.idea.maven.project.MavenDependencyAnalyzerExtension"/>
     <moduleBuilder builderClass="org.jetbrains.idea.maven.wizards.archetype.MavenArchetypeNewProjectWizard$Builder"/>
-    <!--<frameworkSupport implementation="org.jetbrains.idea.maven.wizards.MavenFrameworkSupportProvider"/>-->
     <moduleExtension implementation="org.jetbrains.idea.maven.importing.MavenSourceFoldersModuleExtension"/>
     <workspaceModel.customImlComponentNameContributor
       implementation="org.jetbrains.idea.maven.importing.MavenPomPathModuleServiceCustomImlComponentNameContributor"/>
@@ -445,6 +444,10 @@
                      bundle="messages.MavenConfigurableBundle"
                      groupKey="group.advanced.settings.maven"/>
 
+    <advancedSetting id="maven.delegate.run.resolve.workspace" default="true"
+                     bundle="messages.MavenConfigurableBundle"
+                     groupKey="group.advanced.settings.maven"/>
+
     <registryKey key="maven.dedicated.indexer.vmargs" defaultValue="-Xmx1024m"
                  description="Dedicated maven indexer VM arguments, restart maven server or IDEA after changing this parameter"/>
 
@@ -518,6 +521,9 @@
 
     <registryKey key="maven.server.use.custom.dependencies.resolver" defaultValue="true"
                  description="Use custom maven dependencies resolver to speed up dependency resolution"/>
+
+    <registryKey key="maven.server.rmi.parallelism" defaultValue="8"
+                 description="Maximal number of concurrent blocking RMI calls to one Maven server"/>
 
     <registryKey key="maven.server.generate.sources.for.aggregator.projects" defaultValue="true"
                  description="Generate sources for aggregator projects (instead of all projects) for better performance"/>
@@ -752,6 +758,7 @@
       implementation="org.jetbrains.idea.maven.importing.workspaceModel.LegacyToWorkspaceConfiguratorBridgeDynamic"/>
     <importing.workspaceConfigurator
       implementation="org.jetbrains.idea.maven.importing.workspaceModel.LegacyToWorkspaceConfiguratorBridgeStatic"/>
+    <importing.afterImportConfigurator implementation="org.jetbrains.idea.maven.importing.MavenEncodingPostTaskConfigurator"/>
     <importing.afterImportConfigurator implementation="org.jetbrains.idea.maven.importing.MavenShadeFacetGeneratePostTaskConfigurator"/>
     <importing.afterImportConfigurator implementation="org.jetbrains.idea.maven.importing.MavenShadeFacetRemapPostTaskConfigurator"/>
 
@@ -820,10 +827,12 @@
 
     <action id="Maven.DownloadAllSourcesAndDocs" class="org.jetbrains.idea.maven.project.actions.DownloadAllSourcesAndDocsAction"
             icon="AllIcons.Actions.Download">
+      <override-text place="GoToAction"/>
     </action>
 
     <action id="Maven.DownloadSelectedSourcesAndDocs" class="org.jetbrains.idea.maven.project.actions.DownloadSelectedSourcesAndDocsAction"
             icon="AllIcons.Actions.Download">
+      <override-text place="GoToAction"/>
     </action>
 
     <action id="Maven.DownloadSelectedSources" class="org.jetbrains.idea.maven.project.actions.DownloadSelectedSourcesAction"
@@ -933,7 +942,7 @@
       <add-to-group group-id="ExternalSystem.DependencyAnalyzer.UsagesTreeGroup"/>
     </action>
 
-    <group id="Maven.Internal" internal="true" popup="true">
+    <group id="Maven.Internal" internal="true" popup="true" searchable="false">
       <action id="Maven.PrintStatistics" class="org.jetbrains.idea.maven.internal.MavenShowReadStatisticsAction"/>
       <action id="Maven.ResetReadStatistic" class="org.jetbrains.idea.maven.internal.MavenResetStatisticsAction"/>
       <action id="Maven.Killall" class="org.jetbrains.idea.maven.internal.MavenKillallConnectors"/>
@@ -1049,10 +1058,6 @@
       <group id="Maven.CreateRunConfiguration" class="com.intellij.execution.actions.CreateAction"/>
       <separator/>
       <reference ref="Maven.TasksGroup"/>
-    </group>
-
-    <group id="Maven.RepositoryMenu" class="org.jetbrains.idea.maven.navigator.actions.RepositoryMenu" popup="true">
-      <action id="Maven.UpdateLocalIndex" class="org.jetbrains.idea.maven.navigator.actions.IndexUpdateAction"/>
     </group>
 
     <group id="Maven.GlobalProjectMenu" class="org.jetbrains.idea.maven.utils.actions.MavenActionGroup" popup="true"

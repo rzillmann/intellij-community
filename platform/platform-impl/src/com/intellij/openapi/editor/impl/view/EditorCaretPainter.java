@@ -3,10 +3,12 @@ package com.intellij.openapi.editor.impl.view;
 
 import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.CaretVisualAttributes;
-import com.intellij.openapi.editor.Document;
-import com.intellij.openapi.editor.EditorSettings;
 import com.intellij.openapi.editor.colors.EditorColors;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.impl.EditorImpl;
+import com.intellij.openapi.editor.impl.EditorStateSnapshot;
+import com.intellij.openapi.editor.impl.SettingsSnapshot;
 import com.intellij.openapi.editor.impl.caret.model.CaretCursor;
 import com.intellij.openapi.editor.impl.caret.model.CaretRectangle;
 import com.intellij.openapi.editor.impl.caret.model.CaretRepaintMetrics;
@@ -44,12 +46,10 @@ public final class EditorCaretPainter {
 
   private final EditorView myView;
   private final EditorImpl myEditor;
-  private final Document myDocument;
 
   public EditorCaretPainter(@NotNull EditorView myView) {
     this.myView = myView;
     this.myEditor = myView.getEditor();
-    this.myDocument = myView.getDocument();
   }
 
   void repaintCarets(@NotNull CaretCursor caretCursor) {
@@ -87,12 +87,22 @@ public final class EditorCaretPainter {
   }
 
   private final class Session {
+    private final EditorViewSnapshot myViewSnapshot;
+    private final DocumentText myDocument;
+    private final SettingsSnapshot mySettings;
+    private final EditorStateSnapshot myState;
+    private final EditorColorsScheme myColorsScheme;
     private final Graphics2D myGraphics;
     private final Insets myInsets;
     private final int myYShift;
     private final int myAscent;
 
     Session(Graphics2D graphics, int yShift) {
+      myViewSnapshot = myView.getPublishedSnapshot();
+      myDocument = myViewSnapshot.document();
+      mySettings = myEditor.getSettingsSnapshot();
+      myState = myEditor.getStateSnapshot();
+      myColorsScheme = myEditor.getColorsScheme();
       myInsets = myView.getInsets();
       myGraphics = graphics;
       myYShift = yShift;
@@ -101,8 +111,7 @@ public final class EditorCaretPainter {
 
     void paintCaret(CaretCursor caretCursor) {
       Graphics2D g = IdeBackgroundUtil.getOriginalGraphics(myGraphics);
-      EditorSettings settings = myEditor.getSettings();
-      Color caretColor = myEditor.getColorsScheme().getColor(EditorColors.CARET_COLOR);
+      Color caretColor = myColorsScheme.getColor(EditorColors.CARET_COLOR);
       if (caretColor == null) {
         caretColor = new JBColor(CARET_DARK, CARET_LIGHT);
       }
@@ -123,8 +132,8 @@ public final class EditorCaretPainter {
         CaretVisualAttributes.Shape shape = attr.getShape();
         switch (shape) {
           case DEFAULT -> {
-            if (myEditor.isInsertMode() != settings.isBlockCursor()) {
-              float lineWidth = JBUIScale.scale(attr.getWidth(settings.getLineCursorWidth())) * myEditor.getScale();
+            if (myState.isInsertMode() != mySettings.isBlockCursor()) {
+              float lineWidth = JBUIScale.scale(attr.getWidth(mySettings.getLineCursorWidth())) * myEditor.getScale();
               // fully cover extra character's pixel which can appear due to antialiasing
               // see IDEA-148843 for more details
               if (x > minX && lineWidth > 1) {
@@ -144,7 +153,7 @@ public final class EditorCaretPainter {
             // Don't draw if thickness is zero. This allows a plugin to "hide" carets, e.g. to visually emulate a block selection as a
             // selection rather than as multiple carets with discrete selections
             if (attr.getThickness() > 0) {
-              int barWidth = Math.max((int)(width * attr.getThickness()), JBUIScale.scale(settings.getLineCursorWidth()));
+              int barWidth = Math.max((int)(width * attr.getThickness()), JBUIScale.scale(mySettings.getLineCursorWidth()));
               if (!isRtl && x > minX && barWidth > 1 && barWidth < (width / 2)) x -= 1 / JBUIScale.sysScale(g);
               paintCaretBar(g, caret, isRtl ? x - barWidth : x, y, barWidth, caretHeight, isRtl);
               Shape savedClip = g.getClip();
@@ -189,8 +198,9 @@ public final class EditorCaretPainter {
         try {
           Color withedOpacity = withOpacity(ColorUtil.isDark(caretColor) ? CARET_LIGHT : CARET_DARK, opacity);
           int targetVisualColumn = caret.getVisualPosition().column - (isRtl ? 1 : 0);
-          for (var fragment : VisualLineFragmentsIterator.create(myView, caret.getVisualLineStart(), false)) {
-            if (fragment.getCurrentInlay() != null) {
+          var fragments = VisualLineFragmentsIterator.create(myView, myDocument, caret.getVisualLineStart(), false);
+          for (var fragment : fragments) {
+            if (fragment.getInlay() != null) {
               continue;
             }
             int startVisualColumn = fragment.getStartVisualColumn();
@@ -206,45 +216,45 @@ public final class EditorCaretPainter {
               break;
             }
           }
-          ComplexTextFragment.flushDrawingCache(g);
+          ComplexGlyphFragment.flushDrawingCache(g);
         } finally {
           config.restore();
         }
       }
     }
-  }
 
-  private void paintCaretBar(@NotNull Graphics2D g, @Nullable Caret caret, float x, float y, float w, float h, boolean isRtl) {
-    var old = g.getRenderingHint(RenderingHints.KEY_ANTIALIASING);
-    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-    boolean shouldDrawRtl = myDocument.getTextLength() > 0 &&
-                            caret != null &&
-                            !myView.getTextLayoutCache().getLineLayout(caret.getLogicalPosition().line).isLtr();
-    float radius = IslandsState.Companion.isEnabled() ? Math.min(w / 2, CARET_DIRECTION_MARK_SIZE) : 0.0f;
-    GeneralPath caretShape = new GeneralPath();
-    caretShape.moveTo(x, y + radius);
-    if (shouldDrawRtl && isRtl) {
-      caretShape.moveTo(x, y + CARET_DIRECTION_MARK_SIZE);
-      caretShape.lineTo(x - CARET_DIRECTION_MARK_SIZE, y);
-      caretShape.lineTo(x + radius, y);
-    } else {
-      caretShape.quadTo(x, y, x + radius, y);
-    }
-    if (shouldDrawRtl && !isRtl) {
-      caretShape.lineTo(x + w + CARET_DIRECTION_MARK_SIZE, y);
-      caretShape.lineTo(x + w, y + CARET_DIRECTION_MARK_SIZE);
-    } else {
-      caretShape.lineTo(x + w - radius, y);
-      caretShape.quadTo(x + w, y, x + w, y + radius);
-    }
-    caretShape.lineTo(x + w, y + h - radius);
-    caretShape.quadTo(x + w, y + h, x + w - radius, y + h);
-    caretShape.lineTo(x + radius, y + h);
-    caretShape.quadTo(x, y + h, x, y + h - radius);
-    caretShape.closePath();
-    g.fill(caretShape);
-    if (old != null) {
-      g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, old);
+    private void paintCaretBar(@NotNull Graphics2D g, @Nullable Caret caret, float x, float y, float w, float h, boolean isRtl) {
+      var old = g.getRenderingHint(RenderingHints.KEY_ANTIALIASING);
+      g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      boolean shouldDrawRtl = myDocument.length() > 0 &&
+                              caret != null &&
+                              !myView.getTextLayoutCache().getLineLayout(myViewSnapshot, caret.getLogicalPosition().line).isLtr();
+      float radius = IslandsState.Companion.isEnabled() ? Math.min(w / 2, CARET_DIRECTION_MARK_SIZE) : 0.0f;
+      GeneralPath caretShape = new GeneralPath();
+      caretShape.moveTo(x, y + radius);
+      if (shouldDrawRtl && isRtl) {
+        caretShape.moveTo(x, y + CARET_DIRECTION_MARK_SIZE);
+        caretShape.lineTo(x - CARET_DIRECTION_MARK_SIZE, y);
+        caretShape.lineTo(x + radius, y);
+      } else {
+        caretShape.quadTo(x, y, x + radius, y);
+      }
+      if (shouldDrawRtl && !isRtl) {
+        caretShape.lineTo(x + w + CARET_DIRECTION_MARK_SIZE, y);
+        caretShape.lineTo(x + w, y + CARET_DIRECTION_MARK_SIZE);
+      } else {
+        caretShape.lineTo(x + w - radius, y);
+        caretShape.quadTo(x + w, y, x + w, y + radius);
+      }
+      caretShape.lineTo(x + w, y + h - radius);
+      caretShape.quadTo(x + w, y + h, x + w - radius, y + h);
+      caretShape.lineTo(x + radius, y + h);
+      caretShape.quadTo(x, y + h, x, y + h - radius);
+      caretShape.closePath();
+      g.fill(caretShape);
+      if (old != null) {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, old);
+      }
     }
   }
 

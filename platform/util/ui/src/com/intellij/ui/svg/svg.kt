@@ -19,6 +19,7 @@ import com.intellij.ui.icons.CachedImageIcon
 import com.intellij.ui.icons.EMPTY_ICON
 import com.intellij.ui.icons.IconLoadMeasurer
 import com.intellij.ui.icons.IconReplacer
+import com.intellij.ui.icons.ImageDataLoaderStatisticsService
 import com.intellij.ui.icons.ImageWithShape
 import com.intellij.ui.icons.ReplaceableIcon
 import com.intellij.ui.icons.checkIconSize
@@ -62,7 +63,17 @@ val activeSvgCache: SvgCacheManager?
   get() = SvgCacheManager.svgCache?.takeIf { it.isActive() }
 
 interface SvgAttributePatcher {
+  /** Patches the attributes of each descendant of the root `<svg>` element. */
   fun patchColors(attributes: MutableMap<String, String>) {
+  }
+
+  /**
+   * Patches the attributes of the root `<svg>` element.
+   *
+   * The default does nothing. So a patcher that does not override this function keeps the root as the SVG file has it.
+   */
+  @Internal
+  fun patchRootAttributes(attributes: MutableMap<String, String>) {
   }
 }
 
@@ -117,7 +128,9 @@ fun loadSvgMaybeWithShape(
   }!!
 }
 
-internal fun colorPatcherDigestShim(colorPatcherProvider: SVGLoader.SvgElementColorPatcherProvider?): LongArray {
+/** The digest of [colorPatcherProvider], also for an older provider implementation that has no `digest`. */
+@Internal
+fun colorPatcherDigestShim(colorPatcherProvider: SVGLoader.SvgElementColorPatcherProvider?): LongArray {
   if (colorPatcherProvider == null) {
     return ArrayUtilRt.EMPTY_LONG_ARRAY
   }
@@ -259,6 +272,7 @@ internal inline fun loadAndCacheIfApplicable(path: String?,
 
     if (image != null) {
       val dataForShape = if (withShape) {
+        ImageDataLoaderStatisticsService.getInstance()?.svgParsedForShape()
         data ?: dataProvider()
       }
       else {
@@ -325,13 +339,15 @@ private fun renderAndCache(
 
 private fun renderImage(colorPatcher: SvgAttributePatcher?, data: ByteArray, scale: Float, path: String?, withShape: Boolean): ImageWithShape<BufferedImage> {
   val decodingStart = StartUpMeasurer.getCurrentTimeIfEnabled()
+  ImageDataLoaderStatisticsService.getInstance()?.svgParsedForRendering()
   val jsvgDocument = if (colorPatcher == null) {
     createJSvgDocument(data)
   }
   else {
-    createJSvgDocument(createXmlStreamReader(data), colorPatcher::patchColors)
+    createJSvgDocument(createXmlStreamReader(data), colorPatcher::patchColors, colorPatcher::patchRootAttributes)
   }
 
+  ImageDataLoaderStatisticsService.getInstance()?.svgRendered()
   val bufferedImage = renderSvg(scale = scale, path = path, document = jsvgDocument)
   if (decodingStart != -1L) {
     IconLoadMeasurer.svgDecoding.end(decodingStart)
@@ -445,9 +461,14 @@ private fun patchIconsWithColorPatcher(icon: Icon, colorPatcher: SVGLoader.SvgEl
 }
 
 /**
- * Creates a new icon with the low-level CachedImageIcon changing
+ * [icon] with each `CachedImageIcon` in it replaced by [cachedImageIconReplacer]; any other leaf icon by
+ * [otherIconReplacer], when it returns non-null.
  */
-internal fun replaceCachedImageIcons(icon: Icon, cachedImageIconReplacer: (CachedImageIcon) -> Icon): Icon? {
+internal fun replaceCachedImageIcons(
+  icon: Icon,
+  otherIconReplacer: (Icon) -> Icon? = { null },
+  cachedImageIconReplacer: (CachedImageIcon) -> Icon,
+): Icon? {
   if (icon is CachedImageIcon) {
     return cachedImageIconReplacer(icon)
   }
@@ -460,7 +481,7 @@ internal fun replaceCachedImageIcons(icon: Icon, cachedImageIconReplacer: (Cache
         icon is ReplaceableIcon -> icon.replaceBy(this)
         !checkIconSize(icon) -> EMPTY_ICON
         icon is CachedImageIcon -> cachedImageIconReplacer(icon)
-        else -> icon
+        else -> otherIconReplacer(icon) ?: icon
       }
     }
   }.replaceIcon(icon)

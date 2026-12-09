@@ -70,9 +70,9 @@ import com.jetbrains.python.psi.PyFile;
 import com.jetbrains.python.psi.PyFinallyPart;
 import com.jetbrains.python.psi.PyForStatement;
 import com.jetbrains.python.psi.PyFormattedStringElement;
+import com.jetbrains.python.psi.PyFromImportStatement;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyIfStatement;
-import com.jetbrains.python.psi.PyFromImportStatement;
 import com.jetbrains.python.psi.PyImportElement;
 import com.jetbrains.python.psi.PyImportStatement;
 import com.jetbrains.python.psi.PyKeywordArgument;
@@ -106,13 +106,13 @@ import com.jetbrains.python.psi.impl.PyPsiUtils;
 import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyUnionType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -122,6 +122,7 @@ import java.util.function.Predicate;
 /**
  * User : catherine
  */
+@ApiStatus.Internal
 public abstract class PyCompatibilityVisitor extends PyElementVisitor {
 
   private static final @NotNull Set<String> PYTHON2_PREFIXES = Sets.newHashSet("R", "U", "UR", "B", "BR");
@@ -515,7 +516,17 @@ public abstract class PyCompatibilityVisitor extends PyElementVisitor {
                                      node);
     }
 
-    highlightIncorrectArguments(node);
+    highlightIncorrectArguments(node.getArguments());
+  }
+
+  @Override
+  public void visitPyClass(@NotNull PyClass node) {
+    super.visitPyClass(node);
+
+    var superClassList = node.getSuperClassExpressionList();
+    if (superClassList != null) {
+      highlightIncorrectArguments(superClassList.getArguments());
+    }
   }
 
   @Override
@@ -682,14 +693,14 @@ public abstract class PyCompatibilityVisitor extends PyElementVisitor {
                                    node);
   }
 
-  private void highlightIncorrectArguments(@NotNull PyCallExpression callExpression) {
+  private void highlightIncorrectArguments(PyExpression @NotNull [] arguments) {
     final Set<String> keywordArgumentNames = new HashSet<>();
 
     boolean seenKeywordArgument = false;
     boolean seenKeywordContainer = false;
     boolean seenPositionalContainer = false;
 
-    for (PyExpression argument : callExpression.getArguments()) {
+    for (PyExpression argument : arguments) {
       if (argument instanceof PyKeywordArgument) {
         final String keyword = ((PyKeywordArgument)argument).getKeyword();
 
@@ -745,7 +756,7 @@ public abstract class PyCompatibilityVisitor extends PyElementVisitor {
     }
 
     /* check for trailing comma */
-    PyExpression lastArg = ContainerUtil.getLastItem(Arrays.asList(callExpression.getArguments()));
+    PyExpression lastArg = ArrayUtil.getLastElement(arguments);
     if (lastArg instanceof PyStarArgument) {
       PsiElement sibling = PyPsiUtils.getNextNonWhitespaceSibling(lastArg);
       if (sibling != null && sibling.getNode().getElementType() == PyTokenTypes.COMMA) {

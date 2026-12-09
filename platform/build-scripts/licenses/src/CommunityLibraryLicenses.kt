@@ -44,7 +44,7 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   androidDependency("Android Layout Library", libraryName = "layoutlib"),
 
-  LibraryLicense("Android libwebp library", libraryName = "libwebp.jar", url = "https://github.com/webmproject/libwebp", version = LibraryLicense.CUSTOM_REVISION)
+  LibraryLicense("Android libwebp library", libraryName = "libwebp", url = "https://github.com/webmproject/libwebp", version = LibraryLicense.CUSTOM_REVISION)
     .newBsd("https://github.com/webmproject/libwebp/blob/main/COPYING"),
 
   androidDependency("Android Studio Platform", libraryName = "studio-platform"),
@@ -332,7 +332,7 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .mit("https://github.com/cucumber/cucumber-jvm/blob/main/LICENSE")
     .suppliedByOrganizations("SmartBear Software"),
 
-  LibraryLicense("Cucumber-Groovy", libraryName = "cucumber-groovy", url = "https://github.com/cucumber/cucumber-jvm/")
+  LibraryLicense("Cucumber-Groovy", libraryName = "cucumber-groovy-lib", url = "https://github.com/cucumber/cucumber-jvm/")
     .mit("https://github.com/cucumber/cucumber-jvm/blob/main/LICENSE")
     .suppliedByOrganizations("SmartBear Software"),
 
@@ -341,7 +341,7 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .suppliedByOrganizations("SmartBear Software"),
 
   LibraryLicense("dbus-java", libraryName = "dbus-java", url = "https://github.com/hypfvieh/dbus-java")
-    .mit("https://github.com/hypfvieh/dbus-java/blob/dbus-java-parent-4.2.1/LICENSE")
+    .mit("https://github.com/hypfvieh/dbus-java/blob/dbus-java-parent-5.2.2/LICENSE")
     .suppliedByPersons("David M. <hypfvieh@googlemail.com>"),
 
   LibraryLicense("debugpy", version = LibraryLicense.CUSTOM_REVISION, attachedTo="intellij.python", url = "https://github.com/microsoft/debugpy")
@@ -585,7 +585,7 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .suppliedByPersons("Asami Tomoharu", "Murata Makoto", "Kohsuke Kawaguchi"),
 
   LibraryLicense("Jackson", libraryName = "jackson", url = "https://github.com/FasterXML/jackson")
-    .additionalLibraryNames("jackson3", "jackson-core-3")
+    .additionalLibraryNames("jackson3")
     .apache("https://github.com/FasterXML/jackson-core/blob/2.14/LICENSE")
     .suppliedByPersons("Tatu Saloranta", "Christopher Currie", "Paul Brown"),
 
@@ -599,7 +599,7 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .suppliedByPersons("Tatu Saloranta", "Christopher Currie", "Paul Brown"),
 
   LibraryLicense("Jackson Databind", libraryName = "jackson-databind", url = "https://github.com/FasterXML/jackson-databind")
-    .additionalLibraryNames("jackson3-databind", "jackson-databind-3")
+    .additionalLibraryNames("jackson3-databind")
     .apache("https://github.com/FasterXML/jackson-databind/blob/2.16/LICENSE")
     .suppliedByPersons("Tatu Saloranta", "Christopher Currie", "Paul Brown"),
 
@@ -928,6 +928,38 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   LibraryLicense("Kotlin reflection library", libraryName = "kotlin-reflect", url = "https://github.com/JetBrains/kotlin")
     .apache("https://github.com/JetBrains/kotlin/blob/master/license/LICENSE.txt")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-core-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-krpc-client-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-krpc-core-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-krpc-logging-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-krpc-serialization-core-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-krpc-serialization-protobuf-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-krpc-server-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
+  LibraryLicense("Kotlin RPC", libraryName = "kotlinx-rpc-utils-jvm", url = "https://github.com/Kotlin/kotlinx-rpc")
+    .apache("https://github.com/Kotlin/kotlinx-rpc/blob/main/LICENSE")
     .suppliedByOrganizations(Suppliers.JETBRAINS),
 
   LibraryLicense("Kotlin Standard Library", libraryName = "kotlin-stdlib", url = "https://github.com/JetBrains/kotlin")
@@ -1488,19 +1520,14 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   jetbrainsLibrary("completion-ranking-python-with-full-line"),
   jetbrainsLibrary("completion-ranking-scala-exp"),
   jetbrainsLibrary("completion-ranking-sh"),
-  jetbrainsLibrary("debugger-agent"),
   jetbrainsLibrary("debugger-memory-agent"),
   jetbrainsLibrary("diogen-analysis"),
   jetbrainsLibrary("download-pgp-verifier"),
-  jetbrainsLibrary("file-prediction-model"),
   jetbrainsLibrary("find-action-model"),
-  jetbrainsLibrary("find-action-model-experimental"),
   jetbrainsLibrary("find-all-model-experimental"),
   jetbrainsLibrary("find-classes-model"),
-  jetbrainsLibrary("find-classes-model-experimental"),
   jetbrainsLibrary("find-ec-model-experimental"),
   jetbrainsLibrary("find-file-model"),
-  jetbrainsLibrary("find-file-model-experimental"),
   jetbrainsLibrary("git-learning-project"),
   jetbrainsLibrary("jetbrains.ai.completion.trigger.nes.polyglot"),
     jetbrainsLibrary("jetbrains.compose.components.ui.tooling.preview.desktop"),
@@ -1514,37 +1541,41 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     jetbrainsLibrary("jetbrains.mlapi.catboost"),
     jetbrainsLibrary("jetbrains.mlapi.catboost.shadow.need.slf4j"),
     jetbrainsLibrary("jetbrains.mlapi.core"),
-    jetbrainsLibrary("jetbrains.patronus.codeowners.lib.ownership"),
+    jetbrainsLibrary("jetbrains.patronus.codeowners.lib.core"),
+    jetbrainsLibrary("jetbrains.patronus.codeowners.lib.serialization"),
     jetbrainsLibrary("jshell-frontend"),
     jetbrainsLibrary("jvm-native-trusted-roots"),
     jetbrainsLibrary("kotlin-gradle-plugin-idea"),
     jetbrainsLibrary("kotlin-gradle-plugin-idea-browser-debug"),
     jetbrainsLibrary("kotlin-gradle-plugin-idea-proto"),
-    jetbrainsLibrary("kotlin-script-runtime"),
     jetbrainsLibrary("kotlin-test"),
     jetbrainsLibrary("kotlin-test-junit5"),
     jetbrainsLibrary("kotlin-tooling-core"),
     jetbrainsLibrary("kotlinc.allopen-compiler-plugin"),
-    jetbrainsLibrary("kotlinc.analysis-api"),
-    jetbrainsLibrary("kotlinc.analysis-api-impl-base"),
-    jetbrainsLibrary("kotlinc.analysis-api-k2"),
-    jetbrainsLibrary("kotlinc.analysis-api-platform-interface"),
     jetbrainsLibrary("kotlinc.assignment-compiler-plugin"),
     jetbrainsLibrary("kotlinc.compose-compiler-plugin"),
     jetbrainsLibrary("kotlinc.js-plain-objects-compiler-plugin"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-fir-diagnostics"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-implementation"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-implementation-cli-options"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-implementation-light-classes"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-platform-interface"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-scripting-support"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-surface"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-syntax-implementation"),
+    jetbrainsLibrary("kotlinc.kotlin-analysis-api-syntax-surface"),
+    jetbrainsLibrary("kotlinc.kotlin-build-common"),
     jetbrainsLibrary("kotlinc.kotlin-build-tools-api"),
+    jetbrainsLibrary("kotlinc.kotlin-build-tools-api-jps"),
     jetbrainsLibrary("kotlinc.kotlin-build-tools-cri-impl"),
     jetbrainsLibrary("kotlinc.kotlin-build-tools-impl"),
-    jetbrainsLibrary("kotlinc.kotlin-compiler-cli"),
-    jetbrainsLibrary("kotlinc.kotlin-compiler-common"),
-    jetbrainsLibrary("kotlinc.kotlin-compiler-fir"),
-    jetbrainsLibrary("kotlinc.kotlin-compiler-ir"),
     jetbrainsLibrary("kotlinc.kotlin-compiler-tests"),
+    jetbrainsLibrary("kotlinc.kotlin-daemon-client"),
     jetbrainsLibrary("kotlinc.kotlin-dataframe-compiler-plugin"),
     jetbrainsLibrary("kotlinc.kotlin-dist"),
     jetbrainsLibrary("kotlinc.kotlin-gradle-statistics"),
-    jetbrainsLibrary("kotlinc.kotlin-jps-common"),
     jetbrainsLibrary("kotlinc.kotlin-jps-plugin-classpath"),
+    jetbrainsLibrary("kotlinc.kotlin-main-kts"),
     jetbrainsLibrary("kotlinc.kotlin-objcexport-header-generator"),
     jetbrainsLibrary("kotlinc.kotlin-script-runtime"),
     jetbrainsLibrary("kotlinc.kotlin-scripting-common"),
@@ -1554,12 +1585,10 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     jetbrainsLibrary("kotlinc.kotlin-swift-export"),
     jetbrainsLibrary("kotlinc.kotlinx-serialization-compiler-plugin"),
     jetbrainsLibrary("kotlinc.lombok-compiler-plugin"),
-    jetbrainsLibrary("kotlinc.low-level-api-fir"),
     jetbrainsLibrary("kotlinc.noarg-compiler-plugin"),
     jetbrainsLibrary("kotlinc.parcelize-compiler-plugin"),
     jetbrainsLibrary("kotlinc.sam-with-receiver-compiler-plugin"),
     jetbrainsLibrary("kotlinc.scripting-compiler-plugin"),
-    jetbrainsLibrary("kotlinc.symbol-light-classes"),
     jetbrainsLibrary("kotlinx-collections-immutable"),
     jetbrainsLibrary("kotlinx-coroutines-debug"),
     jetbrainsLibrary("ml-completion-prev-exprs-models"),

@@ -6,7 +6,7 @@ import io.opentelemetry.api.trace.Span
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.CompilationContext
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSpec
+import org.jetbrains.intellij.build.dev.LayoutAssetSpec
 import org.jetbrains.intellij.build.io.ZipArchiver
 import org.jetbrains.intellij.build.io.archiveDir
 import org.jetbrains.intellij.build.io.writeNewZipWithoutIndex
@@ -22,10 +22,10 @@ import kotlin.io.path.exists
 const val BUILT_IN_HELP_MODULE_NAME: String = "intellij.builtInHelp"
 
 /**
- * The dev distribution omits the help assets jar. A `HelpIndexer` run builds it from `help/plugin-resources`, which only
+ * The distribution omits the help assets jar. A `HelpIndexer` run builds it from `help/plugin-resources`, which only
  * a help build fills, and only the non-bundled plugin step builds this plugin.
  */
-private val HELP_ASSETS_DEV_SPEC: DevPluginLayoutAssetSpec = DevPluginLayoutAssetSpec.OMITTED
+private val HELP_ASSETS_DEV_SPEC: LayoutAssetSpec = LayoutAssetSpec.OMITTED
 
 internal fun buildHelpPlugin(pluginVersion: String, context: BuildContext): Pair<PluginLayout, String>? {
   val productName = context.applicationInfo.fullProductName
@@ -35,8 +35,8 @@ internal fun buildHelpPlugin(pluginVersion: String, context: BuildContext): Pair
     return null
   }
 
-  val pluginXml = pluginXml(pluginVersion, context)
-  return PluginLayout.pluginAutoWithCustomDirName(BUILT_IN_HELP_MODULE_NAME) { spec ->
+  val pluginXml = helpPluginXml(pluginVersion, context.buildNumber, productName)
+  return PluginLayout.pluginWithCustomLayout(BUILT_IN_HELP_MODULE_NAME) { spec ->
     val productLowerCase = productName.replace(' ', '-').lowercase()
     spec.mainJarName = "$productLowerCase-help.jar"
     spec.directoryName = "${productName.replace(" ", "")}Help"
@@ -61,8 +61,7 @@ internal fun buildHelpPlugin(pluginVersion: String, context: BuildContext): Pair
   } to pluginXml
 }
 
-private fun pluginXml(version: String, context: BuildContext): String {
-  val productName = context.applicationInfo.fullProductName
+internal fun helpPluginXml(version: String, buildNumber: String, productName: String): String {
   val productLowerCase = productName.replace(" ", "-").lowercase()
   val pluginId = "bundled-$productLowerCase-help"
   val pluginName = "$productName Help"
@@ -72,19 +71,36 @@ private fun pluginXml(version: String, context: BuildContext): String {
   <name>$pluginName</name>
   <id>$pluginId</id>
   <version>$version</version>
-  <idea-version since-build="${version.substring(0, version.lastIndexOf('.'))}"/>
+  <idea-version since-build="$buildNumber"/>
   <vendor>JetBrains</vendor>
   <description>$productName Web Help for offline use: when help is invoked, pages are delivered via built-in Web server. In the plugin settings (Settings | Tools | $productName Help), you can opt to always use built-in help, even when Internet connection is available.</description>
 
   <depends>$productModuleDep</depends>
   <dependencies>
+    <module name="intellij.libraries.jackson3"/>
+    <module name="intellij.libraries.jackson3.databind"/>
+    <module name="intellij.libraries.jackson3.module.kotlin"/>
+    <module name="intellij.libraries.jaxb"/>
+    <module name="intellij.libraries.jsoup"/>
+    <module name="intellij.libraries.kotlinx.coroutines.core"/>
     <module name="intellij.libraries.lucene.common"/>
+    <module name="intellij.libraries.netty.buffer"/>
+    <module name="intellij.libraries.netty.codec.http"/>
+    <module name="intellij.platform.builtInServer.impl"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.credentialStore"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.util.netty"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.util.ex"/>
   </dependencies>
   <resource-bundle>messages.BuiltInHelpBundle</resource-bundle>
 
   <extensions defaultExtensionNs="com.intellij">
-      <applicationService serviceInterface="com.intellij.openapi.help.HelpManager" overrides="true"
-                          serviceImplementation="com.jetbrains.builtInHelp.BuiltInHelpManager" order="last"/>
+      <helpTargetProvider implementation="com.jetbrains.builtInHelp.BuiltInHelpManager"/>
       <httpRequestHandler implementation="com.jetbrains.builtInHelp.HelpSearchRequestHandler"/>
       <httpRequestHandler implementation="com.jetbrains.builtInHelp.HelpContentRequestHandler"/>
       <applicationConfigurable instance="com.jetbrains.builtInHelp.settings.SettingsPage"

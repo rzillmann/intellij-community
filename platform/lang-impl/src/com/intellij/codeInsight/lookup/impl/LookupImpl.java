@@ -40,6 +40,7 @@ import com.intellij.codeInsight.template.impl.actions.NextVariableAction;
 import com.intellij.codeWithMe.ClientId;
 import com.intellij.featureStatistics.FeatureUsageTracker;
 import com.intellij.ide.PowerSaveMode;
+import com.intellij.ide.lightEdit.LightEdit;
 import com.intellij.internal.statistic.service.fus.collectors.UIEventLogger;
 import com.intellij.lang.LangBundle;
 import com.intellij.lang.Language;
@@ -57,6 +58,7 @@ import com.intellij.openapi.actionSystem.IdeActions;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.NonBlockingReadAction;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.client.ClientProjectSession;
@@ -67,7 +69,6 @@ import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorModificationUtilEx;
 import com.intellij.openapi.editor.ScrollType;
 import com.intellij.openapi.editor.colors.FontPreferences;
-import com.intellij.openapi.editor.colors.impl.FontPreferencesImpl;
 import com.intellij.openapi.editor.event.CaretEvent;
 import com.intellij.openapi.editor.event.CaretListener;
 import com.intellij.openapi.editor.event.DocumentEvent;
@@ -186,7 +187,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
   private final List<PrefixChangeListener> myPrefixChangeListeners = ContainerUtil.createLockFreeCopyOnWriteList();
   private final LookupPreview myPreview = new LookupPreview(this);
   // keeping our own copy of editor's font preferences, which can be used in non-EDT threads (to avoid race conditions)
-  private final FontPreferences myFontPreferences = new FontPreferencesImpl();
+  private final FontPreferences myFontPreferences;
 
   private final long myCreatedTimestamp;
   private final ClientProjectSession mySession;
@@ -237,7 +238,7 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     this.editor = InjectedLanguageEditorUtil.getTopLevelEditor(editor);
     myArranger = arranger;
     myPresentableArranger = arranger;
-    this.editor.getColorsScheme().getFontPreferences().copyTo(myFontPreferences);
+    myFontPreferences = this.editor.getColorsScheme().getFontPreferences().getSnapshot();
 
     DaemonCodeAnalyzer.getInstance(session.getProject()).disableUpdateByTimer(this);
 
@@ -772,6 +773,8 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
     Project project = actionContext.project();
     ModCommand command = wrapper.getCachedCommand(finalActionContext, insertionContext);
     if (command == null) {
+      // the text typed into the open lookup may be uncommitted yet
+      PsiDocumentManager.getInstance(project).commitAllDocuments();
       command = ProgressManager.getInstance().runProcessWithProgressSynchronously(
         () -> ReadAction.nonBlocking(
           () -> DumbModeAccessType.RELIABLE_DATA_ONLY.ignoreDumbMode(
@@ -1342,9 +1345,13 @@ public class LookupImpl extends LightweightHint implements LookupEx, Disposable,
           .withSelection(TextRange.create(start, actionContext.offset()));
         long stamp = file.getFileDocument().getModificationStamp();
         // Cache current item result
-        ReadAction.nonBlocking(
+        NonBlockingReadAction<?> action = ReadAction.nonBlocking(
           () -> wrapper.computeCommand(finalActionContext, ModCompletionItem.DEFAULT_INSERTION_CONTEXT))
-          .withDocumentsCommitted(getProject())
+          .withDocumentsCommitted(getProject());
+        if (!LightEdit.owns(getProject())) {
+          action = action.inSmartMode(getProject());
+        }
+        action
           .expireWith(this)
           .expireWhen(() -> stamp != finalActionContext.file().getFileDocument().getModificationStamp())
           .submit(AppExecutorUtil.getAppExecutorService());

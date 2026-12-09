@@ -25,6 +25,7 @@ internal class CustomWrapOnlyRecalculationManager(
   private var isDocumentUpdateInProgress: Boolean = false
   private var documentUpdateStartOffset: Int = -1
   private var documentUpdateEndOffset: Int = -1
+  private var documentUpdateChange: SoftWrapHelper.DocumentChange? = null
 
   private var isFoldingUpdateInProgress: Boolean = false
   private val deferredFoldRegions: MutableList<Segment> = ArrayList()
@@ -92,6 +93,7 @@ internal class CustomWrapOnlyRecalculationManager(
     SoftWrapHelper.removeCustomWrapsFromMoveInsertionSource(editor.customWrapModel, storage, event)
     documentUpdateStartOffset = event.offset
     documentUpdateEndOffset = event.offset + event.newLength
+    documentUpdateChange = SoftWrapHelper.DocumentChange(event)
   }
 
   override fun documentChanged(event: DocumentEvent) {
@@ -99,6 +101,7 @@ internal class CustomWrapOnlyRecalculationManager(
       return
     }
     isDocumentUpdateInProgress = false
+    documentUpdateChange = null
     val cacheUpdateEvent = IncrementalCacheUpdateEvent(
       coerceToValidOffset(documentUpdateStartOffset, event.document),
       coerceToValidOffset(documentUpdateEndOffset, event.document),
@@ -114,10 +117,24 @@ internal class CustomWrapOnlyRecalculationManager(
     recalculate("bulk document update finished")
   }
 
+  override fun onFontStyleChanged(startOffset: Int, endOffset: Int) {
+    // custom wraps do not depend on the text width
+  }
+
+  override fun onTextWidthsChanged() {
+    // custom wraps do not depend on the text width
+  }
+
+  override fun onHighlighterRepaint(endOffset: Int) {
+    // custom wraps do not depend on the text width
+  }
+
   override fun beforeFoldRegionDisposed(region: FoldRegion) {
-    if (isDocumentUpdateInProgress && !isBulkDocumentUpdateInProgress.getAsBoolean()) {
-      documentUpdateStartOffset = minOf(documentUpdateStartOffset, region.startOffset)
-      documentUpdateEndOffset = maxOf(documentUpdateEndOffset, region.endOffset)
+    val change = documentUpdateChange
+    if (change != null && !isBulkDocumentUpdateInProgress.getAsBoolean()) {
+      val range = SoftWrapHelper.getRangeAfterDocumentChange(editor.foldingModel, region, change)
+      documentUpdateStartOffset = minOf(documentUpdateStartOffset, range.startOffset)
+      documentUpdateEndOffset = maxOf(documentUpdateEndOffset, range.endOffset)
     }
   }
 

@@ -22,7 +22,8 @@ import com.intellij.terminal.tests.reworked.util.outputPattern
 import com.intellij.terminal.tests.reworked.util.updateContent
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.common.timeoutRunBlocking
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.util.asDisposable
 import com.intellij.util.containers.DisposableWrapperList
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ import org.jetbrains.plugins.terminal.session.ShellName
 import org.jetbrains.plugins.terminal.session.TerminalGridSize
 import org.jetbrains.plugins.terminal.session.TerminalStartupOptions
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
+import org.jetbrains.plugins.terminal.session.impl.dto.TerminalGridGeometryDto
 import org.jetbrains.plugins.terminal.util.terminalProjectScope
 import org.jetbrains.plugins.terminal.view.TerminalOffset
 import org.jetbrains.plugins.terminal.view.TerminalOutputModel
@@ -48,9 +50,7 @@ import org.jetbrains.plugins.terminal.view.TerminalOutputModelsSet
 import org.jetbrains.plugins.terminal.view.TerminalSendTextBuilder
 import org.jetbrains.plugins.terminal.view.shellIntegration.TerminalShellIntegration
 import org.jetbrains.plugins.terminal.view.shellIntegration.impl.TerminalShellIntegrationImpl
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.junit.runners.JUnit4
+import org.junit.jupiter.api.Test
 import java.awt.Canvas
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
@@ -58,9 +58,9 @@ import java.nio.file.Path
 import javax.swing.JComponent
 import kotlin.time.Duration.Companion.milliseconds
 
-@RunWith(JUnit4::class)
-internal class TerminalTypingTrackerTest : BasePlatformTestCase() {
-  override fun runInDispatchThread(): Boolean = false
+@TestApplication
+internal class TerminalTypingTrackerTest {
+  private val project get() = projectFixture.get()
 
   @Test
   fun `typing is confirmed after matching output confirmation`(): Unit = doTest { fixture ->
@@ -237,14 +237,14 @@ internal class TerminalTypingTrackerTest : BasePlatformTestCase() {
   }
 
   @Test
-  fun `modified enter is ignored even with a session pending`(): Unit = doTest { fixture ->
+  fun `modified enter invalidates pending input`(): Unit = doTest { fixture ->
     fixture.type('a', TerminalOffset.ZERO)
     fixture.assertTrackerState(hasInputSession = true, pendingEventsCount = 1, predictionsCount = 1)
 
     fixture.press(KeyEvent.VK_ENTER, TerminalOffset.ZERO, InputEvent.SHIFT_DOWN_MASK)
 
-    assertThat(fixture.events.tryReceive().getOrNull()).isNull()
-    fixture.assertTrackerState(hasInputSession = true, pendingEventsCount = 1, predictionsCount = 1)
+    assertThat(fixture.events.receive()).isEqualTo(RecordedMismatch)
+    fixture.assertTrackerState(hasInputSession = false, pendingEventsCount = 0, predictionsCount = 0)
   }
 
   @Test
@@ -314,7 +314,7 @@ internal class TerminalTypingTrackerTest : BasePlatformTestCase() {
   }
 
   @Test
-  fun `control typed keys and modified backspace are ignored`(): Unit = doTest { fixture ->
+  fun `control typed keys and modified backspace invalidate pending input`(): Unit = doTest { fixture ->
     fixture.type('\n', TerminalOffset.ZERO)
     for (modifiersEx in listOf(
       InputEvent.ALT_DOWN_MASK,
@@ -324,10 +324,11 @@ internal class TerminalTypingTrackerTest : BasePlatformTestCase() {
       InputEvent.SHIFT_DOWN_MASK,
     )) {
       fixture.press(KeyEvent.VK_BACK_SPACE, TerminalOffset.ZERO, modifiersEx)
+      assertThat(fixture.events.receive()).isEqualTo(RecordedMismatch)
+      fixture.assertTrackerState(hasInputSession = false, pendingEventsCount = 0, predictionsCount = 0)
     }
 
     assertThat(fixture.events.tryReceive().getOrNull()).isNull()
-    fixture.assertTrackerState(hasInputSession = false, pendingEventsCount = 0, predictionsCount = 0)
   }
 
   @Test
@@ -498,12 +499,14 @@ internal class TerminalTypingTrackerTest : BasePlatformTestCase() {
     override val component: JComponent get() = notUsedInTest()
     override val preferredFocusableComponent: JComponent get() = notUsedInTest()
     override val gridSize: TerminalGridSize get() = notUsedInTest()
+    override val gridGeometry: TerminalGridGeometryDto get() = notUsedInTest()
     override val title: TerminalTitle get() = notUsedInTest()
     override val outputModels: TerminalOutputModelsSet get() = notUsedInTest()
     override val textSelectionModel: TerminalTextSelectionModel get() = notUsedInTest()
     override val sessionState: StateFlow<TerminalViewSessionState> get() = notUsedInTest()
     override val keyEventsFlow: Flow<TerminalKeyEvent> get() = notUsedInTest()
     override val workingDirectoryFlow: StateFlow<Path?> get() = notUsedInTest()
+    override val bracketedPasteMode: StateFlow<Boolean> get() = notUsedInTest()
     override val shellIntegrationDeferred: Deferred<TerminalShellIntegration> get() = notUsedInTest()
     override val startupOptionsDeferred: Deferred<TerminalStartupOptions> get() = notUsedInTest()
     override val sessionDeferred: Deferred<TerminalSession> get() = notUsedInTest()
@@ -610,4 +613,8 @@ internal class TerminalTypingTrackerTest : BasePlatformTestCase() {
   private data object RecordedConfirmedNewLine : RecordedEvent
 
   private data object RecordedMismatch : RecordedEvent
+
+  companion object {
+    private val projectFixture = projectFixture(openAfterCreation = true)
+  }
 }

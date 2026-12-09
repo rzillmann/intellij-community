@@ -157,11 +157,12 @@ else:
     _current_frames = sys._current_frames
 
 IS_PYTHON_STACKLESS = "stackless" in sys.version.lower()
+IS_GIL_ENABLED = getattr(sys, "_is_gil_enabled", lambda: True)()
 CYTHON_SUPPORTED = False
 
 python_implementation = platform.python_implementation()
-if python_implementation == "CPython":
-    # Only available for CPython!
+if python_implementation == "CPython" and IS_GIL_ENABLED:
+    # Only available for CPython with the GIL enabled!
     CYTHON_SUPPORTED = True
 
 # =======================================================================================================================
@@ -363,6 +364,27 @@ PYDEVD_THREAD_DUMP_ON_WARN_EVALUATION_TIMEOUT = is_true_in_env("PYDEVD_THREAD_DU
 # evaluation is finished. A positive value will run run all threads after the timeout
 # elapses.
 PYDEVD_UNBLOCK_THREADS_TIMEOUT = as_float_in_env("PYDEVD_UNBLOCK_THREADS_TIMEOUT", -1.0)
+
+# This timeout is used only when the mode that all threads are stopped/resumed at once is used
+# (i.e.: multi_threads_single_notification).
+#
+# When resolving the children of a variable (i.e.: expanding it in the variables view), computing
+# one of its attributes may end up blocked waiting on another (currently suspended) thread -- for
+# instance a property getter that dispatches work to a background event loop running in another
+# thread. As all threads are suspended at a breakpoint, that would deadlock the debugger.
+#
+# If the resolution doesn't finish until this timeout elapses, we resume all other threads until it
+# finishes (and then suspend them again) so that such computations can complete instead of hanging
+# forever.
+#
+# A negative value disables this behavior.
+#
+# JetBrains extension (PY-94564): disabled unless the environment variable sets a timeout; the upstream default is
+# 3.0. pydevd reports the resume of the other threads and their new suspension to the client as a `continued` and a
+# `stopped` event. A client that loads the variables of the frame at each stop then sends the same request again,
+# so one value that takes longer than the timeout to show reloads the frame without end, while the other threads
+# run behind a pause.
+PYDEVD_UNBLOCK_THREADS_ON_VARIABLES_TIMEOUT = as_float_in_env("PYDEVD_UNBLOCK_THREADS_ON_VARIABLES_TIMEOUT", -1.0)
 
 # Timeout to interrupt a thread (so, if some evaluation doesn't finish until this
 # timeout, the thread doing the evaluation is interrupted).

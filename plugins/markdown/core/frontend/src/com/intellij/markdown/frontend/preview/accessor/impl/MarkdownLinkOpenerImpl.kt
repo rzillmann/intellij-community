@@ -6,9 +6,7 @@ import com.intellij.ide.vfs.rpcId
 import com.intellij.ide.vfs.virtualFile
 import com.intellij.markdown.frontend.preview.accessor.MarkdownLinkOpenerUtil
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.DumbModeBlockedFunctionality
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
@@ -22,6 +20,7 @@ import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.platform.project.findProject
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -33,12 +32,15 @@ import org.intellij.plugins.markdown.MarkdownBundle
 import org.intellij.plugins.markdown.dto.MarkdownHeaderInfo
 import org.intellij.plugins.markdown.dto.MarkdownLinkNavigationData
 import org.intellij.plugins.markdown.lang.isMarkdownType
+import org.intellij.plugins.markdown.service.MarkdownLinkNavigationResolver
 import org.intellij.plugins.markdown.service.MarkdownLinkOpenerRemoteApi
 import org.intellij.plugins.markdown.settings.DocumentLinksSafeState
 import org.intellij.plugins.markdown.ui.MarkdownNotifications
+import org.intellij.plugins.markdown.ui.preview.MarkdownPreviewPathResolver
 import org.intellij.plugins.markdown.ui.preview.accessor.MarkdownLinkOpener
 import org.intellij.plugins.markdown.util.MarkdownDisposable
 import org.intellij.plugins.markdown.util.MarkdownLinkFragmentUtil
+import org.jetbrains.annotations.VisibleForTesting
 import java.net.URI
 
 internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : MarkdownLinkOpener {
@@ -52,37 +54,44 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
       val remoteApi = MarkdownLinkOpenerRemoteApi.tryGetInstance()
       val data = when {
         remoteApi != null -> remoteApi.fetchLinkNavigationData(link, containingFile?.rpcId())
+        // A light process has no remote API provider and no backend to await, so it resolves the link itself.
+        IdeProductMode.getInstance().currentMode.isLightWithoutRemoteApi -> {
+          MarkdownLinkNavigationResolver.resolve(link, containingFile, MarkdownLinkNavigationResolver::collectHeadersFromPsi)
+        }
         else -> MarkdownLinkNavigationData(link, null, null, null)
       }
 
       val uri = MarkdownLinkOpenerUtil.createUri(data.uri) ?: return@launch
       if (uri.scheme != "file") {
         // An unresolved local file path must not fall through to the external browser.
-        if (isLocalFilePathLink(link)) {
+        if (isLocalFilePathLink(link, containingFile != null)) {
           return@launch
         }
-        openExternalLink(currentProject, uri)
+        withContext(Dispatchers.EDT) {
+          openExternalLink(currentProject, uri)
+        }
         return@launch
       }
       val project = currentProject ?: data.projectId?.findProject() ?: return@launch
       val fileToOpen = data.virtualFileId?.virtualFile() ?: return@launch
-      val anchor = uri.fragment
-      if (!fileToOpen.fileType.isMarkdownType()) {
-        withContext(Dispatchers.EDT) {
-          openNonMarkdownFile(project, fileToOpen, anchor)
-        }
-        return@launch
-      }
-      if (anchor == null) {
-        withContext(Dispatchers.EDT) {
-          runReadAction {
-            OpenFileAction.Companion.openFile(fileToOpen, project)
-          }
-        }
-        return@launch
-      }
-      processHeaders(anchor, project, data.headers)
+      openResolvedFile(project, fileToOpen, uri.fragment, data.headers)
     }
+  }
+
+  /**
+   * Opens the file of a resolved link
+   */
+  @VisibleForTesting
+  internal suspend fun openResolvedFile(project: Project, fileToOpen: VirtualFile, anchor: String?, headers: List<MarkdownHeaderInfo>?) {
+    if (!fileToOpen.fileType.isMarkdownType()) {
+      openNonMarkdownFile(project, fileToOpen, anchor)
+      return
+    }
+    if (anchor == null) {
+      OpenFileAction.openFileAsync(fileToOpen, project)
+      return
+    }
+    processHeaders(anchor, project, headers)
   }
 
   private suspend fun processHeaders(anchor: String, project: Project, headers: List<MarkdownHeaderInfo>?){
@@ -94,21 +103,19 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
       return
     }
     if (headers.size == 1) {
-      withContext(Dispatchers.EDT) {
-        runReadAction {
-          MarkdownLinkOpenerUtil.navigateToHeader(project, headers.first())
-        }
+      MarkdownLinkOpenerUtil.navigateToHeaderAsync(project, headers.first())
+      return
+    }
+    withContext(Dispatchers.EDT) {
+      val point = obtainHeadersPopupPosition(project)
+      if (point == null) {
+        logger.warn("Failed to obtain screen point for showing popup")
+        return@withContext
       }
-      return
-    }
-    val point = obtainHeadersPopupPosition(project)
-    if (point == null) {
-      logger.warn("Failed to obtain screen point for showing popup")
-      return
-    }
-    when {
-      headers.isEmpty() -> showCannotNavigateNotification(project, anchor, point)
-      headers.size > 1 ->  showHeadersPopup(project, headers, point)
+      when {
+        headers.isEmpty() -> showCannotNavigateNotification(project, anchor, point)
+        headers.size > 1 ->  coroutineScope.showHeadersPopup(project, headers, point, )
+      }
     }
   }
 
@@ -126,7 +133,7 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
     return DocumentLinksSafeState.Companion.isHttpScheme(protocol) && isLocalHost(uri.host)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun openExternalLink(project: Project?, uri: URI) {
     if (isSafeUri(project, uri)) {
       actuallyBrowseExternalLink(project, uri)
@@ -137,7 +144,7 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun showDialog(project: Project?, uri: URI): Boolean {
     val dialog = MessageDialogBuilder.Companion.yesNo(
       title = MarkdownBundle.message("markdown.browse.external.link.open.confirmation.dialog.title"),
@@ -146,7 +153,7 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
     return dialog.ask(project)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun actuallyBrowseExternalLink(project: Project?, uri: URI) {
     try {
       BrowserUtil.browse(uri)
@@ -183,23 +190,37 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
     }
   }
 
-  private fun openNonMarkdownFile(project: Project, fileToOpen: VirtualFile, fragment: String?) {
-    val lineRange = fragment?.let(MarkdownLinkFragmentUtil::parseGitHubLineRange)
-    if (lineRange != null && !fileToOpen.isDirectory) {
-      OpenFileDescriptor(project, fileToOpen, lineRange.first, 0).navigate(true)
+  private suspend fun openNonMarkdownFile(project: Project, fileToOpen: VirtualFile, fragment: String?) {
+    if (fileToOpen.isDirectory) {
+      // a directory opens no editor, no EDT wait
+      withContext(Dispatchers.EDT) {
+        OpenFileAction.openFile(fileToOpen, project)
+      }
       return
     }
-    OpenFileAction.openFile(fileToOpen, project)
+    val lineRange = fragment?.let(MarkdownLinkFragmentUtil::parseGitHubLineRange)
+    if (lineRange != null) {
+      MarkdownLinkOpenerUtil.navigateToLine(project, fileToOpen, lineRange.first)
+      return
+    }
+    OpenFileAction.openFileAsync(fileToOpen, project)
   }
 
   companion object {
     private val logger = logger<MarkdownLinkOpenerImpl>()
 
     /**
-     * True when [link] is written as an explicit local filesystem path (absolute or relative),
-     * which a real web URL never is. Used to avoid opening unresolved local paths in the browser.
+     * Returns true for a local path that must not open in the browser.
+     * When [hasContainingFile] is true, a link without an external scheme or a `//` prefix stays local.
+     * Otherwise, only explicit local paths match.
      */
-    private fun isLocalFilePathLink(link: String): Boolean {
+    internal fun isLocalFilePathLink(link: String, hasContainingFile: Boolean): Boolean {
+      if (MarkdownPreviewPathResolver.isBrowserOwned(link)) {
+        return false
+      }
+      if (hasContainingFile) {
+        return true
+      }
       return link.startsWith("/") ||
              link.startsWith("./") ||
              link.startsWith("../") ||
@@ -232,13 +253,14 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
       balloon.show(point, Balloon.Position.below)
     }
 
-    private fun showHeadersPopup(project: Project, headers: Collection<MarkdownHeaderInfo>, point: RelativePoint) {
-      JBPopupFactory.getInstance().createListPopup(HeadersPopup(project, headers.toList())).show(point)
+    private fun CoroutineScope.showHeadersPopup(project: Project, headers: Collection<MarkdownHeaderInfo>, point: RelativePoint) {
+      JBPopupFactory.getInstance().createListPopup(HeadersPopup(project, headers.toList(), this)).show(point)
     }
 
     private class HeadersPopup(
       private val project: Project,
-      headers: List<MarkdownHeaderInfo>
+      headers: List<MarkdownHeaderInfo>,
+      private val coroutineScope: CoroutineScope,
     ): BaseListPopupStep<MarkdownHeaderInfo>(MarkdownBundle.message("markdown.navigate.to.header"), headers) {
       override fun getTextFor(value: MarkdownHeaderInfo): String {
         return "${value.headerText} (${value.fileName}:${value.lineNumber})"
@@ -246,7 +268,9 @@ internal class MarkdownLinkOpenerImpl(val coroutineScope: CoroutineScope) : Mark
 
       override fun onChosen(selectedValue: MarkdownHeaderInfo, finalChoice: Boolean): PopupStep<*> {
         return doFinalStep {
-          MarkdownLinkOpenerUtil.navigateToHeader(project, selectedValue)
+          coroutineScope.launch {
+            MarkdownLinkOpenerUtil.navigateToHeaderAsync(project, selectedValue)
+          }
         }
       }
     }

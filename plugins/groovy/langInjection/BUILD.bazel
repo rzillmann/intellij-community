@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/util/jdom"],
     deps = [
         # do not sort,
         "//plugins/groovy/groovy-psi:psi",
@@ -30,7 +32,6 @@ jvm_library(
         "//java/java-psi-api:psi",
         "//java/java-psi-impl:psi-impl",
         "//platform/indexing-api:indexing",
-        "//platform/util/jdom",
         "//platform/lang-impl",
         "//xml/xml-psi-api:psi",
         "//plugins/IntelliLang:langInjection",
@@ -41,44 +42,12 @@ jvm_library(
         "//platform/lang-api:lang",
     ],
 )
-
-jvm_library(
-    name = "langInjection_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.groovy.langInjection",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":langInjection",
-        "//plugins/groovy/groovy-psi:psi_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/indexing-impl:indexing-impl_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//java/java-psi-impl:psi-impl_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//plugins/IntelliLang:langInjection_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//java/langInjection:langInjection_test_lib",
-        "//platform/lang-api:lang_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.groovy.langInjection` end
 
 ### auto-generated section `iml intellij.groovy.langInjection` start
-exports_files(
-    [
-        "intellij.groovy.langInjection.iml",
-        "resources/intellij.groovy.langInjection.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.groovy.langInjection",
+    descriptors = ["resources/intellij.groovy.langInjection.xml"],
+    target = "langInjection",
 )
 ### auto-generated section `iml intellij.groovy.langInjection` end

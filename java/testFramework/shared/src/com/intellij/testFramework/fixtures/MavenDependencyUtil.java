@@ -11,6 +11,7 @@ import com.intellij.openapi.roots.impl.libraries.LibraryEx;
 import com.intellij.openapi.roots.libraries.Library;
 import com.intellij.openapi.roots.libraries.LibraryTable;
 import com.intellij.openapi.roots.libraries.ui.OrderRoot;
+import com.intellij.platform.bazel.runfiles.BazelRunfiles;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.idea.maven.utils.library.RepositoryLibraryProperties;
@@ -113,13 +114,19 @@ public final class MavenDependencyUtil {
 
   private static final List<RemoteRepositoryDescription> REPOS_FOR_TESTING = List.of(
     new RemoteRepositoryDescription("central-proxy", "Maven Central Proxy",
-                                    "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2"),
+                                    "https://cache-redirector.jetbrains.com/maven-central"),
     new RemoteRepositoryDescription("intellij-dependencies", "IntelliJ Dependencies",
-                                    "https://cache-redirector.jetbrains.com/packages.jetbrains.team/maven/p/ij/intellij-dependencies")
+                                    "https://cache-redirector.jetbrains.com/maven/ultimate-public")
   );
 
   public static @NotNull List<RemoteRepositoryDescription> getRemoteRepositoryDescriptions() {
     String repoForTesting = System.getProperty("maven.repo.for.testing");
+    if (repoForTesting == null) {
+      String bazelRepository = System.getProperty("maven.repo.for.testing.runfiles");
+      if (bazelRepository != null) {
+        repoForTesting = BazelRunfiles.resolveRunfilePath(bazelRepository).toUri().toString();
+      }
+    }
     if (repoForTesting != null) {
       return List.of(new RemoteRepositoryDescription(
         "intellij-dependencies",

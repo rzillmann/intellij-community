@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,11 +23,12 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-frontend:frontend"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//platform/platform-frontend:frontend",
         "//plugins/mcp-server:mcpserver",
+        "//plugins/mcp-server/mcpserver.configurables",
         "//platform/compose/swing-ui:swing",
         "//platform/platform-api:ide",
         "//platform/lang-api:lang",
@@ -49,51 +51,12 @@ jvm_library(
         "//platform/ide-core-impl",
     ],
 )
-
-jvm_library(
-    name = "mcpserver.frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.mcpserver.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":mcpserver.frontend",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//plugins/mcp-server:mcpserver_test_lib",
-        "//platform/compose/swing-ui:swing_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//platform/progress/shared:ide-progress_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/ide-core-impl:ide-core-impl_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.mcpserver.frontend` end
 
 ### auto-generated section `iml intellij.mcpserver.frontend` start
-exports_files(
-    [
-        "intellij.mcpserver.frontend.iml",
-        "resources/intellij.mcpserver.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.mcpserver.frontend",
+    descriptors = ["resources/intellij.mcpserver.frontend.xml"],
+    target = "mcpserver.frontend",
 )
 ### auto-generated section `iml intellij.mcpserver.frontend` end

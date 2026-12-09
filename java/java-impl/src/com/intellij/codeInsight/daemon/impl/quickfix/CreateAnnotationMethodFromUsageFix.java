@@ -3,7 +3,7 @@ package com.intellij.codeInsight.daemon.impl.quickfix;
 
 import com.intellij.codeInsight.ExpectedTypeInfo;
 import com.intellij.codeInsight.ExpectedTypesProvider;
-import com.intellij.codeInsight.TailTypes;
+import com.intellij.codeInsight.ModNavigatorTailType;
 import com.intellij.codeInsight.daemon.QuickFixBundle;
 import com.intellij.codeInsight.intention.impl.BaseIntentionAction;
 import com.intellij.java.JavaBundle;
@@ -37,6 +37,7 @@ import com.intellij.psi.util.PsiTypesUtil;
 import com.intellij.psi.util.PsiUtil;
 import com.intellij.psi.util.TypeConversionUtil;
 import com.intellij.util.ObjectUtils;
+import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -61,7 +62,7 @@ public final class CreateAnnotationMethodFromUsageFix extends PsiUpdateModComman
     String name = getMethodName(pair);
     if (!PsiNameHelper.getInstance(context.project()).isIdentifier(name, PsiUtil.getLanguageLevel(pair))) return null;
     if (getAnnotationValueType(pair.getValue()) == null) return null;
-    if (getTargetClasses(pair, context.project()).isEmpty()) return null;
+    if (getTargetClass(pair, context.project()) == null) return null;
     return Presentation.of(JavaBundle.message("intention.create.annotation.method.from.usage", name));
   }
 
@@ -70,9 +71,9 @@ public final class CreateAnnotationMethodFromUsageFix extends PsiUpdateModComman
     if (isResolved(pair)) return;
     PsiType type = getAnnotationValueType(pair.getValue());
     if (type == null) return;
-    List<PsiClass> targetClasses = getTargetClasses(pair, context.project());
-    if (targetClasses.isEmpty()) return;
-    PsiClass targetClass = updater.getWritable(targetClasses.getFirst());
+    PsiClass targetClass = getTargetClass(pair, context.project());
+    if (targetClass == null) return;
+    targetClass = updater.getWritable(targetClass);
     Project project = context.project();
 
     PsiMethod method = JavaPsiFacade.getElementFactory(project).createMethod(getMethodName(pair), PsiTypes.voidType());
@@ -83,7 +84,7 @@ public final class CreateAnnotationMethodFromUsageFix extends PsiUpdateModComman
 
     PsiElement guesserContext = PsiTreeUtil.getParentOfType(pair, PsiClass.class, PsiMethod.class);
     ExpectedTypeInfo[] expectedTypes =
-      {ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_OR_SUBTYPE, type, TailTypes.noneType())};
+      {ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_OR_SUBTYPE, type, ModNavigatorTailType.noneType())};
     RecordingTemplateBuilder fields = new RecordingTemplateBuilder();
     PsiTypeElement returnTypeElement = method.getReturnTypeElement();
     if (returnTypeElement != null) {
@@ -100,7 +101,7 @@ public final class CreateAnnotationMethodFromUsageFix extends PsiUpdateModComman
     }
     ModTemplateBuilder builder = updater.templateBuilder();
     fields.flushTo(builder);
-    PsiDocumentManager.getInstance(project).commitDocument(updater.getDocument());
+    updater.commitDocument();
     PsiMethod liveMethod = methodPointer.getElement();
     if (liveMethod != null) {
       builder.finishAt(liveMethod.getTextRange().getEndOffset());
@@ -119,9 +120,10 @@ public final class CreateAnnotationMethodFromUsageFix extends PsiUpdateModComman
   /**
    * @return the annotation type which can get the new method, as a list with one element, or an empty list
    */
-  private static @NotNull List<PsiClass> getTargetClasses(@NotNull PsiNameValuePair pair, @NotNull Project project) {
-    return CreateFromUsageBaseFix.filterTargetClasses(
-      CreateFromUsageBaseFix.getTargetClasses(pair, true, BaseIntentionAction::canModify), project);
+  private static @Nullable PsiClass getTargetClass(@NotNull PsiNameValuePair pair, @NotNull Project project) {
+    PsiClass psiClass = ContainerUtil.getOnlyItem(CreateFromUsageUtils.getTargetClasses(pair, true, BaseIntentionAction::canModify));
+    if (psiClass == null || !BaseIntentionAction.canModify(psiClass)) return null;
+    return psiClass;
   }
 
   public static @Nullable PsiType getAnnotationValueType(PsiAnnotationMemberValue value) {

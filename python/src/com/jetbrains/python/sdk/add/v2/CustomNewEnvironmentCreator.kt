@@ -22,12 +22,12 @@ import com.jetbrains.python.newProject.collector.InterpreterStatisticsInfo
 import com.jetbrains.python.onFailure
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.baseDir
-import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
 import com.jetbrains.python.statistics.InterpreterCreationMode
 import com.jetbrains.python.statistics.InterpreterType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import java.nio.file.Path
+import kotlin.io.path.pathString
 
 internal abstract class CustomNewEnvironmentCreator<P : PathHolder>(
   model: PythonMutableTargetAddInterpreterModel<P>,
@@ -124,7 +124,7 @@ internal abstract class CustomNewEnvironmentCreator<P : PathHolder>(
    * 6. Runs `(pythonExecutable -m) pip install <package_name> --user`.
    * 7. Reruns `detectExecutable`.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   protected fun createInstallFix(errorSink: ErrorSink): ActionLink? {
     // We can only install things on eel
     val eelDescriptor = when (val r = model.fileSystem.eelOrTarget) {
@@ -132,7 +132,6 @@ internal abstract class CustomNewEnvironmentCreator<P : PathHolder>(
       is EelOrTarget.IsTarget -> return null
     }
     return ActionLink(message("sdk.create.custom.venv.install.fix.title", pyToolPresentableName)) {
-      PythonSdkFlavor.clearExecutablesCache()
       runWithModalProgressBlocking(ModalTaskOwner.guess(), message("sdk.create.custom.venv.install.fix.title", pyToolPresentableName)) {
         installExecutable(errorSink, eelDescriptor, pyTool)
       }
@@ -161,7 +160,7 @@ internal suspend fun <P : PathHolder> PythonMutableTargetAddInterpreterModel<P>.
   // todo use target config
   val path = when (interpreter) {
     is InstallableSelectableInterpreter -> {
-      installBaseSdk(interpreter.installableSdk).getOrElse { return null }.let { fileSystem.wrapSdk(it) }.homePath
+      installBasePython(interpreter).getOrElse { return null }.let { fileSystem.parsePath(it.pathString) }.successOrNull
     }
     is DetectedSelectableInterpreter, is ExistingSelectableInterpreter, is ManuallyAddedSelectableInterpreter -> interpreter.homePath
   }

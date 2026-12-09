@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -16,16 +17,6 @@ create_kotlinc_options(
 )
 
 jvm_library(
-    name = "tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "fleet.build.http.tests",
-    visibility = ["//visibility:public"],
-)
-
-jvm_library(
     name = "tests_test_lib",
     testonly = True,
     srcs = glob(
@@ -36,37 +27,27 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//fleet/build/http",
-        "//fleet/build/http:http_test_lib",
-    ],
     kotlinc_opts = ":custom_tests",
+    module_name = "fleet.build.http.tests",
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":tests"],
     deps = [
         # do not sort,
+        "//fleet/build/http",
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//fleet/ktor/client/core",
-        "//fleet/ktor/client/core:core_test_lib",
         "@lib//:fleet-io-ktor-client-mock",
         "//fleet/test-runtime",
-        "//fleet/test-runtime:test-runtime_test_lib",
     ],
 )
 ### auto-generated section `build fleet.build.http.tests` end
 
 ### auto-generated section `iml fleet.build.http.tests` start
-exports_files(
-    [
-        "fleet.build.http.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.build.http.tests",
+    target = "tests_test_lib",
 )
 ### auto-generated section `iml fleet.build.http.tests` end
 

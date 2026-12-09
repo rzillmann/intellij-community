@@ -4,6 +4,7 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.text.StringUtil
+import com.intellij.openapi.vfs.NonPhysicalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.util.getLsp4jRange
@@ -16,17 +17,21 @@ import org.jetbrains.annotations.ApiStatus
 
 @ApiStatus.Internal
 object LspDidChangeUtil {
-  fun getFileToHandle(event: DocumentEvent): VirtualFile? =
-    FileDocumentManager.getInstance().getFile(event.document)?.takeIf {
-      !StringUtil.equals(event.oldFragment, event.newFragment)
+  fun getFileToHandle(event: DocumentEvent): VirtualFile? {
+    return if (StringUtil.equals(event.oldFragment, event.newFragment)) {
+      null
     }
+    else {
+      FileDocumentManager.getInstance().getFile(event.document)?.takeIf { it.fileSystem !is NonPhysicalFileSystem }
+    }
+  }
 
   /**
   * At the moment of this function call the [documentEvent] must be not yet applied to the document,
   * which effectively means that this function must be called from [com.intellij.openapi.editor.event.DocumentListener.beforeDocumentChange].
   * This is needed to calculate line numbers in the document as they were *before* the change.
   */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createIncrementalDidChangeParamsBeforeDocumentChange(
     lspClient: LspClient,
     documentEvent: DocumentEvent,

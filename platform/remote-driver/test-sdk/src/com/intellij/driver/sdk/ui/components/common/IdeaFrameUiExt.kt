@@ -14,14 +14,18 @@ import java.nio.file.Path
 private const val TOOL_WINDOW_ROOT_COMPONENT_CLASS = "com.intellij.toolWindow.InternalDecoratorImpl"
 
 fun IdeaFrameUI.buildToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent =
-  x(ToolWindowUiComponent::class.java) { componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS), byType("com.intellij.build.BuildView")) }.apply(action)
+  x(ToolWindowUiComponent::class.java) {
+    componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS),
+                       or(
+                         byType("com.intellij.build.BuildView"), // old impl (build.toolwindow.split=false in registry)
+                         byType("com.intellij.platform.buildView.frontend.FrontendBuildView") // new impl (default)
+                       ))
+  }.apply(action)
 
 fun IdeaFrameUI.runToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent =
   x(ToolWindowUiComponent::class.java) { componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS), byType("com.intellij.execution.impl.ConsoleViewImpl")) }.apply(action)
 
 fun IdeaFrameUI.notificationsToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent = toolWindow("Notifications", action)
-
-fun IdeaFrameUI.structureToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent = toolWindow("Structure", action)
 
 fun IdeaFrameUI.commitToolWindow(action: CommitToolWindowUi.() -> Unit = {}): CommitToolWindowUi =
   x(CommitToolWindowUi::class.java) { and(byAccessibleName("Commit Tool Window"), byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS)) }.apply(action)
@@ -34,11 +38,6 @@ fun IdeaFrameUI.worktreesToolWindow(action: GitWorktreesToolWindowUi.() -> Unit 
     componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS), byAccessibleName("Worktrees"))
   }.apply(action)
 
-fun IdeaFrameUI.databaseToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent = toolWindow("Database", action)
-
-fun IdeaFrameUI.mesonToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent =
-  x(ToolWindowUiComponent::class.java) { componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS), byClass("MesonToolWindowPanel")) }.apply(action)
-
 fun IdeaFrameUI.messagesToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent = toolWindow("Build", action)
 
 fun IdeaFrameUI.terminalToolWindow(action: TerminalToolWindowUi.() -> Unit = {}): TerminalToolWindowUi =
@@ -49,9 +48,6 @@ fun IdeaFrameUI.problemsToolWindow(action: ToolWindowUiComponent.() -> Unit = {}
 
 fun IdeaFrameUI.usagesToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent =
   x(ToolWindowUiComponent::class.java) { componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS), byAccessibleName("Find")) }.apply(action)
-
-fun IdeaFrameUI.jupyterToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent =
-  x(ToolWindowUiComponent::class.java) { componentWithChild(byType(TOOL_WINDOW_ROOT_COMPONENT_CLASS), byAccessibleName("Jupyter")) }.apply(action)
 
 fun IdeaFrameUI.vcsToolWindow(action: ToolWindowUiComponent.() -> Unit = {}): ToolWindowUiComponent =
   x(ToolWindowUiComponent::class.java) {

@@ -1,9 +1,12 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.inspection;
 
 import com.intellij.codeInspection.ProblemHighlightType;
 import com.intellij.codeInspection.ProblemsHolder;
 import com.intellij.codeInspection.RemoveAnnotationQuickFix;
+import com.intellij.lombok.shared.LombokBundle;
 import com.intellij.psi.JavaElementVisitor;
+import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiAnnotation;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiElementVisitor;
@@ -13,7 +16,6 @@ import com.intellij.psi.PsiMethodCallExpression;
 import com.intellij.psi.PsiParameter;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.util.JavaPsiConstructorUtil;
-import de.plushnikov.intellij.plugin.LombokBundle;
 import de.plushnikov.intellij.plugin.LombokClassNames;
 import de.plushnikov.intellij.plugin.problem.LombokProblem;
 import de.plushnikov.intellij.plugin.problem.LombokProblemInstance;
@@ -89,16 +91,25 @@ public final class LombokInspection extends LombokJavaInspectionBase {
         final PsiClass parentOfAnnotation = PsiTreeUtil.getParentOfType(annotation, PsiClass.class);
         if (null != parentOfAnnotation) {
           if (!PsiAnnotationSearchUtil.isAnnotatedWith(parentOfAnnotation, LombokClassNames.BUILDER) &&
-              !PsiAnnotationSearchUtil.isAnnotatedWith(parentOfAnnotation, LombokClassNames.SUPER_BUILDER)) {
+              !PsiAnnotationSearchUtil.isAnnotatedWith(parentOfAnnotation, LombokClassNames.SUPER_BUILDER,
+                                                       LombokClassNames.EXPERIMENTAL_SUPER_BUILDER)) {
             final LombokProblemInstance problemInstance = new LombokProblemInstance(
               LombokBundle.message("inspection.message.builder.default.requires.builder.annotation"), ProblemHighlightType.GENERIC_ERROR);
             problemInstance.withLocalQuickFixes(
               () -> PsiQuickFixFactory.createAddAnnotationFix(LombokClassNames.BUILDER, parentOfAnnotation),
-              () -> PsiQuickFixFactory.createAddAnnotationFix(LombokClassNames.SUPER_BUILDER, parentOfAnnotation));
+              () -> PsiQuickFixFactory.createAddAnnotationFix(getSuperBuilderName(parentOfAnnotation), parentOfAnnotation));
             problems.add(problemInstance);
           }
         }
       }
+    }
+
+    /**
+     * Returns {@code lombok.SuperBuilder} when the Lombok of the class has it, and {@code lombok.experimental.SuperBuilder} otherwise.
+     */
+    private static @NotNull String getSuperBuilderName(@NotNull PsiClass psiClass) {
+      PsiClass superBuilder = JavaPsiFacade.getInstance(psiClass.getProject()).findClass(LombokClassNames.SUPER_BUILDER, psiClass.getResolveScope());
+      return superBuilder != null ? LombokClassNames.SUPER_BUILDER : LombokClassNames.EXPERIMENTAL_SUPER_BUILDER;
     }
 
     private static void verifySneakyThrows(@NotNull PsiAnnotation annotation, @NotNull Collection<LombokProblem> problems) {

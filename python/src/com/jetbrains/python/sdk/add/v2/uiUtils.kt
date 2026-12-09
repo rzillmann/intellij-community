@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.sdk.add.v2
 
+import com.intellij.python.sdk.backend.PythonInterpreterDetails
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.util.PropertiesComponent
@@ -22,7 +23,6 @@ import com.intellij.openapi.util.NlsSafe
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.python.community.impl.installer.CondaInstallManager
-import com.intellij.python.sdk.backend.getSdkAPI
 import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.SimpleColoredComponent
@@ -49,10 +49,10 @@ import com.jetbrains.python.sdk.add.v2.PythonInterpreterSelectionMethod.CREATE_N
 import com.jetbrains.python.sdk.add.v2.PythonInterpreterSelectionMethod.SELECT_EXISTING
 import com.jetbrains.python.sdk.add.v2.PythonInterpreterSelectionMode.CUSTOM
 import com.jetbrains.python.sdk.add.v2.PythonSupportedEnvironmentManagers.VIRTUALENV
-import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnv
 import com.jetbrains.python.sdk.flavors.conda.PyCondaEnvIdentity
 import com.jetbrains.python.ui.badgeIcon
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +61,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
@@ -69,6 +68,7 @@ import org.jetbrains.annotations.NonNls
 import java.awt.Component
 import java.awt.Dimension
 import java.nio.file.InvalidPathException
+import java.nio.file.Path
 import javax.swing.JList
 import javax.swing.JTextField
 import javax.swing.plaf.basic.BasicComboBoxEditor
@@ -81,13 +81,14 @@ internal fun <T> PropertyGraph.booleanProperty(dependency: ObservableProperty<T>
 class PythonNewEnvironmentDialogNavigator {
   var selectionMode: ObservableMutableProperty<PythonInterpreterSelectionMode>? = null
   lateinit var selectionMethod: ObservableMutableProperty<PythonInterpreterSelectionMethod>
-  lateinit var newEnvManager: ObservableMutableProperty<PythonSupportedEnvironmentManagers>
-  lateinit var existingEnvManager: ObservableMutableProperty<PythonSupportedEnvironmentManagers>
+  lateinit var newEnvManager: ObservableMutableProperty<PythonEnvironmentManager>
+  lateinit var existingEnvManager: ObservableMutableProperty<PythonEnvironmentManager>
+  lateinit var environmentManagers: () -> Collection<PythonEnvironmentManager>
 
   fun navigateTo(
     newMode: PythonInterpreterSelectionMode? = null,
     newMethod: PythonInterpreterSelectionMethod? = null,
-    newManager: PythonSupportedEnvironmentManagers? = null,
+    newManager: PythonEnvironmentManager? = null,
   ) {
     newMode?.let { selectionMode?.set(it) }
     newMethod?.let { method ->
@@ -116,7 +117,7 @@ class PythonNewEnvironmentDialogNavigator {
       val method = selectionMethod.get()
       val manager = if (method == CREATE_NEW) newEnvManager.get() else existingEnvManager.get()
       properties.setValue(FAV_METHOD, method.toString())
-      properties.setValue(FAV_MANAGER, manager.toString())
+      properties.setValue(FAV_MANAGER, if (manager is PythonSupportedEnvironmentManagers) manager.name else manager.toolId.id)
     }
     else {
       // restore defaults
@@ -165,9 +166,11 @@ class PythonNewEnvironmentDialogNavigator {
     return methodString.toEnumOrNull<PythonInterpreterSelectionMethod>()
   }
 
-  private fun loadEnvironmentManager(properties: PropertiesComponent): PythonSupportedEnvironmentManagers? {
+  private fun loadEnvironmentManager(properties: PropertiesComponent): PythonEnvironmentManager? {
     val managerString = properties.getValue(FAV_MANAGER) ?: return null
-    return managerString.toEnumOrNull<PythonSupportedEnvironmentManagers>()
+    val managers = environmentManagers()
+    return managers.firstOrNull { it is PythonSupportedEnvironmentManagers && it.name == managerString }
+           ?: managers.firstOrNull { it.toolId.id == managerString }
   }
 
   private inline fun <reified T : Enum<T>> String.toEnumOrNull(): T? {
@@ -214,7 +217,7 @@ internal fun <P : PathHolder> SimpleColoredComponent.customizeForPythonInterpret
         message("sdk.rendering.detected.grey.text.venv")
       }
       append(String.format("Python %-4s", interpreter.pythonInfo.languageLevel))
-      append(" (" + replaceHomePathToTilde(interpreter.homePath.toStringForUI()) + ") $title", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+      append(" (" + replaceHomePathToTilde(interpreter.homePath.toStringPossiblyMRFS()) + ") $title", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
     }
     is InstallableSelectableInterpreter -> {
       icon = AllIcons.Actions.Download
@@ -223,10 +226,10 @@ internal fun <P : PathHolder> SimpleColoredComponent.customizeForPythonInterpret
     }
     is ExistingSelectableInterpreter -> {
       icon = PythonParserIcons.PythonFile
-      // This is a dirty hack, but version string might be null for invalid pythons
-      // We must fix it after PythonInterpreterService will make sdk needless
-      append(interpreter.pythonInterpreterWrapper.pythonInterpreter.getSdkAPI().versionString ?: "broken interpreter")
-      append(" " + replaceHomePathToTilde(interpreter.homePath.toStringForUI()), SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+      // A broken interpreter has no recorded version.
+      val pythonInterpreter = interpreter.pythonInterpreterWrapper.pythonInterpreter
+      append(PythonInterpreterDetails.getInstance(pythonInterpreter.project).version(pythonInterpreter) ?: "broken interpreter")
+      append(" " + replaceHomePathToTilde(interpreter.homePath.toStringPossiblyMRFS()), SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
     }
   }
 
@@ -315,9 +318,9 @@ class CondaEnvComboBoxListCellRenderer : ColoredListCellRenderer<PyCondaEnv>() {
 class PythonEnvironmentComboBoxRenderer : ColoredListCellRenderer<Any>() {
   override fun customizeCellRenderer(list: JList<out Any>, value: Any, index: Int, selected: Boolean, hasFocus: Boolean) {
     when (value) {
-      is PythonSupportedEnvironmentManagers -> {
+      is PythonEnvironmentManager -> {
         icon = value.icon
-        append(message(value.nameKey))
+        append(value.displayName)
       }
       is PythonInterpreterCreationTargets -> {
         icon = value.icon
@@ -410,6 +413,10 @@ internal class PythonInterpreterComboBox<P : PathHolder>(
 ) : ComboBox<PythonSelectableInterpreter<P>?>() {
   val isLoading: ObservableMutableProperty<Boolean> = AtomicBooleanProperty(true)
 
+  /** The directory where the chooser of the browse button opens. Without it, the chooser opens in the home directory of the user. */
+  @Volatile
+  var browseStartDir: Path? = null
+
   init {
     renderer = PythonSdkComboBoxListCellRenderer({ isLoading.get() }, interpreterValidator)
     preferredSize = preferredSize.withAdjustedWidth
@@ -432,7 +439,8 @@ internal class PythonInterpreterComboBox<P : PathHolder>(
         }
       }
     }
-    editor = ComboBoxWithBrowseButtonEditor(this, fileSystem, message("sdk.select.path"), interpreterValidator, newOnPathSelected)
+    editor = ComboBoxWithBrowseButtonEditor(this, fileSystem, message("sdk.select.path"), interpreterValidator, { browseStartDir },
+                                            newOnPathSelected)
   }
 
   fun initialize(scope: CoroutineScope, flow: Flow<List<PythonSelectableInterpreter<P>>?>) {
@@ -523,7 +531,6 @@ internal fun <P : PathHolder> createInstallCondaFix(model: PythonAddInterpreterM
   if (!model.fileSystem.isLocal) return null
 
   return ActionLink(message("sdk.create.custom.venv.install.fix.title", "Miniconda")) {
-    PythonSdkFlavor.clearExecutablesCache()
     CondaInstallManager.installLatest(null)
     runWithModalProgressBlocking(ModalTaskOwner.guess(), message("sdk.create.custom.venv.progress.title.detect.executable")) {
       model.condaViewModel.toolValidator.autodetectExecutable()

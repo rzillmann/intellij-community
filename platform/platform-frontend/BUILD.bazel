@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,38 +23,19 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    deps = [
+    runtime_deps = [
         # do not sort,
-        "@lib//:kotlin-stdlib",
         "//libraries/jetbrains/annotations",
         "//platform/platform-impl:ide-impl",
     ],
-)
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-    ],
+    deps = ["@lib//:kotlin-stdlib"],
 )
 ### auto-generated section `build intellij.platform.frontend` end
 
 ### auto-generated section `iml intellij.platform.frontend` start
-exports_files(
-    [
-        "intellij.platform.frontend.iml",
-        "resources/intellij.platform.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.frontend",
+    descriptors = ["resources/intellij.platform.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.platform.frontend` end

@@ -190,8 +190,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         name: Check out repository
 
-      # Bazel reads the whole JPS model, including the android modules, so the subrepo must be present
-      # even though the API check itself only looks at community modules.
+      # The API check takes //build:all_community_targets, which names the records of the android modules in android/.
+      # So the subrepo must be present, although the API check itself only looks at community modules.
       - uses: actions/checkout@v7.0.1
         name: Checkout JetBrains/android submodule
         with:
@@ -287,8 +287,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         name: Check out repository
 
-      # Jewel depends on Compose, and Compose depends on //plugins/skiko/plugin. That package loads
-      # @jps_dynamic_deps_community, which reads every .iml in .idea/modules.xml, including the android ones.
+      # This job filters out the bridge e2e tests, the users of //build:all_community_targets. So no known target of
+      # this job needs the android checkout, but nobody has proven that the job passes without it.
       - uses: actions/checkout@v7.0.1
         name: Checkout JetBrains/android submodule
         with:
@@ -345,8 +345,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         name: Check out repository
 
-      # Jewel depends on Compose, and Compose depends on //plugins/skiko/plugin. That package loads
-      # @jps_dynamic_deps_community, which reads every .iml in .idea/modules.xml, including the android ones.
+      # This job filters out the bridge e2e tests, the users of //build:all_community_targets. So no known target of
+      # this job needs the android checkout, but nobody has proven that the job passes without it.
       - uses: actions/checkout@v7.0.1
         name: Checkout JetBrains/android submodule
         with:
@@ -354,14 +354,34 @@ jobs:
           path: android
           ref: master
 
+      # common.bazelrc sets startup:windows and common:windows, so both the unqualified and :windows lines are needed.
+      - name: Put Bazel's output on the larger drive
+        shell: pwsh
+        run: |
+          @(
+            "startup --output_user_root=D:/b"
+            "startup:windows --output_user_root=D:/b"
+            "common --disk_cache=D:/bc"
+            "common:windows --disk_cache=D:/bc"
+          ) | Out-File -Encoding ascii .bazelrc-user.bazelrc
+          Get-PSDrive C, D | Format-Table Name, Used, Free
+
       - name: Run the Spectre headful UI tests
         # Not redundant: JDialogRenderer uses RenderSettings.SwingGraphics on Windows.
+        # windows-latest runners have no hardware GPU: DXGI exposes Microsoft Basic Render Driver (WARP) as an
+        # adapter without DXGI_ADAPTER_FLAG_SOFTWARE, so Skiko selects Direct3DRenderer, which intermittently
+        # stalls in flushFrame()/disposeDevice() and blocks frame ticks. Setting SKIKO_RENDER_API=SOFTWARE_FAST
+        # forces software rendering (matching Linux CI where Skiko rejects llvmpipe and falls back to software)
+        # while still exercising JDialogRenderer's SwingGraphics and Win32 AWT behavior.
+        # TODO: Remove --test_env=SKIKO_RENDER_API=SOFTWARE_FAST once SKIKO-1231 lands in a CMP version we use
+        #  (https://youtrack.jetbrains.com/issue/SKIKO-1231).
         # The IDE end-to-end test has its own job. Its build compiles the whole platform, and the standalone tests
         # time out when they run while that build is going on.
         run: >
           ./bazel.cmd test //platform/jewel/...
           --build_tests_only
           --test_tag_filters=requires-display,-jewel-ide-e2e
+          --test_env=SKIKO_RENDER_API=SOFTWARE_FAST
           --test_output=errors
 
       - name: Upload Bazel test logs
@@ -384,7 +404,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         name: Check out repository
 
-      # The IDE end-to-end test loads the JPS module graph, which includes the android modules.
+      # The IDE end-to-end test takes //build:all_community_targets, which names the records of the android modules
+      # in android/.
       - uses: actions/checkout@v7.0.1
         name: Checkout JetBrains/android submodule
         with:
@@ -446,7 +467,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         name: Check out repository
 
-      # The IDE end-to-end test loads the JPS module graph, which includes the android modules.
+      # The IDE end-to-end test takes //build:all_community_targets, which names the records of the android modules
+      # in android/.
       - uses: actions/checkout@v7.0.1
         name: Checkout JetBrains/android submodule
         with:
@@ -455,10 +477,16 @@ jobs:
           ref: master
 
       # The IDE end-to-end test copies every community module into its runfiles, which does not fit on C:.
+      # common.bazelrc sets startup:windows and common:windows, so both the unqualified and :windows lines are needed.
       - name: Put Bazel's output on the larger drive
         shell: pwsh
         run: |
-          "startup --output_user_root=D:/b`ncommon --disk_cache=D:/bc" | Out-File -Encoding ascii .bazelrc-user.bazelrc
+          @(
+            "startup --output_user_root=D:/b"
+            "startup:windows --output_user_root=D:/b"
+            "common --disk_cache=D:/bc"
+            "common:windows --disk_cache=D:/bc"
+          ) | Out-File -Encoding ascii .bazelrc-user.bazelrc
           Get-PSDrive C, D | Format-Table Name, Used, Free
 
       - name: Run the IDE end-to-end test

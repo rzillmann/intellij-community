@@ -803,8 +803,6 @@ f:git4idea.branch.GitRebaseParams
 - f:getUpstream():git4idea.branch.GitRebaseParams$RebaseUpstream
 - f:isInteractive():Z
 f:git4idea.branch.GitRebaseParams$Companion
-- f:editCommits(git4idea.config.GitVersion,git4idea.branch.GitRebaseParams$RebaseUpstream,git4idea.rebase.GitRebaseEditorHandler,Z):git4idea.branch.GitRebaseParams
-- f:editCommits(git4idea.config.GitVersion,java.lang.String,git4idea.rebase.GitRebaseEditorHandler,Z):git4idea.branch.GitRebaseParams
 git4idea.branch.GitRebaseParams$RebaseUpstream
 - sf:Companion:git4idea.branch.GitRebaseParams$RebaseUpstream$Companion
 f:git4idea.branch.GitRebaseParams$RebaseUpstream$Commit
@@ -1943,7 +1941,6 @@ f:git4idea.config.gpg.GitGpgConfigUtilsKt
 - sf:getGpgSignKeyCached(git4idea.repo.GitRepository):java.lang.String
 - sf:isGpgSignEnabled(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):Z
 - sf:isGpgSignEnabledCached(git4idea.repo.GitRepository):Z
-- sf:writeGitGpgConfig(git4idea.repo.GitRepository,git4idea.config.gpg.GpgKey):V
 f:git4idea.config.gpg.GitGpgMultiRootConfigDialog
 - com.intellij.openapi.ui.DialogWrapper
 - sf:Companion:git4idea.config.gpg.GitGpgMultiRootConfigDialog$Companion
@@ -1967,7 +1964,6 @@ f:git4idea.config.gpg.GpgSignConfigurableRow
 f:git4idea.config.gpg.GpgSignConfigurableRow$Companion
 - f:createGpgSignRow(com.intellij.ui.dsl.builder.Panel,com.intellij.openapi.project.Project,com.intellij.openapi.Disposable):V
 f:git4idea.config.gpg.RepoConfig
-- <init>(git4idea.config.gpg.GpgKey):V
 - f:getKey():git4idea.config.gpg.GpgKey
 f:git4idea.config.gpg.RepoConfigValue
 - git4idea.config.gpg.Value
@@ -2553,7 +2549,7 @@ f:git4idea.index.GitStageLineStatusTrackerProvider
 - com.intellij.openapi.vcs.impl.LineStatusTrackerContentLoader
 - sf:Companion:git4idea.index.GitStageLineStatusTrackerProvider$Companion
 - <init>():V
-- createTracker(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.vcs.ex.LocalLineStatusTracker
+- createTracker(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.editor.Document):com.intellij.openapi.vcs.ex.LocalLineStatusTracker
 - getContentInfo(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.vcs.impl.LineStatusTrackerContentLoader$ContentInfo
 - handleLoadingError(com.intellij.openapi.vcs.ex.LocalLineStatusTracker):V
 - isMyTracker(com.intellij.openapi.vcs.ex.LocalLineStatusTracker):Z
@@ -3529,7 +3525,6 @@ f:git4idea.push.GitPusher$Companion
 - f:pushAndNotify(com.intellij.openapi.project.Project,git4idea.push.GitPushOperation,java.util.Map):V
 f:git4idea.push.GitRejectedPushUpdateDialog
 - sf:Companion:git4idea.push.GitRejectedPushUpdateDialog$Companion
-- <init>(com.intellij.openapi.project.Project,java.util.Set,git4idea.push.PushUpdateSettings,Z):V
 - f:getShouldAutoUpdateInFuture():Z
 - f:showAndGet():git4idea.push.GitRejectedPushUpdateDialog$Companion$PushRejectedExitCode
 f:git4idea.push.GitRejectedPushUpdateDialog$Companion
@@ -3912,6 +3907,7 @@ c:git4idea.remote.GitRememberedInputs
 - <init>():V
 - s:getInstance():com.intellij.dvcs.DvcsRememberedInputs
 f:git4idea.remote.GitRemoteUrlCoordinates
+- git4idea.remote.hosting.GitRemoteUrl
 - <init>(java.lang.String,git4idea.repo.GitRemote,git4idea.repo.GitRepository):V
 - f:component1():java.lang.String
 - f:component2():git4idea.repo.GitRemote
@@ -3919,14 +3915,10 @@ f:git4idea.remote.GitRemoteUrlCoordinates
 - f:copy(java.lang.String,git4idea.repo.GitRemote,git4idea.repo.GitRepository):git4idea.remote.GitRemoteUrlCoordinates
 - bs:copy$default(git4idea.remote.GitRemoteUrlCoordinates,java.lang.String,git4idea.repo.GitRemote,git4idea.repo.GitRepository,I,java.lang.Object):git4idea.remote.GitRemoteUrlCoordinates
 - equals(java.lang.Object):Z
-- f:getRemote():git4idea.repo.GitRemote
+- getRemote():git4idea.repo.GitRemote
 - f:getRepository():git4idea.repo.GitRepository
-- f:getUrl():java.lang.String
+- getUrl():java.lang.String
 - hashCode():I
-f:git4idea.remote.GitRemoteUrlUtil
-- sf:INSTANCE:git4idea.remote.GitRemoteUrlUtil
-- sf:match(java.net.URI,java.lang.String):Z
-- sf:matchHost(java.net.URI,java.lang.String):Z
 a:git4idea.remote.GitRepositoryHostingService
 - com.intellij.dvcs.hosting.RepositoryHostingService
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
@@ -4624,7 +4616,6 @@ c:git4idea.ui.GitUnstashDialog
 - s:showUnstashDialog(com.intellij.openapi.project.Project,java.util.List,com.intellij.openapi.vfs.VirtualFile):V
 f:git4idea.ui.StashInfo
 - sf:Companion:git4idea.ui.StashInfo$Companion
-- <init>(com.intellij.openapi.vfs.VirtualFile,com.intellij.vcs.log.Hash,java.util.List,J,java.lang.String,java.lang.String,java.lang.String):V
 - f:getAuthorTime():J
 - f:getBranch():java.lang.String
 - f:getHash():com.intellij.vcs.log.Hash
@@ -4685,8 +4676,8 @@ c:git4idea.ui.branch.GitBranchWidget
 - p:getToolTip(git4idea.repo.GitRepository):java.lang.String
 - p:getWidgetPopup(com.intellij.openapi.project.Project,git4idea.repo.GitRepository):com.intellij.openapi.ui.popup.JBPopup
 - p:guessCurrentRepository(com.intellij.openapi.project.Project,com.intellij.openapi.vfs.VirtualFile):git4idea.repo.GitRepository
+- install(com.intellij.openapi.wm.StatusBar):V
 - p:isMultiRoot(com.intellij.openapi.project.Project):Z
-- p:registerCustomListeners(com.intellij.util.messages.MessageBusConnection):V
 - p:rememberRecentRoot(java.lang.String):V
 c:git4idea.ui.branch.GitBranchesAction
 - com.intellij.openapi.project.DumbAwareAction
@@ -5018,4 +5009,3 @@ f:git4idea.workingTrees.actions.GitOpenExistingWorkingTreeForLocalBranchAction
 - git4idea.actions.ref.GitSingleRefAction
 - <init>():V
 - actionPerformed(com.intellij.openapi.actionSystem.AnActionEvent,com.intellij.openapi.project.Project,java.util.List,git4idea.GitReference):V
-- updateIfEnabledAndVisible(com.intellij.openapi.actionSystem.AnActionEvent,com.intellij.openapi.project.Project,java.util.List,git4idea.GitReference):V

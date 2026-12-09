@@ -15,6 +15,7 @@ import com.intellij.ide.starter.models.VMOptions
 import com.intellij.ide.starter.models.VMOptions.Companion.TEST_SCRIPT_FILE_OPTION
 import com.intellij.ide.starter.path.IDEDataPaths
 import com.intellij.ide.starter.process.KILL_THREAD_DUMP_FILE_PREFIX
+import com.intellij.ide.starter.process.collectChildJavaThreadDumps
 import com.intellij.ide.starter.process.collectJavaThreadDumpSuspendable
 import com.intellij.ide.starter.process.collectJavaThreadDumpsWhileAlive
 import com.intellij.ide.starter.process.collectMemoryDump
@@ -41,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.kodein.di.direct
 import org.kodein.di.instance
 import java.nio.file.Files
@@ -65,6 +67,9 @@ private const val KILL_MEMORY_DUMP_FILE_PREFIX: String = "memoryDump-before-kill
  * [copy] gives the copy reporting of its own — a fresh [IDEReportingDataRegistry], so a new [originalIdeReportingData], a method execution
  * index counted from one again and its own link on CI. That is what a copy standing for another IDE process wants; a copy meant to be the
  * same run would report itself twice, so copy only to start something.
+ *
+ * @property setupCommands the commands that prepare the IDE for the test, such as `%setupSDK`. The IDE runs them right after
+ * the project opens, and [commands] after them.
  */
 data class IDERunContext(
   val testContext: IDETestContext,
@@ -79,6 +84,7 @@ data class IDERunContext(
   val analyzeProcessExit: Boolean = true,
   val collectNativeThreads: Boolean = false,
   private val stdOut: ExecOutputRedirect? = null,
+  val setupCommands: Iterable<MarshallableCommand> = listOf(),
 ) {
   /**
    * What this run is called wherever the name has to stay the same across runs of the same test — the identity IJ Perf, bisect and the
@@ -189,11 +195,15 @@ data class IDERunContext(
       patchesForVMOptions.forEach { patchVMOptions -> patchVMOptions() }
 
       if (!useStartupScript) {
-        require(commands.count() > 0) { "script builder is not allowed when useStartupScript is disabled" }
+        require(commands.count() + setupCommands.count() > 0) { "script builder is not allowed when useStartupScript is disabled" }
       }
       // Allow an overridden script file, required for migration of Rider performance tests
-      else if (!this.hasOption(TEST_SCRIPT_FILE_OPTION))
+      else if (!this.hasOption(TEST_SCRIPT_FILE_OPTION)) {
         installTestScript(testName = contextName, paths = testContext.paths, commands = commands)
+        if (setupCommands.any()) {
+          installSetupScript(testName = contextName, paths = testContext.paths, commands = setupCommands)
+        }
+      }
 
       applyCustomCommandJvmArguments()
     }
@@ -219,7 +229,7 @@ data class IDERunContext(
   }
 
   internal fun getStderr(): ExecOutputRedirect {
-    val prefix = "[ide-${contextName}-err]"
+    val prefix = outputPrefix("err")
     return if (stdOut != null) {
       ExecOutputRedirect.DelegatedWithPrefix(prefix, stdOut)
     }
@@ -232,7 +242,20 @@ data class IDERunContext(
     if (stdOut != null) {
       return stdOut
     }
-    return if (verboseOutput) ExecOutputRedirect.ToStdOut("[ide-${contextName}-out]") else ExecOutputRedirect.ToString()
+    return if (verboseOutput) ExecOutputRedirect.ToStdOut(outputPrefix("out")) else ExecOutputRedirect.ToString()
+  }
+
+  /**
+   * The prefix of the output lines of this run. In split mode it names the frontend or the backend, because both have the same
+   * [contextName].
+   */
+  private fun outputPrefix(stream: String): String {
+    val role = when {
+      testContext.testCase.ideInfo.isFrontend -> "-frontend"
+      testContext.isRemDevContext() -> "-backend"
+      else -> ""
+    }
+    return "[ide-$contextName$role-$stream]"
   }
 
 
@@ -301,6 +324,9 @@ data class IDERunContext(
         collectMemoryDump(jdkHome, startConfig.workDir, ideProcessId, memoryDumpFile)
       }
     }
+    catchAll {
+      withTimeoutOrNull(15.seconds) { collectChildJavaThreadDumps(ideProcessId, jdkHome, startConfig.workDir, logsDir, timestamp) }
+    }
   }
 
   private fun isLowMemorySignalPresent(logsDir: Path): Boolean {
@@ -361,10 +387,7 @@ data class IDERunContext(
     addSystemProperty("idea.log.path", lastIdeReportingData.logsDir)
   }
 
-  fun disableNonModalWelcomeScreen(): IDERunContext = addVMOptionsPatch {
-    addSystemProperty("idea.welcome.screen.non.modal.enabled", false)
-  }
-
+  @Deprecated("to remove, use com.intellij.ide.starter.junit5.WithScreenRecording")
   fun withScreenRecording() {
     if (testContext.isRemDevContext() && testContext != testContext.asRemDevContext().frontendIDEContext && !calculateVmOptions().hasHeadlessMode()) {
       logOutput("Will not record screen for a backend of remote dev")

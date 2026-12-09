@@ -15,19 +15,25 @@
  */
 package com.siyeh.ig.threading;
 
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
+
+@AnalysisHostTest
 @SuppressWarnings({"EmptySynchronizedStatement", "NestedSynchronizedStatement", "SynchronizeOnThis"})
-public class NestedSynchronizedStatementInspectionTest extends LightJavaInspectionTestCase {
+public class NestedSynchronizedStatementInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new NestedSynchronizedStatementInspection());
 
-  @Override
-  protected LocalInspectionTool getInspection() {
-    return new NestedSynchronizedStatementInspection();
-  }
-
+  @Test
   public void testClassInitializer() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class C {
                {
                  synchronized (C.class) {
@@ -39,8 +45,9 @@ public class NestedSynchronizedStatementInspectionTest extends LightJavaInspecti
              """);
   }
 
+  @Test
   public void testInsideLambda() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class C {
                static void m() {
                 synchronized (C.class){

@@ -26,10 +26,10 @@ import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiCompiledElement;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
-import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ArrayUtilRt;
 import com.intellij.util.concurrency.ThreadingAssertions;
@@ -57,9 +57,13 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
   public static final ExtensionPointName<TextEditorHighlightingPassFactoryRegistrar> EP_NAME = new ExtensionPointName<>("com.intellij.highlightingPassFactory");
 
   private static final @NotNull Logger LOG = Logger.getInstance(TextEditorHighlightingPassRegistrarImpl.class);
+  private static final int[] DEFAULT_DIRTY_SCOPE_PASS_IDS = {
+    Pass.UPDATE_ALL, Pass.EXTERNAL_TOOLS, Pass.LOCAL_INSPECTIONS, Pass.LINE_MARKERS, Pass.SLOW_LINE_MARKERS, Pass.INJECTED_GENERAL
+  };
 
   private final Int2ObjectMap<PassConfig> myRegisteredPassFactories = new Int2ObjectOpenHashMap<>(); // guarded by this
   private volatile PassConfig[] myFrozenPassConfigs; // passId -> PassConfig; contents is immutable, updated by COW
+  private volatile int[] allKnownIds = DEFAULT_DIRTY_SCOPE_PASS_IDS;
   private final List<DirtyScopeTrackingHighlightingPassFactory> myDirtyScopeTrackingFactories = ContainerUtil.createConcurrentList();
   private final AtomicInteger nextAvailableId = new AtomicInteger();
   private final Project myProject;
@@ -95,22 +99,13 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
       myFrozenPassConfigs = null;
       nextAvailableId.set(Pass.LAST_PASS + 1);
       myDirtyScopeTrackingFactories.clear();
-      allKnownIds = null;
+      allKnownIds = DEFAULT_DIRTY_SCOPE_PASS_IDS;
     }
     EP_NAME.forEachExtensionSafe(registrar -> registrar.registerHighlightingPassFactory(this, myProject));
   }
 
-  private int[] allKnownIds;
   int @NotNull [] getAllPassIds() {
-    int[] ids = allKnownIds;
-    if (ids == null) {
-      IntArrayList r = IntArrayList.of(Pass.UPDATE_ALL, Pass.EXTERNAL_TOOLS, Pass.LOCAL_INSPECTIONS, Pass.LINE_MARKERS, Pass.SLOW_LINE_MARKERS, Pass.INJECTED_GENERAL);
-      for (DirtyScopeTrackingHighlightingPassFactory factory : getDirtyScopeTrackingFactories()) {
-        r.add(factory.getPassId());
-      }
-      allKnownIds = ids = r.toIntArray();
-    }
-    return ids;
+    return allKnownIds;
   }
 
   private PassConfig @NotNull [] freezeRegisteredPassFactories() {
@@ -162,10 +157,11 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
     PassConfig registered = myRegisteredPassFactories.get(passId);
     assert registered == null: "Pass id "+passId +" has already been registered in: "+ registered.passFactory;
     myRegisteredPassFactories.put(passId, info);
-    myFrozenPassConfigs = null; // clear cache
     if (factory instanceof DirtyScopeTrackingHighlightingPassFactory dirty) {
       myDirtyScopeTrackingFactories.add(dirty);
+      allKnownIds = ArrayUtil.append(allKnownIds, passId);
     }
+    myFrozenPassConfigs = null; // clear cache
     return passId;
   }
 
@@ -207,9 +203,12 @@ public final class TextEditorHighlightingPassRegistrarImpl extends TextEditorHig
     PsiFile psiFileFromDoc = documentManager.getPsiFile(document, context);
     if (!(psiFileFromDoc instanceof PsiCompiledElement)) {
       assert psiFileFromDoc == psiFile : "Files are different: " + psiFile + ";" + psiFileFromDoc;
-      Document documentFromFile = documentManager.getDocument(psiFile);
-      assert documentFromFile == document : "Documents are different. Doc: " + document + "; Doc from file: " + documentFromFile +"; File: "+psiFile +"; Virtual file: "+
-                                            PsiUtilCore.getVirtualFile(psiFile);
+      FileViewProvider viewProvider = psiFile.getViewProvider();
+      Document documentFromFile = viewProvider.supportsSendingPsiEvents()
+                                  ? documentManager.getDocument(psiFile)
+                                  : viewProvider.getDocument();
+      assert documentFromFile == document : "Documents are different. Doc: " + document + "; Doc from file: " + documentFromFile +
+                                            "; File: " + psiFile + "; Virtual file: " + viewProvider.getVirtualFile();
     }
     CodeInsightContext psiFileContext = CodeInsightContextUtil.getCodeInsightContext(psiFile);
     if (!psiFileContext.equals(context)) {

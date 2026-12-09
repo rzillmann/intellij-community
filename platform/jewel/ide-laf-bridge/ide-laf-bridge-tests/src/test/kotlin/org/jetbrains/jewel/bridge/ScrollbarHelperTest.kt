@@ -5,17 +5,17 @@ import org.jetbrains.jewel.bridge.theme.default
 import org.jetbrains.jewel.bridge.theme.macOs
 import org.jetbrains.jewel.ui.component.styling.ScrollbarVisibility
 import org.jetbrains.jewel.ui.component.styling.TrackClickBehavior
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
-import org.junit.Assert.assertThrows
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Test
 
 internal class ScrollbarHelperTest {
     @Test
     fun `non-Mac systems do not initialize native preferences`() {
         val helper = createScrollbarHelper(false) { error("The native helper must not initialize") }
         assertEquals(ScrollbarVisibility.AlwaysVisible.default(), helper.scrollbarVisibilityStyleFlow.value)
-        assertEquals(TrackClickBehavior.JumpToSpot, helper.trackClickBehaviorFlow.value)
+        assertEquals(TrackClickBehavior.NextPage, helper.trackClickBehaviorFlow.value)
     }
 
     @Test

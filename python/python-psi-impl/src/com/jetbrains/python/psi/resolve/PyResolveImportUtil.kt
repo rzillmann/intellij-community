@@ -5,14 +5,15 @@
 package com.jetbrains.python.psi.resolve
 
 import com.google.common.base.Preconditions
+import com.intellij.python.sdk.backend.skeletonsDirectory
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.module.Module
-import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.FileIndexFacade
 import com.intellij.openapi.util.Ref
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiElement
@@ -20,6 +21,7 @@ import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.QualifiedName
+import com.intellij.python.community.PyPackageRootUtil
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.jetbrains.python.codeInsight.typing.PyTypeShed
@@ -29,14 +31,16 @@ import com.jetbrains.python.codeInsight.typing.isInPartialStubPackage
 import com.jetbrains.python.codeInsight.typing.isInStubPackage
 import com.jetbrains.python.facet.PythonPathContributingFacet
 import com.jetbrains.python.module.PyModuleService
+import com.jetbrains.python.project.pyProject
+import com.jetbrains.python.project.containsFile
 import com.jetbrains.python.psi.LanguageLevel
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.impl.PyBuiltinCache
 import com.jetbrains.python.psi.impl.PyImportResolver
+import com.jetbrains.python.psi.impl.PythonLanguageLevels
 import com.jetbrains.python.pyi.PyiFile
 import com.jetbrains.python.pyi.PyiUtil
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
 import org.jetbrains.annotations.ApiStatus
 import java.util.SortedMap
 
@@ -66,20 +70,12 @@ fun resolveQualifiedName(name: QualifiedName, context: PyQualifiedNameResolveCon
   val foundRelativeImport = relativeDirectory != null &&
                             relativeResults.any { isSameDirectoryOrRelativeImportResult(name, relativeDirectory, it, context) }
 
-  val cache = findCache(context)
-  val mayCache = cache != null && !foundRelativeImport
+  val cache = if (foundRelativeImport) null else findCache(context)
   val key = cachePrefix(context).append(name)
 
-  if (mayCache) {
-    val cachedResults = cache.get(key)
-    if (cachedResults != null) {
-      return (relativeResults + cachedResults).distinct()
-    }
-  }
-
-  val foreignResults = foreignResults(name, context)
+  val foreignResults = cache.getOrPut(QualifiedName.fromComponents(FOREIGN_RESULTS_KEY).append(key)) { foreignResults(name, context) }
   val pythonResults = listOf(relativeResults,
-                             resolveModuleFromRoots(name, context),
+                             cache.getOrPut(key) { resolveModuleFromRoots(name, context) },
                              relativeResultsFromSkeletons(name, context)).flatten().distinct()
   val (sameDirectoryPython3Results, notSameDirectoryPython3Results) = pythonResults.partition {
     if (relativeDirectory == null || LanguageLevel.forElement(relativeDirectory).isPython2) {
@@ -90,22 +86,30 @@ fun resolveQualifiedName(name: QualifiedName, context: PyQualifiedNameResolveCon
     }
   }
 
-  val allResults = if (relativeDirectory != null && PyUtil.isExplicitPackage(relativeDirectory)) {
+  val allResults = if (relativeDirectory != null && PyPackageRootUtil.isExplicitPackage(relativeDirectory)) {
     filterTopPriorityResultsWithFallback(notSameDirectoryPython3Results, sameDirectoryPython3Results, foreignResults, name, context)
   }
   else {
     filterTopPriorityResultsWithFallback(sameDirectoryPython3Results, notSameDirectoryPython3Results, foreignResults, name, context)
   }
 
-  val results = allResults
+  return allResults
     .filterNot { it is PsiFileSystemItem && isInSkeletons(it) }
     .ifEmpty { allResults }
+}
 
-  if (mayCache) {
-    cache.put(key, results)
-  }
+/**
+ * The cache key prefix of the [foreignResults]. The hyphen keeps it apart from a Python name.
+ */
+private const val FOREIGN_RESULTS_KEY = "foreign-results"
 
-  return results
+/**
+ * Returns the cached results for [key], or computes them with [compute] and caches them.
+ * The cache keeps only the results that do not depend on the foothold.
+ */
+private fun PythonPathCache?.getOrPut(key: QualifiedName, compute: () -> List<PsiElement>): List<PsiElement> {
+  if (this == null) return compute()
+  return get(key) ?: compute().also { put(key, it) }
 }
 
 /**
@@ -114,7 +118,7 @@ fun resolveQualifiedName(name: QualifiedName, context: PyQualifiedNameResolveCon
 private fun resolveModuleFromRoots(name: QualifiedName, context: PyQualifiedNameResolveContext): List<PsiElement> {
   val head = name.removeTail(name.componentCount - 1)
   val nameNoHead = name.removeHead(1)
-  return nameNoHead.components.fold(resultsFromRoots(head, context).distinct()) { results, component ->
+  return nameNoHead.components.fold(resultsFromRoots(head, context, name).distinct()) { results, component ->
     filterTopPriorityResults(results, context.module, component)
       .asSequence()
       .filterIsInstance<PsiFileSystemItem>()
@@ -164,24 +168,22 @@ fun resolveModuleAt(name: QualifiedName, item: PsiFileSystemItem?, context: PyQu
  * Creates a [PyQualifiedNameResolveContext] from a [foothold] element.
  */
 fun fromFoothold(foothold: PsiElement): PyQualifiedNameResolveContext {
-  val module = ModuleUtilCore.findModuleForPsiElement(foothold.containingFile ?: foothold)
-  return PyQualifiedNameResolveContextImpl(foothold.manager, module, foothold,
-                                           PythonSdkUtil.findPythonSdk(module))
+  val module = findModuleForPsiElementCached(foothold.containingFile ?: foothold)
+  return PyQualifiedNameResolveContextImpl(foothold.manager, module, foothold)
 }
 
 /**
  * Creates a [PyQualifiedNameResolveContext] from a [module].
  */
+@ApiStatus.Internal
 fun fromModule(module: Module): PyQualifiedNameResolveContext =
-  PyQualifiedNameResolveContextImpl(PsiManager.getInstance(module.project), module, null,
-                                    PythonSdkUtil.findPythonSdk(module))
+  PyQualifiedNameResolveContextImpl(PsiManager.getInstance(module.project), module, null)
 
 /**
- * Creates a [PyQualifiedNameResolveContext] from an [sdk].
+ * Creates a [PyQualifiedNameResolveContext] that resolves in the roots of [interpreter].
  */
-fun fromSdk(project: Project, sdk: Sdk): PyQualifiedNameResolveContext =
-  PyQualifiedNameResolveContextImpl(PsiManager.getInstance(project), module = null, foothold = null,
-                                    sdk = sdk)
+fun fromInterpreter(project: Project, interpreter: PythonInterpreter): PyQualifiedNameResolveContext =
+  PyQualifiedNameResolveContextImpl(PsiManager.getInstance(project), module = null, foothold = null, interpreter = interpreter)
 
 private fun cachePrefix(context: PyQualifiedNameResolveContext): QualifiedName {
   val results = mutableListOf<String>()
@@ -226,8 +228,8 @@ private fun relativeResultsFromSkeletons(name: QualifiedName, context: PyQualifi
       val containingName = QualifiedNameFinder.findCanonicalImportPath(containingDirectory, null)
       if (containingName != null && containingName.componentCount > 0) {
         val absoluteName = containingName.append(name)
-        val sdk = PythonSdkUtil.findPythonSdk(footholdFile) ?: return emptyList()
-        val skeletonsVirtualFile = PythonSdkUtil.findSkeletonsDir(sdk) ?: return emptyList()
+        val interpreter = findModuleForPsiElementCached(footholdFile)?.pythonInterpreterIfReady() ?: return emptyList()
+        val skeletonsVirtualFile = interpreter.skeletonsDirectory() ?: return emptyList()
         val skeletonsDir = context.psiManager.findDirectory(skeletonsVirtualFile)
         return resolveModuleAt(absoluteName, skeletonsDir, context.copyWithoutForeign())
       }
@@ -236,6 +238,7 @@ private fun relativeResultsFromSkeletons(name: QualifiedName, context: PyQualifi
   return emptyList()
 }
 
+@ApiStatus.Internal
 fun relativeResultsForStubsFromRoots(name: QualifiedName, context: PyQualifiedNameResolveContext): List<PsiElement> {
   if (context.footholdFile !is PyiFile || context.relativeLevel <= 0) {
     return emptyList()
@@ -258,12 +261,15 @@ private fun resolveWithRelativeLevel(name: QualifiedName, context: PyQualifiedNa
 }
 
 /**
- * Collects resolve results from all roots available.
+ * Collects the resolve results from all available roots.
  *
- * The retuning {@code List<PsiElement>} contains all elements {@code name} references
- * and does not take into account root order.
+ * The result contains all elements that [name] references. It does not take the root order into account.
+ *
+ * @param completeName the complete qualified name when [name] is a prefix of a longer qualified name.
  */
-private fun resultsFromRoots(name: QualifiedName, context: PyQualifiedNameResolveContext): List<PsiElement> {
+private fun resultsFromRoots(name: QualifiedName, context: PyQualifiedNameResolveContext, completeName: QualifiedName = name): List<PsiElement> {
+  require(completeName.matchesPrefix(name)) { "$name must be a prefix of $completeName" }
+
   if (context.withoutRoots) {
     return emptyList()
   }
@@ -271,16 +277,21 @@ private fun resultsFromRoots(name: QualifiedName, context: PyQualifiedNameResolv
   val moduleResults = mutableListOf<PsiElement>()
   val sdkResults = mutableListOf<PsiElement>()
 
-  val sdk = context.effectiveSdk
   val module = context.module
   val footholdFile = context.footholdFile
   val withoutStubs = context.withoutStubs
+  val storedInterpreter = context.storedInterpreter
+  val consoleInterpreter = context.foothold?.takeIf { context.visitAllModules }?.let { consoleInterpreterOf(it) }
+  // The interpreter whose language level picks the typeshed stubs of the standard library: the console interpreter
+  // for a context that visits all modules, otherwise the interpreter of the context or of its module.
+  val languageInterpreter =
+    if (context.visitAllModules) consoleInterpreter else storedInterpreter ?: module?.pythonInterpreterIfReady()
+  val languageLevel = languageInterpreter?.let { PythonLanguageLevels.levelOf(context.project, it) }
 
-  val visitor = RootVisitor { root, module, sdk, isModuleSource ->
+  val visitor = RootVisitor { root, _, isModuleSource ->
     val results = if (isModuleSource) moduleResults else sdkResults
-    val effectiveSdk = sdk ?: context.effectiveSdk
     if (!root.isValid ||
-        effectiveSdk != null && PyTypeShed.isInside(root) && !PyTypeShed.maySearchForStubInRoot(name, root, effectiveSdk)
+        languageLevel != null && PyTypeShed.isInside(root) && !PyTypeShed.maySearchForStubInRoot(completeName, root, languageLevel)
     ) {
       return@RootVisitor true
     }
@@ -303,24 +314,20 @@ private fun resultsFromRoots(name: QualifiedName, context: PyQualifiedNameResolv
     context.visitAllModules -> {
       RootVisitorHost.visitRootsInAllModules(context.project, visitor)
       when {
-        sdk != null ->
-          RootVisitorHost.visitSdkRoots(sdk, visitor)
+        consoleInterpreter != null ->
+          RootVisitorHost.visitInterpreterRoots(context.project, consoleInterpreter, visitor)
         footholdFile != null ->
           RootVisitorHost.visitSdkRoots(footholdFile, visitor)
       }
     }
     module != null -> {
-      val otherSdk = sdk != context.sdk
-      RootVisitorHost.visitRoots(module, otherSdk, visitor)
-      if (otherSdk && sdk != null) {
-        RootVisitorHost.visitSdkRoots(sdk, visitor)
-      }
+      RootVisitorHost.visitRoots(module, false, visitor)
     }
     footholdFile != null -> {
       RootVisitorHost.visitRoots(footholdFile, visitor)
     }
-    sdk != null -> {
-      RootVisitorHost.visitSdkRoots(sdk, visitor)
+    storedInterpreter != null -> {
+      RootVisitorHost.visitInterpreterRoots(context.project, storedInterpreter, visitor)
     }
     else -> throw IllegalStateException()
   }
@@ -352,13 +359,13 @@ fun resolveInRoot(name: QualifiedName, root: VirtualFile, context: PyQualifiedNa
 
 @ApiStatus.Internal
 fun findCache(context: PyQualifiedNameResolveContext): PythonPathCache? {
+  val module = context.module
   return when {
     context.visitAllModules -> null
-    context.module != null ->
-      if (context.effectiveSdk != context.sdk) null else PythonModulePathCache.getInstance(context.module)
+    module != null -> PythonPathCache.getInstance(module)
     context.footholdFile != null -> {
-      val sdk = PyBuiltinCache.findSdkForNonModuleFile(context.footholdFile!!)
-      if (sdk != null) PythonSdkPathCache.getInstance(context.project, sdk) else null
+      val interpreter = PyBuiltinCache.findInterpreterForNonModuleFile(context.footholdFile!!)
+      if (interpreter != null) PythonSdkPathCache.getInstance(context.project, interpreter).pathCache else null
     }
     else -> null
   }
@@ -445,7 +452,8 @@ private fun shouldFallbackToNextPriority(priority: Priority, element: PsiElement
   return when (priority) {
     Priority.USER_STUB -> isUserFile(element, module) && isInPartialStub(element, nextComponent)
     Priority.STUB_PACKAGE -> isInPartialStub(element, nextComponent)
-    Priority.TYPESHED -> PyTypeShed.isInPartialThirdPartyStubPackage(element)
+    // A module of a partial stub covers the whole module. Only a package can lack a submodule.
+    Priority.TYPESHED -> element is PsiDirectory && PyTypeShed.isInPartialThirdPartyStubPackage(element)
     Priority.THIRD_PARTY_SDK -> true
     else -> false
   }
@@ -477,10 +485,12 @@ private fun resolvedElementPriority(element: PsiElement, module: Module?): Prior
   }
 }
 
+@ApiStatus.Internal
 fun isInSkeletons(element: PsiElement): Boolean {
-  val sdk = PythonSdkUtil.findPythonSdk(element) ?: return false
+  val interpreter = findModuleForPsiElementCached(element)?.pythonInterpreterIfReady() ?: return false
   val vFile = (if (element is PsiDirectory) element.virtualFile else element.containingFile?.virtualFile) ?: return false
-  return PythonSdkUtil.isFileInSkeletons(vFile, sdk)
+  val skeletons = interpreter.skeletonsDirectory() ?: return false
+  return VfsUtilCore.isAncestor(skeletons, vFile, false)
 }
 
 private fun isInProvidedSdk(element: PsiElement): Boolean =
@@ -489,7 +499,7 @@ private fun isInProvidedSdk(element: PsiElement): Boolean =
 private fun isUserFile(element: PsiElement, module: Module?): Boolean {
   if (module == null || element !is PsiFileSystemItem) return false
   val virtualFile = element.virtualFile ?: return false
-  return ModuleUtilCore.moduleContainsFile(module, virtualFile, false)
+  return module.pyProject?.containsFile(virtualFile) == true
 }
 
 private fun isInTypeShed(element: PsiElement): Boolean {

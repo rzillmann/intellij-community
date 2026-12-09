@@ -8,7 +8,6 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.Lsp4jServer
@@ -35,12 +34,16 @@ import com.intellij.serviceContainer.AlreadyDisposedException
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.text.nullize
+import org.eclipse.lsp4j.ClientCapabilities
 import org.eclipse.lsp4j.InitializeResult
+import org.eclipse.lsp4j.ProgressParams
 import org.eclipse.lsp4j.PublishDiagnosticsParams
 import org.eclipse.lsp4j.ServerCapabilities
 import org.eclipse.lsp4j.TextDocumentIdentifier
+import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
+import org.jetbrains.annotations.TestOnly
 import org.jetbrains.annotations.VisibleForTesting
 import java.util.Collections
 import java.util.concurrent.CompletableFuture
@@ -79,6 +82,7 @@ class LspClientImpl internal constructor(
   val requestExecutor: LspRequestExecutor = LspRequestExecutor(this, documentMapping)
   internal val globMatcher: LspGlobMatcher = LspGlobMatcher()
   internal val dynamicCapabilities: LspDynamicCapabilities = LspDynamicCapabilities()
+  internal val partialResults: LspPartialResults = LspPartialResults()
   internal val serverNotificationsHandler: LspServerNotificationsHandlerImpl = LspServerNotificationsHandlerImpl(this)
 
   internal val documentSyncManager = LspDocumentSyncManager(this)
@@ -92,11 +96,22 @@ class LspClientImpl internal constructor(
 
   private val errorOutputBuffer: StringBuilder = StringBuilder()
   internal val errorOutput: String?
-    get() = errorOutputBuffer.toString().nullize()
+    get() = synchronized(errorOutputBuffer) { errorOutputBuffer.toString() }.nullize()
 
   @get:ApiStatus.Internal
   val lsp4jServer: Lsp4jServer
     get() = lsp4jServerConnector.lsp4jServer
+
+  /**
+   * Holds the effective [ClientCapabilities] sent to the LSP server in [org.eclipse.lsp4j.InitializeParams].
+   *
+   * Unlike [LspClientDescriptor.clientCapabilities] or [LspClientDescriptor.createInitializeParams],
+   * this property guarantees the same instance across multiple reads.
+   *
+   * The value is `null` before the server initializes.
+   */
+  internal var clientCapabilities: ClientCapabilities? = null
+    private set
 
   internal val serverCapabilities: ServerCapabilities?
     get() = if (state == LspServerState.Running) initializeResult?.capabilities else null
@@ -115,12 +130,21 @@ class LspClientImpl internal constructor(
   override suspend fun <Lsp4jResponse> sendRequest(lsp4jSender: (Lsp4jServer) -> CompletableFuture<Lsp4jResponse>): Lsp4jResponse? =
     requestExecutor.sendRequest(lsp4jSender)
 
+  override suspend fun <Lsp4jResponse> sendRequestWithPartialResults(
+    partialResultConsumer: (ProgressParams) -> Unit,
+    lsp4jSender: (Lsp4jServer, partialResultToken: Either<String, Int>) -> CompletableFuture<Lsp4jResponse>,
+  ): Lsp4jResponse? =
+    requestExecutor.sendRequestWithPartialResults(partialResultConsumer, lsp4jSender)
+
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   override fun <Lsp4jResponse> sendRequestSync(
     timeoutMs: Int,
     lsp4jSender: (Lsp4jServer) -> CompletableFuture<Lsp4jResponse>,
   ): Lsp4jResponse? =
     requestExecutor.sendRequestSync(timeoutMs, lsp4jSender)
+
+  @RequiresBackgroundThread
+  override fun findTargetFile(targetUri: String): VirtualFile? = dynamicFiles.findTargetFile(targetUri)
 
   override fun getDocumentIdentifier(file: VirtualFile): TextDocumentIdentifier =
     TextDocumentIdentifier(descriptor.getFileUri(file))
@@ -145,6 +169,7 @@ class LspClientImpl internal constructor(
   }
 
   internal fun diagnosticsReceived(params: PublishDiagnosticsParams) {
+    eventBroadcaster.diagnosticsPublished(this, params)
     highlightingCacheRegistry.publishDiagnosticsCache.diagnosticsReceived(params)
   }
 
@@ -160,6 +185,7 @@ class LspClientImpl internal constructor(
 
   internal fun fileClosed(file: VirtualFile) {
     highlightingCacheRegistry.fileClosed(file)
+    eventBroadcaster.fileClosed(this, file)
   }
 
   override fun invalidateServerResults() {
@@ -234,9 +260,16 @@ class LspClientImpl internal constructor(
     ApplicationManager.getApplication().executeOnPooledThread {
       try {
         synchronized(connectorLock) {
+          // A stop sets the state before it takes connectorLock. A stop that came before this point found no connector
+          // to shut down, so the process must not start. A later stop waits for the connection and then shuts it down.
+          if (state != LspServerState.Initializing) {
+            logInfo("LSP server stopped before its process started")
+            return@executeOnPooledThread
+          }
           lsp4jServerConnector = createLsp4jServerConnector()
-          lsp4jServerConnector.connect { initializeResult ->
+          lsp4jServerConnector.connect { initializeParams, initializeResult ->
             this.initializeResult = initializeResult
+            this.clientCapabilities = initializeParams.capabilities
 
             // While waiting for the server initialization, the `state` might have already become `ShutdownNormally`
             // or `ShutdownUnexpectedly`, which means that the server is going to shut down shortly, so it must not get the Running state
@@ -251,9 +284,6 @@ class LspClientImpl internal constructor(
           }
         }
         documentSyncManager.openForOpenedOrUnsavedFiles()
-        LspFeaturesRefreshing.refreshBreadcrumbs()
-        forEachOpenedFile { LspInlayApplier.getInstance(project).scheduleRefresh(it) }
-        LspFeaturesRefreshing.refreshCodeLenses(project)
       }
       catch (e: Exception) {
         // stack trace of the LspInitializationException is always the same, so not interesting; let's log its cause
@@ -273,6 +303,9 @@ class LspClientImpl internal constructor(
       }
     }
   }
+
+  @TestOnly
+  internal fun <T> holdingConnectorLock(action: () -> T): T = synchronized(connectorLock, action)
 
   private fun createLsp4jServerConnector(): Lsp4jServerConnector = when (descriptor.lspCommunicationChannel) {
     is StdIO -> Lsp4jServerConnectorStdio(this)
@@ -301,6 +334,9 @@ class LspClientImpl internal constructor(
       documentSyncManager.shutdown()
       requestExecutor.shutdownNow()
       serverNotificationsHandler.cancelAllProgress()
+      serverNotificationsHandler.releasePendingMessageRequests()
+      // A request in flight gets no answer any more, so it never reaches the unregister of its own partial result token
+      partialResults.clear()
 
       highlightingCacheRegistry.clearCache()
 
@@ -329,7 +365,7 @@ class LspClientImpl internal constructor(
     }
   }
 
-  internal fun appendServerErrorOutput(text: String) {
+  internal fun appendServerErrorOutput(text: String): Unit = synchronized(errorOutputBuffer) {
     if (!errorOutputBuffer.isEmpty()) errorOutputBuffer.append("\n")
     when {
       text.length > MAX_ERROR_OUTPUT_SIZE -> {

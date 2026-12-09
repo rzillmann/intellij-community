@@ -13,8 +13,36 @@ import com.intellij.platform.ijent.fs.IjentExecWindowsApi
 import com.intellij.platform.ijent.fs.IjentFileSystemApi
 import com.intellij.platform.ijent.fs.IjentFileSystemPosixApi
 import com.intellij.platform.ijent.fs.IjentFileSystemWindowsApi
+import kotlinx.coroutines.flow.Flow
 import org.jetbrains.annotations.ApiStatus
 import java.util.UUID
+
+/**
+ * Client-side mutual TLS credentials returned by [IjentApi.requestTcpSockets].
+ */
+@ApiStatus.Internal
+class IjentClientTlsCredentials(
+  val authority: String,
+  val certificateAuthorityPem: String,
+  val clientCertificatePem: String,
+  val clientPrivateKeyPem: String,
+) {
+  override fun toString(): String =
+    "IjentClientTlsCredentials(authority=$authority, clientPrivateKeyPem=<redacted>)"
+}
+
+/**
+ * Bound TCP listener address and client mutual TLS credentials returned by [IjentApi.requestTcpSockets].
+ */
+@ApiStatus.Internal
+class IjentTransportTcpSocket(
+  val host: String,
+  val port: Int,
+  val tlsCredentials: IjentClientTlsCredentials,
+) {
+  override fun toString(): String =
+    "IjentTransportTcpSocket(host=$host, port=$port, tlsCredentials=$tlsCredentials)"
+}
 
 /**
  * Provides access to an IJent process running on some machine.
@@ -60,6 +88,32 @@ sealed interface IjentApi : EelApi, AutoCloseable {
   @ApiStatus.Internal
   suspend fun testRequest(data: String = ""): String
 
+  /** Opens a bidirectional stream on collection and returns one echo for each request in order. */
+  @ApiStatus.Internal
+  fun testStream(requests: Flow<String>): Flow<String>
+
+  @ApiStatus.Internal
+  fun addGrpcChannel(input: EelReceiveChannel, output: EelSendChannel)
+
+  @ApiStatus.Internal
+  fun addSpecialChannel(input: EelReceiveChannel, output: EelSendChannel)
+
+  /**
+   * Asks IJent to bind a mutual TLS TCP listener on `127.0.0.1` and on `::1`.
+   * IJent skips a host it cannot bind.
+   * Returns `null` when dynamic TCP transports are unavailable or every listener fails to initialize.
+   */
+  @ApiStatus.Internal
+  suspend fun requestTcpSockets(): Collection<IjentTransportTcpSocket>?
+
+  /**
+   * Asks IJent to bind a mutual TLS TCP listener on each host.
+   * IJent skips a host it cannot bind.
+   * Returns `null` when dynamic TCP transports are unavailable or every listener fails to initialize.
+   */
+  @ApiStatus.Internal
+  suspend fun requestTcpSockets(host: String, vararg moreHosts: String): Collection<IjentTransportTcpSocket>?
+
   /** Docs: [com.intellij.platform.eel.EelExecApi] */
   override val exec: EelExecApi
 
@@ -77,12 +131,6 @@ interface IjentPosixApi : IjentApi, EelPosixApi {
   suspend fun requestUnixSockets(): IjentTransportUnixSockets?
 
   class IjentTransportUnixSockets(val grpcSocketPath: EelPath, val binarySocketPath: EelPath?)  // TODO Rename
-
-  @ApiStatus.Internal
-  fun addGrpcChannel(input: EelReceiveChannel, output: EelSendChannel)
-
-  @ApiStatus.Internal
-  fun addSpecialChannel(input: EelReceiveChannel, output: EelSendChannel)
 }
 
 interface IjentWindowsApi : IjentApi, EelWindowsApi {

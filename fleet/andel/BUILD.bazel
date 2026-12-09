@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -13,15 +14,18 @@ fleet_wasmjs_module(
         "@community//fleet/bifurcan:wasmjs_module_lib",
         "@community//fleet/openmap:wasmjs_module_lib",
     ],
+    runtime_deps = [
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
     deps = [
         "@community//fleet/fastutil:wasmjs_module_lib",
         "@community//fleet/util/codepoints:wasmjs_module_lib",
         "@community//fleet/util/core:wasmjs_module_lib",
-        "@kmp_deps//:org_jetbrains_annotations",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_collections_immutable",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@kmp_deps_wasmjs//:org_jetbrains_annotations",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_collections_immutable",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
 )
 
@@ -61,6 +65,7 @@ jvm_library(
         "//fleet/bifurcan",
         "//fleet/openmap",
     ],
+    runtime_deps = ["//libraries/kotlinx/serialization/json"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -68,53 +73,18 @@ jvm_library(
         "//libraries/jetbrains/annotations",
         "//fleet/util/core",
         "//libraries/kotlinx/serialization/core",
-        "//libraries/kotlinx/serialization/json",
         "//fleet/util/codepoints",
         "//fleet/bifurcan",
         "//fleet/fastutil",
         "//fleet/openmap",
     ],
 )
-
-jvm_library(
-    name = "andel_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_andel",
-    module_name = "fleet.andel",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//fleet/bifurcan",
-        "//fleet/bifurcan:bifurcan_test_lib",
-        "//fleet/openmap",
-        "//fleet/openmap:openmap_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":andel",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//fleet/util/core:core_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//fleet/util/codepoints:codepoints_test_lib",
-        "//fleet/bifurcan:bifurcan_test_lib",
-        "//fleet/fastutil:fastutil_test_lib",
-        "//fleet/openmap:openmap_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.andel` end
 
 ### auto-generated section `iml fleet.andel` start
-exports_files(
-    [
-        "fleet.andel.iml",
-        "resources/fleet.andel.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.andel",
+    descriptors = ["resources/fleet.andel.xml"],
+    target = "andel",
 )
 ### auto-generated section `iml fleet.andel` end

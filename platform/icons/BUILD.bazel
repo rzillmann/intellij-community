@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library", "resourcegroup")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -12,11 +13,6 @@ resourcegroup(
         ["compatibilityResources/**/*"],
     ),
     strip_prefix = "compatibilityResources",
-)
-
-jvm_provided_library(
-    name = "platform_icons-api_provided",
-    lib = "//platform/icons-api",
 )
 
 jvm_provided_library(
@@ -38,44 +34,23 @@ jvm_library(
     resource_strip_prefix = "src",
     resources = glob(
         ["src/**/*"],
+        allow_empty = True,
         exclude = ["src/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
     deps = [
         # do not sort,
-        "@lib//:kotlin-stdlib-provided",
-        ":platform_icons-api_provided",
-        ":libraries_jetbrains_annotations_provided",
-    ],
-)
-
-jvm_library(
-    name = "icons_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.icons",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":icons",
-        "@lib//:kotlin-stdlib-provided",
+        "@lib//:kotlin-stdlib",
         "//platform/icons-api",
-        "//platform/icons-api:icons-api_test_lib",
-        "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
+        ":libraries_jetbrains_annotations_provided",
     ],
 )
 ### auto-generated section `build intellij.platform.icons` end
 
 ### auto-generated section `iml intellij.platform.icons` start
-exports_files(
-    [
-        "intellij.platform.icons.iml",
-        "src/intellij.platform.icons.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.icons",
+    descriptors = ["src/intellij.platform.icons.xml"],
+    target = "icons",
 )
 ### auto-generated section `iml intellij.platform.icons` end

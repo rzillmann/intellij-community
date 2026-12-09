@@ -1547,7 +1547,7 @@
         {
           "name": "split-statements-mode",
           "type": "Enum",
-          "javaType": "com.intellij.database.settings.DatabaseSettings$SplitScriptMode",
+          "javaType": "com.intellij.database.script.SplitScriptMode",
           "variants": [
             {
               "value": "combined",
@@ -4333,7 +4333,7 @@
       "name": "ActionsLocalSummary",
       "scope": "app",
       "pluginId": "com.intellij",
-      "classFqn": "com.intellij.internal.statistic.local.ActionsLocalSummary",
+      "classFqn": "com.intellij.featureStatistics.ActionsLocalSummary",
       "storage": "actionSummary.xml",
       "properties": [
         {
@@ -5274,7 +5274,7 @@
     {
       "name": "NotebookSettings",
       "scope": "app",
-      "pluginId": "com.intellij.notebooks.core",
+      "pluginId": "intellij.jupyter.basic",
       "classFqn": "com.intellij.notebooks.visualization.settings.NotebookSettings",
       "storage": "notebook-settings.xml",
       "properties": [
@@ -7188,7 +7188,7 @@
     {
       "name": "DSTablesSettingsState",
       "scope": "app",
-      "pluginId": "com.intellij.notebooks.core",
+      "pluginId": "intellij.jupyter.basic",
       "classFqn": "com.intellij.scientific.tables.settings.DSTablesSettingsState",
       "storage": "ds-tables-settings-state.xml",
       "properties": [
@@ -11344,30 +11344,6 @@
       ]
     },
     {
-      "name": "RailsApplicationSettings",
-      "scope": "app",
-      "pluginId": "org.jetbrains.plugins.ruby",
-      "classFqn": "org.jetbrains.plugins.ruby.rails.facet.RailsApplicationSettings",
-      "storage": "rubysettings.xml",
-      "properties": [
-        {
-          "name": "wizardRailsFacetPreconfigureDBName",
-          "type": "String",
-          "javaType": "java.lang.String"
-        },
-        {
-          "name": "wizardRailsFacetPreconfigureSkipTUnitFiles",
-          "type": "Boolean",
-          "javaType": "boolean"
-        },
-        {
-          "name": "wizardRailsFacetTemplates",
-          "type": "Unsupported",
-          "javaType": "java.lang.String[]"
-        }
-      ]
-    },
-    {
       "name": "RubyEditorOptions",
       "scope": "app",
       "pluginId": "org.jetbrains.plugins.ruby",
@@ -11422,20 +11398,6 @@
           "name": "myPreselectFirstConsoleCompletionElement",
           "type": "Boolean",
           "javaType": "boolean"
-        }
-      ]
-    },
-    {
-      "name": "RubyStubsGeneratedCache",
-      "scope": "app",
-      "pluginId": "org.jetbrains.plugins.ruby",
-      "classFqn": "org.jetbrains.plugins.ruby.ruby.codeInsight.nativerb.RubyStubBuilderService",
-      "storage": "gemmanager.xml",
-      "properties": [
-        {
-          "name": "map",
-          "type": "StringMap",
-          "javaType": "java.util.Map"
         }
       ]
     },
@@ -11651,20 +11613,6 @@
           "name": "cloneParentDir",
           "type": "String",
           "javaType": "java.lang.String"
-        }
-      ]
-    },
-    {
-      "name": "FeatureSuggesterSettings",
-      "scope": "app",
-      "pluginId": "training",
-      "classFqn": "training.featuresSuggester.settings.FeatureSuggesterSettings",
-      "storage": "FeatureSuggester.xml",
-      "properties": [
-        {
-          "name": "suggesters",
-          "type": "Unsupported",
-          "javaType": "java.util.Map"
         }
       ]
     },

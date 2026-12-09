@@ -5,16 +5,19 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import javax.swing.JComponent
 
 internal interface PluginRowFactory {
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun specification(section: PluginSectionState, item: PluginItemState): PluginRowSpecification<Any>
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createRow(occurrenceId: PluginOccurrenceId, item: PluginItemState, renderKey: Any): PluginRow
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  fun rowsRendered(bindings: List<PluginRowBinding<PluginRow>>)
+  @RequiresEdt
+  fun rowsRendered(
+    bindings: List<PluginRowBinding<PluginRow>>,
+    keyboardOrder: List<JComponent> = bindings.map { it.row.component },
+  )
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun createReconciler(
     beforeRelease: (PluginOccurrenceId, PluginRow) -> Unit,
   ): PluginRowReconciler<PluginRow, Any> {
@@ -25,11 +28,12 @@ internal interface PluginRowFactory {
 internal interface PluginRow : AutoCloseable {
   val component: JComponent
 
-  fun focusableComponents(): List<JComponent> = emptyList()
+  @RequiresEdt
+  fun selectAndFocusFromKeyboard() {}
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun renderSelection(selected: Boolean)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun close()
 }

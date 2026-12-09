@@ -25,7 +25,6 @@ interface RunSessionsApi : RemoteApi<Unit> {
   companion object {
     @JvmStatic
     suspend fun getInstance(): RunSessionsApi {
-      // TODO: IJPL-252054
       return LiteRemoteApiProviderService.awaitConnectionAndResolve(remoteApiDescriptor<RunSessionsApi>())
     }
   }

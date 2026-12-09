@@ -1,41 +1,76 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.impl
 
-import com.intellij.openapi.editor.ex.DocumentText
 import com.intellij.openapi.editor.ex.DocumentPatch
-import com.intellij.openapi.editor.impl.marker.MarkerSpec
+import com.intellij.openapi.editor.ex.DocumentText
+import com.intellij.openapi.editor.impl.marker.MarkerPolicy
 import com.intellij.openapi.editor.impl.marker.PMarkerResolution
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot
+import com.intellij.openapi.editor.impl.marker.PMarkerRoot.MarkerDeltaProcessor
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot.MarkerEntry
-import com.intellij.openapi.editor.impl.marker.PMarkerRootImpl
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerReference
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
-import com.intellij.openapi.util.TextRange
-import com.intellij.util.Processor
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
-import java.util.function.LongConsumer
+import java.util.function.Consumer
 
-/** Combines the exact-range and line-range highlighter roots in one marker root. */
+/**
+ * Combines the exact-range and line-range highlighter roots in one marker root.
+ *
+ * @property resolutionIdentity the compound cache token for the offsets and validity in both trees.
+ */
 @ApiStatus.Internal
 open class CompoundPMarkerRoot private constructor(
   val exactRangeRoot: PMarkerRoot,
   val linesInRangeRoot: PMarkerRoot,
+  private val resolutionIdentity: ResolutionIdentity = ResolutionIdentity(
+    exactRangeRoot.resolutionCacheIdentity,
+    linesInRangeRoot.resolutionCacheIdentity,
+  ),
 ) : PMarkerRoot {
-  override fun emptyRoot(): CompoundPMarkerRoot = empty()
+  override val resolutionCacheIdentity: Any
+    get() = resolutionIdentity
 
-  override fun resolve(markerId: Long, absentRange: TextRange): PMarkerResolution {
-    val exactResolution = exactRangeRoot.resolve(markerId, absentRange)
-    if (exactResolution !is PMarkerResolution.Absent) return exactResolution
+  /** Advances offsets using the previous token for the target area's tree. */
+  override fun advanceResolution(handle: SnapshotMarkerReference<*>, previousIdentity: Any, resolution: Long): Long {
+    val previous = previousIdentity as? ResolutionIdentity ?: return PMarkerResolution.UNRESOLVED
+    return when (targetArea(handle)) {
+      HighlighterTargetArea.EXACT_RANGE -> advanceChildResolution(exactRangeRoot, handle, previous.exactRange, resolution)
+      HighlighterTargetArea.LINES_IN_RANGE -> advanceChildResolution(linesInRangeRoot, handle, previous.linesInRange, resolution)
+      null -> PMarkerResolution.UNRESOLVED
+    }
+  }
 
-    val lineResolution = linesInRangeRoot.resolve(markerId, absentRange)
-    if (lineResolution !is PMarkerResolution.Absent) return lineResolution
+  /** Reuses [resolution] when the child token matches. Delegates to [root] when its token changes. */
+  private fun advanceChildResolution(root: PMarkerRoot, handle: SnapshotMarkerReference<*>, previousIdentity: Any, resolution: Long): Long =
+    if (previousIdentity === root.resolutionCacheIdentity) resolution else root.advanceResolution(handle, previousIdentity, resolution)
 
-    return if (exactResolution.startOffset != absentRange.startOffset || exactResolution.endOffset != absentRange.endOffset) {
-      exactResolution
+  /** Restores each entry in the child root where its handle is valid. */
+  override fun restoreEntries(entries: List<MarkerEntry>): PMarkerRoot {
+    return withRoots(exactRangeRoot.restoreEntries(entries.filter { exactRangeRoot.isValid(it.handle) }),
+                     linesInRangeRoot.restoreEntries(entries.filter { linesInRangeRoot.isValid(it.handle) }))
+  }
+
+  override fun isEmpty(): Boolean = exactRangeRoot.isEmpty() && linesInRangeRoot.isEmpty()
+
+  override fun isValid(handle: SnapshotMarkerReference<*>): Boolean =
+    rootFor(handle)?.isValid(handle) ?: (exactRangeRoot.isValid(handle) || linesInRangeRoot.isValid(handle))
+
+  override fun resolve(handle: SnapshotMarkerReference<*>): Long {
+    rootFor(handle)?.let { return it.resolve(handle) }
+    val exactResolution = exactRangeRoot.resolve(handle)
+    if (!PMarkerResolution.isAbsent(exactResolution)) return exactResolution
+
+    return linesInRangeRoot.resolve(handle)
+  }
+
+  @TestOnly
+  override fun invalidationReason(handle: SnapshotMarkerReference<*>): String? {
+    return if (PMarkerResolution.isAbsent(exactRangeRoot.resolve(handle))) {
+      linesInRangeRoot.invalidationReason(handle)
     }
     else {
-      lineResolution
+      exactRangeRoot.invalidationReason(handle)
     }
   }
 
@@ -43,8 +78,8 @@ open class CompoundPMarkerRoot private constructor(
     patch: DocumentPatch,
     beforeText: DocumentText,
     afterText: DocumentText,
-    invalidatedMarkerConsumer: LongConsumer,
-    affectedMarkerConsumer: LongConsumer,
+    invalidatedMarkerConsumer: Consumer<in SnapshotMarkerReference<*>>,
+    affectedMarkerConsumer: Consumer<in SnapshotMarkerReference<*>>,
   ): PMarkerRoot {
     return withRoots(
       exactRangeRoot.applyPatch(patch, beforeText, afterText, invalidatedMarkerConsumer, affectedMarkerConsumer),
@@ -53,48 +88,66 @@ open class CompoundPMarkerRoot private constructor(
   }
 
   override fun insert(
-    markerId: Long,
+    handle: SnapshotMarkerReference<*>,
     startOffset: Int,
     endOffset: Int,
-    spec: MarkerSpec,
+    specMask: Byte,
     flavorFlags: Byte,
-    markerReference: SnapshotMarkerReference?,
     measure: Int,
+    policy: MarkerPolicy,
   ): PMarkerRoot {
-    val highlighter = markerReference?.get() as? SnapshotRangeHighlighterImpl
+    val highlighter = handle.get() as? SnapshotRangeHighlighterImpl
     require(highlighter != null) { "A compound marker root requires a snapshot highlighter" }
-    return if (highlighter.targetAreaForStorage() == HighlighterTargetArea.EXACT_RANGE) {
+    return if (highlighter.getTargetArea() == HighlighterTargetArea.EXACT_RANGE) {
       withRoots(
-        exactRangeRoot.insert(markerId, startOffset, endOffset, spec, flavorFlags, markerReference, measure),
+        exactRangeRoot.insert(handle, startOffset, endOffset, specMask, flavorFlags, measure, policy),
         linesInRangeRoot,
       )
     }
     else {
       withRoots(
         exactRangeRoot,
-        linesInRangeRoot.insert(markerId, startOffset, endOffset, spec, flavorFlags, markerReference, measure),
+        linesInRangeRoot.insert(handle, startOffset, endOffset, specMask, flavorFlags, measure, policy),
       )
     }
   }
 
-  override fun updateFlavor(markerId: Long, flavorFlags: Byte): PMarkerRoot {
-    return updateMarker { it.updateFlavor(markerId, flavorFlags) }
+  /** Groups the entries by highlighter target area, then inserts each group into its child root. */
+  override fun insertMany(entries: List<MarkerEntry>): PMarkerRoot {
+    if (entries.isEmpty()) return this
+    val exactEntries = ArrayList<MarkerEntry>()
+    val lineEntries = ArrayList<MarkerEntry>()
+    for (entry in entries) {
+      val highlighter = entry.marker as? SnapshotRangeHighlighterImpl
+      require(highlighter != null) { "A compound marker root requires a snapshot highlighter" }
+      if (highlighter.getTargetArea() == HighlighterTargetArea.EXACT_RANGE) {
+        exactEntries.add(entry)
+      }
+      else {
+        lineEntries.add(entry)
+      }
+    }
+    return withRoots(exactRangeRoot.insertMany(exactEntries), linesInRangeRoot.insertMany(lineEntries))
   }
 
-  override fun updateSpec(markerId: Long, spec: MarkerSpec): PMarkerRoot {
-    return updateMarker { it.updateSpec(markerId, spec) }
+  override fun updateFlavor(handle: SnapshotMarkerReference<*>, flavorFlags: Byte): PMarkerRoot {
+    return updateMarker(handle) { it.updateFlavor(handle, flavorFlags) }
   }
 
-  override fun updateMeasure(markerId: Long, measure: Int): PMarkerRoot {
-    return updateMarker { it.updateMeasure(markerId, measure) }
+  override fun updateSpec(handle: SnapshotMarkerReference<*>, specMask: Byte): PMarkerRoot {
+    return updateMarker(handle) { it.updateSpec(handle, specMask) }
   }
 
-  override fun remove(markerId: Long): PMarkerRoot {
-    return updateMarker { it.remove(markerId) }
+  override fun updateMeasure(handle: SnapshotMarkerReference<*>, measure: Int): PMarkerRoot {
+    return updateMarker(handle) { it.updateMeasure(handle, measure) }
   }
 
-  override fun purge(markerId: Long): PMarkerRoot {
-    return updateMarker { it.purge(markerId) }
+  override fun remove(handle: SnapshotMarkerReference<*>): PMarkerRoot {
+    return updateMarker(handle) { it.remove(handle) }
+  }
+
+  override fun purgeMany(handles: Collection<SnapshotMarkerReference<*>>): PMarkerRoot {
+    return withRoots(exactRangeRoot.purgeMany(handles), linesInRangeRoot.purgeMany(handles))
   }
 
   override fun mergeValidMarkersFrom(other: PMarkerRoot): PMarkerRoot {
@@ -109,7 +162,7 @@ open class CompoundPMarkerRoot private constructor(
     startOffset: Int,
     endOffset: Int,
     tastePreference: Int,
-    processor: Processor<in MarkerEntry>,
+    processor: MarkerDeltaProcessor,
   ): Boolean {
     if (!exactRangeRoot.processRangeMarkersOverlappingWith(startOffset, endOffset, tastePreference, processor)) return false
     return linesInRangeRoot.processRangeMarkersOverlappingWith(startOffset, endOffset, tastePreference, processor)
@@ -126,23 +179,64 @@ open class CompoundPMarkerRoot private constructor(
     )
   }
 
+  override fun processAllRangeMarkers(processor: MarkerDeltaProcessor): Boolean {
+    return exactRangeRoot.processAllRangeMarkers(processor) &&
+       linesInRangeRoot.processAllRangeMarkers(processor)
+  }
+
   @TestOnly
   fun withExactRangeRoot(root: PMarkerRoot): CompoundPMarkerRoot = withRoots(root, linesInRangeRoot)
 
-  private inline fun updateMarker(update: (PMarkerRoot) -> PMarkerRoot): CompoundPMarkerRoot {
+  /** Returns the target area, or null when [handle] supplies no snapshot highlighter. */
+  private fun targetArea(handle: SnapshotMarkerReference<*>): HighlighterTargetArea? =
+    (handle.get() as? SnapshotRangeHighlighterImpl)?.getTargetArea()
+
+  private fun rootFor(handle: SnapshotMarkerReference<*>): PMarkerRoot? =
+    when (targetArea(handle)) {
+      HighlighterTargetArea.EXACT_RANGE -> exactRangeRoot
+      HighlighterTargetArea.LINES_IN_RANGE -> linesInRangeRoot
+      null -> null
+    }
+
+  /**
+   * Updates the child root for the marker's target area.
+   * If the target area is unavailable, tries the exact-range root first and uses the line-range root only if the first root stays the same.
+   */
+  private inline fun updateMarker(handle: SnapshotMarkerReference<*>, update: (PMarkerRoot) -> PMarkerRoot): CompoundPMarkerRoot {
+    when (targetArea(handle)) {
+      HighlighterTargetArea.EXACT_RANGE -> return withRoots(update(exactRangeRoot), linesInRangeRoot)
+      HighlighterTargetArea.LINES_IN_RANGE -> return withRoots(exactRangeRoot, update(linesInRangeRoot))
+      null -> Unit
+    }
     val updatedExactRoot = update(exactRangeRoot)
     if (updatedExactRoot !== exactRangeRoot) return withRoots(updatedExactRoot, linesInRangeRoot)
     return withRoots(exactRangeRoot, update(linesInRangeRoot))
   }
 
+  /** Shares the compound cache token while both child tokens stay the same. */
   private fun withRoots(exactRangeRoot: PMarkerRoot, linesInRangeRoot: PMarkerRoot): CompoundPMarkerRoot {
     return if (exactRangeRoot === this.exactRangeRoot && linesInRangeRoot === this.linesInRangeRoot) {
       this
     }
     else {
-      CompoundPMarkerRoot(exactRangeRoot, linesInRangeRoot)
+      val exactIdentity = exactRangeRoot.resolutionCacheIdentity
+      val linesIdentity = linesInRangeRoot.resolutionCacheIdentity
+      val identity = if (exactIdentity === resolutionIdentity.exactRange && linesIdentity === resolutionIdentity.linesInRange) {
+        resolutionIdentity
+      }
+      else ResolutionIdentity(exactIdentity, linesIdentity)
+      CompoundPMarkerRoot(exactRangeRoot, linesInRangeRoot, identity)
     }
   }
+
+  /**
+   * Stores the tokens of both child roots.
+   * A cached resolution can retain this identity after the roots are collected.
+   *
+   * @property exactRange the cache token of the exact-range tree.
+   * @property linesInRange the cache token of the line-range tree.
+   */
+  private class ResolutionIdentity(val exactRange: Any, val linesInRange: Any)
 
   private class MergedMarkerIterator(
     private val firstIterator: Iterator<MarkerEntry>,
@@ -171,15 +265,11 @@ open class CompoundPMarkerRoot private constructor(
   }
 
   companion object {
-    private object EMPTY: CompoundPMarkerRoot(PMarkerRootImpl.empty(), PMarkerRootImpl.empty()) {
-      override fun toString(): String = "EMPTY"
-    }
-
-    fun empty(): CompoundPMarkerRoot = EMPTY
+    fun empty(): CompoundPMarkerRoot = CompoundPMarkerRoot(PMarkerRoot.empty(), PMarkerRoot.empty())
 
     private fun compareEntries(first: MarkerEntry, second: MarkerEntry): Int {
       val byStartOffset = first.nodeStart.compareTo(second.nodeStart)
-      return if (byStartOffset != 0) byStartOffset else first.markerId.compareTo(second.markerId)
+      return if (byStartOffset != 0) byStartOffset else first.handle.compareTo(second.handle)
     }
   }
 }

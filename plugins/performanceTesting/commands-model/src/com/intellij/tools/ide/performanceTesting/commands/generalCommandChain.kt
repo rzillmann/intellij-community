@@ -79,6 +79,11 @@ fun <T : CommandChain> T.setupProjectSdk(sdk: SdkObject): T = apply {
   appendRawLine("${CMD_PREFIX}setupSDK \"${sdk.sdkName}\" \"${sdk.sdkType}\" \"${sdk.sdkPath}\"")
 }
 
+/** Brings the IDE in line with the project files that a test context cache rewound before the start, see AT-5404. */
+fun <T : CommandChain> T.syncRestoredProjectFiles(): T = apply {
+  appendRawLine("${CMD_PREFIX}syncRestoredProjectFiles")
+}
+
 private fun <T : CommandChain> T.appendRawLine(line: String): T = apply {
   require(!line.contains("\n")) { "Invalid line to include: $line" }
   addCommand(line)
@@ -117,6 +122,10 @@ fun <T : CommandChain> T.openFile(
   }
 
   addCommand(*command.toTypedArray())
+}
+
+fun <T : CommandChain> T.openEditor(path: String): T = apply {
+  addCommand("${CMD_PREFIX}openEditor", path)
 }
 
 fun <T : CommandChain> T.openRandomFile(extension: String): T = apply {
@@ -458,6 +467,27 @@ fun <T : CommandChain> T.delayType(
   addCommand("${CMD_PREFIX}delayType", "$delayMs|$text|$calculateAnalyzesTime|$disableWriteProtection")
 }
 
+/**
+ * Runs the editor action [actionId] [times] times, [delayMs] after each run, and records the typing latency like [delayType].
+ * A non-empty [clipboardText] goes to the clipboard before the first run.
+ *
+ * @see [com.jetbrains.performancePlugin.commands.DelayEditorActionCommand]
+ */
+fun <T : CommandChain> T.delayEditorAction(delayMs: Int, actionId: String, times: Int, clipboardText: String = ""): T = apply {
+  require(clipboardText.none { it == '|' || it == '\n' || it == '\r' }) { "The clipboard text cannot hold '|' or a line break" }
+  addCommand("${CMD_PREFIX}delayEditorAction", "$delayMs|$actionId|$clipboardText|$times")
+}
+
+/** Presses Backspace [times] times, [delayMs] apart, and records the typing latency like [delayType]. */
+fun <T : CommandChain> T.delayBackspace(delayMs: Int, times: Int): T =
+  delayEditorAction(delayMs, actionId = "EditorBackSpace", times)
+
+/** Pastes [text] [times] times, [delayMs] apart, and records the typing latency like [delayType]. */
+fun <T : CommandChain> T.delayPaste(delayMs: Int, text: String, times: Int): T = apply {
+  require(text.isNotEmpty()) { "Nothing to paste" }
+  delayEditorAction(delayMs, actionId = "EditorPaste", times, clipboardText = text)
+}
+
 fun <T : CommandChain> T.doLocalInspection(spanTag: String? = null): T = apply {
   val spanTagLine = spanTag?.let { " spanTag $spanTag" } ?: ""
   addCommand("${CMD_PREFIX}doLocalInspection" + spanTagLine)
@@ -656,8 +686,13 @@ fun <T : CommandChain> T.showFileStructureDialog(isSplitFileStructure: Boolean):
   }
 }
 
-fun <T : CommandChain> T.importMavenProject(): T = apply {
-  addCommand("${CMD_PREFIX}importMavenProject")
+/**
+ * Imports the Maven project.
+ *
+ * @param incremental `true` to sync an already imported project incrementally, instead of a full sync.
+ */
+fun <T : CommandChain> T.importMavenProject(incremental: Boolean = false): T = apply {
+  addCommand("${CMD_PREFIX}importMavenProject ${if (incremental) "incremental" else "full"}")
 }
 
 fun <T : CommandChain> T.updateMavenFolders(isErrorExpected: Boolean = false): T = apply {
@@ -784,8 +819,19 @@ fun <T : CommandChain> T.setupInlineCompletionListener(): T = apply {
   addCommand("${CMD_PREFIX}setupInlineCompletionListener")
 }
 
-fun <T : CommandChain> T.callInlineCompletionCommand(): T = apply {
-  addCommand("${CMD_PREFIX}callInlineCompletionCommand")
+/**
+ * Calls inline completion and measures it.
+ *
+ * @param warmupTimeout when it is not null, the command first calls inline completion again and again until a suggestion shows.
+ *   These calls record no spans. The command fails when no suggestion shows before the timeout.
+ * @param requireSuggestion when it is true, the command fails if the measured call completes without a shown suggestion.
+ */
+fun <T : CommandChain> T.callInlineCompletionCommand(warmupTimeout: Duration? = null, requireSuggestion: Boolean = false): T = apply {
+  val args = buildList {
+    if (warmupTimeout != null) add("warmup ${warmupTimeout.inWholeMilliseconds}")
+    if (requireSuggestion) add("requireSuggestion")
+  }
+  addCommand("${CMD_PREFIX}callInlineCompletionCommand", *args.toTypedArray())
 }
 
 fun <T : CommandChain> T.validateMavenGoal(settings: MavenGoalConfigurationDto): T = apply {
@@ -990,6 +1036,14 @@ fun <T : CommandChain> T.goToImplementation(): T = apply {
 
 fun <T : CommandChain> T.collectAllFiles(extension: String, fromSources: Boolean = true): T = apply {
   addCommand("${CMD_PREFIX}collectAllFiles $extension $fromSources")
+}
+
+/**
+ * Parses each project content file that has a parser, without an index. The first of the [iterations] is a warm-up.
+ * The metrics collector adds up the other iterations, so the total metric depends on [iterations].
+ */
+fun <T : CommandChain> T.parseProjectFiles(iterations: Int = 3): T = apply {
+  addCommand("${CMD_PREFIX}parseProjectFiles $iterations")
 }
 
 fun <T : CommandChain> T.storeHighlightingResults(fileName: String): T = apply {
@@ -1304,6 +1358,26 @@ fun <T : CommandChain> T.expandProjectView(relativePath: String): T = apply {
   addCommand("${CMD_PREFIX}expandProjectView $relativePath")
 }
 
+/**
+ * Collapses all nodes of the current Project View pane, so the next start of the IDE shows them collapsed.
+ *
+ * @see com.jetbrains.performancePlugin.commands.CollapseProjectViewCommand
+ */
+@Suppress("KDocUnresolvedReference")
+fun <T : CommandChain> T.collapseProjectView(): T = apply {
+  addCommand("${CMD_PREFIX}collapseProjectView")
+}
+
+/**
+ * Expands the directory at the [relativePath] in the Project View and measures the time until its real children appear.
+ *
+ * @see com.jetbrains.performancePlugin.commands.ExpandProjectViewDirectoryCommand
+ */
+@Suppress("KDocUnresolvedReference")
+fun <T : CommandChain> T.expandProjectViewDirectory(relativePath: String): T = apply {
+  addCommand("${CMD_PREFIX}expandProjectViewDirectory $relativePath")
+}
+
 fun <T : CommandChain> T.startNewSpan(spanName: String): T = apply {
   addCommand("${CMD_PREFIX}handleSpan $spanName")
 }
@@ -1398,6 +1472,68 @@ fun <T : CommandChain> T.openProblemViewPanel(): T = apply {
 
 fun <T : CommandChain> T.assertProblemViewCount(expectedProblemCount: Int): T = apply {
   addCommand("${CMD_PREFIX}assertProblemsViewCount $expectedProblemCount")
+}
+
+/** Opens the Project tab in its default view and records `todo.open.treeReady`. [expectedGroups] counts the rows under the summary. */
+fun <T : CommandChain> T.openTodoToolWindow(expectedFiles: Int, expectedItems: Int, expectedGroups: Int, hideAfter: Boolean = true): T = apply {
+  val keepOpen = if (hideAfter) "" else " keepOpen"
+  addCommand("${CMD_PREFIX}todoOpen files $expectedFiles items $expectedItems groups $expectedGroups$keepOpen")
+}
+
+/** Measures one [insertText] or [replaceText] command until TODO shows the expected comment at [line] (1-based) and counts. */
+fun <T : CommandChain> T.editTodo(
+  kind: TodoEdit,
+  line: Int,
+  expectedFiles: Int,
+  expectedItems: Int,
+  expectedFileItems: Int,
+  edit: CommandChain.() -> Unit,
+): T = apply {
+  val command = CommandChain().apply(edit).single().storeToString()
+  addCommand("${CMD_PREFIX}todoEdit ${kind.argument} line $line files $expectedFiles items $expectedItems " +
+             "fileItems $expectedFileItems command $command")
+}
+
+/** Switches to an open editor on the Current File tab and measures until the tab shows [expectedItems] items. */
+fun <T : CommandChain> T.switchTodoFile(relativePath: String, expectedItems: Int): T = apply {
+  addCommand("${CMD_PREFIX}todoSwitchFile $relativePath items $expectedItems")
+}
+
+/** Adds a TODO filter [name] for the existing pattern [pattern]. Call it before the TODO tool window opens. */
+fun <T : CommandChain> T.addTodoFilter(name: String, pattern: String): T = apply {
+  addCommand("${CMD_PREFIX}todoFilter add $name $pattern")
+}
+
+/** Applies the TODO filter [name] on the Project tab, or shows all items when [name] is null. Counts describe the result. */
+fun <T : CommandChain> T.applyTodoFilter(name: String?, expectedFiles: Int, expectedItems: Int, expectedGroups: Int): T = apply {
+  addCommand("${CMD_PREFIX}todoFilter apply ${name ?: "all"} files $expectedFiles items $expectedItems groups $expectedGroups")
+}
+
+/** Selects a scope and waits for the expected counts. A null [spanName] prepares the scope without a measurement. */
+fun <T : CommandChain> T.selectTodoScope(
+  scopeName: String,
+  expectedFiles: Int,
+  expectedItems: Int,
+  spanName: String? = null,
+): T = apply {
+  val span = spanName?.let { " span $it" }.orEmpty()
+  val scope = scopeName.replace(" ", "SPACE_SYMBOL")
+  addCommand("${CMD_PREFIX}todoSelectScope $scope files $expectedFiles items $expectedItems$span")
+}
+
+/** Selects the item at [line] (1-based), or goes to the next or the previous item, and measures until the preview shows that item. */
+fun <T : CommandChain> T.previewTodo(action: TodoPreviewAction, relativePath: String, line: Int, spanName: String): T = apply {
+  addCommand("${CMD_PREFIX}todoPreview ${action.argument} $relativePath line $line span $spanName")
+}
+
+/** Turns the TODO preview on and measures until it shows the selected item as [spanName]. */
+fun <T : CommandChain> T.enableTodoPreview(spanName: String): T = apply {
+  addCommand("${CMD_PREFIX}todoPreview on span $spanName")
+}
+
+/** Turns the TODO preview off, then selects the item at [line] (1-based) of [relativePath]. Nothing is measured. */
+fun <T : CommandChain> T.disableTodoPreview(relativePath: String, line: Int): T = apply {
+  addCommand("${CMD_PREFIX}todoPreview off $relativePath line $line")
 }
 
 fun <T : CommandChain> T.waitForReOpenedFile(relativePath: String): T = apply {

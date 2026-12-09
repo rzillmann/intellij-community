@@ -6,7 +6,7 @@
 
   <description>Provides advanced features for HTML/CSS editing: inspections, quickfixes, smart navigation actions and more.</description>
 
-  <category>HTML and XML</category>
+  <category>Languages</category>
   <vendor>JetBrains</vendor>
 
   <dependencies>
@@ -24,6 +24,7 @@
     <module name="intellij.platform.indexing.impl"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.polySymbols.backend"/>
     <module name="intellij.platform.polySymbols"/>
     <module name="intellij.platform.refactoring"/>
     <module name="intellij.platform.util.ui"/>

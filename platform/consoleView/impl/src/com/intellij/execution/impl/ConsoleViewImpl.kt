@@ -3,7 +3,6 @@
 
 package com.intellij.execution.impl
 
-import com.google.common.base.CharMatcher
 import com.intellij.codeInsight.folding.impl.FoldingUtil
 import com.intellij.codeWithMe.ClientId
 import com.intellij.codeWithMe.ClientId.Companion.currentOrNull
@@ -48,11 +47,13 @@ import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
 import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.actionSystem.UiCompatibleDataProvider
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.WriteIntentReadAction
 import com.intellij.openapi.application.impl.TestOnlyThreading
 import com.intellij.openapi.command.undo.UndoUtil
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Caret
 import com.intellij.openapi.editor.ClientEditorManager.Companion.getClientEditor
@@ -79,6 +80,8 @@ import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.editor.impl.ContextMenuPopupHandler
 import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
+import com.intellij.openapi.editor.impl.EditorImpl
+import com.intellij.openapi.editor.impl.awaitEditorClassesPreparation
 import com.intellij.openapi.editor.impl.softwrap.SoftWrapAppliancePlaces
 import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.ide.CopyPasteManager
@@ -107,6 +110,7 @@ import com.intellij.util.DocumentUtil
 import com.intellij.util.ObjectUtils
 import com.intellij.util.SmartList
 import com.intellij.util.SystemProperties
+import com.intellij.util.cancelOnDispose
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -115,6 +119,9 @@ import com.intellij.util.text.CharArrayUtil
 import com.intellij.util.ui.EDT
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.intellij.util.ui.initOnShow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.TestOnly
@@ -128,6 +135,7 @@ import java.io.IOException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -138,7 +146,6 @@ import javax.swing.JPanel
 import javax.swing.event.AncestorEvent
 import kotlin.math.max
 import kotlin.math.min
-import com.intellij.openapi.util.Pair as OpenApiPair
 
 open class ConsoleViewImpl protected constructor(
   project: Project,
@@ -151,9 +158,30 @@ open class ConsoleViewImpl protected constructor(
     ThreadingAssertions.softAssertAwtOperationsThread()
   }
 
-  @Suppress("LeakingThis")
-  private val flushUserInputAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
-  private val commandLineFolding = CommandLineFolding()
+  private val consoleResources = Disposer.newDisposable()
+
+  /** Sends console input to the running process on a pooled thread. */
+  private val flushUserInputAlarm: Alarm
+
+  /** Rechecks for deferred output on the EDT before it runs the callbacks. */
+  private val spareTimeAlarm: Alarm
+
+  /** Runs heavy console filters on a pooled thread. */
+  private val heavyAlarm: Alarm
+
+  /** Queues output flush, clear, and scroll requests on the EDT. */
+  private val flushAlarm: Alarm
+
+  /** Runs [ConsoleFolding.prepareInBackground] of each folding on a pooled thread. */
+  private val foldingsPreparation: Future<*>
+
+  /**
+   * Holds the flush requests that the console queues before [foldingsPreparation] ends, in their queue order.
+   * Holds `null` after the preparation ends. Guarded by [LOCK].
+   */
+  private var postponedFlushRequests: MutableList<FlushRunnable>? = ArrayList()
+
+  private val commandLineFolding: CommandLineFolding = CommandLineFolding()
 
   private val psiDisposedCheck: DisposedPsiManagerCheck
 
@@ -164,15 +192,9 @@ open class ConsoleViewImpl protected constructor(
   var state: ConsoleState
     private set
 
-  @Suppress("LeakingThis")
-  private val spareTimeAlarm = Alarm(this)
-
-  @Suppress("LeakingThis")
-  private val heavyAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
-
   @Volatile
-  private var heavyUpdateTicket = 0
-  private val myPredefinedFiltersUpdateExpirableTokenProvider = ExpirableTokenProvider()
+  private var heavyUpdateTicket: Int = 0
+  private val myPredefinedFiltersUpdateExpirableTokenProvider: ExpirableTokenProvider = ExpirableTokenProvider()
   private val myListeners: MutableCollection<ObservableConsoleView.ChangeListener> = CopyOnWriteArraySet()
 
   private val customActions: MutableList<AnAction> = ArrayList()
@@ -181,36 +203,33 @@ open class ConsoleViewImpl protected constructor(
    * the text from [.print] goes there and stays there until [.flushDeferredText] is called
    * guarded by LOCK
    */
-  private val myDeferredBuffer = TokenBuffer(
+  private val myDeferredBuffer: TokenBuffer = TokenBuffer(
     if (ConsoleBuffer.useCycleBuffer() && ConsoleBuffer.getCycleBufferSize() > 0) ConsoleBuffer.getCycleBufferSize() else Int.MAX_VALUE)
 
-  private var myUpdateFoldingsEnabled = true
+  private var myUpdateFoldingsEnabled: Boolean = true
 
   private var layeredPane: MyDiffContainer? = null
   private var myMainPanel: JPanel? = null
-  private var myAllowHeavyFilters = false
+  private var myAllowHeavyFilters: Boolean = false
   protected var myCancelStickToEnd: Boolean = false // accessed in EDT only
-
-  @Suppress("LeakingThis")
-  private val flushAlarm = Alarm(this)
 
   val project: Project
 
-  private var myOutputPaused = false // guarded by LOCK
+  private var myOutputPaused: Boolean = false // guarded by LOCK
 
   // do not access directly, use getEditor() for proper synchronization
   private var myEditor: EditorEx? = null // guarded by LOCK
 
-  private val LOCK = ObjectUtils.sentinel("ConsoleView lock")
+  private val LOCK: Any = ObjectUtils.sentinel("ConsoleView lock")
 
   private var myHelpId: String? = null
 
   private val mySearchScope: GlobalSearchScope
 
   private val myCustomFilters: MutableList<Filter> = SmartList()
-  private val myCustomInputFilters = ContainerUtil.createLockFreeCopyOnWriteList<InputFilter>()
+  private val myCustomInputFilters: MutableList<InputFilter> = ContainerUtil.createLockFreeCopyOnWriteList()
 
-  private val myInputMessageFilter = AtomicReference<InputFilter>(InputFilter { _, _ -> null })
+  private val myInputMessageFilter: AtomicReference<InputFilter> = AtomicReference<InputFilter>(InputFilter { _, _ -> null })
 
   @Volatile
   @JvmField
@@ -225,9 +244,29 @@ open class ConsoleViewImpl protected constructor(
     usePredefinedMessageFilter: Boolean,
   ) : this(
     project = project, searchScope = searchScope, viewer = viewer,
+    usePredefinedMessageFilter = usePredefinedMessageFilter,
+    attachToProcessOutput = true,
+    attachToProcessInput = true,
+  )
+
+  /**
+   * @param attachToProcessOutput whether [attachToProcess] prints the process output into this console.
+   * If `false`, the process output is printed into this console by its owner.
+   * @param attachToProcessInput whether [attachToProcess] sends the user input of this console into the process input.
+   */
+  @ApiStatus.Internal
+  constructor(
+    project: Project,
+    searchScope: GlobalSearchScope,
+    viewer: Boolean,
+    usePredefinedMessageFilter: Boolean,
+    attachToProcessOutput: Boolean,
+    attachToProcessInput: Boolean,
+  ) : this(
+    project = project, searchScope = searchScope, viewer = viewer,
     initialState = object : NotStartedStated() {
       override fun attachTo(console: ConsoleViewImpl, processHandler: ProcessHandler): ConsoleState {
-        return ConsoleViewRunningState(console, processHandler, this, true, true)
+        return ConsoleViewRunningState(console, processHandler, this, attachToProcessOutput, attachToProcessInput)
       }
     },
     usePredefinedMessageFilter = usePredefinedMessageFilter,
@@ -239,7 +278,7 @@ open class ConsoleViewImpl protected constructor(
         ConsoleViewUtil.computeConsoleFilters(
           project, this, mySearchScope)
       }
-      .expireWith(this)
+      .expireWith(consoleResources)
       .finishOnUiThread(modalityState ?: ModalityState.stateForComponent(this)
       ) { filters: List<Filter> ->
         predefinedFilters = filters
@@ -277,7 +316,7 @@ open class ConsoleViewImpl protected constructor(
 
   fun foldImmediately() {
     ThreadingAssertions.assertEventDispatchThread()
-    if (!flushAlarm.isEmpty) {
+    if (!flushAlarm.isEmpty || hasPostponedFlushRequests()) {
       cancelAllFlushRequests()
       flushDeferredText()
     }
@@ -286,7 +325,7 @@ open class ConsoleViewImpl protected constructor(
     val model = editor!!.foldingModel
     model.runBatchFoldingOperation {
       for (region in model.allFoldRegions) {
-        model.removeFoldRegion(region!!)
+        model.removeFoldRegion(region)
       }
     }
 
@@ -299,9 +338,8 @@ open class ConsoleViewImpl protected constructor(
 
   override fun clear() {
     synchronized(LOCK) {
-      if (editor == null) return
-      // real document content will be cleared on the next flush;
       myDeferredBuffer.clear()
+      if (editor == null) return
     }
     if (!flushAlarm.isDisposed) {
       cancelAllFlushRequests()
@@ -367,14 +405,14 @@ open class ConsoleViewImpl protected constructor(
     }
   }
 
-  private var keepSlashR = true
+  private var keepSlashR: Boolean = true
   fun setEmulateCarriageReturn(emulate: Boolean) {
     keepSlashR = emulate
   }
 
   override fun hasDeferredOutput(): Boolean {
     synchronized(LOCK) {
-      return myDeferredBuffer.length() > 0
+      return !myDeferredBuffer.isEmpty()
     }
   }
 
@@ -418,6 +456,22 @@ open class ConsoleViewImpl protected constructor(
       myMainPanel!!.add(createCenterComponent(), BorderLayout.CENTER)
     }
     return this
+  }
+
+  /**
+   * Creates the console editor when the console shows for the first time, after the BG preparation of the editor classes.
+   * Then [onEditorCreated] runs on the EDT.
+   * Until that time, the console keeps its output in the buffer.
+   */
+  @ApiStatus.Internal
+  inline fun initEditorOnShow(crossinline onEditorCreated: () -> Unit = {}) {
+    initOnShow("console editor initialization") {
+      awaitEditorClassesPreparation()
+      withContext(Dispatchers.EDT) {
+        getComponent()
+        onEditorCreated()
+      }
+    }.cancelOnDispose(this)
   }
 
   protected open fun createCompositeFilter(): CompositeFilter {
@@ -501,24 +555,28 @@ open class ConsoleViewImpl protected constructor(
       spareTimeAlarm.cancelAllRequests()
       disposeEditor()
       editor.putUserData(CONSOLE_VIEW_IN_EDITOR_VIEW, null)
-      synchronized(LOCK) {
-        myDeferredBuffer.clear()
-        myEditor = null
-      }
+    }
+    synchronized(LOCK) {
+      myDeferredBuffer.clear()
+      myEditor = null
     }
   }
 
   private fun cancelAllFlushRequests() {
     flushAlarm.cancelAllRequests()
+    synchronized(LOCK) {
+      postponedFlushRequests?.clear()
+    }
     CLEAR.clearRequested()
     FLUSH.clearRequested()
   }
 
   @TestOnly
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun waitAllRequests() {
     assert(ApplicationManager.getApplication().isUnitTestMode)
     val future = ApplicationManager.getApplication().executeOnPooledThread {
+      foldingsPreparation.get(10, TimeUnit.SECONDS)
       while (true) {
         try {
           flushAlarm.waitForAllExecuted(10, TimeUnit.SECONDS)
@@ -584,10 +642,25 @@ open class ConsoleViewImpl protected constructor(
   }
 
   open fun print(text: String, contentType: ConsoleViewContentType, info: HyperlinkInfo?) {
+    print(text, contentType, info, null)
+  }
+
+  @ApiStatus.Internal
+  fun printWithReference(text: String, contentType: ConsoleViewContentType, textId: Any) {
+    val result = myInputMessageFilter.get().applyFilter(text, contentType)
+                 ?: listOf(com.intellij.openapi.util.Pair(text, contentType))
+    for (pair in result) {
+      if (pair.first != null) {
+        print(pair.first, pair.second ?: contentType, null, textId)
+      }
+    }
+  }
+
+  private fun print(text: String, contentType: ConsoleViewContentType, info: HyperlinkInfo?, textId: Any?) {
     val effectiveText = Strings.convertLineSeparators(text, keepSlashR)
     synchronized(LOCK) {
       val hasEditor = editor != null
-      myDeferredBuffer.print(effectiveText, contentType, info)
+      myDeferredBuffer.print(effectiveText, contentType, info, textId)
       if (hasEditor) {
         if (contentType === ConsoleViewContentType.USER_INPUT) {
           requestFlushImmediately()
@@ -600,10 +673,22 @@ open class ConsoleViewImpl protected constructor(
     }
   }
 
+  @ApiStatus.Internal
+  fun removeLinesAbove(count: Int) {
+    synchronized(LOCK) {
+      repeat(count) {
+        myDeferredBuffer.removeLineAbove()
+      }
+      if (editor != null) {
+        addFlushRequest(DEFAULT_FLUSH_DELAY, FLUSH)
+      }
+    }
+  }
+
   // send text which was typed in the console to the running process
   private fun sendUserInput(typedText: CharSequence) {
     ThreadingAssertions.assertEventDispatchThread()
-    if (state.isRunning && NEW_LINE_MATCHER.indexIn(typedText) >= 0) {
+    if (state.isRunning && (typedText.contains('\n') || typedText.contains('\r'))) {
       val textToSend = ConsoleTokenUtil.computeTextToSend(editor!!, project)
       if (!textToSend.isEmpty()) {
         flushUserInputAlarm.addRequest({
@@ -666,9 +751,11 @@ open class ConsoleViewImpl protected constructor(
     myCancelStickToEnd = false // Cancel only needs to last for one update. Next time, isStickingToEnd() will be false.
 
     var deferredTokens: List<TokenBuffer.TokenInfo>
+    var linesAboveCR: Int
     val document: Document = editor.document
     synchronized(LOCK) {
       if (myOutputPaused) return
+      linesAboveCR = myDeferredBuffer.documentLinesAboveCR
       deferredTokens = myDeferredBuffer.drain()
       if (deferredTokens.isEmpty()) return
       cancelHeavyAlarm()
@@ -679,40 +766,59 @@ open class ConsoleViewImpl protected constructor(
     if (!shouldStickToEnd) {
       editor.scrollingModel.accumulateViewportChanges()
     }
-    val contentTypes = HashSet<ConsoleViewContentType>()
-    val contents = ArrayList<OpenApiPair<String, ConsoleViewContentType>>()
     val addedText: CharSequence
     try {
-      // the text can contain one "\r" at the start meaning we should delete the last line
+      // the text can contain one "\r" at the start meaning we should delete the last line and the lines above it
       val startsWithCR = deferredTokens[0] == TokenBuffer.CR_TOKEN
       if (startsWithCR) {
         // remove last line if any
         if (document.lineCount != 0) {
-          val lineStartOffset = document.getLineStartOffset(document.lineCount - 1)
+          val lineStartOffset = document.getLineStartOffset(max(0, document.lineCount - 1 - linesAboveCR))
           document.deleteString(lineStartOffset, document.textLength)
         }
       }
       val startIndex = if (startsWithCR) 1 else 0
-      val refinedTokens = ArrayList<TokenBuffer.TokenInfo>(deferredTokens.size - startIndex)
-      val backspacePrefixLength = ConsoleTokenUtil.evaluateBackspacesInTokens(deferredTokens, startIndex, refinedTokens)
+      val refinedTokens = arrayOfNulls<TokenBuffer.TokenInfo>(deferredTokens.size - startIndex)
+      val contentTypes = HashSet<ConsoleViewContentType>()
+      val contents = ArrayList<com.intellij.openapi.util.Pair<String, ConsoleViewContentType>>()
+
+      val evaluatedText = ConsoleTokenUtil.evaluateBackspacesInTokens(deferredTokens, startIndex, refinedTokens)
+      val backspacePrefixLength = ConsoleTokenUtil.getBackspacePrefixLength(evaluatedText)
       if (backspacePrefixLength > 0) {
         val lineCount = document.lineCount
         if (lineCount != 0) {
           val lineStartOffset = document.getLineStartOffset(lineCount - 1)
-          document.deleteString(
-            max(lineStartOffset, document.textLength - backspacePrefixLength),
-            document.textLength)
+          document.deleteString(max(lineStartOffset, document.textLength - backspacePrefixLength), document.textLength)
         }
       }
-      addedText = TokenBuffer.getRawText(refinedTokens)
+      addedText = evaluatedText.subSequence(backspacePrefixLength, evaluatedText.length)
       document.insertString(document.textLength, addedText)
-      ConsoleTokenUtil.highlightTokenTextAttributes(this.editor!!, project, refinedTokens, getHyperlinks()!!, contentTypes, contents)
+      ConsoleTokenUtil.highlightTokenTextAttributes(this.editor!!, project, refinedTokens as Array<TokenBuffer.TokenInfo>, getHyperlinks()!!, contentTypes, contents)
+      invokeListeners(document, refinedTokens, contentTypes, contents)
     }
     finally {
       if (!shouldStickToEnd) {
         editor.scrollingModel.flushViewportChanges()
       }
     }
+    psiDisposedCheck.performCheck()
+
+    val startLine = if (lastProcessedOutput.isValid) editor.document.getLineNumber(lastProcessedOutput.endOffset) else 0
+    lastProcessedOutput.dispose()
+    highlightHyperlinksAndFoldings(startLine, myPredefinedFiltersUpdateExpirableTokenProvider.createExpirable())
+
+    if (shouldStickToEnd) {
+      scrollToEnd()
+    }
+    sendUserInput(addedText)
+  }
+
+  private fun invokeListeners(
+    document: Document,
+    refinedTokens: Array<TokenBuffer.TokenInfo>,
+    contentTypes: HashSet<ConsoleViewContentType>,
+    contents: ArrayList<com.intellij.openapi.util.Pair<String, ConsoleViewContentType>>,
+  ) {
     if (!contentTypes.isEmpty()) {
       for (each in myListeners) {
         @Suppress("removal", "DEPRECATION")
@@ -726,16 +832,19 @@ open class ConsoleViewImpl protected constructor(
         }
       }
     }
-    psiDisposedCheck.performCheck()
+    onReferencedTextAdded(document, refinedTokens)
+  }
 
-    val startLine = if (lastProcessedOutput.isValid) editor.document.getLineNumber(lastProcessedOutput.endOffset) else 0
-    lastProcessedOutput.dispose()
-    highlightHyperlinksAndFoldings(startLine, myPredefinedFiltersUpdateExpirableTokenProvider.createExpirable())
-
-    if (shouldStickToEnd) {
-      scrollToEnd()
+  private fun onReferencedTextAdded(document: Document, tokens: Array<TokenBuffer.TokenInfo>) {
+    var endOffset = document.textLength
+    for (token in tokens.reversed()) {
+      val startOffset = endOffset - token.length()
+      val referenceId = token.textId
+      if (referenceId != null) {
+        myListeners.forEach { it.textRangeAdded(referenceId, TextRange(startOffset, endOffset)) }
+      }
+      endOffset = startOffset
     }
-    sendUserInput(addedText)
   }
 
   private val isDisposed: Boolean
@@ -856,6 +965,7 @@ open class ConsoleViewImpl protected constructor(
     editor.putUserData(CONSOLE_VIEW_IN_EDITOR_VIEW, this)
     editor.settings.isAllowSingleLogicalLineFolding = true // We want to fold long soft-wrapped command lines
     editor.scrollPane.border = JBUI.Borders.empty()
+    editor.putUserData(EditorImpl.VIEWER_WITH_TYPED_HANDLER, true)
     return editor
   }
 
@@ -1345,9 +1455,9 @@ open class ConsoleViewImpl protected constructor(
     //Initializing prev and next occurrences actions
     val actionsManager = CommonActionsManager.getInstance()
     val prevAction = actionsManager.createPrevOccurenceAction(this)
-    prevAction.templatePresentation.setText(previousOccurenceActionName)
+    prevAction.templatePresentation.text = previousOccurenceActionName
     val nextAction = actionsManager.createNextOccurenceAction(this)
-    nextAction.templatePresentation.setText(nextOccurenceActionName)
+    nextAction.templatePresentation.text = nextOccurenceActionName
 
     val switchSoftWrapsAction: AnAction = object : ToggleUseSoftWrapsToolbarAction(SoftWrapAppliancePlaces.CONSOLE) {
       override fun getEditor(e: AnActionEvent): Editor? {
@@ -1508,13 +1618,23 @@ open class ConsoleViewImpl protected constructor(
     private val adHoc: Boolean,
   ) : Runnable {
     // Does request of this class was myFlushAlarm.addRequest()-ed but not yet executed
-    private val requested = AtomicBoolean()
+    private val requested: AtomicBoolean = AtomicBoolean()
 
     fun queue(delay: Long) {
       if (flushAlarm.isDisposed) return
       if (adHoc || requested.compareAndSet(false, true)) {
-        flushAlarm.addRequest(this, delay, stateForUpdate)
+        synchronized(LOCK) {
+          postponedFlushRequests?.let {
+            it.add(this)
+            return
+          }
+        }
+        addToFlushAlarm(delay)
       }
+    }
+
+    fun addToFlushAlarm(delay: Long) {
+      flushAlarm.addRequest(this, delay, stateForUpdate)
     }
 
     fun clearRequested() {
@@ -1546,7 +1666,7 @@ open class ConsoleViewImpl protected constructor(
     }
   }
 
-  private val FLUSH = FlushRunnable(false)
+  private val FLUSH: FlushRunnable = FlushRunnable(false)
 
   private inner class ClearRunnable : FlushRunnable(false) {
     override fun doRun() {
@@ -1554,19 +1674,61 @@ open class ConsoleViewImpl protected constructor(
     }
   }
 
-  private val CLEAR = ClearRunnable()
+  private val CLEAR: ClearRunnable = ClearRunnable()
 
   init {
-    initTypedHandler()
-    isViewer = viewer
-    state = initialState
-    psiDisposedCheck = DisposedPsiManagerCheck(project)
-    this.project = project
-    mySearchScope = searchScope
+    var initialized = false
+    try {
+      flushUserInputAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, consoleResources)
+      spareTimeAlarm = Alarm(consoleResources)
+      heavyAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, consoleResources)
+      flushAlarm = Alarm(consoleResources)
+      initTypedHandler()
+      isViewer = viewer
+      state = initialState
+      psiDisposedCheck = DisposedPsiManagerCheck(project)
+      this.project = project
+      mySearchScope = searchScope
+      initializeFiltersAndListeners(usePredefinedMessageFilter)
+      foldingsPreparation = startFoldingsPreparation()
+      Disposer.register(this, consoleResources)
+      initialized = true
+    }
+    finally {
+      if (!initialized) Disposer.dispose(consoleResources)
+    }
+  }
 
+  private fun startFoldingsPreparation(): Future<*> {
+    val preparation = ApplicationManager.getApplication().executeOnPooledThread {
+      try {
+        ConsoleFolding.EP_NAME.forEachExtensionSafe { it.prepareInBackground() }
+      }
+      finally {
+        releasePostponedFlushRequests()
+      }
+    }
+    Disposer.register(consoleResources) { preparation.cancel(false) }
+    return preparation
+  }
+
+  private fun hasPostponedFlushRequests(): Boolean =
+    synchronized(LOCK) { !postponedFlushRequests.isNullOrEmpty() }
+
+  private fun releasePostponedFlushRequests() {
+    synchronized(LOCK) {
+      val requests = postponedFlushRequests ?: return
+      postponedFlushRequests = null
+      if (flushAlarm.isDisposed) return
+      for (request in requests) {
+        request.addToFlushAlarm(0)
+      }
+    }
+  }
+
+  private fun initializeFiltersAndListeners(usePredefinedMessageFilter: Boolean) {
     updateInputMessageFilter()
-    project.messageBus.connect(
-      this).subscribe<DumbService.DumbModeListener>(DumbService.DUMB_MODE, object : DumbService.DumbModeListener {
+    project.messageBus.connect(consoleResources).subscribe(DumbService.DUMB_MODE, object : DumbService.DumbModeListener {
       private var myLastStamp: Long = 0
 
       override fun enteredDumbMode() {
@@ -1588,21 +1750,20 @@ open class ConsoleViewImpl protected constructor(
         }
       }
     })
-    @Suppress("LeakingThis")
-    ApplicationManager.getApplication().messageBus.connect(this)
+    ApplicationManager.getApplication().messageBus.connect(consoleResources)
       .subscribe<EditorColorsListener>(EditorColorsManager.TOPIC, EditorColorsListener { _: EditorColorsScheme? ->
         ThreadingAssertions.assertEventDispatchThread()
         if (isDisposed) {
           return@EditorColorsListener
         }
 
-        ConsoleTokenUtil.updateAllTokenTextAttributes(editor!!, project)
+        val consoleEditor = editor ?: return@EditorColorsListener
+        ConsoleTokenUtil.updateAllTokenTextAttributes(consoleEditor, project)
       })
     if (usePredefinedMessageFilter) {
       if (!isCurrentlyUnderLocalId && predefinedFilters.isEmpty()) {
         updatePredefinedFiltersLater(ModalityState.defaultModalityState())
       }
-      @Suppress("LeakingThis")
       addAncestorListener(object : AncestorListenerAdapter() {
         override fun ancestorAdded(event: AncestorEvent) {
           if (predefinedFilters.isEmpty()) {
@@ -1610,7 +1771,7 @@ open class ConsoleViewImpl protected constructor(
           }
         }
       })
-      ApplicationManager.getApplication().messageBus.connect(this)
+      ApplicationManager.getApplication().messageBus.connect(consoleResources)
         .subscribe(DynamicPluginListener.TOPIC, object : DynamicPluginListener {
           override fun pluginLoaded(pluginDescriptor: IdeaPluginDescriptor) {
             updatePredefinedFiltersLater()
@@ -1670,9 +1831,9 @@ open class ConsoleViewImpl protected constructor(
 
   companion object {
     private const val CONSOLE_VIEW_POPUP_MENU: @NonNls String = "ConsoleView.PopupMenu"
-    private val LOG = logger<ConsoleViewImpl>()
+    private val LOG: Logger = logger<ConsoleViewImpl>()
 
-    private val DEFAULT_FLUSH_DELAY = SystemProperties.getIntProperty("console.flush.delay.ms", 200)
+    private val DEFAULT_FLUSH_DELAY: Int = SystemProperties.getIntProperty("console.flush.delay.ms", 200)
 
     @JvmField
     val CONSOLE_VIEW_IN_EDITOR_VIEW: Key<ConsoleViewImpl> = Key.create("CONSOLE_VIEW_IN_EDITOR_VIEW")
@@ -1685,11 +1846,10 @@ open class ConsoleViewImpl protected constructor(
   }
 }
 
-private var ourTypedHandlerInitialized = false
-private val NEW_LINE_MATCHER: CharMatcher = CharMatcher.anyOf("\n\r")
+private var ourTypedHandlerInitialized: Boolean = false
 
 /** The ID of the `EOFAction` action. */
-private const val SEND_EOF_ACTION_ID = "SendEOF"
+private const val SEND_EOF_ACTION_ID: String = "SendEOF"
 
 private fun initTypedHandler() {
   if (ourTypedHandlerInitialized) return
@@ -1712,13 +1872,13 @@ private fun isVScrollAtTheBottom(editor: EditorEx, useImmediatePosition: Boolean
   return scrollBarPosition == scrollBar.maximum - scrollBar.visibleAmount
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun registerActionHandler(editor: Editor, @Suppress("SameParameterValue") actionId: String) {
   val action = ActionManager.getInstance().getAction(actionId)
   action.registerCustomShortcutSet(action.shortcutSet, editor.contentComponent)
 }
 
-private val USED_FOLDING_FQN_KEY = Key.create<String>("USED_FOLDING_KEY")
+private val USED_FOLDING_FQN_KEY: Key<String?> = Key.create<String>("USED_FOLDING_KEY")
 
 private fun getFoldingFqn(consoleFolding: ConsoleFolding): String = consoleFolding.javaClass.name
 

@@ -2,54 +2,52 @@
 package com.jetbrains.python.psi.impl;
 
 import com.google.common.collect.Maps;
+import com.intellij.python.sdk.backend.PythonInterpreter;
+import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.fileTypes.FileTypeRegistry;
 import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.module.ModuleUtilCore;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.DumbModeTask;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
-import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.roots.ContentIteratorEx;
 import com.intellij.openapi.roots.ModuleFileIndex;
 import com.intellij.openapi.roots.ModuleRootEvent;
 import com.intellij.openapi.roots.ModuleRootListener;
 import com.intellij.openapi.roots.ModuleRootManager;
-import com.intellij.openapi.roots.OrderRootType;
 import com.intellij.openapi.roots.ProjectFileIndex;
-import com.intellij.openapi.roots.ProjectRootManager;
 import com.intellij.openapi.roots.impl.FilePropertyPusher;
 import com.intellij.openapi.roots.impl.PushedFilePropertiesUpdater;
-import com.intellij.openapi.util.Key;
+import com.intellij.openapi.util.ModificationTracker;
+import com.intellij.openapi.util.SimpleModificationTracker;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.vfs.VFileProperty;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileVisitor;
 import com.intellij.openapi.vfs.VirtualFileWithId;
-import com.intellij.platform.backend.workspace.WorkspaceModel;
 import com.intellij.psi.FilePropertyKey;
 import com.intellij.psi.FilePropertyKeyImpl;
 import com.intellij.psi.SingleRootFileViewProvider;
+import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
 import com.intellij.testFramework.LightVirtualFile;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.TreeNodeProcessingResult;
+import com.intellij.util.gist.GistManager;
 import com.intellij.util.indexing.IndexingBundle;
 import com.intellij.util.messages.SimpleMessageBusConnection;
-import com.intellij.workspaceModel.ide.impl.legacyBridge.sdk.SdkBridgeImpl;
 import com.jetbrains.python.PyLanguageFacade;
 import com.jetbrains.python.PythonCodeStyleService;
 import com.jetbrains.python.PythonFileType;
-import com.jetbrains.python.PythonRuntimeService;
 import com.jetbrains.python.codeInsight.typing.PyTypeShed;
 import com.jetbrains.python.psi.LanguageLevel;
 import com.jetbrains.python.psi.PyUtil;
-import com.jetbrains.python.psi.resolve.PythonSdkPathCache;
+import com.jetbrains.python.psi.resolve.PyResolveCachesInvalidator;
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -57,18 +55,11 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.WeakHashMap;
-import java.util.function.Supplier;
 
 @ApiStatus.Internal
 public final class PythonLanguageLevelPusher implements FilePropertyPusher<LanguageLevel> {
-  private static final Key<String> PROJECT_LANGUAGE_LEVEL = new Key<>("python.project.language.level");
   private static final FilePropertyKey<LanguageLevel> KEY =
     FilePropertyKeyImpl.createPersistentEnumKey("python.language.level", "python_language_level_persistence", 3, LanguageLevel.class);
 
@@ -88,16 +79,29 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     levels.put(l2, l1);
   }
 
-  private final Map<Module, Sdk> myModuleSdks = new WeakHashMap<>();
+  private static final SimpleModificationTracker LEVEL_MODIFICATIONS = new SimpleModificationTracker();
 
+  /**
+   * Counts the changes of a level that no PSI change reports: a pushed or a specified level, a forced level, and a new
+   * layout. Use it as a dependency of a cached value that holds a language level, together with the file: the level of a
+   * file also follows the directory and the module that hold it, and a move changes them with no level change at all, see
+   * {@link PyFileImpl#getEffectiveLanguageLevel()}.
+   * <p>
+   * The count is of the application, not of a project: a forced level is a static field and a specified level is set on
+   * a virtual file without a project, so only the layout among its inputs is per project.
+   */
+  public static @NotNull ModificationTracker getLevelModificationTracker() {
+    return LEVEL_MODIFICATIONS;
+  }
+
+  static void levelsChanged() {
+    LEVEL_MODIFICATIONS.incModificationCount();
+  }
+
+  /** Pushes the layout of the current snapshot of [project] before its first scan, and then each new layout. */
   @Override
   public void initExtra(@NotNull Project project) {
-    final Map<Module, Sdk> moduleSdks = getPythonModuleSdks(project);
-
-    myModuleSdks.putAll(moduleSdks);
-    resetProjectLanguageLevel(project);
-    updateSdkLanguageLevels(project, moduleSdks);
-    guessLanguageLevelWithCaching(project, moduleSdks::values);
+    PythonLanguageLevels.getInstance(project).start();
   }
 
   @Override
@@ -120,27 +124,15 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     return null;
   }
 
-  private static @Nullable Sdk getFileSdk(@NotNull Project project, @NotNull VirtualFile file) {
+  /**
+   * The level of [file] from the interpreter that holds it: the interpreter of its module, or an interpreter whose class
+   * root holds a file outside the modules. {@code null} when no interpreter holds it.
+   */
+  private static @Nullable LanguageLevel getFileInterpreterLevel(@NotNull Project project,
+                                                                 @NotNull PythonLanguageLevelLayout layout,
+                                                                 @NotNull VirtualFile file) {
     final Module module = ModuleUtilCore.findModuleForFile(file, project);
-    if (module != null) {
-      return PythonSdkUtil.findPythonSdk(module);
-    }
-    else {
-      return findSdkForFileOutsideTheProject(project, file);
-    }
-  }
-
-  private static @Nullable Sdk findSdkForFileOutsideTheProject(Project project, VirtualFile file) {
-    if (file != null) {
-      var snapshot = WorkspaceModel.getInstance(project).getCurrentSnapshot();
-      var sdkEntities = ProjectRootManager.getInstance(project).getFileIndex().findContainingSdks(file);
-      var sdks = ContainerUtil.mapNotNull(sdkEntities, (sdk) -> SdkBridgeImpl.Companion.findSdk(snapshot, sdk));
-
-      if (!sdks.isEmpty()) {
-        return sdks.getFirst();
-      }
-    }
-    return null;
+    return module != null ? layout.getModuleLevels().get(module) : layout.levelOfInterpreterFile(file);
   }
 
   @Override
@@ -149,8 +141,8 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
       return LanguageLevel.FORCE_LANGUAGE_LEVEL;
     }
 
-    final Sdk sdk = PythonSdkUtil.findPythonSdk(module);
-    return PythonRuntimeService.getInstance().getLanguageLevelForSdk(sdk);
+    final LanguageLevel level = PythonLanguageLevels.layoutOf(module.getProject()).getModuleLevels().get(module);
+    return level != null ? level : LanguageLevel.getDefault();
   }
 
   @Override
@@ -172,12 +164,13 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     LanguageLevel oldLanguageLevel = KEY.getPersistentValue(fileOrDir);
     boolean changed = KEY.setPersistentValue(fileOrDir, level);
     if (!changed) return;
+    levelsChanged();
 
     if (!areLanguageLevelsCompatible(oldLanguageLevel, level) || !ProjectFileIndex.getInstance(project).isInContent(fileOrDir)) {
       PushedFilePropertiesUpdater.getInstance(project).filePropertiesChanged(fileOrDir, PythonLanguageLevelPusher::isPythonFile);
     }
     if (fileOrDir.isDirectory() || isPythonFile(fileOrDir)) {
-      clearSdkPathCache(fileOrDir);
+      dropPathCaches(fileOrDir);
     }
 
     VirtualFilePyLanguageLevelListener publisher = project.getMessageBus().syncPublisher(VirtualFilePyLanguageLevelListener.TOPIC);
@@ -194,32 +187,47 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     return PythonFileType.INSTANCE.equals(FileTypeRegistry.getInstance().getFileTypeByFileName(child.getNameSequence()));
   }
 
-  private static void clearSdkPathCache(final @NotNull VirtualFile child) {
-    final Project[] projects = ProjectManager.getInstance().getOpenProjects();
-    for (Project project : projects) {
-      final Sdk sdk = getFileSdk(project, child);
-      if (sdk != null) {
-        final PythonSdkPathCache pathCache = PythonSdkPathCache.getInstance(project, sdk);
-        pathCache.clearCache();
+  private static void dropPathCaches(final @NotNull VirtualFile child) {
+    for (Project project : ProjectManager.getInstance().getOpenProjects()) {
+      if (ModuleUtilCore.findModuleForFile(child, project) != null) {
+        PyResolveCachesInvalidator.getInstance(project).dropPathCaches();
       }
     }
   }
 
   @Override
   public void afterRootsChanged(final @NotNull Project project) {
-    final Map<Module, Sdk> moduleSdks = getPythonModuleSdks(project);
-    final boolean needToReparseOpenFiles = ContainerUtil.exists(moduleSdks.entrySet(), entry -> {
-      final Module module = entry.getKey();
-      final Sdk newSdk = entry.getValue();
-      final Sdk oldSdk = myModuleSdks.get(module);
-      return myModuleSdks.containsKey(module) && newSdk != oldSdk;
+    // A roots change can add a root that has no level yet, so the current layout is pushed again.
+    final PythonLanguageLevelLayout layout = PythonLanguageLevels.layoutOf(project);
+    doPush(project, layout, layout);
+  }
+
+  /**
+   * Pushes [layout], which follows [previous], see {@link PythonLanguageLevels#start}. For a change that no roots change
+   * reports: a new snapshot, or a new version that the interpreter store saves.
+   */
+  static void push(@NotNull Project project, @NotNull PythonLanguageLevelLayout layout, @NotNull PythonLanguageLevelLayout previous) {
+    if (project.isDisposed()) return;
+    for (FilePropertyPusher<?> pusher : EP_NAME.getExtensionList()) {
+      if (pusher instanceof PythonLanguageLevelPusher languageLevelPusher) {
+        languageLevelPusher.doPush(project, layout, previous);
+      }
+    }
+  }
+
+  /**
+   * Queues a task that pushes the levels of [layout] to the roots. Reparses the open files when the level of a module
+   * changed since [previous].
+   */
+  private void doPush(@NotNull Project project, @NotNull PythonLanguageLevelLayout layout, @NotNull PythonLanguageLevelLayout previous) {
+    final boolean levelOfModuleChanged = ContainerUtil.exists(layout.getModuleLevels().entrySet(), entry -> {
+      final LanguageLevel before = previous.getModuleLevels().get(entry.getKey());
+      return before != null && before != entry.getValue();
     });
-
-    myModuleSdks.putAll(moduleSdks);
-    resetProjectLanguageLevel(project);
-    updateSdkLanguageLevels(project, moduleSdks);
-
-    if (needToReparseOpenFiles) {
+    if (!layout.getModuleLevels().isEmpty() || !layout.getInterpreterLevels().isEmpty()) {
+      new MyDumbModeTask(project, layout).queue(project);
+    }
+    if (levelOfModuleChanged) {
       ApplicationManager.getApplication().invokeLater(() -> {
         if (project.isDisposed()) {
           return;
@@ -229,53 +237,25 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     }
   }
 
-  private static @NotNull Map<@NotNull Module, @NotNull Sdk> getPythonModuleSdks(@NotNull Project project) {
-    ModuleManager moduleManager = ModuleManager.Companion.getInstanceIfDefined(project);
-    if (moduleManager == null) {
-      return Collections.emptyMap();
-    }
-
-    final Map<Module, Sdk> result = new LinkedHashMap<>();
-    for (Module module : moduleManager.getModules()) {
-      Sdk sdk = PythonSdkUtil.findPythonSdk(module);
-      if (sdk != null) {
-        result.put(module, sdk);
-      }
-    }
-    return result;
-  }
-
-  private void updateSdkLanguageLevels(@NotNull Project project, @NotNull Map<Module, Sdk> moduleSdks) {
-    if (moduleSdks.isEmpty()) {
-      return;
-    }
-
-    new MyDumbModeTask(project, moduleSdks).queue(project);
-  }
-
-  private List<Runnable> getRootUpdateTasks(@NotNull Project project, @NotNull Map<Module, Sdk> moduleSdks) {
+  private List<Runnable> getRootUpdateTasks(@NotNull Project project, @NotNull PythonLanguageLevelLayout layout) {
     final List<Runnable> results = new ArrayList<>();
-    for (Map.Entry<Module, Sdk> moduleToSdk : moduleSdks.entrySet()) {
-      final Module module = moduleToSdk.getKey();
+    for (Map.Entry<Module, LanguageLevel> moduleLevel : layout.getModuleLevels().entrySet()) {
+      final Module module = moduleLevel.getKey();
       if (module.isDisposed()) continue;
 
-      final Sdk sdk = moduleToSdk.getValue();
-      final LanguageLevel languageLevel =
-        PythonSdkUtil.isDisposed(sdk) ? LanguageLevel.getDefault() : PythonRuntimeService.getInstance().getLanguageLevelForSdk(sdk);
       for (VirtualFile root : PyUtil.getSourceRoots(module)) {
-        addRootIndexingTask(root, results, project, languageLevel, true);
+        addRootIndexingTask(root, results, project, moduleLevel.getValue(), true);
       }
     }
-    final LinkedHashSet<Sdk> distinctSdks = new LinkedHashSet<>(moduleSdks.values());
-    for (Sdk sdk : distinctSdks) {
-      if (PythonSdkUtil.isDisposed(sdk)) continue;
+    for (Map.Entry<PythonInterpreter, LanguageLevel> interpreterLevel : layout.getInterpreterLevels().entrySet()) {
+      final PythonInterpreter interpreter = interpreterLevel.getKey();
+      if (PythonInterpreterExtKt.isDisposed(interpreter)) continue;
 
-      final LanguageLevel languageLevel = PythonRuntimeService.getInstance().getLanguageLevelForSdk(sdk);
-      for (VirtualFile root : sdk.getRootProvider().getFiles(OrderRootType.CLASSES)) {
+      for (VirtualFile root : PythonInterpreterExtKt.getClassRoots(interpreter)) {
         if (!root.isValid() || PyTypeShed.INSTANCE.isInside(root)) {
           continue;
         }
-        addRootIndexingTask(root, results, project, languageLevel, false);
+        addRootIndexingTask(root, results, project, interpreterLevel.getValue(), false);
       }
     }
     return results;
@@ -289,30 +269,6 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     final VirtualFile parent = root.getParent();
     final boolean shouldSuppressSizeLimit = parent != null && parent.getName().equals(PythonSdkUtil.SKELETON_DIR_NAME);
     results.add(new UpdateRootTask(project, root, languageLevel, shouldSuppressSizeLimit, iterateAsContent));
-  }
-
-  private static @NotNull LanguageLevel guessLanguageLevelWithCaching(@NotNull Project project,
-                                                                      @NotNull Supplier<@NotNull Collection<? extends Sdk>> pythonModuleSdks) {
-    LanguageLevel languageLevel = LanguageLevel.fromPythonVersion(PROJECT_LANGUAGE_LEVEL.get(project));
-    if (languageLevel == null) {
-      languageLevel = guessLanguageLevel(pythonModuleSdks.get());
-      PROJECT_LANGUAGE_LEVEL.set(project, languageLevel.toPythonVersion());
-    }
-
-    return languageLevel;
-  }
-
-  private static void resetProjectLanguageLevel(@NotNull Project project) {
-    PROJECT_LANGUAGE_LEVEL.set(project, null);
-  }
-
-  private static @NotNull LanguageLevel guessLanguageLevel(@NotNull Collection<? extends @NotNull Sdk> pythonModuleSdks) {
-    PythonRuntimeService pythonRuntimeService = PythonRuntimeService.getInstance();
-    return pythonModuleSdks.stream()
-      .distinct()
-      .map(sdk -> pythonRuntimeService.getLanguageLevelForSdk(sdk))
-      .max(LanguageLevel.VERSION_COMPARATOR)
-      .orElse(LanguageLevel.getDefault());
   }
 
   /**
@@ -331,10 +287,11 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     final LanguageLevel specified = specifiedFileLanguageLevel(virtualFile);
     if (specified != null) return specified;
 
-    final Sdk sdk = virtualFile instanceof LightVirtualFile ? null : getFileSdk(project, virtualFile);
-    if (sdk != null) return PythonRuntimeService.getInstance().getLanguageLevelForSdk(sdk);
+    final PythonLanguageLevelLayout layout = PythonLanguageLevels.layoutOf(project);
+    final LanguageLevel interpreterLevel = virtualFile instanceof LightVirtualFile ? null : getFileInterpreterLevel(project, layout, virtualFile);
+    if (interpreterLevel != null) return interpreterLevel;
 
-    return guessLanguageLevelWithCaching(project, () -> getPythonModuleSdks(project).values());
+    return layout.getProjectLevel();
   }
 
   private final class UpdateRootTask implements Runnable {
@@ -454,11 +411,13 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
   @TestOnly
   public static void setForcedLanguageLevel(@NotNull Project project, @Nullable LanguageLevel languageLevel) {
     LanguageLevel.FORCE_LANGUAGE_LEVEL = languageLevel;
+    levelsChanged();
     PushedFilePropertiesUpdater.getInstance(project).pushAll(new PythonLanguageLevelPusher());
   }
 
   public static void specifyFileLanguageLevel(@NotNull VirtualFile file, @Nullable LanguageLevel languageLevel) {
     KEY.setPersistentValue(file, languageLevel);
+    levelsChanged();
   }
 
   private static @Nullable LanguageLevel specifiedFileLanguageLevel(@Nullable VirtualFile file) {
@@ -474,19 +433,14 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
     }
   }
 
-  @TestOnly
-  public void flushLanguageLevelCache() {
-    myModuleSdks.clear();
-  }
-
   private final class MyDumbModeTask extends DumbModeTask {
     private final @NotNull Project project;
-    private final @NotNull Map<Module, Sdk> moduleSdks;
+    private final @NotNull PythonLanguageLevelLayout layout;
     private final SimpleMessageBusConnection connection;
 
-    private MyDumbModeTask(@NotNull Project project, @NotNull Map<Module, Sdk> moduleSdks) {
+    private MyDumbModeTask(@NotNull Project project, @NotNull PythonLanguageLevelLayout layout) {
       this.project = project;
-      this.moduleSdks = moduleSdks;
+      this.layout = layout;
       connection = project.getMessageBus().simpleConnect();
       connection.subscribe(ModuleRootListener.TOPIC, new ModuleRootListener() {
         @Override
@@ -510,8 +464,12 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
       //final PerformanceWatcher.Snapshot snapshot = PerformanceWatcher.takeSnapshot();
       indicator.setIndeterminate(true);
       indicator.setText(IndexingBundle.message("progress.indexing.scanning"));
-      final List<Runnable> tasks = ReadAction.compute(() -> getRootUpdateTasks(project, moduleSdks));
-      PushedFilePropertiesUpdater.getInstance(project).runConcurrentlyIfPossible(tasks);
+      final List<Runnable> tasks = ReadAction.compute(() -> getRootUpdateTasks(project, layout));
+      // The push reindexes every indexed Python file, and each reindex drops the PSI caches in a write action.
+      // The token merges these drops into one write action.
+      try (AccessToken ignored = GistManager.getInstance().mergeDependentCacheInvalidations()) {
+        PushedFilePropertiesUpdater.getInstance(project).runConcurrentlyIfPossible(tasks);
+      }
       //if (!ApplicationManager.getApplication().isUnitTestMode()) {
       //  snapshot.logResponsivenessSinceCreation("Pushing Python language level to " + tasks.size() + " roots in " + sdks.size() +
       //                                          " SDKs");
@@ -520,9 +478,7 @@ public final class PythonLanguageLevelPusher implements FilePropertyPusher<Langu
 
     @Override
     public @Nullable DumbModeTask tryMergeWith(@NotNull DumbModeTask taskFromQueue) {
-      if (taskFromQueue instanceof MyDumbModeTask &&
-          ((MyDumbModeTask)taskFromQueue).project.equals(project) &&
-          ((MyDumbModeTask)taskFromQueue).moduleSdks.equals(moduleSdks)) {
+      if (taskFromQueue instanceof MyDumbModeTask queued && queued.project.equals(project) && queued.layout.equals(layout)) {
         return this;
       }
       return null;

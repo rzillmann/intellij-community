@@ -4,21 +4,32 @@ package org.intellij.plugins.markdown.editor.tables.inspections
 import com.intellij.codeInspection.InspectionsBundle
 import com.intellij.idea.TestFor
 import com.intellij.markdown.backend.inspections.MarkdownIncorrectTableFormattingInspection
-import com.intellij.testFramework.InspectionTestUtil
-import com.intellij.testFramework.fixtures.LightPlatformCodeInsightFixture4TestCase
+import com.intellij.openapi.application.EDT
+import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightModuleFixture
+import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.intellij.plugins.markdown.MarkdownBundle
 import org.intellij.plugins.markdown.editor.tables.withTableStyle
 import org.intellij.plugins.markdown.lang.formatter.settings.TableStyle
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.junit.runners.JUnit4
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
 
 /**
  * These are just sanity checks, since actual tests for reformatting are in the other files.
  */
-@RunWith(JUnit4::class)
 @Suppress("MarkdownIncorrectTableFormatting")
-class MarkdownIncorrectTableFormattingInspectionQuickFixTest: LightPlatformCodeInsightFixture4TestCase() {
+@TestApplication
+class MarkdownIncorrectTableFormattingInspectionQuickFixTest {
+  companion object {
+    private val projectFixture = projectFixture(openAfterCreation = true)
+  }
+
+  private val myFixture by codeInsightModuleFixture(projectFixture)
+
   private val reformatIntentionFixText
     get() = MarkdownBundle.message("markdown.reformat.table.intention.text")
 
@@ -120,12 +131,10 @@ class MarkdownIncorrectTableFormattingInspectionQuickFixTest: LightPlatformCodeI
     | some   | some  |
     """.trimIndent()
     myFixture.configureByText("some.md", before)
-    val inspection = InspectionTestUtil.instantiateTool(MarkdownIncorrectTableFormattingInspection::class.java)
+    val inspection = MarkdownIncorrectTableFormattingInspection()
     myFixture.enableInspections(inspection)
     val targetText = InspectionsBundle.message("fix.all.inspection.problems.in.file", inspection.displayName)
-    val intentions = myFixture.availableIntentions
-    val intention = intentions.find { it.text == targetText }
-    checkNotNull(intention) { "Failed to find fix with text '$targetText'" }
+    val intention = myFixture.findSingleIntention(targetText)
     myFixture.launchAction(intention)
     myFixture.checkResult(after)
   }
@@ -142,7 +151,11 @@ class MarkdownIncorrectTableFormattingInspectionQuickFixTest: LightPlatformCodeI
     myFixture.enableInspections(MarkdownIncorrectTableFormattingInspection())
     val fix = myFixture.getAllQuickFixes().find { it.text == reformatIntentionFixText }
     checkNotNull(fix) { "Failed to find fix" }
-    myFixture.checkPreviewAndLaunchAction(fix)
+    timeoutRunBlocking {
+      withContext(Dispatchers.EDT) {
+        myFixture.checkPreviewAndLaunchAction(fix)
+      }
+    }
   }
 
   @TestFor(issues = ["IDEA-307242"])
@@ -165,7 +178,7 @@ class MarkdownIncorrectTableFormattingInspectionQuickFixTest: LightPlatformCodeI
 
   @Test
   fun `reformats to compact style`() {
-    withTableStyle(project, TableStyle.COMPACT) {
+    withTableStyle(myFixture.project, TableStyle.COMPACT) {
       doTest(
         """
         | a |longer|
@@ -183,7 +196,7 @@ class MarkdownIncorrectTableFormattingInspectionQuickFixTest: LightPlatformCodeI
 
   @Test
   fun `reformats to tight style`() {
-    withTableStyle(project, TableStyle.TIGHT) {
+    withTableStyle(myFixture.project, TableStyle.TIGHT) {
       doTest(
         """
         | a | longer |

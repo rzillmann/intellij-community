@@ -1,0 +1,47 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.python.testAssertions` start
+content_module_jar(module = ":testAssertions")
+### auto-generated section `dev intellij.python.testAssertions` end
+
+### auto-generated section `build intellij.python.testAssertions` start
+create_kotlinc_options(
+    name = "custom_testAssertions",
+    warn = "error",
+)
+
+jvm_library(
+    name = "testAssertions",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    kotlinc_opts = ":custom_testAssertions",
+    module_name = "intellij.python.testAssertions",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/jetbrains/annotations",
+    ],
+)
+### auto-generated section `build intellij.python.testAssertions` end
+
+### auto-generated section `iml intellij.python.testAssertions` start
+jps_module(
+    name = "intellij.python.testAssertions",
+    descriptors = ["resources/intellij.python.testAssertions.xml"],
+    target = "testAssertions",
+)
+### auto-generated section `iml intellij.python.testAssertions` end

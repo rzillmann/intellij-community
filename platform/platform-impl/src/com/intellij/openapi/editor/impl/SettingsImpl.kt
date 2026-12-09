@@ -4,499 +4,360 @@ package com.intellij.openapi.editor.impl
 import com.intellij.application.options.CodeStyle
 import com.intellij.lang.Language
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
-import com.intellij.openapi.application.asContextElement
-import com.intellij.openapi.application.readAction
-import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.diagnostic.debug
-import com.intellij.openapi.diagnostic.getOrLogException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.EditorKind
 import com.intellij.openapi.editor.EditorSettings
 import com.intellij.openapi.editor.EditorSettings.LineNumerationType
-import com.intellij.openapi.editor.ex.EditorSettingsExternalizable
-import com.intellij.openapi.editor.impl.EditorImpl.CODE_STYLE_SETTINGS
+import com.intellij.openapi.editor.actions.CaretStopOptions
+import com.intellij.openapi.editor.ex.BidiTextDirection
 import com.intellij.openapi.editor.impl.softwrap.SoftWrapAppliancePlaces
 import com.intellij.openapi.editor.state.ObservableStateListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.psi.codeStyle.CodeStyleSettings
-import com.intellij.psi.codeStyle.CommonCodeStyleSettings
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.intellij.openapi.util.Condition
+import com.intellij.psi.codeStyle.CommonCodeStyleSettings.IndentOptions
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import org.jetbrains.annotations.ApiStatus.Internal
-import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 import kotlin.math.max
+import kotlin.reflect.KMutableProperty0
 
 private val LOG: Logger = logger<SettingsImpl>()
 internal const val EDITOR_SHOW_SPECIAL_CHARS: String = "editor.show.special.chars"
 
+/**
+ * The [EditorSettings] of one editor, or of no editor.
+ *
+ * The values are in an [EditorSettingsState], and a setter overrides a state property. A getter reads the
+ * [SettingsSnapshot] of the state. After each batch of state changes, [onStatePropertiesChanged] refreshes the editor
+ * once.
+ */
 @Internal
 class SettingsImpl internal constructor(
   private val editor: EditorImpl?,
   kind: EditorKind?,
   project: Project?,
 ) : EditorSettings {
-  private var languageSupplier: (() -> Language?)? = null
-  private val state: EditorSettingsState
+  private val state: EditorSettingsState = EditorSettingsState(editor, project, softWrapAppliancePlaceOf(kind))
   private var doNotRefreshEditorFlag: Boolean = false
-
-  // This group of settings does not have a UI
-
-  @get:Deprecated("use {@link EditorKind}")
-  val softWrapAppliancePlace: SoftWrapAppliancePlaces
-  private val computableSettings: ArrayList<CacheableBackgroundComputable<*>> = ArrayList()
-
-  private var indentOptionsUpdateJob: Job? = null
-  private val tabSize: CacheableBackgroundComputable<Int> = object : CacheableBackgroundComputable<Int>(
-    CodeStyleSettings.getDefaults().indentOptions.TAB_SIZE) {
-    override fun computeValue(project: Project?): Int {
-      val tabSize = if (project == null) {
-        CodeStyle.getDefaultSettings().getTabSize(null)
-      }
-      else {
-        val file = getVirtualFile()
-        if (editor != null && editor.isViewer) {
-          val fileType = file?.fileType
-          CodeStyle.getSettings(project).getIndentOptions(fileType).TAB_SIZE
-        }
-        else {
-          if (file != null) {
-            val settings = editor?.getUserData(CODE_STYLE_SETTINGS) ?: CodeStyle.getSettings(project, file)
-            settings.getIndentOptionsByFile(project, file, null).TAB_SIZE
-          }
-          else {
-            CodeStyle.getSettings(project).getTabSize(null)
-          }
-        }
-      }
-      return max(1, tabSize)
-    }
-
-    override fun fireValueChanged(newValue: Int) {
-      getState().tabSize = newValue
-    }
-  }
-
-  // `getIndentOptionsByFile` needs the PSI, and therefore the RW lock. An editor can be built on
-  // `Dispatchers.UI`, which forbids that lock (IJPL-243574), so this must not run on the calling thread.
-  // `CacheableBackgroundComputable` answers with a seed and computes the value in a background read action.
-  //
-  // The seed is the project setting, not the global default. This value decides which character an indent
-  // writes, so a wrong seed reaches the document, and `DiffUtil` and the review gutters copy it into a
-  // satellite editor permanently. The project setting is right for every file that no
-  // `FileIndentOptionsProvider` overrides.
-  private val useTabCharacter: CacheableBackgroundComputable<Boolean> = object : CacheableBackgroundComputable<Boolean>(
-    CodeStyle.getProjectOrDefaultSettings(project).indentOptions.USE_TAB_CHARACTER) {
-    override fun computeValue(project: Project?): Boolean {
-      val file = getVirtualFile()
-      if (project == null || file == null) {
-        return CodeStyle.getProjectOrDefaultSettings(project).getIndentOptions(null).USE_TAB_CHARACTER
-      }
-      val settings = editor?.getUserData(CODE_STYLE_SETTINGS) ?: CodeStyle.getSettings(project, file)
-      return settings.getIndentOptionsByFile(project, file, null).USE_TAB_CHARACTER
-    }
-
-    override fun fireValueChanged(newValue: Boolean) {
-      getState().myUseTabCharacter = newValue
-    }
-  }
+  private var editorRefreshDepth = 0
+  private var editorRefreshPending = false
 
   constructor() : this(null, null, null)
 
   init {
-    if (EditorKind.CONSOLE == kind) {
-      softWrapAppliancePlace = SoftWrapAppliancePlaces.CONSOLE
-    }
-    else if (EditorKind.PREVIEW == kind) {
-      softWrapAppliancePlace = SoftWrapAppliancePlaces.PREVIEW
-    }
-    else {
-      softWrapAppliancePlace = SoftWrapAppliancePlaces.MAIN_EDITOR
-    }
-
-    @Suppress("DEPRECATION")
-    state = EditorSettingsState(editor, project, softWrapAppliancePlace)
     state.refreshAll()
-
+    // A read computes nothing, so the first computation of the inputs starts here. Settings without an editor have no
+    // file, so their seeds are the computed values already.
+    // The computation comes before the listener below. In unit-test mode it runs at once, while the editor is still
+    // under construction and must not refresh. In production, the result comes in a later EDT event.
+    if (editor != null) {
+      state.recalculateInputs()
+    }
     state.addPropertyChangeListener(object : ObservableStateListener {
       override fun propertyChanged(event: ObservableStateListener.PropertyChangeEvent) {
-        // todo optimize?
-        val propertyName = event.propertyName
-        if (!doNotRefreshEditorFlag &&
-            propertyName != state::myLineCursorWidth.name &&
-            propertyName != state::myAutoCodeFoldingEnabled.name &&
-            propertyName != state::myAllowSingleLogicalLineFolding.name &&
-            propertyName != state::myVerticalScrollJump.name &&
-            propertyName != state::myHorizontalScrollJump.name &&
-            propertyName != state::myIsBlockCursor.name &&
-            propertyName != state::myIsSmoothCaretMovement.name &&
-            propertyName != state::myIsWhitespacesShown.name &&
-            propertyName != state::myIsLeadingWhitespacesShown.name &&
-            propertyName != state::myIsInnerWhitespacesShown.name &&
-            propertyName != state::myIsTrailingWhitespacesShown.name &&
-            propertyName != state::myIsSelectionWhitespacesShown.name &&
-            propertyName != state::myIsAnimatedScrolling.name &&
-            propertyName != state::myIsAdditionalPageAtBottom.name &&
-            propertyName != state::myIsDndEnabled.name &&
-            propertyName != state::myIsWheelFontChangeEnabled.name &&
-            propertyName != state::myIsMouseClickSelectionHonorsCamelWords.name &&
-            propertyName != state::myIsRenameVariablesInplace.name &&
-            propertyName != state::myIsRefrainFromScrolling.name &&
-            propertyName != state::myPaintSoftWraps.name &&
-            propertyName != state::myUseCustomSoftWrapIndent.name &&
-            propertyName != state::myCustomSoftWrapIndent.name &&
-            propertyName != state::myRenamePreselect.name &&
-            propertyName != state::myWrapWhenTypingReachesRightMargin.name &&
-            propertyName != state::myShowIntentionBulb.name &&
-            propertyName != state::myLineNumeration.name &&
-            // `tabSize` and `myUseTabCharacter` are managed by logic located in SettingsImpl. That logic
-            // already fires its own refresh, so a second one here rebuilds the editor for nothing.
-            propertyName != state::tabSize.name &&
-            propertyName != state::myUseTabCharacter.name
-        ) {
-          fireEditorRefresh()
-        }
-        if (propertyName == state::myIsBlockCursor.name || propertyName == state::myIsSmoothCaretMovement.name) {
-          editor?.updateCaretCursor()
-          editor?.contentComponent?.repaint()
-        }
+        // The settings react once to all changes of a batch.
+      }
 
-        if (propertyName == state::myIsSmoothCaretBlinking.name) {
-          editor?.restartCaretBlinking()
-        }
-
-        if (propertyName == state::myStickyLinesShownForLanguage.name) {
-          editor?.stickyLinesForLangChanged(event)
-        }
+      override fun propertiesChanged(events: List<ObservableStateListener.PropertyChangeEvent>) {
+        onStatePropertiesChanged(events)
       }
     })
   }
 
-  override fun isRightMarginShown(): Boolean {
-    return state.myIsRightMarginShown
+  /**
+   * The state that holds the values. The Remote Development backend sends it to the frontend.
+   */
+  fun getState(): EditorSettingsState {
+    return state
   }
 
-  override fun setRightMarginShown(`val`: Boolean) {
-    state.myIsRightMarginShown = `val`
+  /**
+   * The current values. A read needs no lock.
+   */
+  fun getSnapshot(): SettingsSnapshot {
+    return state.getSnapshot()
   }
 
-  override fun isHighlightSelectionOccurrences(): Boolean {
-    return state.myIsHighlightSelectionOccurrences
+  /**
+   * Recalculates the defaults of all state properties, and the inputs of the state: the language, the margins, and the
+   * indent values.
+   */
+  fun reinitSettings() {
+    state.refreshAll()
+    // The same computation refreshes the indent options of the document.
+    state.recalculateInputs()
   }
 
-  override fun setHighlightSelectionOccurrences(`val`: Boolean) {
-    state.myIsHighlightSelectionOccurrences = `val`
+  /**
+   * Turns soft wraps on without an editor refresh.
+   */
+  fun setUseSoftWrapsQuiet() {
+    doNotRefreshEditorFlag = true
+    try {
+      state.myUseSoftWraps = true
+    } finally {
+      doNotRefreshEditorFlag = false
+    }
   }
 
-  override fun isWhitespacesShown(): Boolean {
-    return state.myIsWhitespacesShown
+  /** Applies each state change immediately and refreshes the editor after the outermost action. */
+  @RequiresEdt
+  fun runWithDeferredEditorRefresh(action: Runnable) {
+    editorRefreshDepth++
+    try {
+      action.run()
+    }
+    finally {
+      editorRefreshDepth--
+      if (editorRefreshDepth == 0 && editorRefreshPending) {
+        editorRefreshPending = false
+        editor?.reinitSettings(true, false)
+      }
+    }
   }
 
-  override fun setWhitespacesShown(`val`: Boolean) {
-    state.myIsWhitespacesShown = `val`
-  }
+  // EditorSettings, in the sections of the interface.
 
-  override fun isLeadingWhitespaceShown(): Boolean {
-    return state.myIsLeadingWhitespacesShown
-  }
-
-  override fun setLeadingWhitespaceShown(`val`: Boolean) {
-    state.myIsLeadingWhitespacesShown = `val`
-  }
-
-  override fun isInnerWhitespaceShown(): Boolean {
-    return state.myIsInnerWhitespacesShown
-  }
-
-  override fun setInnerWhitespaceShown(`val`: Boolean) {
-    state.myIsInnerWhitespacesShown = `val`
-  }
-
-  override fun isTrailingWhitespaceShown(): Boolean {
-    return state.myIsTrailingWhitespacesShown
-  }
-
-  override fun setTrailingWhitespaceShown(`val`: Boolean) {
-    state.myIsTrailingWhitespacesShown = `val`
-  }
-
-  override fun isSelectionWhitespaceShown(): Boolean {
-    return state.myIsSelectionWhitespacesShown
-  }
-
-  override fun setSelectionWhitespaceShown(`val`: Boolean) {
-    state.myIsSelectionWhitespacesShown = `val`
-  }
-
-  override fun isIndentGuidesShown(): Boolean {
-    return state.myIndentGuidesShown
-  }
-
-  override fun setIndentGuidesShown(`val`: Boolean) {
-    state.myIndentGuidesShown = `val`
-  }
+  // The gutter.
 
   override fun isLineNumbersShown(): Boolean {
-    return state.myAreLineNumbersShown
+    return getSnapshot().isLineNumbersShown()
   }
 
-  override fun setLineNumbersShown(`val`: Boolean) {
-    state.myAreLineNumbersShown = `val`
+  override fun setLineNumbersShown(value: Boolean) {
+    state.myAreLineNumbersShown = value
   }
 
   override fun isLineNumbersAfterIcons(): Boolean {
-    return state.myAreLineNumbersAfterIcons
+    return getSnapshot().isLineNumbersAfterIcons()
   }
 
-  override fun setLineNumbersAfterIcons(`val`: Boolean) {
-    state.myAreLineNumbersAfterIcons = `val`
+  override fun setLineNumbersAfterIcons(value: Boolean) {
+    state.myAreLineNumbersAfterIcons = value
   }
 
-  override fun areGutterIconsShown(): Boolean {
-    return state.myGutterIconsShown
+  override fun getLineNumerationType(): LineNumerationType {
+    return getSnapshot().getLineNumerationType()
   }
 
-  override fun setGutterIconsShown(`val`: Boolean) {
-    state.myGutterIconsShown = `val`
-  }
-
-  override fun getRightMargin(project: Project?): Int = state.rightMargin
-
-  override fun isWrapWhenTypingReachesRightMargin(project: Project): Boolean {
-    return state.myWrapWhenTypingReachesRightMargin
-  }
-
-  override fun setWrapWhenTypingReachesRightMargin(`val`: Boolean) {
-    state.myWrapWhenTypingReachesRightMargin = `val`
-  }
-
-  override fun setRightMargin(rightMargin: Int) {
-    state.rightMargin = rightMargin
-  }
-
-  override fun getSoftMargins(): List<Int> = state.softMargins
-
-  override fun setSoftMargins(softMargins: List<Int>?) {
-    state.softMargins = softMargins ?: emptyList()
-  }
-
-  override fun getAdditionalLinesCount(): Int = state.myAdditionalLinesCount
-
-  override fun setAdditionalLinesCount(additionalLinesCount: Int) {
-    state.myAdditionalLinesCount = additionalLinesCount
-  }
-
-  override fun getAdditionalColumnsCount(): Int {
-    return state.myAdditionalColumnsCount
-  }
-
-  override fun setAdditionalColumnsCount(additionalColumnsCount: Int) {
-    state.myAdditionalColumnsCount = additionalColumnsCount
+  override fun setLineNumerationType(value: LineNumerationType) {
+    state.myLineNumeration = value
   }
 
   override fun isLineMarkerAreaShown(): Boolean {
-    return state.myLineMarkerAreaShown
+    return getSnapshot().isLineMarkerAreaShown()
   }
 
   override fun setLineMarkerAreaShown(lineMarkerAreaShown: Boolean) {
     state.myLineMarkerAreaShown = lineMarkerAreaShown
   }
 
-  override fun isFoldingOutlineShown(): Boolean {
-    return state.myIsFoldingOutlineShown
+  override fun areGutterIconsShown(): Boolean {
+    return getSnapshot().areGutterIconsShown()
   }
 
-  override fun setFoldingOutlineShown(`val`: Boolean) {
-    state.myIsFoldingOutlineShown = `val`
+  override fun setGutterIconsShown(value: Boolean) {
+    state.myGutterIconsShown = value
+  }
+
+  override fun isFoldingOutlineShown(): Boolean {
+    return getSnapshot().isFoldingOutlineShown()
+  }
+
+  override fun setFoldingOutlineShown(value: Boolean) {
+    state.myIsFoldingOutlineShown = value
+  }
+
+  override fun isFoldingOutlineShownOnlyOnHover(): Boolean {
+    return getSnapshot().isFoldingOutlineShownOnlyOnHover()
+  }
+
+  override fun isFoldingEndingsShown(): Boolean {
+    return getSnapshot().isFoldingEndingsShown()
   }
 
   override fun isAutoCodeFoldingEnabled(): Boolean {
-    return state.myAutoCodeFoldingEnabled
+    return getSnapshot().isAutoCodeFoldingEnabled()
   }
 
-  override fun setAutoCodeFoldingEnabled(`val`: Boolean) {
-    state.myAutoCodeFoldingEnabled = `val`
+  override fun setAutoCodeFoldingEnabled(value: Boolean) {
+    state.myAutoCodeFoldingEnabled = value
   }
 
-  override fun isUseTabCharacter(project: Project): Boolean {
-    if (project != state.project) {
-      // getting here when `state.project` is `null` is expected case (e.g. in fleet)
-      if (state.project != null) {
-        LOG.error("called isUseTabCharacter with foreign project")  // investigating such cases
-      }
-      return isUseTabCharacterForForeignProject(project)
-    }
-    return useTabCharacter.getValue(project)
-  }
-  private fun isUseTabCharacterForForeignProject(project: Project): Boolean {
-    val file = getVirtualFile()
-    if (file == null) {
-      return CodeStyle.getProjectOrDefaultSettings(project).getIndentOptions(null).USE_TAB_CHARACTER
-    }
-    else {
-      return CodeStyle.getIndentOptions(project, file).USE_TAB_CHARACTER
-    }
+  override fun isAllowSingleLogicalLineFolding(): Boolean {
+    return getSnapshot().isAllowSingleLogicalLineFolding()
   }
 
-  override fun setUseTabCharacter(`val`: Boolean) {
-    useTabCharacter.setValue(`val`)
+  override fun setAllowSingleLogicalLineFolding(allow: Boolean) {
+    state.myAllowSingleLogicalLineFolding = allow
   }
 
-  fun reinitSettings() {
-    for (setting in computableSettings) {
-      setting.resetCache()
-    }
-    state.refreshAll()
-    // Recompute the tab character at once, instead of waiting for the next reader.
-    //
-    // `tabSize` needs no such line, because every repaint reads it, so its next reader is immediate. Nothing
-    // reads the tab character until the user indents, and the Remote Development frontend never reads it at
-    // all: it takes the value the backend pushed. A backend that waited for a local reader would leave that
-    // frontend indenting with the previous code style.
-    useTabCharacter.getValue(state.project)
-    reinitDocumentIndentOptions()
+  // The view.
+
+  override fun isRightMarginShown(): Boolean {
+    return getSnapshot().isRightMarginShown()
   }
 
-  private fun reinitDocumentIndentOptions() {
-    if (editor == null || editor.isViewer) {
-      return
-    }
-
-    val project = editor.project ?: return
-    if (project.isDisposed) {
-      return
-    }
-
-    val document = editor.document
-    val file = getVirtualFile() ?: return
-    LOG.debug { "reinitDocumentIndentOptions, file ${file.name}" }
-    val app = ApplicationManager.getApplication()
-    val editorCodeStyleSettings = editor.getUserData(CODE_STYLE_SETTINGS)
-    if (app.isUnitTestMode) {
-      app.runReadAction {
-        computeIndentOptions(project, file, editorCodeStyleSettings).associateWithDocument(document)
-      }
-    }
-    else {
-      val job = editor.coroutineScope.launch {
-        val result = readAction {
-          computeIndentOptions(project, file, editorCodeStyleSettings)
-        }
-        withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-          result.associateWithDocument(document)
-        }
-      }
-      indentOptionsUpdateJob?.cancel()
-      indentOptionsUpdateJob = job
-    }
+  override fun setRightMarginShown(value: Boolean) {
+    state.myIsRightMarginShown = value
   }
 
-  override fun getTabSize(project: Project?): Int {
-    return tabSize.getValue(project)
+  override fun isHighlightSelectionOccurrences(): Boolean {
+    return getSnapshot().isHighlightSelectionOccurrences()
   }
 
-  private fun getVirtualFile(): VirtualFile? {
-    return (editor ?: return null).virtualFile ?: FileDocumentManager.getInstance().getFile(editor.document)
+  override fun setHighlightSelectionOccurrences(value: Boolean) {
+    state.myIsHighlightSelectionOccurrences = value
   }
 
-  override fun setTabSize(tabSize: Int) {
-    this.tabSize.setValue(tabSize)
+  override fun isWhitespacesShown(): Boolean {
+    return getSnapshot().isWhitespacesShown()
   }
 
-  override fun isSmartHome(): Boolean {
-    return state.myIsSmartHome
+  override fun setWhitespacesShown(value: Boolean) {
+    state.myIsWhitespacesShown = value
   }
 
-  override fun setSmartHome(`val`: Boolean) {
-    state.myIsSmartHome = `val`
+  override fun isLeadingWhitespaceShown(): Boolean {
+    return getSnapshot().isLeadingWhitespaceShown()
   }
 
-  override fun getVerticalScrollOffset(): Int {
-    return state.myVerticalScrollOffset
+  override fun setLeadingWhitespaceShown(value: Boolean) {
+    state.myIsLeadingWhitespacesShown = value
   }
 
-  override fun setVerticalScrollOffset(`val`: Int) {
-    if (`val` == -1) state.clearOverriding(state::myVerticalScrollOffset)
-    else state.myVerticalScrollOffset = `val`
+  override fun isInnerWhitespaceShown(): Boolean {
+    return getSnapshot().isInnerWhitespaceShown()
   }
 
-  override fun getVerticalScrollJump(): Int {
-    return state.myVerticalScrollJump
+  override fun setInnerWhitespaceShown(value: Boolean) {
+    state.myIsInnerWhitespacesShown = value
   }
 
-  override fun setVerticalScrollJump(`val`: Int) {
-    if (`val` == -1) state.clearOverriding(state::myVerticalScrollJump)
-    else state.myVerticalScrollJump = `val`
+  override fun isTrailingWhitespaceShown(): Boolean {
+    return getSnapshot().isTrailingWhitespaceShown()
   }
 
-  override fun getHorizontalScrollOffset(): Int {
-    return state.myHorizontalScrollOffset
+  override fun setTrailingWhitespaceShown(value: Boolean) {
+    state.myIsTrailingWhitespacesShown = value
   }
 
-  override fun setHorizontalScrollOffset(`val`: Int) {
-    if (`val` == -1) state.clearOverriding(state::myHorizontalScrollOffset)
-    else state.myHorizontalScrollOffset = `val`
+  override fun isSelectionWhitespaceShown(): Boolean {
+    return getSnapshot().isSelectionWhitespaceShown()
   }
 
-  override fun getHorizontalScrollJump(): Int {
-    return state.myHorizontalScrollJump
+  override fun setSelectionWhitespaceShown(value: Boolean) {
+    state.myIsSelectionWhitespacesShown = value
   }
 
-  override fun setHorizontalScrollJump(`val`: Int) {
-    if (`val` == -1) state.clearOverriding(state::myHorizontalScrollJump)
-    else state.myHorizontalScrollJump = `val`
+  override fun isIndentGuidesShown(): Boolean {
+    return getSnapshot().isIndentGuidesShown()
   }
 
-  override fun isVirtualSpace(): Boolean {
-    return state.myIsVirtualSpace
+  override fun setIndentGuidesShown(value: Boolean) {
+    state.myIndentGuidesShown = value
   }
 
-  override fun setVirtualSpace(allow: Boolean) {
-    state.myIsVirtualSpace = allow
+  override fun isCaretRowShown(): Boolean {
+    return getSnapshot().isCaretRowShown()
   }
 
-  override fun isAdditionalPageAtBottom(): Boolean {
-    return state.myIsAdditionalPageAtBottom
+  override fun setCaretRowShown(value: Boolean) {
+    state.myCaretRowShown = value
   }
 
-  override fun setAdditionalPageAtBottom(`val`: Boolean) {
-    state.myIsAdditionalPageAtBottom = `val`
+  override fun isShowIntentionBulb(): Boolean {
+    return getSnapshot().isShowIntentionBulb()
   }
 
-  override fun isCaretInsideTabs(): Boolean {
-    return state.myIsCaretInsideTabs
+  override fun setShowIntentionBulb(show: Boolean) {
+    state.myShowIntentionBulb = show
   }
 
-  override fun setCaretInsideTabs(allow: Boolean) {
-    state.myIsCaretInsideTabs = allow
+  override fun isShowInspectionWidget(): Boolean {
+    return getSnapshot().isShowInspectionWidget()
   }
+
+  override fun isUseEditorFontInInlays(): Boolean {
+    return getSnapshot().isUseEditorFontInInlays()
+  }
+
+  override fun getBidiTextDirection(): BidiTextDirection {
+    return getSnapshot().getBidiTextDirection()
+  }
+
+  override fun isRtlEnabled(): Boolean {
+    return getSnapshot().isRtlEnabled()
+  }
+
+  override fun setRtlEnabled(value: Boolean) {
+    state.rtlEnabled = value
+  }
+
+  override fun areStickyLinesShown(): Boolean {
+    return getSnapshot().areStickyLinesShown()
+  }
+
+  override fun getStickyLinesLimit(): Int {
+    return getSnapshot().getStickyLinesLimit()
+  }
+
+  override fun isShowingSpecialChars(): Boolean {
+    return getSnapshot().isShowingSpecialChars()
+  }
+
+  override fun setShowingSpecialChars(value: Boolean) {
+    state.showingSpecialCharacters = value
+  }
+
+  override fun getAdditionalLinesCount(): Int {
+    return getSnapshot().getAdditionalLinesCount()
+  }
+
+  override fun setAdditionalLinesCount(additionalLinesCount: Int) {
+    state.myAdditionalLinesCount = additionalLinesCount
+  }
+
+  override fun getAdditionalColumnsCount(): Int {
+    return getSnapshot().getAdditionalColumnsCount()
+  }
+
+  override fun setAdditionalColumnsCount(additionalColumnsCount: Int) {
+    state.myAdditionalColumnsCount = additionalColumnsCount
+  }
+
+  // The caret.
 
   override fun isBlockCursor(): Boolean {
-    return state.myIsBlockCursor
+    return getSnapshot().isBlockCursor()
   }
 
-  override fun setBlockCursor(`val`: Boolean) {
-    state.myIsBlockCursor = `val`
+  override fun setBlockCursor(value: Boolean) {
+    state.myIsBlockCursor = value
   }
 
   override fun isFullLineHeightCursor(): Boolean {
-    return state.myIsFullLineHeightCursor
+    return getSnapshot().isFullLineHeightCursor()
   }
 
-  override fun setFullLineHeightCursor(`val`: Boolean) {
-    state.myIsFullLineHeightCursor = `val`
+  override fun setFullLineHeightCursor(value: Boolean) {
+    state.myIsFullLineHeightCursor = value
+  }
+
+  override fun getLineCursorWidth(): Int {
+    return getSnapshot().getLineCursorWidth()
+  }
+
+  override fun setLineCursorWidth(width: Int) {
+    state.myLineCursorWidth = width
   }
 
   override fun isSmoothCaretMovement(): Boolean {
-    return state.myIsSmoothCaretMovement
+    return getSnapshot().isSmoothCaretMovement()
   }
 
   override fun setSmoothCaretMovement(useSmoothCaretMovement: Boolean) {
@@ -504,58 +365,19 @@ class SettingsImpl internal constructor(
   }
 
   override fun getCaretEasing(): EditorSettings.CaretEasing {
-    return state.myCaretEasing
-  }
-
-  override fun isCaretRowShown(): Boolean {
-    return state.myCaretRowShown
-  }
-
-  override fun setCaretRowShown(`val`: Boolean) {
-    state.myCaretRowShown = `val`
-  }
-
-  override fun getLineCursorWidth(): Int {
-    return state.myLineCursorWidth
-  }
-
-  override fun setLineCursorWidth(width: Int) {
-    //if (width == myLineCursorWidth) return
-
-    state.myLineCursorWidth = width
-    //myDispatcher.multicaster.lineCursorWidthChanged(width)
-  }
-
-  override fun isAnimatedScrolling(): Boolean {
-    return state.myIsAnimatedScrolling
-  }
-
-  override fun setAnimatedScrolling(`val`: Boolean) {
-    state.myIsAnimatedScrolling = `val`
-  }
-
-  override fun isCamelWords(): Boolean {
-    return state.myIsCamelWords
-  }
-
-  override fun setCamelWords(`val`: Boolean) {
-    state.myIsCamelWords = `val`
-  }
-
-  override fun resetCamelWords() {
-    state.clearOverriding(state::myIsCamelWords)
+    return getSnapshot().getCaretEasing()
   }
 
   override fun isBlinkCaret(): Boolean {
-    return state.myIsCaretBlinking
+    return getSnapshot().isBlinkCaret()
   }
 
-  override fun setBlinkCaret(`val`: Boolean) {
-    state.myIsCaretBlinking = `val`
+  override fun setBlinkCaret(value: Boolean) {
+    state.myIsCaretBlinking = value
   }
 
   override fun getCaretBlinkPeriod(): Int {
-    return state.myCaretBlinkingPeriod
+    return getSnapshot().getCaretBlinkPeriod()
   }
 
   override fun setCaretBlinkPeriod(blinkPeriod: Int) {
@@ -563,89 +385,89 @@ class SettingsImpl internal constructor(
   }
 
   override fun isSmoothCaretBlinking(): Boolean {
-    return state.myIsSmoothCaretBlinking
+    return getSnapshot().isSmoothCaretBlinking()
   }
 
-  override fun setSmoothCaretBlinking(`val`: Boolean) {
-    state.myIsSmoothCaretBlinking = `val`
+  override fun setSmoothCaretBlinking(value: Boolean) {
+    state.myIsSmoothCaretBlinking = value
   }
 
-  override fun isDndEnabled(): Boolean {
-    return state.myIsDndEnabled
+  override fun isVirtualSpace(): Boolean {
+    return getSnapshot().isVirtualSpace()
   }
 
-  override fun setDndEnabled(`val`: Boolean) {
-    state.myIsDndEnabled = `val`
+  override fun setVirtualSpace(allow: Boolean) {
+    state.myIsVirtualSpace = allow
   }
 
-  override fun isWheelFontChangeEnabled(): Boolean {
-    return state.myIsWheelFontChangeEnabled
+  override fun isCaretInsideTabs(): Boolean {
+    return getSnapshot().isCaretInsideTabs()
   }
 
-  override fun setWheelFontChangeEnabled(`val`: Boolean) {
-    state.myIsWheelFontChangeEnabled = `val`
+  override fun setCaretInsideTabs(allow: Boolean) {
+    state.myIsCaretInsideTabs = allow
   }
 
-  override fun resetWheelFontChangeEnabled() {
-    state.clearOverriding(state::myIsWheelFontChangeEnabled)
+  override fun isSmartHome(): Boolean {
+    return getSnapshot().isSmartHome()
+  }
+
+  override fun setSmartHome(value: Boolean) {
+    state.myIsSmartHome = value
+  }
+
+  override fun isCamelWords(): Boolean {
+    return getSnapshot().isCamelWords()
+  }
+
+  override fun setCamelWords(value: Boolean) {
+    state.myIsCamelWords = value
+  }
+
+  override fun resetCamelWords() {
+    state.clearOverriding(state::myIsCamelWords)
   }
 
   override fun isMouseClickSelectionHonorsCamelWords(): Boolean {
-    return state.myIsMouseClickSelectionHonorsCamelWords
+    return getSnapshot().isMouseClickSelectionHonorsCamelWords()
   }
 
-  override fun setMouseClickSelectionHonorsCamelWords(`val`: Boolean) {
-    state.myIsMouseClickSelectionHonorsCamelWords = `val`
+  override fun setMouseClickSelectionHonorsCamelWords(value: Boolean) {
+    state.myIsMouseClickSelectionHonorsCamelWords = value
   }
 
-  override fun isVariableInplaceRenameEnabled(): Boolean {
-    return state.myIsRenameVariablesInplace
+  override fun getCaretStopOptions(): CaretStopOptions {
+    return getSnapshot().getCaretStopOptions()
   }
 
-  override fun setVariableInplaceRenameEnabled(`val`: Boolean) {
-    state.myIsRenameVariablesInplace = `val`
+  override fun addCaretsOnDoubleCtrl(): Boolean {
+    return getSnapshot().addCaretsOnDoubleCtrl()
   }
 
-  override fun isRefrainFromScrolling(): Boolean {
-    return state.myIsRefrainFromScrolling
-  }
-
-  override fun setRefrainFromScrolling(b: Boolean) {
-    state.myIsRefrainFromScrolling = b
-  }
+  // Soft wraps.
 
   override fun isUseSoftWraps(): Boolean {
-    return state.myUseSoftWraps
+    return getSnapshot().isUseSoftWraps()
   }
 
   override fun setUseSoftWraps(use: Boolean) {
     state.myUseSoftWraps = use
   }
 
-  fun setUseSoftWrapsQuiet() {
-    doNotRefreshEditorFlag = true
-    try {
-      state.myUseSoftWraps = true
-    }
-    finally {
-      doNotRefreshEditorFlag = false
-    }
-  }
-
   override fun isAllSoftWrapsShown(): Boolean {
-    return EditorSettingsExternalizable.getInstance().isAllSoftWrapsShown
+    return getSnapshot().isAllSoftWrapsShown()
   }
 
   override fun isPaintSoftWraps(): Boolean {
-    return state.myPaintSoftWraps
+    return getSnapshot().isPaintSoftWraps()
   }
 
-  override fun setPaintSoftWraps(`val`: Boolean) {
-    state.myPaintSoftWraps = `val`
+  override fun setPaintSoftWraps(value: Boolean) {
+    state.myPaintSoftWraps = value
   }
 
   override fun isUseCustomSoftWrapIndent(): Boolean {
-    return state.myUseCustomSoftWrapIndent
+    return getSnapshot().isUseCustomSoftWrapIndent()
   }
 
   override fun setUseCustomSoftWrapIndent(useCustomSoftWrapIndent: Boolean) {
@@ -653,187 +475,323 @@ class SettingsImpl internal constructor(
   }
 
   override fun getCustomSoftWrapIndent(): Int {
-    return state.myCustomSoftWrapIndent
+    return getSnapshot().getCustomSoftWrapIndent()
   }
 
   override fun setCustomSoftWrapIndent(indent: Int) {
     state.myCustomSoftWrapIndent = indent
   }
 
-  override fun isAllowSingleLogicalLineFolding(): Boolean {
-    return state.myAllowSingleLogicalLineFolding
+  // Scrolling.
+
+  override fun getVerticalScrollOffset(): Int {
+    return getSnapshot().getVerticalScrollOffset()
   }
 
-  override fun setAllowSingleLogicalLineFolding(allow: Boolean) {
-    state.myAllowSingleLogicalLineFolding = allow
+  override fun setVerticalScrollOffset(value: Int) {
+    setOrClearScrollValue(state::myVerticalScrollOffset, value)
   }
 
-  private fun fireEditorRefresh(reinitSettings: Boolean = true) {
-    editor?.reinitSettings(true, reinitSettings)
+  override fun getVerticalScrollJump(): Int {
+    return getSnapshot().getVerticalScrollJump()
+  }
+
+  override fun setVerticalScrollJump(value: Int) {
+    setOrClearScrollValue(state::myVerticalScrollJump, value)
+  }
+
+  override fun getHorizontalScrollOffset(): Int {
+    return getSnapshot().getHorizontalScrollOffset()
+  }
+
+  override fun setHorizontalScrollOffset(value: Int) {
+    setOrClearScrollValue(state::myHorizontalScrollOffset, value)
+  }
+
+  override fun getHorizontalScrollJump(): Int {
+    return getSnapshot().getHorizontalScrollJump()
+  }
+
+  override fun setHorizontalScrollJump(value: Int) {
+    setOrClearScrollValue(state::myHorizontalScrollJump, value)
+  }
+
+  override fun isAnimatedScrolling(): Boolean {
+    return getSnapshot().isAnimatedScrolling()
+  }
+
+  override fun setAnimatedScrolling(value: Boolean) {
+    state.myIsAnimatedScrolling = value
+  }
+
+  override fun isRefrainFromScrolling(): Boolean {
+    return getSnapshot().isRefrainFromScrolling()
+  }
+
+  override fun setRefrainFromScrolling(value: Boolean) {
+    state.myIsRefrainFromScrolling = value
+  }
+
+  override fun resetRefrainFromScrolling() {
+    state.clearOverriding(state::myIsRefrainFromScrolling)
+  }
+
+  override fun isAdditionalPageAtBottom(): Boolean {
+    return getSnapshot().isAdditionalPageAtBottom()
+  }
+
+  override fun setAdditionalPageAtBottom(value: Boolean) {
+    state.myIsAdditionalPageAtBottom = value
+  }
+
+  // The mouse.
+
+  override fun isDndEnabled(): Boolean {
+    return getSnapshot().isDndEnabled()
+  }
+
+  override fun setDndEnabled(value: Boolean) {
+    state.myIsDndEnabled = value
+  }
+
+  override fun isWheelFontChangeEnabled(): Boolean {
+    return getSnapshot().isWheelFontChangeEnabled()
+  }
+
+  override fun setWheelFontChangeEnabled(value: Boolean) {
+    state.myIsWheelFontChangeEnabled = value
+  }
+
+  override fun resetWheelFontChangeEnabled() {
+    state.clearOverriding(state::myIsWheelFontChangeEnabled)
+  }
+
+  override fun isWheelFontChangePersistent(): Boolean {
+    return getSnapshot().isWheelFontChangePersistent()
+  }
+
+  // Editing.
+
+  override fun isVariableInplaceRenameEnabled(): Boolean {
+    return getSnapshot().isVariableInplaceRenameEnabled()
+  }
+
+  override fun setVariableInplaceRenameEnabled(value: Boolean) {
+    state.myIsRenameVariablesInplace = value
   }
 
   override fun isPreselectRename(): Boolean {
-    return state.myRenamePreselect
+    return getSnapshot().isPreselectRename()
   }
 
-  override fun setPreselectRename(`val`: Boolean) {
-    state.myRenamePreselect = `val`
-  }
-
-  override fun isShowIntentionBulb(): Boolean {
-    return state.myShowIntentionBulb
-  }
-
-  override fun setShowIntentionBulb(show: Boolean) {
-    state.myShowIntentionBulb = show
-  }
-
-  val language: Language?
-    get() = languageSupplier?.invoke()
-
-  override fun setLanguageSupplier(languageSupplier: Supplier<out Language?>?) {
-    this.languageSupplier = languageSupplier?.let {
-      @Suppress("SuspiciousCallableReferenceInLambda", "RedundantSuppression")
-      it::get
-    }
-    state.languageSupplier = languageSupplier?.let {
-      @Suppress("SuspiciousCallableReferenceInLambda", "RedundantSuppression")
-      it::get
-    }
-  }
-
-  override fun isShowingSpecialChars(): Boolean {
-    return state.showingSpecialCharacters
-  }
-
-  override fun setShowingSpecialChars(value: Boolean) {
-    state.showingSpecialCharacters = value
-  }
-
-  override fun getLineNumerationType(): LineNumerationType {
-    return state.myLineNumeration
-  }
-
-  override fun setLineNumerationType(value: LineNumerationType) {
-    state.myLineNumeration = value
+  override fun setPreselectRename(value: Boolean) {
+    state.myRenamePreselect = value
   }
 
   override fun isInsertParenthesesAutomatically(): Boolean {
-    return EditorSettingsExternalizable.getInstance().isInsertParenthesesAutomatically
+    return getSnapshot().isInsertParenthesesAutomatically()
   }
 
-  override fun areStickyLinesShown(): Boolean {
-    return state.myStickyLinesShown && state.myStickyLinesShownForLanguage
+  // The code style.
+
+  override fun getRightMargin(project: Project?): Int {
+    return getSnapshot().getRightMargin()
   }
 
-  override fun getStickyLinesLimit(): Int {
-    return state.myStickyLinesLimit
+  override fun setRightMargin(rightMargin: Int) {
+    state.rightMargin = rightMargin
   }
 
-  override fun getCharacterGridWidthMultiplier(): Float? {
-    return state.characterGridWidth
+  override fun getSoftMargins(): List<Int> {
+    return getSnapshot().getSoftMargins()
   }
 
-  override fun setCharacterGridWidthMultiplier(value: Float?) {
-    state.characterGridWidth = value
-  }
-
-  fun getState(): EditorSettingsState {
-    return state
-  }
-
-  private abstract inner class CacheableBackgroundComputable<T>(defaultValue: T) {
-    private var overwrittenValue: T? = null
-    private var cachedValue: T? = null
-    private var defaultValue: T
-    private val currentReadActionRef: AtomicReference<Job?> = AtomicReference()
-
-    init {
-      @Suppress("LeakingThis")
-      computableSettings.add(this)
-      this.defaultValue = defaultValue
+  override fun setSoftMargins(softMargins: List<Int>?) {
+    if (softMargins == null) {
+      state.clearOverriding(state::softMargins)
+    } else {
+      state.softMargins = java.util.List.copyOf(softMargins)
     }
+  }
 
-    fun setValue(overwrittenValue: T?) {
-      val oldGetValueResult: T
-      val newGetValueResult: T
+  override fun isWrapWhenTypingReachesRightMargin(project: Project?): Boolean {
+    return getSnapshot().isWrapWhenTypingReachesRightMargin()
+  }
 
-      synchronized(VALUE_LOCK) {
-        if (this.overwrittenValue == overwrittenValue) {
-          return
+  override fun setWrapWhenTypingReachesRightMargin(value: Boolean) {
+    state.myWrapWhenTypingReachesRightMargin = value
+  }
+
+  override fun isUseTabCharacter(project: Project?): Boolean {
+    val current = getSnapshot()
+    if (project == null || project == state.project || current.isUseTabCharacterOverridden()) {
+      return current.isUseTabCharacter()
+    }
+    // A project-less editor can get a caller with a project, for example in Fleet (IJPL-26876).
+    if (state.project != null) {
+      LOG.error("called isUseTabCharacter with foreign project")  // investigating such cases
+    }
+    return foreignIndentOptions(project).USE_TAB_CHARACTER
+  }
+
+  override fun setUseTabCharacter(value: Boolean) {
+    state.myUseTabCharacter = value
+  }
+
+  override fun getTabSize(project: Project?): Int {
+    val current = getSnapshot()
+    if (project == null || project == state.project || current.isTabSizeOverridden()) {
+      return current.getTabSize()
+    }
+    return max(1, foreignIndentOptions(project).TAB_SIZE)
+  }
+
+  override fun setTabSize(tabSize: Int) {
+    state.tabSize = tabSize
+  }
+
+  override fun setLanguageSupplier(languageSupplier: Supplier<out Language?>?) {
+    if (languageSupplier == null) {
+      state.languageSupplier = null
+    } else {
+      state.languageSupplier = languageSupplier::get
+    }
+  }
+
+  /**
+   * Refreshes the editor after the changes of one batch. The editor lives on the EDT, so a change on another thread
+   * refreshes it later on the EDT, unless the editor is disposed by then.
+   */
+  private fun onStatePropertiesChanged(events: List<ObservableStateListener.PropertyChangeEvent>) {
+    val editor = editor ?: return
+    val reinit = !doNotRefreshEditorFlag && events.any { it.propertyName !in PROPERTIES_WITHOUT_EDITOR_REFRESH }
+    val application = ApplicationManager.getApplication()
+    if (application.isDispatchThread) {
+      refreshEditor(editor, reinit, events)
+    } else {
+      application.invokeLater(
+        { refreshEditor(editor, reinit, events) },
+        ModalityState.any(),
+        Condition<Any?> { editor.isDisposed },
+      )
+    }
+  }
+
+  /**
+   * Reinitializes [editor] once when [reinit] is set, and then runs the reaction of each changed property in [events].
+   */
+  private fun refreshEditor(editor: EditorImpl, reinit: Boolean, events: List<ObservableStateListener.PropertyChangeEvent>) {
+    if (reinit) {
+      // The state holds the new values already, so the editor needs no reinit of the settings. That reinit would
+      // recalculate every default and compute the inputs again.
+      if (editorRefreshDepth > 0) {
+        editorRefreshPending = true
+      }
+      else {
+        editor.reinitSettings(true, false)
+      }
+    }
+    for (event in events) {
+      when (event.propertyName) {
+        EditorSettingsState::myIsBlockCursor.name,
+        EditorSettingsState::myIsSmoothCaretMovement.name -> {
+          editor.updateCaretCursor()
+          editor.contentComponent.repaint()
         }
-        oldGetValueResult = this.overwrittenValue ?: cachedValue ?: defaultValue
-        this.overwrittenValue = overwrittenValue
-        newGetValueResult = this.overwrittenValue ?: cachedValue ?: defaultValue
-      }
-      fireEditorRefresh()
-
-      if (newGetValueResult != oldGetValueResult) {
-        fireValueChanged(newGetValueResult)
-      }
-    }
-
-    fun getValue(project: Project?): T {
-      synchronized(VALUE_LOCK) {
-        overwrittenValue?.let {
-          return it
+        EditorSettingsState::myIsSmoothCaretBlinking.name -> {
+          editor.restartCaretBlinking()
         }
-        return cachedValue ?: getDefaultAndCompute(project)
-      }
-    }
-
-    fun resetCache() {
-      synchronized(VALUE_LOCK) { cachedValue = null }
-    }
-
-    protected abstract fun computeValue(project: Project?): T
-
-    protected abstract fun fireValueChanged(newValue: T)
-
-    private fun getDefaultAndCompute(project: Project?): T {
-      if (ApplicationManager.getApplication().isUnitTestMode) {
-        return runCatching {
-          computeValue(project)
-        }.getOrLogException(LOG) ?: defaultValue
-      }
-      if (currentReadActionRef.get() == null) {
-        val readJob = EditorCoroutineScopes.settingsScope(editor, project).launch(start = CoroutineStart.LAZY) {
-          val result = readAction {
-            computeValue(project)
-          }
-          withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-            currentReadActionRef.set(null)
-            val oldGetValueResult: T
-            val newGetValueResult: T
-            synchronized(VALUE_LOCK) {
-              oldGetValueResult = overwrittenValue ?: cachedValue ?: defaultValue
-              cachedValue = result
-              defaultValue = result
-              newGetValueResult = overwrittenValue ?: cachedValue ?: defaultValue
-            }
-            writeIntentReadAction {
-              fireEditorRefresh(false)
-              if (oldGetValueResult != newGetValueResult) {
-                fireValueChanged(newGetValueResult)
-              }
-            }
-          }
+        EditorSettingsState::myPaintSoftWraps.name -> {
+          editor.component.repaint()
         }
-        if (currentReadActionRef.compareAndSet(null, readJob)) {
-          readJob.start()
-        } else {
-          // A lazy job that never starts also never completes, and its parent keeps it until the parent is cancelled.
-          readJob.cancel()
+        EditorSettingsState::myStickyLinesShownForLanguage.name -> {
+          editor.stickyLinesForLangChanged(event)
         }
       }
-      return defaultValue
     }
+  }
+
+  /**
+   * Sets [property] to [value], or restores its default when [value] is -1, as the scroll setters of [EditorSettings]
+   * define.
+   */
+  private fun setOrClearScrollValue(property: KMutableProperty0<Int>, value: Int) {
+    if (value == -1) {
+      state.clearOverriding(property)
+    } else {
+      property.set(value)
+    }
+  }
+
+  /**
+   * The indent options for a caller whose project is not the project of these settings. Without a file, the project
+   * settings of the caller answer, and they need no lock.
+   */
+  private fun foreignIndentOptions(project: Project): IndentOptions {
+    val file = getVirtualFile()
+    if (file == null) {
+      return CodeStyle.getSettings(project).indentOptions
+    }
+    return CodeStyle.getIndentOptions(project, file)
+  }
+
+  private fun getVirtualFile(): VirtualFile? {
+    return (editor ?: return null).virtualFile
+           ?: FileDocumentManager.getInstance().getFile(editor.document)
+  }
+
+  private companion object {
+    /**
+     * The state properties whose change needs no editor reinit. For example, `myUseTabCharacter` does not change the view.
+     * A batch that changes only these properties reinitializes no editor.
+     */
+    private val PROPERTIES_WITHOUT_EDITOR_REFRESH: Set<String> = setOf(
+      EditorSettingsState::myLineCursorWidth.name,
+      EditorSettingsState::myAutoCodeFoldingEnabled.name,
+      EditorSettingsState::myAllowSingleLogicalLineFolding.name,
+      EditorSettingsState::myVerticalScrollJump.name,
+      EditorSettingsState::myHorizontalScrollJump.name,
+      EditorSettingsState::myIsBlockCursor.name,
+      EditorSettingsState::myIsSmoothCaretMovement.name,
+      EditorSettingsState::myIsWhitespacesShown.name,
+      EditorSettingsState::myIsLeadingWhitespacesShown.name,
+      EditorSettingsState::myIsInnerWhitespacesShown.name,
+      EditorSettingsState::myIsTrailingWhitespacesShown.name,
+      EditorSettingsState::myIsSelectionWhitespacesShown.name,
+      EditorSettingsState::myIsAnimatedScrolling.name,
+      EditorSettingsState::myIsAdditionalPageAtBottom.name,
+      EditorSettingsState::myIsDndEnabled.name,
+      EditorSettingsState::myIsWheelFontChangeEnabled.name,
+      EditorSettingsState::myIsMouseClickSelectionHonorsCamelWords.name,
+      EditorSettingsState::myIsRenameVariablesInplace.name,
+      EditorSettingsState::myIsRefrainFromScrolling.name,
+      EditorSettingsState::myPaintSoftWraps.name,
+      EditorSettingsState::myUseCustomSoftWrapIndent.name,
+      EditorSettingsState::myCustomSoftWrapIndent.name,
+      EditorSettingsState::myRenamePreselect.name,
+      EditorSettingsState::myWrapWhenTypingReachesRightMargin.name,
+      EditorSettingsState::myShowIntentionBulb.name,
+      EditorSettingsState::myLineNumeration.name,
+      EditorSettingsState::myUseTabCharacter.name,
+      EditorSettingsState::wheelFontChangePersistent.name,
+      EditorSettingsState::addCaretsOnDoubleCtrl.name,
+      EditorSettingsState::insertParenthesesAutomatically.name,
+      EditorSettingsState::showInspectionWidget.name,
+      EditorSettingsState::caretStopOptions.name,
+    )
   }
 }
 
-private val VALUE_LOCK: Any = Any()
-
-private fun computeIndentOptions(project: Project, file: VirtualFile, editorSettings: CodeStyleSettings?): CommonCodeStyleSettings.IndentOptions {
-  val settings = editorSettings ?: CodeStyle.getSettings(project, file)
-  return settings.getIndentOptionsByFile(project, file, null, true, null)
+/**
+ * The place whose soft wrap setting an editor of [kind] uses. Without a kind, it is the main editor.
+ */
+internal fun softWrapAppliancePlaceOf(kind: EditorKind?): SoftWrapAppliancePlaces {
+  return when (kind) {
+    EditorKind.CONSOLE -> SoftWrapAppliancePlaces.CONSOLE
+    EditorKind.PREVIEW -> SoftWrapAppliancePlaces.PREVIEW
+    EditorKind.UNTYPED,
+    EditorKind.MAIN_EDITOR,
+    EditorKind.DIFF,
+    null -> SoftWrapAppliancePlaces.MAIN_EDITOR
+  }
 }

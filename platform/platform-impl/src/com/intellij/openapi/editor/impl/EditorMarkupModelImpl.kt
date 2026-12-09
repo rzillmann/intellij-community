@@ -51,6 +51,7 @@ import com.intellij.openapi.command.CommandProcessor
 import com.intellij.openapi.command.UndoConfirmationPolicy
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
@@ -87,6 +88,7 @@ import com.intellij.openapi.editor.markup.ErrorStripeRenderer
 import com.intellij.openapi.editor.markup.InspectionWidgetActionProvider
 import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.editor.markup.StatusItem
+import com.intellij.openapi.editor.registry.EditorRegistry
 import com.intellij.openapi.extensions.ExtensionPointListener
 import com.intellij.openapi.extensions.PluginDescriptor
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
@@ -101,7 +103,6 @@ import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.ProperTextRange
 import com.intellij.openapi.util.SystemInfoRt
-import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
@@ -222,7 +223,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   private var myKeepHint: Boolean = false
 
   val statusToolbar: ActionToolbarImpl
-  private var showToolbar: Boolean = EditorSettingsExternalizable.getInstance().isShowInspectionWidget
+  private var showToolbar: Boolean = editor.settings.isShowInspectionWidget
   private var trafficLightVisible: Boolean = mayRenderTrafficLight
   private val toolbarComponentListener: ComponentListener
   private var cachedToolbarBounds: Rectangle = Rectangle()
@@ -240,6 +241,8 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   private val extensionActions: HashMap<InspectionWidgetActionProvider, AnAction> = HashMap<InspectionWidgetActionProvider, AnAction>()
 
   init {
+    LOG.trace { "EditorMarkupModelImpl created: hashCode=${hashCode()} editor=$editor" }
+    
     setMinMarkHeight(DaemonCodeAnalyzerSettings.getInstance().errorStripeMarkMinHeight)
 
     trafficLightPopup = TrafficLightPopup(editor, CompactViewAction())
@@ -307,11 +310,11 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     smallIconLabel.isVisible = false
 
 
-    // Placeholder to prevent the top of scroll bar from jumping while an analysis is running
+    // Placeholder to prevent the top of the error stripe from jumping while an analysis is running
     val statusPanel = object : NonOpaquePanel() {
       override fun getPreferredSize(): Dimension =
         super.getPreferredSize().apply {
-          if (trafficLightVisible) {
+          if (trafficLightVisible && isErrorStripeVisible) {
             height = height.coerceAtLeast(statusIconSize)
           }
         }
@@ -337,7 +340,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun selectionChanged(event: FileEditorManagerEvent) {
         if (isErrorStripeVisible) {
-          showToolbar = EditorSettingsExternalizable.getInstance().isShowInspectionWidget && analyzerStatus.controller.isToolbarEnabled
+          showToolbar = editor.settings.isShowInspectionWidget && analyzerStatus.controller.isToolbarEnabled
 
           updateTrafficLightVisibility()
         }
@@ -352,6 +355,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     trafficLightIconUpdateQueue = projectScope?.let { scope ->
       DebouncedUpdates.forScope<Unit>(scope, "traffic-light-icon-update", 50.milliseconds)
         .runLatest {
+          LOG.trace { "${hashCode()} Update traffic light icon: errorStripeRenderer=$errorStripeRenderer" }
           val errorStripeRenderer = errorStripeRenderer ?: return@runLatest
           val newStatus = readAction { errorStripeRenderer.getStatus() }
           if (!newStatus.equalsTo(analyzerStatus)) {
@@ -589,6 +593,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   }
 
   fun repaintTrafficLightIcon() {
+    LOG.trace { "${hashCode()} Repaint traffic light icon: errorStripeRenderer=$errorStripeRenderer" }
     if (errorStripeRenderer != null) {
       trafficLightIconUpdateQueue?.queue(Unit)
     }
@@ -599,27 +604,28 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   }
 
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun scheduleShowTrafficLightPopup(anchor: RelativeRectangle) {
     ThreadingAssertions.assertEventDispatchThread()
     trafficLightPopup.scheduleShow(anchor, analyzerStatus)
   }
 
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun scheduleHideTrafficLightPopup() {
     ThreadingAssertions.assertEventDispatchThread()
     trafficLightPopup.scheduleHide()
   }
 
   @ApiStatus.Internal
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun hideTrafficLightPopup() {
     ThreadingAssertions.assertEventDispatchThread()
     trafficLightPopup.hidePopup()
   }
 
   fun changeStatus(newStatus: AnalyzerStatus) {
+    LOG.trace { "${hashCode()} Change analyzer status: isErrorStripeVisible=$isErrorStripeVisible newStatus=$newStatus" }
     ThreadingAssertions.assertEventDispatchThread()
     if (!isErrorStripeVisible || resourcesDisposable.isDisposed()) {
       return
@@ -632,7 +638,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     smallIconLabel.setIcon(analyzerStatus.icon)
 
     if (showToolbar != analyzerStatus.controller.isToolbarEnabled) {
-      showToolbar = EditorSettingsExternalizable.getInstance().isShowInspectionWidget && analyzerStatus.controller.isToolbarEnabled
+      showToolbar = editor.settings.isShowInspectionWidget && analyzerStatus.controller.isToolbarEnabled
       updateTrafficLightVisibility()
     }
 
@@ -874,6 +880,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
   override fun getEditor(): Editor = editor
 
   override fun setErrorStripeRenderer(renderer: ErrorStripeRenderer?) {
+    LOG.trace { "${hashCode()} Set error stripe renderer: renderer=$renderer" }
     ThreadingAssertions.assertEventDispatchThread()
     (errorStripeRenderer as Disposable?)?.let {
       Disposer.dispose(it)
@@ -882,6 +889,8 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     if (renderer is Disposable) {
       Disposer.register(resourcesDisposable, renderer)
     }
+    // The daemon may have finished before the renderer
+    repaintTrafficLightIcon()
     //try to not cancel tooltips here, since it is being called after every writeAction, even to the console
     //HintManager.getInstance().getTooltipController().cancelTooltips();
   }
@@ -914,7 +923,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
   // startOffset == -1 || endOffset == -1 means whole document
   @JvmOverloads
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun repaint(startOffset: Int = -1, endOffset: Int = -1) {
     val range = offsetsToYPositions(startOffset, endOffset)
     markDirtied(range)
@@ -1007,7 +1016,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     override fun isThumbTranslucent(): Boolean = true
 
     override fun getThumbOffset(value: Int): Int {
-      if (SystemInfoRt.isMac || Registry.`is`("editor.full.width.scrollbar")) {
+      if (SystemInfoRt.isMac || EditorRegistry.current().isScrollBarFullWidth()) {
         return getMinMarkHeight() + scale(2)
       }
       @Suppress("DEPRECATION")
@@ -1029,7 +1038,7 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     override fun getThickness(): Int = SCROLLBAR_WIDTH.get() + thinGap + getMinMarkHeight()
 
     override fun paintTrack(g: Graphics, c: JComponent, trackBounds: Rectangle) {
-      if (editor.isDisposed) {
+      if (editor.isDisposed || editor.isPaintingSuppressed) {
         return
       }
       if (transparent()) {
@@ -1328,17 +1337,17 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
 
     fun closeHintOnMovingMouseAway(hint: LightweightHint) {
       val disposable = Disposer.newDisposable()
-      IdeEventQueue.getInstance().addDispatcher({ e ->
-                                                  if (e.getID() == MouseEvent.MOUSE_PRESSED) {
-                                                    myKeepHint = true
-                                                    Disposer.dispose(disposable)
-                                                  }
-                                                  else if (e.getID() == MouseEvent.MOUSE_MOVED && !hint.isInsideHint(RelativePoint(e as MouseEvent))) {
-                                                    hint.hide()
-                                                    Disposer.dispose(disposable)
-                                                  }
-                                                  false
-                                                }, disposable)
+      IdeEventQueue.getInstance().addDispatcher(IdeEventQueue.NonLockedEventDispatcher { e ->
+        if (e.getID() == MouseEvent.MOUSE_PRESSED) {
+          myKeepHint = true
+          Disposer.dispose(disposable)
+        }
+        else if (e.getID() == MouseEvent.MOUSE_MOVED && !hint.isInsideHint(RelativePoint(e as MouseEvent))) {
+          hint.hide()
+          Disposer.dispose(disposable)
+        }
+        false
+      }, disposable)
     }
 
     override fun mouseDragged(e: MouseEvent) {
@@ -1557,9 +1566,11 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     }
 
     override fun update(e: AnActionEvent) {
+      LOG.trace { "${this@EditorMarkupModelImpl.hashCode()} Update TrafficLightAction: hasAnalyzed=$hasAnalyzed analyzerStatus=$analyzerStatus" }
       val presentation = e.presentation
 
       if (RedesignedInspectionsManager.isAvailable()) {
+        LOG.trace { "${this@EditorMarkupModelImpl.hashCode()} RedesignedInspectionsManager is enabled" }
         presentation.setEnabledAndVisible(false)
         return
       }
@@ -1670,6 +1681,9 @@ class EditorMarkupModelImpl internal constructor(private val editor: EditorImpl)
     fun updateFromPresentation(presentation: Presentation) {
       val newTranslucent = true == presentation.getClientProperty(TRANSLUCENT_STATE)
       val newItems = presentation.getClientProperty(EXPANDED_STATUS)
+
+      LOG.trace { "${this@EditorMarkupModelImpl.hashCode()} Update TrafficLightButton from presentation: newTranslucent=$newTranslucent newItems=$newItems" }
+
       if (translucent == newTranslucent && items == newItems) {
         return
       }

@@ -3,7 +3,8 @@ package org.jetbrains.kotlin.base.fir.scripting.projectStructure.modules
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.findPsiFile
-import com.intellij.platform.backend.workspace.toVirtualFileUrl
+import com.intellij.platform.backend.workspace.findEntitiesByVirtualFile
+import com.intellij.platform.backend.workspace.get
 import com.intellij.platform.backend.workspace.virtualFile
 import com.intellij.platform.workspace.storage.ImmutableEntityStorage
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
@@ -18,7 +19,6 @@ import org.jetbrains.kotlin.idea.core.script.getVirtualFile
 import org.jetbrains.kotlin.idea.core.script.modules.KotlinScriptEntity
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.scripting.resolve.resolvedImportScripts
-import org.jetbrains.kotlin.utils.addIfNotNull
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withVirtualFileEntry
 import kotlin.script.experimental.api.ScriptCompilationConfiguration
@@ -30,7 +30,7 @@ internal class KaScriptModuleImpl(
     override val snapshot: ImmutableEntityStorage,
 ) : KaScriptModuleBase(project, virtualFile) {
     val kotlinScriptEntity by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        snapshot.scriptEntitiesByUrl(virtualFile.toVirtualFileUrl(virtualFileUrlManager)).firstOrNull()
+        snapshot.scriptEntitiesByVirtualFile(virtualFile).firstOrNull()
     }
 
     private val importedScriptUrls: List<VirtualFileUrl> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -56,7 +56,7 @@ internal class KaScriptModuleImpl(
     override val directFriendDependencies: List<KaModule> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         buildList {
             kotlinScriptEntity?.relatedModuleIds?.forEach {
-                addIfNotNull(it.toKaSourceModuleForProduction(project))
+                it.toKaSourceModuleForProduction(project)?.let { module -> add(module) }
             }
 
             importedScriptUrls.mapNotNull { it.virtualFile }.forEach {
@@ -75,6 +75,9 @@ internal class KaScriptModuleImpl(
     private fun ImmutableEntityStorage.scriptEntitiesByUrl(url: VirtualFileUrl): Sequence<KotlinScriptEntity> =
         getVirtualFileUrlIndex().findEntitiesByUrl(url).filterIsInstance<KotlinScriptEntity>()
 
+    private fun ImmutableEntityStorage.scriptEntitiesByVirtualFile(virtualFile: VirtualFile): Sequence<KotlinScriptEntity> = 
+        getVirtualFileUrlIndex().findEntitiesByVirtualFile(virtualFile, virtualFileUrlManager).filterIsInstance<KotlinScriptEntity>()
+
     private fun getImportedScripts(
         entity: KotlinScriptEntity,
         visited: MutableSet<VirtualFileUrl> = mutableSetOf(),
@@ -84,7 +87,7 @@ internal class KaScriptModuleImpl(
         }?.data?.asCompilationConfiguration()?.let {
             it[ScriptCompilationConfiguration.resolvedImportScripts] ?: it[ScriptCompilationConfiguration.importScripts]
         }.orEmpty().mapNotNull {
-            getVirtualFile(it)?.toVirtualFileUrl(virtualFileUrlManager)
+            getVirtualFile(it)?.let { virtualFileUrlManager.get(it) }
         }.filter { visited.add(it) }
 
         return importedScriptUrls + importedScriptUrls.flatMap {
@@ -114,6 +117,6 @@ internal class KaScriptModuleImpl(
 
         addAll(libraryDependencies)
 
-        addIfNotNull(kotlinScriptEntity?.sdkId?.toKaLibraryModule(project))
+        kotlinScriptEntity?.sdkId?.toKaLibraryModule(project)?.let { add(it) }
     }
 }

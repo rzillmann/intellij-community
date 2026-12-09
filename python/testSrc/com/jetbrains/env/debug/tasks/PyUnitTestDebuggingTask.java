@@ -1,12 +1,12 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.env.debug.tasks;
 
+import com.intellij.python.sdk.backend.PythonInterpreter;
 import com.intellij.execution.Executor;
 import com.intellij.execution.RunManager;
 import com.intellij.execution.configurations.ConfigurationFactory;
 import com.intellij.execution.executors.DefaultDebugExecutor;
 import com.intellij.execution.runners.ProgramRunner;
-import com.intellij.openapi.projectRoots.Sdk;
 import com.jetbrains.env.PyTestTask;
 import com.jetbrains.python.debugger.PyDebugRunner;
 import com.jetbrains.python.debugger.PyDebuggerOptionsProvider;
@@ -18,14 +18,14 @@ import com.jetbrains.python.testing.PyUnitTestFactory;
 import com.jetbrains.python.testing.PythonTestConfigurationType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.junit.Assert;
+import org.junit.jupiter.api.Assertions;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * A task for testing the drop to the debugger on a test failure capabilities.
- * Call {@link com.jetbrains.env.PyEnvTestCase#runPythonTest(PyTestTask)} with an instance of this class as an argument
+ * Call {@link com.jetbrains.env.PyTaskRunner#run(PyTestTask)} with an instance of this class as an argument
  * in a test method to test the drop to the debugger related logic.
  */
 public class PyUnitTestDebuggingTask extends PyCustomConfigDebuggerTask {
@@ -54,15 +54,15 @@ public class PyUnitTestDebuggingTask extends PyCustomConfigDebuggerTask {
     waitForPause();
     String exceptionValue = eval("__exception__").getValue();
     PythonExceptionData exceptionData = PythonExceptionData.fromString(exceptionValue);
-    Assert.assertNotNull("Can't parse exception value: " + exceptionValue, exceptionData);
-    Assert.assertEquals(exceptionClass, exceptionData.getExceptionClass());
-    Assert.assertEquals(errorMessage, exceptionData.getErrorMessage());
+    Assertions.assertNotNull(exceptionData, "Can't parse exception value: " + exceptionValue);
+    Assertions.assertEquals(exceptionClass, exceptionData.getExceptionClass());
+    Assertions.assertEquals(errorMessage, exceptionData.getErrorMessage());
   }
 
   @Override
-  protected AbstractPythonRunConfiguration<?> createRunConfiguration(@NotNull String sdkHome, @Nullable Sdk existingSdk) {
+  protected AbstractPythonRunConfiguration<?> createRunConfiguration(@NotNull String sdkHome, @Nullable PythonInterpreter interpreter) {
     ConfigurationFactory factory = getRunConfigurationFactory();
-    Assert.assertNotNull("There is no test run configuration with name '" + getRunConfigurationFactoryClass().getName() + "'.", factory);
+    Assertions.assertNotNull(factory, "There is no test run configuration with name '" + getRunConfigurationFactoryClass().getName() + "'.");
     mySettings = RunManager.getInstance(getProject()).createConfiguration(getFullTargetName() + getClass().getName()
                                                                           + "_RunConfiguration", factory);
 
@@ -70,14 +70,13 @@ public class PyUnitTestDebuggingTask extends PyCustomConfigDebuggerTask {
     PyDebugRunner runner = (PyDebugRunner)ProgramRunner.getRunner(getExecutorId(), runConfiguration);
     Executor executor = DefaultDebugExecutor.getDebugExecutorInstance();
 
-    runConfiguration.setSdkHome(sdkHome);
-    runConfiguration.setSdk(existingSdk);
+    runConfiguration.setPythonInterpreter(interpreter);
     runConfiguration.setModule(myFixture.getModule());
     runConfiguration.setWorkingDirectory(myFixture.getTempDirPath());
     runConfiguration.getTarget().setTarget(getFullTargetName());
     runConfiguration.getTarget().setTargetType(PyRunTargetVariant.PYTHON);
 
-    Assert.assertTrue(runner.canRun(executor.getId(), runConfiguration));
+    Assertions.assertTrue(runner.canRun(executor.getId(), runConfiguration));
 
     return runConfiguration;
   }

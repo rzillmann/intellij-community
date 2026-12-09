@@ -119,7 +119,7 @@ object VcsLogContentUtil {
 
   @Deprecated("Use {@link VcsProjectLog#runInMainLog} instead",
               ReplaceWith("VcsProjectLog.runInMainLog(project, consumer)", "com.intellij.vcs.log.impl.VcsProjectLog"))
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @JvmStatic
   fun runInMainLog(project: Project, consumer: Consumer<in MainVcsLogUi>) {
     VcsProjectLog.runInMainLog(project) {
@@ -137,6 +137,16 @@ object VcsLogContentUtil {
     // here tab name is used instead of log ui id to select the correct tab
     // it's done this way since main log ui may not be created when this method is called
     return cm.contents.find { MAIN_LOG_TAB_NAME == it.tabName }
+  }
+
+  /**
+   * The main Log content of [cm] when [toolWindow] belongs to [project], and `null` otherwise. A frame guest gets the
+   * tool window of its frame owner. The main Log there belongs to the owner, and a wait for the main Log UI of the
+   * guest would never end: only the tool window of a project installs that UI.
+   */
+  internal fun findOwnMainLog(project: Project, toolWindow: ToolWindow, cm: ContentManager): Content? {
+    if (toolWindow.project !== project) return null
+    return findMainLog(cm)
   }
 
   internal fun selectMainLog(toolWindow: ToolWindow): Boolean {
@@ -169,6 +179,14 @@ object VcsLogContentUtil {
 
   internal fun getToolWindow(project: Project): ToolWindow? {
     return ToolWindowManager.getInstance(project).getToolWindow(ChangesViewContentManager.TOOLWINDOW_ID)
+  }
+
+  /**
+   * The tool window that shows the main Log of [project]. A frame guest can get the tool window of its frame owner from
+   * [getToolWindow]. That tool window shows the main Log of the frame owner, so the result is `null` then.
+   */
+  internal fun getOwnToolWindow(project: Project): ToolWindow? {
+    return getToolWindow(project)?.takeIf { it.project === project }
   }
 }
 

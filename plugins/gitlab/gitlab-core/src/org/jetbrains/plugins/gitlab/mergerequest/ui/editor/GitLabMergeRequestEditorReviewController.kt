@@ -5,6 +5,7 @@ import com.intellij.collaboration.async.collectScoped
 import com.intellij.collaboration.async.launchNow
 import com.intellij.collaboration.ui.codereview.diff.DiscussionsViewOption
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewActiveRangesTracker
+import com.intellij.collaboration.ui.codereview.editor.CodeReviewCommentNavigator
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewCommentableEditorModel
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewEditorGutterChangesRenderer
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewEditorGutterControlsRenderer
@@ -16,6 +17,7 @@ import com.intellij.collaboration.ui.icon.IconsProvider
 import com.intellij.collaboration.util.HashingUtil
 import com.intellij.collaboration.util.getOrNull
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
@@ -25,8 +27,6 @@ import com.intellij.openapi.editor.event.EditorFactoryEvent
 import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.ex.util.EditorUtil
-import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.cancelOnDispose
@@ -45,9 +45,11 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.VisibleForTesting
 import org.jetbrains.plugins.gitlab.api.dto.GitLabUserDTO
 import org.jetbrains.plugins.gitlab.data.GitLabImageLoader
-import org.jetbrains.plugins.gitlab.mergerequest.GitLabMergeRequestsPreferences
+import org.jetbrains.plugins.gitlab.mergerequest.GitLabReviewSettings
+import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestParsedChanges
 import org.jetbrains.plugins.gitlab.mergerequest.ui.GitLabProjectViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.editor.GitLabMergeRequestEditorReviewViewModel.FileReviewState
 import org.jetbrains.plugins.gitlab.util.GitLabBundle
@@ -56,6 +58,7 @@ import org.jetbrains.plugins.gitlab.util.GitLabStatistics
 @OptIn(ExperimentalCoroutinesApi::class)
 @Service(Service.Level.PROJECT)
 internal class GitLabMergeRequestEditorReviewController(private val project: Project, private val cs: CoroutineScope) {
+  private val commentNavigator = CodeReviewCommentNavigator(project)
 
   internal class InstallerListener : EditorFactoryListener {
     override fun editorCreated(event: EditorFactoryEvent) {
@@ -73,7 +76,7 @@ internal class GitLabMergeRequestEditorReviewController(private val project: Pro
       EditorUtil.disposeWithEditor(editor, it)
     }
 
-    cs.launchNow(Dispatchers.Main) {
+    cs.launchNow(Dispatchers.EDT) {
       project.service<GitLabProjectViewModel>().connectedProjectVm
         .flatMapLatest {
           it?.currentMergeRequestReviewVm ?: flowOf(null)
@@ -81,7 +84,7 @@ internal class GitLabMergeRequestEditorReviewController(private val project: Pro
           reviewVm?.getFileStateFlow(file)?.collectScoped { fileState ->
             when (fileState) {
               is FileReviewState.ReviewEnabled -> showReview(reviewVm, fileState.vm, editor)
-              FileReviewState.ReviewDisabledEmptyDiff -> showEmptyDiffNotification(reviewVm, editor)
+              is FileReviewState.ReviewDisabled -> showDiffUnavailableWarning(reviewVm, editor, fileState.reason)
               FileReviewState.NotInReview -> return@collectScoped
             }
           }
@@ -105,7 +108,7 @@ internal class GitLabMergeRequestEditorReviewController(private val project: Pro
       }
 
       val enabledFlow = reviewVm.discussionsViewOption.map { it != DiscussionsViewOption.DONT_SHOW }
-      val syncedFlow = reviewVm.localRepositorySyncStatus.map { it?.getOrNull()?.incoming != true }
+      val syncedFlow = reviewVm.hasIncomingCommits.map { it?.getOrNull() != true }
       combine(enabledFlow, syncedFlow) { enabled, synced -> enabled && synced }.distinctUntilChanged().collectLatest { enabled ->
         if (enabled) showReview(fileVm, editor)
       }
@@ -113,14 +116,22 @@ internal class GitLabMergeRequestEditorReviewController(private val project: Pro
     }
   }
 
-  private suspend fun showEmptyDiffNotification(reviewVm: GitLabMergeRequestEditorReviewViewModel, editor: Editor): Nothing {
+  private suspend fun showDiffUnavailableWarning(
+    reviewVm: GitLabMergeRequestEditorReviewViewModel,
+    editor: Editor,
+    reason: GitLabMergeRequestParsedChanges.EmptyPatchReason,
+  ): Nothing {
     val actionManager = serviceAsync<ActionManager>()
     ReviewInEditorUtil.showReviewToolbarWithWarning(
       reviewVm, editor,
       actionManager.getAction("CodeReview.PreviousComment"),
       actionManager.getAction("CodeReview.NextComment")
     ) {
-      GitLabBundle.message("merge.request.editor.empty.patch.warning")
+      when (reason) {
+        GitLabMergeRequestParsedChanges.EmptyPatchReason.TOO_LARGE -> GitLabBundle.message("merge.request.editor.too.large.warning")
+        GitLabMergeRequestParsedChanges.EmptyPatchReason.COLLAPSED_NO_LOCAL -> GitLabBundle.message("merge.request.editor.collapsed.warning")
+        GitLabMergeRequestParsedChanges.EmptyPatchReason.UNKNOWN -> GitLabBundle.message("merge.request.editor.empty.patch.warning")
+      }
     }
   }
 
@@ -128,15 +139,11 @@ internal class GitLabMergeRequestEditorReviewController(private val project: Pro
     fileVm: GitLabMergeRequestEditorReviewFileViewModel,
     editor: EditorEx,
   ): Nothing {
-    withContext(Dispatchers.Main) {
-      val preferences = project.serviceAsync<GitLabMergeRequestsPreferences>()
+    withContext(Dispatchers.EDT) {
+      val settings = project.serviceAsync<GitLabReviewSettings>()
       val reviewHeadContent = fileVm.headContent.mapNotNull { it?.result?.getOrThrow() }.first()
 
-      val model = GitLabMergeRequestEditorReviewUIModel(this, project, preferences, fileVm) showEditor@{ changeToShow, lineIdx ->
-        val file = changeToShow.filePathAfter?.virtualFile ?: return@showEditor
-        val fileOpenDescriptor = OpenFileDescriptor(project, file, lineIdx, 0)
-        FileEditorManager.getInstance(project).openFileEditor(fileOpenDescriptor, true)
-      }
+      val model = createReviewModel(this, settings, fileVm, editor)
 
       launchNow {
         ReviewInEditorUtil.trackDocumentDiffSync(reviewHeadContent, editor.document, model::setPostReviewChanges)
@@ -172,6 +179,15 @@ internal class GitLabMergeRequestEditorReviewController(private val project: Pro
       }
     }
   }
+
+  @VisibleForTesting
+  internal fun createReviewModel(
+    cs: CoroutineScope,
+    settings: GitLabReviewSettings,
+    fileVm: GitLabMergeRequestEditorReviewFileViewModel,
+    editor: Editor,
+  ): GitLabMergeRequestEditorReviewUIModel =
+    GitLabMergeRequestEditorReviewUIModel(cs, project, settings, fileVm, commentNavigator.forEditor(editor))
 
   private fun CoroutineScope.createRenderer(
     editor: Editor,

@@ -2,118 +2,186 @@
 package com.intellij.openapi.editor.impl
 
 import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.ex.DocumentSnapshot
 import com.intellij.openapi.editor.ex.DocumentText
-import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.impl.marker.DefaultMarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerSpec
 import com.intellij.openapi.editor.impl.marker.MarkerTransformResult
+import com.intellij.openapi.editor.impl.marker.PMarkerRelocationRoot
+import com.intellij.openapi.editor.impl.marker.PMarkerResolution
 import com.intellij.openapi.editor.impl.marker.PMarkerRoot
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerReference
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
-import java.util.function.Consumer
+import com.intellij.openapi.util.TextRangeScalarUtil
 
-/** Stores caret position and selection markers for one editor. */
+/**
+ * Stores caret position and selection markers for one editor.
+ * [runInBatch] defers eligible position moves while each document edit still reports affected markers.
+ */
 internal class SnapshotCaretMarkerStorage(
   val document: DocumentImpl,
-  documentChanged: Consumer<DocumentEvent>,
 ) {
-  val rootStore: SnapshotMarkerRootStore = SnapshotMarkerRootStore(document, onDocumentChanged = documentChanged::accept)
+  /** Enables deferred position moves only while the batch callback executes. */
+  private var batching: Boolean = false
+  private var rootBeforeChange: PMarkerRoot? = null
+  private var affectedHandles: List<SnapshotMarkerReference<SnapshotCaretMarker>> = emptyList()
+  val rootStore: SnapshotMarkerRootStore<SnapshotCaretMarker> = SnapshotMarkerRootStore(
+    document, SnapshotCaretMarker::class.java,
+    onDocumentChanged = ::documentChanged,
+    onMarkersAffected = { affectedHandles = it },
+  )
 
-  fun dispose() {
-    rootStore.dispose(document.snapshotMarkerStores)
+  /** Captures the root that supplies the caret offsets before the edit. */
+  fun beforeDocumentChange() {
+    rootBeforeChange = rootStore.root(currentSnapshot())
   }
 
-  fun nextMarkerId(): Long = SnapshotMarkerEngineImpl.nextMarkerId()
-
-  fun positionSpec(): MarkerSpec = POSITION_SPEC
-
-  fun selectionSpec(): MarkerSpec = SELECTION_SPEC
-
-  fun add(marker: SnapshotRangeMarkerImpl, startOffset: Int, endOffset: Int, spec: MarkerSpec) {
-    rootStore.updateRoot(currentSnapshot()) {
-      it.insert(marker.id, startOffset, endOffset, spec, marker.flavorFlags)
+  /** Notifies live affected carets that overlap the old edit range. Passes the start offset from the captured root. */
+  private fun documentChanged(event: DocumentEvent) {
+    val beforeRoot = rootBeforeChange
+    val affected = affectedHandles
+    rootBeforeChange = null
+    affectedHandles = emptyList()
+    if (beforeRoot == null) return
+    for (index in affected.indices) {
+      val handle = affected[index]
+      val marker = handle.get() ?: continue
+      if (marker.isDisposed()) continue
+      val oldRange = beforeRoot.resolve(handle)
+      val oldStart = PMarkerResolution.startOffset(oldRange)
+      if (oldStart <= event.offset + event.oldLength && PMarkerResolution.endOffset(oldRange) >= event.offset) {
+        marker.documentChanged(event, oldStart)
+      }
     }
   }
 
-  fun relocate(marker: SnapshotRangeMarkerImpl, offset: Int, spec: MarkerSpec) {
+  fun dispose() {
+    rootStore.dispose(document.snapshotMarkerStores)
+    rootBeforeChange = null
+    affectedHandles = emptyList()
+  }
+
+  /**
+   * Runs [runnable] with deferred position moves. Calls must not nest.
+   * Resets the batching flag before materializing pending moves, including when [runnable] throws.
+   */
+  fun runInBatch(runnable: Runnable) {
+    check(!batching)
+    PMarkerRelocationRoot.runInBatch(rootStore) {
+      batching = true
+      try {
+        runnable.run()
+      }
+      finally {
+        batching = false
+      }
+    }
+  }
+
+  /** Moves a live position marker. Defers eligible moves within [runInBatch] and applies other moves immediately. */
+  fun movePositionMarker(marker: SnapshotCaretMarker, offset: Int) {
+    val entry = PMarkerRoot.MarkerEntry(
+      marker.markerHandle, offset, offset, POSITION_SPEC, marker.flavorFlags, policy = CaretPositionMarkerPolicy,
+    )
+    rootStore.updateCurrentRoot { root ->
+      if (marker.isDisposed()) root else PMarkerRelocationRoot.move(root, entry, defer = batching)
+    }
+  }
+
+  fun add(marker: SnapshotCaretMarker, startOffset: Int, endOffset: Int, specMask: Byte, policy: MarkerPolicy) {
     rootStore.updateRoot(currentSnapshot()) {
-      it.remove(marker.id).insert(marker.id, offset, offset, spec, marker.flavorFlags)
+      it.insert(marker.markerHandle, startOffset, endOffset, specMask, marker.flavorFlags, policy = policy)
     }
   }
 
   fun currentSnapshot(): DocumentSnapshot = document.core.snapshot()
 
   companion object {
-    private val POSITION_SPEC: MarkerSpec = MarkerSpec(isGreedyToLeft = false, isGreedyToRight = false, policy = CaretPositionMarkerPolicy)
-    private val SELECTION_SPEC: MarkerSpec = MarkerSpec(isGreedyToLeft = false, isGreedyToRight = false, policy = CaretSelectionMarkerPolicy)
+    @JvmField
+    val POSITION_SPEC: Byte = MarkerSpec.create(isGreedyToLeft = false, isGreedyToRight = false)
+
+    @JvmField
+    val SELECTION_SPEC: Byte = MarkerSpec.create(isGreedyToLeft = false, isGreedyToRight = false)
   }
 }
 
-private object CaretPositionMarkerPolicy : MarkerPolicy {
+internal abstract class SnapshotCaretMarker(
+  storage: SnapshotCaretMarkerStorage,
+  startOffset: Int,
+  endOffset: Int,
+  specMask: Byte,
+  policy: MarkerPolicy,
+) : SnapshotRangeMarkerImpl(
+  storage.document, storage.rootStore, specMask,
+  TextRangeScalarUtil.toScalarRange(startOffset, endOffset),
+) {
+  init {
+    storage.add(this, startOffset, endOffset, specMask, policy)
+  }
+
+  /** Handles a document change that affects this marker. [oldOffset] is the marker's start before the change. */
+  abstract fun documentChanged(event: DocumentEvent, oldOffset: Int): Unit
+}
+
+internal object CaretPositionMarkerPolicy : MarkerPolicy {
   override fun transform(
-      entry: PMarkerRoot.MarkerEntry,
-      patch: DocumentPatch,
-      beforeText: DocumentText,
-      afterText: DocumentText,
+    entry: PMarkerRoot.MarkerEntry,
+    patch: DocumentPatch,
+    beforeText: DocumentText,
+    afterText: DocumentText,
   ): MarkerTransformResult {
     val transformed = DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
-    val updatedEntry = if (transformed.errorReason == null) {
-      transformed.entry
+    val offset = if (transformed.isValid) {
+      transformed.startOffset
     }
     else {
-      val offset = minOf(entry.nodeStart, patch.startOffset() + patch.newFragment().length)
-      entry.copy(nodeStart = offset, nodeEnd = offset)
+      minOf(entry.nodeStart, patch.startOffset() + patch.newFragment().length)
     }
-    return MarkerTransformResult(alignPoint(updatedEntry, afterText))
+    return alignPoint(offset, afterText)
   }
 
   override fun afterRetarget(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    return MarkerTransformResult(alignPoint(entry, text))
+    return alignPoint(entry.nodeStart, text)
   }
 
-  private fun alignPoint(entry: PMarkerRoot.MarkerEntry, text: DocumentText): PMarkerRoot.MarkerEntry {
-    val offset = alignToCodePointBoundary(entry.nodeStart, text)
-    return if (offset == entry.nodeStart) entry else entry.copy(nodeStart = offset, nodeEnd = offset)
+  private fun alignPoint(startOffset: Int, text: DocumentText): MarkerTransformResult {
+    val offset = alignToCodePointBoundary(startOffset, text)
+    return MarkerTransformResult(offset, offset)
   }
 }
 
-private object CaretSelectionMarkerPolicy : MarkerPolicy {
+internal object CaretSelectionMarkerPolicy : MarkerPolicy {
   override fun transform(
-      entry: PMarkerRoot.MarkerEntry,
-      patch: DocumentPatch,
-      beforeText: DocumentText,
-      afterText: DocumentText,
+    entry: PMarkerRoot.MarkerEntry,
+    patch: DocumentPatch,
+    beforeText: DocumentText,
+    afterText: DocumentText,
   ): MarkerTransformResult {
     val transformed = DefaultMarkerPolicy.transform(entry, patch, beforeText, afterText)
-    return if (transformed.errorReason != null) {
+    return if (!transformed.isValid) {
       transformed
     }
     else {
-      MarkerTransformResult(alignRange(transformed.entry, afterText))
+      alignRange(transformed, afterText)
     }
   }
 
   override fun afterRetarget(entry: PMarkerRoot.MarkerEntry, text: DocumentText): MarkerTransformResult {
-    return MarkerTransformResult(alignRange(entry, text))
+    return alignRange(MarkerTransformResult(entry), text)
   }
 
-  private fun alignRange(entry: PMarkerRoot.MarkerEntry, text: DocumentText): PMarkerRoot.MarkerEntry {
-    val startOffset = alignToCodePointBoundary(entry.nodeStart, text)
-    val endOffset = alignToCodePointBoundary(entry.nodeEnd, text)
-    return if (startOffset == entry.nodeStart && endOffset == entry.nodeEnd) {
-      entry
-    }
-    else {
-      entry.copy(nodeStart = startOffset, nodeEnd = endOffset)
-    }
+  private fun alignRange(range: MarkerTransformResult, text: DocumentText): MarkerTransformResult {
+    val startOffset = alignToCodePointBoundary(range.startOffset, text)
+    val endOffset = alignToCodePointBoundary(range.endOffset, text)
+    return MarkerTransformResult(startOffset, endOffset)
   }
 }
 
 private fun alignToCodePointBoundary(offset: Int, text: DocumentText): Int {
   if (offset <= 0 || offset >= text.length()) return offset
-  val chars = text.cachedChars()
+  val chars = text.luckyChars()
   return if (Character.isHighSurrogate(chars[offset - 1]) && Character.isLowSurrogate(chars[offset])) offset - 1 else offset
 }

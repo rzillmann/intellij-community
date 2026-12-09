@@ -9,8 +9,8 @@ import com.intellij.terminal.backend.hyperlinks.filter.TerminalFileKind
 import com.intellij.terminal.backend.hyperlinks.filter.TerminalGenericFileFilter
 import org.assertj.core.api.Assertions
 import org.jetbrains.plugins.terminal.hyperlinks.TerminalFileHyperlinkInfo
-import org.junit.Before
-import org.junit.Test
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 
 internal class TerminalGenericFileFilterRelativePathTest {
@@ -30,7 +30,7 @@ internal class TerminalGenericFileFilterRelativePathTest {
 
   private val filter = TerminalGenericFileFilter(project, descriptor, filterContext, fileLookup)
 
-  @Before
+  @BeforeEach
   fun setUp() {
     filterContext.updateCurrentDirectory("/project")
   }
@@ -235,6 +235,16 @@ internal class TerminalGenericFileFilterRelativePathTest {
   }
 
   @Test
+  fun `link groovyc error`() {
+    assertSingleLink(applyFilter("/project/src/Main.kt: 2: Unexpected input: '=' @ line 2, column 9."), mainKt, 0, 23, 2)
+    fileLookup.addFile("/project/12") // the line number is not a link to it
+    assertSingleLink(applyFilter("src/Main.kt: 12: unexpected token"), mainKt, 0, 15, 12)
+    // Without the second colon and a space after it, the number is not a line.
+    assertSingleLink(applyFilter("src/Main.kt: 42 lines"), mainKt, 0, 11)
+    assertSingleLink(applyFilter("src/Main.kt: 10:30 backup"), mainKt, 0, 11)
+  }
+
+  @Test
   fun `real world gradle error with relative paths`() {
     val output = """
       > Task :app:compileKotlin FAILED
@@ -309,6 +319,18 @@ internal class TerminalGenericFileFilterRelativePathTest {
   fun `recognize relative path with line range at end of sentence`() {
     val result = applyFilter("error in src/Main.kt:10-20.")
     assertSingleLink(result, mainKt, 9, 26, 10)
+  }
+
+  @Test
+  fun `recognize relative path before an ellipsis`() {
+    val result = applyFilter("Compiling src/Main.kt...")
+    assertSingleLink(result, mainKt, 10, 21)
+  }
+
+  @Test
+  fun `recognize relative path before many dots`() {
+    val result = applyFilter("Compiling src/Main.kt.....")
+    assertSingleLink(result, mainKt, 10, 21)
   }
 
   @Test

@@ -4,10 +4,11 @@ import com.intellij.ide.plugins.PluginManagerCore;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleUtilCore;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.projectRoots.ProjectJdkTable;
+import com.intellij.python.sdk.backend.PythonInterpreterSdkBoundaryKt;
+import com.intellij.util.containers.ContainerUtil;
 import com.intellij.openapi.projectRoots.Sdk;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.roots.OrderRootType;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.NlsSafe;
@@ -17,13 +18,10 @@ import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.platform.eel.EelDescriptor;
-import com.intellij.platform.eel.provider.LocalEelDescriptor;
-import com.intellij.psi.PsiElement;
-import com.intellij.psi.PsiFile;
 import com.intellij.util.PlatformUtils;
 import com.intellij.util.SystemProperties;
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
-import com.intellij.util.containers.ContainerUtil;
+import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence;
 import com.jetbrains.python.PyInternalExecApi;
 import com.jetbrains.python.PyNames;
 import com.jetbrains.python.module.PyModuleService;
@@ -42,8 +40,6 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * Utility methods for Python {@link Sdk} based on the project model and the file system.
@@ -67,7 +63,6 @@ public final class PythonSdkUtil {
    * In which root type built-in skeletons are put.
    */
   public static final OrderRootType BUILTIN_ROOT_TYPE = OrderRootType.CLASSES;
-  private static final Predicate<Sdk> REMOTE_SDK_PREDICATE = PythonSdkUtil::isRemote;
 
   public static boolean isPythonSdk(@NotNull Sdk sdk) {
     return isPythonSdk(sdk, false);
@@ -95,38 +90,55 @@ public final class PythonSdkUtil {
 
   /**
    * Returns <strong>all</strong> SDKs for all eels.
-   * Most probably you need {@link #getAllSdks(Project)} or {@link #getAllSdks(PyProject)}
+   *
+   * @deprecated There is no global list of interpreters. Read the interpreters of a {@link PyProject} from
+   * {@link com.intellij.python.sdk.backend.PythonInterpreterRegistry} or from the {@code EvoPyProjectModel} snapshot.
    */
+  @Deprecated
   @PyInternalExecApi
   public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdks() {
-    return ContainerUtil.filter(ProjectJdkTable.getInstance().getAllJdks(), sdk -> isPythonSdk(sdk, false));
+    return ContainerUtil.filter(PythonInterpreterSdkBoundaryKt.pythonSdksOfOpenProjects(), sdk -> isPythonSdk(sdk, false));
   }
 
+  /**
+   * @deprecated Read the interpreters of a {@link PyProject} from {@link com.intellij.python.sdk.backend.PythonInterpreterRegistry}.
+   */
+  @Deprecated
   public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdks(@NotNull Project project) {
     return getAllSdks(new ModuleOrProject.ProjectOnly(project));
   }
 
+  /**
+   * @deprecated Read the interpreters of {@code module} from {@link com.intellij.python.sdk.backend.PythonInterpreterRegistry}.
+   */
+  @Deprecated
   public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdks(@NotNull PyProject module) {
     return getAllSdks(new ModuleOrProject.ModuleAndProject(module));
   }
 
-  public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdks(@NotNull Module module) {
-    return getAllSdks(new ModuleOrProject.ModuleAndProject(module));
-  }
-
+  /**
+   * @deprecated Read the interpreters of a {@link PyProject} from {@link com.intellij.python.sdk.backend.PythonInterpreterRegistry}.
+   */
+  @Deprecated
   public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdks(@NotNull ModuleOrProject moduleOrProject) {
-    return SdkFiltersKt.filterAssignablePythonSdks(moduleOrProject, List.of(ProjectJdkTable.getInstance().getAllJdks()));
-  }
-
-  public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdksOn(@NotNull EelDescriptor eelDescriptor) {
-    return SdkFiltersKt.filterAssignablePythonSdks(eelDescriptor, List.of(ProjectJdkTable.getInstance().getAllJdks()));
+    return SdkFiltersKt.filterAssignablePythonSdks(moduleOrProject, PythonInterpreterSdkBoundaryKt.pythonSdksForSettings(moduleOrProject.getProject()));
   }
 
   /**
-   * Consider to use suspended {@link com.jetbrains.python.sdk.ModuleExKt#findPythonSdk} instead, it waits for project model to be ready
+   * @deprecated There is no global list of interpreters. Read the interpreters of a {@link PyProject} from
+   * {@link com.intellij.python.sdk.backend.PythonInterpreterRegistry}, or the system Pythons from {@code SystemPythonService}.
    */
-  @ApiStatus.Obsolete
-  public static @Nullable Sdk findPythonSdk(@Nullable Module module) {
+  @Deprecated
+  public static @Unmodifiable @NotNull List<@NotNull Sdk> getAllSdksOn(@NotNull EelDescriptor eelDescriptor) {
+    return SdkFiltersKt.filterAssignablePythonSdks(eelDescriptor, PythonInterpreterSdkBoundaryKt.pythonSdksOfOpenProjects());
+  }
+
+  /**
+   * The Python SDK that {@code module} stores as an older build does, read now. Only the writer of that value reads it, to
+   * report the previous value to the listeners. Every other caller reads the interpreter of the Python project.
+   */
+  @ApiStatus.Internal
+  public static @Nullable Sdk readStoredPythonSdk(@Nullable Module module) {
     if (module == null || module.isDisposed()) {
       return null;
     }
@@ -163,19 +175,6 @@ public final class PythonSdkUtil {
     return skeletonsDir != null && VfsUtilCore.isAncestor(skeletonsDir, virtualFile, false);
   }
 
-  public static boolean isElementInSkeletons(final @NotNull PsiElement element) {
-    final PsiFile file = element.getContainingFile();
-    if (file != null) {
-      final VirtualFile virtualFile = file.getVirtualFile();
-      if (virtualFile != null) {
-        final Sdk sdk = findPythonSdk(element);
-        if (sdk != null && isFileInSkeletons(virtualFile, sdk)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
 
   /**
    * Returns skeletons location on the local machine. Independent of SDK credentials type (e.g. ssh, Vagrant, Docker or else).
@@ -198,12 +197,21 @@ public final class PythonSdkUtil {
     return findLibraryDir(sdk, SKELETON_DIR_NAME, BUILTIN_ROOT_TYPE);
   }
 
+  /**
+   * The class roots of the interpreter of {@code sdk}: the directories its {@code sys.path} holds, the skeletons and the
+   * bundled stubs. Every reader of these roots reads them here, and not from the root provider of the SDK, so one place
+   * decides where they come from.
+   */
+  public static VirtualFile @NotNull [] getPythonClassRoots(@NotNull Sdk sdk) {
+    return ReadAction.computeBlocking(() -> sdk.getRootProvider().getFiles(OrderRootType.CLASSES));
+  }
+
   public static @Nullable VirtualFile findAnyRemoteLibrary(final @NotNull Sdk sdk) {
     return findLibraryDir(sdk, REMOTE_SOURCES_DIR_NAME, OrderRootType.CLASSES);
   }
 
   public static VirtualFile findLibraryDir(Sdk sdk, String dirName, OrderRootType rootType) {
-    final VirtualFile[] virtualFiles = sdk.getRootProvider().getFiles(rootType);
+    final VirtualFile[] virtualFiles = rootType == OrderRootType.CLASSES ? getPythonClassRoots(sdk) : sdk.getRootProvider().getFiles(rootType);
     for (VirtualFile virtualFile : virtualFiles) {
       if (virtualFile.isValid() && virtualFile.getPath().contains(dirName)) {
         return virtualFile;
@@ -212,25 +220,14 @@ public final class PythonSdkUtil {
     return null;
   }
 
-  public static boolean hasValidSdk() {
-    for (Sdk sdk : ProjectJdkTable.getInstance().getAllJdks()) {
-      if (isPythonSdk(sdk)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   public static boolean isDisposed(@NotNull Sdk sdk) {
     return sdk instanceof Disposable && Disposer.isDisposed((Disposable)sdk);
   }
 
-  public static List<Sdk> getAllLocalCPythons() {
-    return getAllSdksOn(LocalEelDescriptor.INSTANCE).stream().filter(REMOTE_SDK_PREDICATE.negate()).collect(Collectors.toList());
-  }
-
   // It is only here for external plugins
   @RequiresBackgroundThread(generateAssertion = false)
+  // External plugins call this, and their threads are unknown.
+  @RequiresReadLockAbsence(generateAssertion = false)
   public static @Nullable String getPythonExecutable(@NotNull String rootPath) {
     var python = VirtualEnvReaderKt.VirtualEnvReader().findPythonInPythonRoot(Path.of(rootPath));
     return (python != null) ? python.toString() : null;
@@ -241,6 +238,8 @@ public final class PythonSdkUtil {
    */
   @Deprecated
   @RequiresBackgroundThread(generateAssertion = false)
+  // External plugins call this, and their threads are unknown.
+  @RequiresReadLockAbsence(generateAssertion = false)
   public static @Nullable String getExecutablePath(final @NotNull String homeDirectory, @NotNull String name) {
     Path path = getExecutablePath(Path.of(homeDirectory), name);
     return (path != null) ? path.toString() : null;
@@ -254,6 +253,8 @@ public final class PythonSdkUtil {
    * @return
    */
   @RequiresBackgroundThread(generateAssertion = false)
+  // Off until PY-93940.
+  @RequiresReadLockAbsence(generateAssertion = false)
   @Deprecated(forRemoval = true)
   public static @Nullable Path getExecutablePath(@NotNull Path homeDirectory, @NotNull String name) {
     Path binDir = homeDirectory.getParent();
@@ -288,16 +289,8 @@ public final class PythonSdkUtil {
     return null;
   }
 
-  public static @Nullable Sdk findSdkByKey(@NotNull String key) {
-    return ProjectJdkTable.getInstance().findJdk(key);
-  }
-
-  public static @Nullable Sdk findPythonSdk(final @NotNull PsiElement element) {
-    return findPythonSdk(ModuleUtilCore.findModuleForPsiElement(element));
-  }
-
   /**
-   * @deprecated path is not unique, use {@link #findSdkByKey(String)} instead
+   * @deprecated A path is not unique, and there is no global list of interpreters. Use the interpreter of a {@link PyProject}.
    */
   @Deprecated
   public static @Nullable Sdk findSdkByPath(@Nullable String path) {
@@ -309,7 +302,7 @@ public final class PythonSdkUtil {
 
 
   /**
-   * @deprecated path is not unique, use {@link #findSdkByKey(String)} instead
+   * @deprecated A path is not unique. Use the interpreter of a {@link PyProject}.
    */
   @Deprecated
   public static @Nullable Sdk findSdkByPath(List<? extends Sdk> sdkList, @Nullable String path) {

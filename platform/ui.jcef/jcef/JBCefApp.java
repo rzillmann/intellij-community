@@ -59,9 +59,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -108,7 +110,7 @@ public final class JBCefApp {
   private static final String MIN_SUPPORTED_GLIBC_DEFAULT = "2.28.0";
 
   static final @NotNull NotNullLazyValue<NotificationGroup> NOTIFICATION_GROUP = NotNullLazyValue.createValue(() -> {
-    return NotificationGroup.create("JCEF", NotificationDisplayType.BALLOON, true, null, null, null);
+    return NotificationGroup.create("JCEF", NotificationDisplayType.BALLOON, true, null, null, () -> null);
   });
 
   private final @Nullable CefDelegate myDelegate;
@@ -120,10 +122,14 @@ public final class JBCefApp {
   private boolean myIsRemoteEnabled;
   private final @Nullable File myServerExe;
   private final @NotNull JcefStarter myStarter = new JcefStarter();
+  private final Object myRequestContextsLock = new Object();
+  private final @NotNull Set<JBCefRequestContext> myInMemoryRequestContexts = new HashSet<>();
+  private final @NotNull Map<Path, JBCefRequestContext> myPersistentRequestContexts = new HashMap<>();
 
   private  final @NotNull Disposable myDisposable = new Disposable() {
     @Override
     public void dispose() {
+      disposeRequestContexts();
       if (myCefApp != null) {
         myCefApp.dispose();
       }
@@ -222,8 +228,9 @@ public final class JBCefApp {
 
   private static void checkCEFVersionUpdate(CefSettings settings) {
     JCefVersionDetails version = getVersionDetails();
-    if (version == null) // NOTE: should always be FALSE (otherwise isSupported will return false and we won't execute JBCefApp ctor).
+    if (version == null) { // NOTE: should always be FALSE (otherwise isSupported will return false and we won't execute JBCefApp ctor).
       return;
+    }
 
     final PropertiesComponent props = PropertiesComponent.getInstance();
     final int cefVersionLast = props.getInt(SETTINGS_CEF_VERSION_KEY, SETTINGS_CEF_VERSION_DEFAULT_VAL);
@@ -280,13 +287,15 @@ public final class JBCefApp {
     private boolean myInternalJcefTestFailed = false;
 
     void onHealthCheckOk() {
-      if (!myIsRemoteEnabled)
+      if (!myIsRemoteEnabled) {
         doCefStartup();
+      }
     }
 
     void onInternalJcefTestOk() {
-      if (!myInternalJcefTestFailed) // Don't save default working CEF settings and args.
+      if (!myInternalJcefTestFailed) { // Don't save default working CEF settings and args.
         return;
+      }
 
       SettingsHelper.saveChromiumArgs(myCefArgs);
       // TODO: remember CefSettings (that allows JCEF to be working)
@@ -294,8 +303,9 @@ public final class JBCefApp {
 
     void onInternalJcefTestFailed() {
       myInternalJcefTestFailed = true;
-      if (myCefApp != null)
+      if (myCefApp != null) {
         myCefApp.dispose();
+      }
     }
 
     private void doCefStartup() {
@@ -329,8 +339,9 @@ public final class JBCefApp {
 
     boolean initInProcessCefApp(boolean withVerboseLogging) {
       // We shouldn't start JCEF If in-process jcef was already started.
-      if (myIsInProcessJCEFStarted)
+      if (myIsInProcessJCEFStarted) {
         return false;
+      }
 
       myIsRemoteEnabled = false;
       CefApp.setIsRemoteEnabled(false);
@@ -353,15 +364,18 @@ public final class JBCefApp {
         return false;
       }
       // We shouldn't start JCEF If in-process jcef was already started.
-      if (myIsInProcessJCEFStarted)
+      if (myIsInProcessJCEFStarted) {
         return false;
+      }
 
       // Tune CefSettings and chromium args.
-      if (withTempCachePath)
+      if (withTempCachePath) {
         myCefSettings.cache_path = System.getProperty("java.io.tmpdir") + Platform.current().fileSeparator + "jcef_cache_" + ProcessHandle.current().pid() + "_i" + CEFAPP_INSTANCE_COUNT.get();
+      }
 
-      if (myCefArgs == null)
+      if (myCefArgs == null) {
         myCefArgs = ArrayUtil.EMPTY_STRING_ARRAY;
+      }
 
       if (chromiumArgs != null && chromiumArgs.length > 0) {
         // Merge additional chromiumArgs with myCefArgs
@@ -372,7 +386,7 @@ public final class JBCefApp {
       // CefLog [re]initialization.
       //
       final int instanceNum = CEFAPP_INSTANCE_COUNT.get();
-      final String defLogPathPrefix = PathManager.getLogPath() + Platform.current().fileSeparator + "jcef_";
+      final String defLogPathPrefix = PathManager.getLogDir().resolve("jcef").resolve("jcef_").toString();
       final String defLogPathSuffix = ProcessHandle.current().pid() + (instanceNum == 0 ? "" : "_i" + instanceNum) + ".log";
 
       // Set chromium log path
@@ -414,8 +428,17 @@ public final class JBCefApp {
         }
       }
 
-      if (logLevelJcef != CefSettings.LogSeverity.LOGSEVERITY_DISABLE || myCefSettings.log_file != null || logPathJcef != null)
+      // Chromium and CefLog do not create a missing log directory
+      if (myCefSettings.log_severity != CefSettings.LogSeverity.LOGSEVERITY_DISABLE) {
+        createParentDirectory(myCefSettings.log_file);
+      }
+      if (logLevelJcef != CefSettings.LogSeverity.LOGSEVERITY_DISABLE) {
+        createParentDirectory(logPathJcef);
+      }
+
+      if (logLevelJcef != CefSettings.LogSeverity.LOGSEVERITY_DISABLE || myCefSettings.log_file != null || logPathJcef != null) {
         LOG.info(String.format("JCEF logging: level=%s, file=%s, chromium_log=%s", logLevelJcef, logPathJcef, myCefSettings.log_file));
+      }
 
       CefLog.init(logPathJcef, logLevelJcef, true);
 
@@ -432,8 +455,9 @@ public final class JBCefApp {
       final CefApp cefApp = CefApp.getInstance(myCefArgs, myCefSettings, myServerExe);
 
       if (cefApp != null) {
-        if (myCefApp != cefApp)
+        if (myCefApp != cefApp) {
           CEFAPP_INSTANCE_COUNT.incrementAndGet();
+        }
 
         if (myCefSettings.remote_debugging_port > 0) {
           myDebuggingPort.complete(myCefSettings.remote_debugging_port);
@@ -447,10 +471,11 @@ public final class JBCefApp {
           });
         }
 
-        if (myIsRemoteEnabled)
+        if (myIsRemoteEnabled) {
           JBCefHealthMonitor.getInstance().setupDisconnectionNotification(cefApp);
-        else
+        } else {
           myIsInProcessJCEFStarted = true;
+        }
       } else {
         LOG.warn("JCEF wasn't [re]started: CefApp.getInstance returns null.");
         return false;
@@ -462,10 +487,15 @@ public final class JBCefApp {
       }
 
       // Dispose old and set default new.
+      if (myCefApp != null) {
+        releaseRequestContexts();
+      }
       CefApp.setDefaultInstance(cefApp);
-      if (myCefApp != null)
+      if (myCefApp != null) {
         myCefApp.dispose();
+      }
       myCefApp = cefApp;
+      resetRequestContexts();
 
       // Write summary to log.
       String logTxt = instanceNum != 0 ? "JCEF has been restarted (instance number " + instanceNum + ")." : "JCEF has been started.";
@@ -572,6 +602,7 @@ public final class JBCefApp {
       if (config != null) {
         try {
           app = new JBCefApp(config);
+          JcefHwFacadeState.setStarted(true);
         }
         catch (IllegalStateException ignore) {
         }
@@ -652,8 +683,9 @@ public final class JBCefApp {
 
     if (!SKIP_VERSION_CHECK) {
       JCefVersionDetails version = getVersionDetails();
-      if (version == null)
+      if (version == null) {
         return unsupported.apply("JCEF runtime version is not supported");
+      }
 
       if (MIN_SUPPORTED_CEF_MAJOR_VERSION > version.cefVersion.major) {
         return unsupported.apply("JCEF: minimum supported CEF major version is " + MIN_SUPPORTED_CEF_MAJOR_VERSION +
@@ -700,14 +732,18 @@ public final class JBCefApp {
    */
   public static boolean isStarted() {
     boolean initialised = ourInitialized.get();
-    if (!initialised) return false;
+    if (!initialised) {
+      return false;
+    }
     //noinspection ConstantConditions
     return getInstance() != null;
   }
 
   @Contract(pure = true)
   @NotNull String getCachePath() {
-    if (myCefSettings == null) throw new UnsupportedOperationException();
+    if (myCefSettings == null) {
+      throw new UnsupportedOperationException();
+    }
     return myCefSettings.cache_path;
   }
 
@@ -736,6 +772,102 @@ public final class JBCefApp {
   public @NotNull JBCefClient createClient() {
     CefClient cefClient = myDelegate == null ? Objects.requireNonNull(myCefApp).createClient() : myDelegate.createClient();
     return new JBCefClient(cefClient);
+  }
+
+  /**
+   * Creates a new in-memory browser profile. It is accessible only through the returned instance.
+   */
+  @ApiStatus.Experimental
+  public @NotNull JBCefRequestContext createRequestContext() {
+    if (myDelegate != null) throw new UnsupportedOperationException("Request contexts are not supported by CefDelegate");
+
+    synchronized (myRequestContextsLock) {
+      JBCefRequestContext context = new JBCefRequestContext(this, null);
+      myInMemoryRequestContexts.add(context);
+      return context;
+    }
+  }
+
+  /**
+   * Returns a persistent browser profile for the given cache path, creating it if needed.
+   * Relative paths are resolved under the configured CEF cache directory. The resolved path must be
+   * below that directory and must not overlap CEF's default global profile at {@code Default}.
+   */
+  @ApiStatus.Experimental
+  public @NotNull JBCefRequestContext getRequestContext(@NotNull Path cachePath) {
+    if (myDelegate != null) throw new UnsupportedOperationException("Request contexts are not supported by CefDelegate");
+    if (cachePath.isAbsolute()) {
+      Path requestedPath = cachePath.toAbsolutePath().normalize();
+      synchronized (myRequestContextsLock) {
+        JBCefRequestContext existing = myPersistentRequestContexts.get(requestedPath);
+        if (existing != null) return existing;
+      }
+    }
+    Path normalizedPath = normalizeRequestContextCachePath(Objects.requireNonNull(cachePath));
+
+    synchronized (myRequestContextsLock) {
+      return myPersistentRequestContexts.computeIfAbsent(
+        normalizedPath, path -> new JBCefRequestContext(this, path));
+    }
+  }
+
+  /**
+   * Removes and disposes the given profile. This does not delete on-disk data.
+   * A later {@link #getRequestContext(Path)} call with the same path creates a new profile.
+   */
+  @ApiStatus.Experimental
+  public void disposeRequestContext(@NotNull JBCefRequestContext context) {
+    if (myDelegate != null) throw new UnsupportedOperationException("Request contexts are not supported by CefDelegate");
+    Objects.requireNonNull(context);
+    if (!context.isOwnedBy(this)) throw new IllegalArgumentException("Request context belongs to another JBCefApp");
+    synchronized (myRequestContextsLock) {
+      myInMemoryRequestContexts.remove(context);
+      if (context.getCachePath() != null) myPersistentRequestContexts.remove(Path.of(context.getCachePath()), context);
+    }
+    context.disposeFromApp();
+  }
+
+  private @NotNull Path normalizeRequestContextCachePath(@NotNull Path cachePath) {
+    String cacheRootValue = Objects.requireNonNull(myCefSettings, "CEF settings are unavailable").cache_path;
+    if (cacheRootValue == null || cacheRootValue.isBlank()) {
+      throw new IllegalStateException("A CEF cache path must be configured before creating a persistent request context");
+    }
+    Path cacheRoot = Path.of(cacheRootValue).toAbsolutePath().normalize();
+    Path normalizedPath = (cachePath.isAbsolute() ? cachePath : cacheRoot.resolve(cachePath)).toAbsolutePath().normalize();
+    Path globalProfilePath = cacheRoot.resolve("Default");
+    if (!normalizedPath.startsWith(cacheRoot) || normalizedPath.equals(cacheRoot) || normalizedPath.startsWith(globalProfilePath)) {
+      throw new IllegalArgumentException("Request context cache path must be below the CEF cache directory and outside the global profile: " + cachePath);
+    }
+    return normalizedPath;
+  }
+
+  private void resetRequestContexts() {
+    List<JBCefRequestContext> contexts;
+    synchronized (myRequestContextsLock) {
+      contexts = new ArrayList<>(myInMemoryRequestContexts);
+      contexts.addAll(myPersistentRequestContexts.values());
+    }
+    contexts.forEach(JBCefRequestContext::resetCefContext);
+  }
+
+  private void releaseRequestContexts() {
+    List<JBCefRequestContext> contexts;
+    synchronized (myRequestContextsLock) {
+      contexts = new ArrayList<>(myInMemoryRequestContexts);
+      contexts.addAll(myPersistentRequestContexts.values());
+    }
+    contexts.forEach(JBCefRequestContext::releaseCefContext);
+  }
+
+  private void disposeRequestContexts() {
+    List<JBCefRequestContext> contexts;
+    synchronized (myRequestContextsLock) {
+      contexts = new ArrayList<>(myInMemoryRequestContexts);
+      contexts.addAll(myPersistentRequestContexts.values());
+      myInMemoryRequestContexts.clear();
+      myPersistentRequestContexts.clear();
+    }
+    contexts.forEach(JBCefRequestContext::disposeFromApp);
   }
 
   public @NotNull CefMessageRouter createMessageRouter(@Nullable CefMessageRouter.CefMessageRouterConfig config) {
@@ -862,13 +994,15 @@ public final class JBCefApp {
 
     @Override
     public void onBeforeChildProcessLaunch(String command_line) {
-      if (command_line == null || !command_line.contains("--type=gpu-process"))
+      if (command_line == null || !command_line.contains("--type=gpu-process")) {
         return;
+      }
 
       ++myGPULaunchCounter;
       // NOTE: skip first gpu-process launch
-      if (myGPULaunchCounter > 1)
+      if (myGPULaunchCounter > 1) {
         JBCefHealthMonitor.getInstance().onGpuProcessFailed();
+      }
     }
   }
 
@@ -966,15 +1100,31 @@ public final class JBCefApp {
   }
 
   private static String[] mergeArgs(String[] args0, String[] args1) {
-    if (args0 == null || args0.length == 0)
+    if (args0 == null || args0.length == 0) {
       return args1;
-    if (args1 == null || args1.length == 0)
+    }
+    if (args1 == null || args1.length == 0) {
       return args0;
+    }
 
     Set<String> argsSet = new HashSet<>();
     argsSet.addAll(Arrays.asList(args0));
     argsSet.addAll(Arrays.asList(args1));
     return ArrayUtil.toStringArray(argsSet);
+  }
+
+  private static void createParentDirectory(@Nullable String filePath) {
+    if (filePath == null) {
+      return;
+    }
+    try {
+      Path parent = Path.of(filePath).toAbsolutePath().getParent();
+      if (parent != null) {
+        Files.createDirectories(parent);
+      }
+    } catch (IOException | InvalidPathException e) {
+      LOG.warn("JCEF: cannot create the directory for the log file '" + filePath + "'", e);
+    }
   }
 
   /**

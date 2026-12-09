@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -44,50 +45,17 @@ jvm_library(
         "@lib//:kotlin-stdlib",
     ],
 )
-
-jvm_library(
-    name = "text-matching_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.util.text.matching",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":text-matching",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
-        "//platform/util-rt:util-rt_test_lib",
-        "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.util.text.matching` end
 
 ### auto-generated section `iml intellij.platform.util.text.matching` start
-exports_files(
-    [
-        "intellij.platform.util.text.matching.iml",
-        "resources/intellij.platform.util.text.matching.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.util.text.matching",
+    descriptors = ["resources/intellij.platform.util.text.matching.xml"],
+    target = "text-matching",
 )
 ### auto-generated section `iml intellij.platform.util.text.matching` end
 
 ### auto-generated section `build intellij.platform.util.text.matching.tests` start
-jvm_library(
-    name = "text-matching-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.util.text.matching.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "text-matching-tests_test_lib",
     testonly = True,
@@ -102,37 +70,26 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/util/text-matching",
-        "//platform/util/text-matching:text-matching_test_lib",
-    ],
+    associates = ["//platform/util/text-matching"],
     visibility = ["//visibility:public"],
-    runtime_deps = [":text-matching-tests"],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
         "//platform/util/base",
-        "//platform/util/base:base_test_lib",
         "//platform/util/base/multiplatform",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
         "//platform/util-rt",
-        "//platform/util-rt:util-rt_test_lib",
         "@lib//:kotlin-stdlib",
         "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
         "@lib//:kotlin-test-junit5",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.util.text.matching.tests` end
 
 ### auto-generated section `iml intellij.platform.util.text.matching.tests` start
-exports_files(
-    [
-        "intellij.platform.util.text.matching.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.util.text.matching.tests",
+    resources = False,
+    target = "text-matching-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.util.text.matching.tests` end

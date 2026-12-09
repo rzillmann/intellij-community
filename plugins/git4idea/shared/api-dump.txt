@@ -107,7 +107,9 @@ f:git4idea.GitWorkingTree
 - f:isLocked():Z
 - f:isMain():Z
 - f:isPrunable():Z
+- sf:pathOnly(java.lang.String):git4idea.GitWorkingTree
 f:git4idea.GitWorkingTree$Companion
+- f:pathOnly(java.lang.String):git4idea.GitWorkingTree
 - f:serializer():kotlinx.serialization.KSerializer
 e:git4idea.branch.GitBranchType
 - java.lang.Enum
@@ -129,6 +131,9 @@ f:git4idea.branch.GitTagType
 - git4idea.branch.GitRefType
 - sf:INSTANCE:git4idea.branch.GitTagType
 - getName():java.lang.String
+f:git4idea.changes.GitBranchComparisonResultImplKt
+- sf:getFilePath(com.intellij.openapi.diff.impl.patch.FilePatch):java.lang.String
+f:git4idea.changes.GitBranchComparisonResultKt
 e:git4idea.config.GitIncomingRemoteCheckStrategy
 - java.lang.Enum
 - sf:FETCH:git4idea.config.GitIncomingRemoteCheckStrategy
@@ -335,6 +340,19 @@ f:git4idea.push.GitSpecialRefRemoteBranch
 - getFullName():java.lang.String
 - getNameForLocalOperations():java.lang.String
 - getNameForRemoteOperations():java.lang.String
+f:git4idea.remote.GitRemoteUrlUtil
+- sf:getUriFromRemoteUrl(java.lang.String):java.net.URI
+- sf:isSshUrl(java.lang.String):Z
+- sf:removeProtocolPrefix(java.lang.String):java.lang.String
+f:git4idea.remote.hosting.GitHostingUrlUtil
+- sf:getUriFromRemoteUrl(java.lang.String):java.net.URI
+- sf:isSshUrl(java.lang.String):Z
+- sf:removeProtocolPrefix(java.lang.String):java.lang.String
+f:git4idea.remote.hosting.SingleHostedGitRepositoryConnectionManagerImpl
+- closeConnection(kotlin.coroutines.Continuation):java.lang.Object
+f:git4idea.remote.hosting.ui.RepositoryAndAccountSelectorComponentFactory
+- <init>(git4idea.remote.hosting.ui.RepositoryAndAccountSelectorViewModel):V
+git4idea.remote.hosting.ui.RepositoryAndAccountSelectorViewModel$Error
 f:git4idea.repo.GitRemote
 - java.lang.Comparable
 - sf:Companion:git4idea.repo.GitRemote$Companion

@@ -16,6 +16,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.platform.ide.progress.withBackgroundProgress
+import com.intellij.util.StartupUiGate
 import com.intellij.util.asSafely
 import com.intellij.vcs.log.Hash
 import com.intellij.vcs.log.VcsLogBundle
@@ -70,22 +71,21 @@ internal class IdeVcsProjectLog(
   }
 
   override fun openLogTab(filters: VcsLogFilterCollection): MainVcsLogUi? {
-    return logManager?.openNewLogTab(VcsLogTabLocation.TOOL_WINDOW, filters)
+    return logManager?.openNewLogTab(filters)
   }
 
   override fun showRevisionAsync(root: VirtualFile, hash: Hash, filePath: FilePath?): Deferred<Boolean> =
     coroutineScope.async {
       val progressTitle = VcsLogBundle.message("vcs.log.show.commit.in.log.process", hash.toShortString())
       withBackgroundProgress(project, progressTitle) {
-        val manager = init(true)
-        if (filePath != null) {
-          manager?.showCommit(hash, root, filePath, true)
-        }
-        else {
-          manager?.showCommit(hash, root, true)
-        } ?: false
+        showRevision(root, hash, filePath)
       }
     }
+
+  override suspend fun showRevision(root: VirtualFile, hash: Hash, filePath: FilePath?): Boolean {
+    val manager = init(true) ?: return false
+    return if (filePath != null) manager.showCommit(hash, root, filePath, true) else manager.showCommit(hash, root, true)
+  }
 
   private suspend fun IdeVcsLogManager.showCommit(hash: Hash, root: VirtualFile, requestFocus: Boolean): Boolean =
     withContext(Dispatchers.EDT) {
@@ -166,6 +166,9 @@ internal class IdeVcsProjectLog(
     fun installMainUi(manager: IdeVcsLogManager, ui: MainVcsLogUi)
   }
 
+  /**
+   * The first log load of a start waits for the [StartupUiGate].
+   */
   class InitLogStartupActivity : ProjectActivity {
     init {
       val app = ApplicationManager.getApplication()
@@ -175,7 +178,14 @@ internal class IdeVcsProjectLog(
     }
 
     override suspend fun execute(project: Project) {
-      getInstance(project).init(false)
+      initOnStartup(project)
+    }
+
+    internal companion object {
+      suspend fun initOnStartup(project: Project) {
+        StartupUiGate.awaitEditorsShown()
+        getInstance(project).init(false)
+      }
     }
   }
 }

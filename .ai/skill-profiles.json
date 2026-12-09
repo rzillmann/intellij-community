@@ -19,34 +19,20 @@
     "air": ["acp-sync", "air", "vm-ui-tests"],
     "build": ["bazel-test-migration", "convert-lib-to-product-module", "module-set-pluginization", "plugin-model-analyzer"],
     "clion": ["clion-test-in-tc"],
+    "daemon": ["daemon"],
     "dotnet": ["dotnet"],
-    "jewel": ["jewel-markdown", "jewel-release"],
+    "jewel": ["jewel"],
     "kotlin-mpp": ["kmt-tc-duty"],
-    "python": ["compare-python-typecheckers", "py-junit5-tests", "pycharm-dev-workflow"],
+    "python": ["compare-python-typecheckers", "pycharm-dev-workflow"],
     "remote-dev": [
-      "daemon-libraries",
       "investigate-split-completion",
       "remote-dev",
-      "remote-dev-actions",
-      "remote-dev-code-placement",
-      "remote-dev-language-plugin",
-      "remote-dev-module-layout",
-      "remote-dev-rpc",
-      "remote-dev-settings-sync",
-      "remote-dev-split-data-model",
-      "setup-local-rd-flow",
       "split-mode-debug-run-config"
     ],
-    "teamcity": [
-      "find-test-on-teamcity",
-      "fix-project-leak-from-tc-report",
-      "mute-teamcity-test",
-      "teamcity-batch-verify"
-    ],
-    "toolbox": ["tbx-update-jetbrainsd", "toolbox-agent-ssh-deploy"],
+    "teamcity": ["fix-project-leak-from-tc-report"],
+    "toolbox": ["tbx-update-jetbrainsd"],
     "ui": [
-      "compose",
-      "icon-resources",
+      "compose-ui",
       "icons",
       "kotlin-ui-dsl",
       "kotlin-ui-swing-component-architecture",
@@ -59,9 +45,9 @@
     "dotnet": {"keeps": ["dotnet", "clion", "teamcity"]},
     "jewel": {"keeps": ["jewel", "ui"]},
     "minimal": {"keeps": []},
-    "platform": {"keeps": ["build", "remote-dev", "teamcity", "ui"]},
+    "platform": {"keeps": ["build", "daemon", "remote-dev", "teamcity", "ui"]},
     "python": {"keeps": ["build", "python", "teamcity"]},
-    "remote-dev": {"keeps": ["build", "remote-dev", "ui"]},
-    "toolbox": {"keeps": ["teamcity", "toolbox"]}
+    "remote-dev": {"keeps": ["build", "daemon", "remote-dev", "ui"]},
+    "toolbox": {"keeps": ["daemon", "teamcity", "toolbox"]}
   }
 }

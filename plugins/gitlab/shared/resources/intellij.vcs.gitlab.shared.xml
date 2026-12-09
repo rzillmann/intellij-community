@@ -1,10 +1,78 @@
 <idea-plugin>
+  <resource-bundle>messages.GitLabBundle</resource-bundle>
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
+    <module name="intellij.libraries.caffeine"/>
+    <module name="intellij.libraries.jackson3"/>
+    <module name="intellij.libraries.jackson3.databind"/>
+    <module name="intellij.libraries.jackson3.module.kotlin"/>
+    <module name="intellij.libraries.jsoup"/>
     <module name="intellij.libraries.kotlinx.coroutines.core"/>
     <module name="intellij.libraries.kotlinx.serialization.core"/>
     <module name="intellij.libraries.kotlinx.serialization.json"/>
+    <module name="intellij.libraries.markdown"/>
+    <module name="intellij.platform.analysis"/>
+    <module name="intellij.platform.analysis.impl"/>
+    <module name="intellij.platform.collaborationTools.shared"/>
     <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.diff"/>
+    <module name="intellij.platform.diff.impl"/>
+    <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.dnd"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ide.observable"/>
+    <module name="intellij.platform.ide.progress"/>
+    <module name="intellij.platform.lang"/>
+    <module name="intellij.platform.markdown.utils"/>
+    <module name="intellij.platform.projectModel"/>
+    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.diff"/>
+    <module name="intellij.platform.util.ex"/>
+    <module name="intellij.platform.util.ui"/>
+    <module name="intellij.platform.vcs.core"/>
+    <module name="intellij.platform.vcs.impl.shared"/>
+    <module name="intellij.platform.vcs.shared"/>
+    <module name="intellij.platform.vfs.impl"/>
+    <module name="intellij.vcs.git.shared"/>
   </dependencies>
   <!-- endregion -->
+  <extensions defaultExtensionNs="com.intellij.statistics">
+    <counterUsagesCollector implementationClass="org.jetbrains.plugins.gitlab.util.GitLabStatistics$GitLabCountersCollector"/>
+    <notificationIdsHolder implementation="org.jetbrains.plugins.gitlab.notification.GitLabNotificationIdsHolder"/>
+  </extensions>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <notificationGroup id="GitLab Notifications" displayType="STICKY_BALLOON"
+                       bundle="messages.GitLabBundle" key="notification.group.gitlab"/>
+    <applicationService serviceImplementation="org.jetbrains.plugins.gitlab.authentication.accounts.GitLabPersistentAccounts"/>
+    <rdct.remoteSettingProvider
+      implementation="org.jetbrains.plugins.gitlab.authentication.accounts.GitLabAccountsRemoteSettingInfoProvider"/>
+    <applicationService serviceInterface="org.jetbrains.plugins.gitlab.api.GitLabApiManager"
+                        serviceImplementation="org.jetbrains.plugins.gitlab.api.GitLabApiManagerImpl"/>
+    <applicationService serviceInterface="org.jetbrains.plugins.gitlab.GitLabServersManager"
+                        serviceImplementation="org.jetbrains.plugins.gitlab.CachingGitLabServersManager"/>
+    <registryKey defaultValue="1000" description="Request polling interval in milliseconds" key="gitlab.request.polling.interval.millis"/>
+    <registryKey defaultValue="5" description="Request polling attempts" key="gitlab.request.polling.attempts"/>
+    <registryKey key="gitlab.merge.requests.load.project.with.rest" defaultValue="true"
+                 description="Load the project details purely with REST API"/>
+    <registryKey defaultValue="true" description="Enable file uploading action for review notes"
+                 key="gitlab.merge.requests.file.upload.enabled"/>
+  </extensions>
+
+  <actions>
+    <action id="GitLab.Merge.Request.Refresh"
+            class="org.jetbrains.plugins.gitlab.mergerequest.action.GitLabMergeRequestRefreshAction"
+            use-shortcut-of="Refresh"
+            icon="AllIcons.Actions.Refresh"/>
+    <action id="GitLab.Merge.Request.Open.Link"
+            class="org.jetbrains.plugins.gitlab.mergerequest.action.GitLabMergeRequestOpenURLAction"
+            icon="com.intellij.vcs.gitlab.icons.GitlabIcons.GitLabLogo"/>
+    <action id="GitLab.Merge.Request.Copy.Link"
+            class="org.jetbrains.plugins.gitlab.mergerequest.action.GitLabMergeRequestCopyURLAction"
+            icon="com.intellij.vcs.gitlab.icons.GitlabIcons.GitLabLogo"/>
+  </actions>
 </idea-plugin>

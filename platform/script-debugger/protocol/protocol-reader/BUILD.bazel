@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.javascript.protocolReader` start
@@ -14,46 +15,21 @@ jvm_library(
     module_name = "intellij.javascript.protocolReader",
     visibility = ["//visibility:public"],
     exports = ["//platform/script-debugger/protocol/protocol-reader-runtime"],
+    runtime_deps = ["//libraries/gson"],
     deps = [
         # do not sort,
-        "//libraries/gson",
         "//platform/script-debugger/protocol/protocol-reader-runtime",
         "//platform/platform-impl:ide-impl",
         "@lib//:kotlin-stdlib",
         "//libraries/kotlin/reflect",
     ],
 )
-
-jvm_library(
-    name = "protocol-reader_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.javascript.protocolReader",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//platform/script-debugger/protocol/protocol-reader-runtime",
-        "//platform/script-debugger/protocol/protocol-reader-runtime:protocol-reader-runtime_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":protocol-reader",
-        "//libraries/gson:gson_test_lib",
-        "//platform/script-debugger/protocol/protocol-reader-runtime:protocol-reader-runtime_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//libraries/kotlin/reflect:reflect_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.javascript.protocolReader` end
 
 ### auto-generated section `iml intellij.javascript.protocolReader` start
-exports_files(
-    [
-        "intellij.javascript.protocolReader.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.javascript.protocolReader",
+    resources = False,
+    target = "protocol-reader",
 )
 ### auto-generated section `iml intellij.javascript.protocolReader` end

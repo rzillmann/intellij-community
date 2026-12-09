@@ -80,11 +80,20 @@ public class NullGraphics2D extends Graphics2D {
 
   @Override
   public void drawString(String str, int x, int y) {
-    myResult += x;
-    myResult += y;
-    for (int i = 0; i < str.length(); i++) {
-      myResult += str.charAt(i);
+    int result = x + y;
+    for (int i = 0, len = str.length(); i < len; i++) {
+      result += str.charAt(i);
     }
+    myResult += result;
+  }
+
+  @Override
+  public void drawChars(char[] data, int offset, int length, int x, int y) {
+    int result = x + y;
+    for (int i = offset, end = offset + length; i < end; i++) {
+      result += data[i];
+    }
+    myResult += result;
   }
 
   @Override
@@ -131,6 +140,15 @@ public class NullGraphics2D extends Graphics2D {
   @Override
   public void dispose() {
     throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Does nothing, unlike {@link Graphics#finalize()}, which calls {@link #dispose()}.
+   * The JVM does not register an instance for finalization when its finalizer is empty.
+   */
+  @SuppressWarnings({"removal", "MethodDoesntCallSuperMethod"})
+  @Override
+  public void finalize() {
   }
 
   @Override
@@ -291,7 +309,7 @@ public class NullGraphics2D extends Graphics2D {
 
   @Override
   public void setClip(Shape clip) {
-    throw new UnsupportedOperationException();
+    myResult += Objects.hashCode(clip);
   }
 
   @Override
@@ -429,7 +447,7 @@ public class NullGraphics2D extends Graphics2D {
 
   @Override
   public void clip(Shape s) {
-    throw new UnsupportedOperationException();
+    myResult += Objects.hashCode(s);
   }
 
   @Override

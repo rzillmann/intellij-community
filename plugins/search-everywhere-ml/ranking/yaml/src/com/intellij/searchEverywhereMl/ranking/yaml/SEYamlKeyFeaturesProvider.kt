@@ -7,7 +7,7 @@ import com.intellij.internal.statistic.eventLog.events.EventFields
 import com.intellij.internal.statistic.eventLog.events.EventPair
 import com.intellij.navigation.NavigationItem
 import com.intellij.openapi.components.service
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.searchEverywhereMl.ranking.core.features.FeaturesProviderCache
@@ -25,9 +25,9 @@ import com.intellij.searchEverywhereMl.ranking.yaml.SEYamlKeyFeaturesProvider.Fi
 import com.intellij.searchEverywhereMl.ranking.yaml.SEYamlKeyFeaturesProvider.Fields.KEY_NEVER_USED
 import com.intellij.util.Time
 import org.jetbrains.yaml.navigation.YAMLKeyNavigationItem
-import org.jetbrains.yaml.navigation.YAMLKeysSearchEverywhereContributor
+import org.jetbrains.yaml.searchEverywhere.SeYAMLKeysProviderIdUtils
 
-internal class SEYamlKeyFeaturesProvider : SearchEverywhereElementFeaturesProvider(YAMLKeysSearchEverywhereContributor::class.java) {
+internal class SEYamlKeyFeaturesProvider : SearchEverywhereElementFeaturesProvider(setOf(SeYAMLKeysProviderIdUtils.YAML_ID)) {
   object Fields {
     val KEY_IS_MOST_RECENTLY_USED = EventFields.Boolean("yaml_key_is_most_recently_used")
     val KEY_IS_IN_TOP_5_RECENTLY_USED = EventFields.Boolean("yaml_key_is_in_top_5_recently_used")

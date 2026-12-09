@@ -1,0 +1,123 @@
+load("@community//build:bazel_targets_json.bzl", "current_bazel_targets_json")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+BAZEL_TARGETS_JSON = current_bazel_targets_json()
+
+jps_test(
+    name = "integration_test",
+    data = [
+        "@community//plugins/gradle/java:testData_files",
+        BAZEL_TARGETS_JSON,
+    ],
+    jvm_flags = [
+        "-Dintellij.build.bazel.targets.json.file=$(rlocationpath %s)" % BAZEL_TARGETS_JSON,
+    ],
+    tags = ["gradle-integration-tests"],
+    runtime_deps = [":integration_test_lib"],
+)
+### skip generation section `test intellij.gradle.java.tests.integration`
+
+### auto-generated section `build intellij.gradle.java.tests.integration` start
+jvm_library(
+    name = "integration_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.gradle.java.tests.integration",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/properties/plugin",
+        "//plugins/gradle/codeInsight/groovy/backend",
+        "//plugins/maven/plugin",
+        "//plugins/junit",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//plugins/maven/jps",
+    ],
+    deps = [
+        # do not sort,
+        "//libraries/junit4",
+        "//platform/analysis-api:analysis",
+        "//platform/util/concurrency",
+        "//platform/core-api:core",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/execution-impl",
+        "//platform/external-system-impl:externalSystem-impl",
+        "//platform/buildView",
+        "//platform/testFramework/buildView",
+        "//platform/indexing-api:indexing",
+        "//jps/model-api:model",
+        "//platform/lang-core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/structure-view-impl:structureView",
+        "//platform/testFramework",
+        "//java/testFramework",
+        "//java/java-syntax:syntax",
+        "//java/java-psi-api:psi",
+        "//platform/observable",
+        "//plugins/gradle/java",
+        "//plugins/gradle/java/plugin",
+        "//plugins/gradle/testFramework",
+        "//java/compiler/impl",
+        "//java/debugger/impl",
+        "//plugins/maven-server-api:maven-server",
+        "//libraries/mockito",
+        "//java/execution/impl",
+        "//java/java-frontback-psi-api:frontback-psi",
+        "//plugins/groovy",
+        "//libraries/assertj-core",
+        "//libraries/groovy/json",
+        "//platform/core-ui",
+        "//platform/core-impl",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/ide-core",
+        "//platform/workspace/storage",
+        "//plugins/properties/properties-psi-api:psi",
+        "//plugins/toml",
+        "//plugins/toml/core",
+        "//plugins/gradle/intellij.gradle.analysis:analysis",
+        "//android/gradle-dsl-toml",
+        "//libraries/kotlinx/coroutines/core",
+        "//platform/testFramework/junit5",
+        "//platform/backend/workspace",
+        "//platform/workspace/jps",
+        "//plugins/maven",
+        "//platform/smRunner",
+        "//platform/statistics/testFramework",
+        "//platform/statistics",
+        "//platform/execution",
+        "//platform/consoleView",
+        "//platform/refactoring",
+        "//plugins/gradle/java/groovy",
+        "//plugins/gradle/java/groovy/toml",
+        "//plugins/gradle/java/properties",
+        "//plugins/groovy/testFramework",
+        "//platform/util:util-ui",
+        "//platform/util-ex",
+        "//platform/testRunner",
+        "//libraries/junit6",
+        "//libraries/junit6-params",
+        "//plugins/gradle/codeInsight/backend",
+        "//platform/smRunner/testFramework",
+        "//plugins/gradle/java/testFramework",
+        "//platform/external-system-api/testFramework",
+    ],
+)
+### auto-generated section `build intellij.gradle.java.tests.integration` end
+
+### auto-generated section `iml intellij.gradle.java.tests.integration` start
+jps_module(
+    name = "intellij.gradle.java.tests.integration",
+    resources = False,
+    target = "integration_test_lib",
+)
+### auto-generated section `iml intellij.gradle.java.tests.integration` end

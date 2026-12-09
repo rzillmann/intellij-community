@@ -28,6 +28,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.Icon;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -39,11 +40,9 @@ import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
-/**
- * Allows customizing {@link FileChooser} dialog options.
- * <p>
- * Please consider using common variants provided by {@link FileChooserDescriptorFactory}.
- */
+/// Allows customizing [FileChooser] dialog options.
+///
+/// Please consider using common variants provided by [FileChooserDescriptorFactory].
 @SuppressWarnings("UnusedReturnValue")
 public class FileChooserDescriptor {
   @ApiStatus.Internal
@@ -59,19 +58,23 @@ public class FileChooserDescriptor {
   private @NlsContexts.Label String myDescription;
   private boolean myHideIgnored = true;
   private final List<VirtualFile> myRoots = new ArrayList<>();
+  private final List<Path> myPathRoots = new ArrayList<>();
   private boolean myShowFileSystemRoots = true;
   private boolean myTreeRootVisible = false;
   private boolean myShowHiddenFiles = false;
   private @Nullable Pair<@Nls String, List<String>> myExtensionFilter = null;
   private @Nullable List<FileType> myFileTypeFilter = null;
   private @Nullable Predicate<? super VirtualFile> myFileFilter = null;
+  private @Nullable Predicate<? super Path> myPathFilter = null;
+  private @Nullable Predicate<? super Exception> myValidationErrorFilter = null;
   private boolean myForcedToUseIdeaFileChooser = false;
   private boolean myEnvironmentRestricted = false;
   private boolean myLocalFileSystem = false;
+  private boolean myKeepPopupsOpen = false;
 
   private final Map<String, Object> myUserData = new HashMap<>();
 
-  /** Use {@link FileChooserDescriptorFactory} instead */
+  /// Use [FileChooserDescriptorFactory] instead
   @ApiStatus.Obsolete
   public FileChooserDescriptor(
     boolean chooseFiles,
@@ -100,22 +103,32 @@ public class FileChooserDescriptor {
     myBaseDescriptor = baseDescriptor;
   }
 
-  /**
-   * Prefer {@link FileChooserDescriptorFactory} and {@link #withExtensionFilter};
-   * use this way only for overriding default behavior.
-   */
+  /// Prefer [FileChooserDescriptorFactory] and [#withExtensionFilter];
+  /// use this way only for overriding default behavior.
   public FileChooserDescriptor(@NotNull FileChooserDescriptor d) {
-    this(d.isChooseFiles(), d.isChooseFolders(), d.isChooseJarContents(), d.isChooseMultiple(), d);
+    this(d, d.isChooseFiles(), d.isChooseFolders(), d.isChooseJarContents(), d.isChooseMultiple());
+  }
+
+  /// Copies the options of `d`, but replaces the kind of the selectable items.
+  @ApiStatus.Internal
+  public FileChooserDescriptor(
+    @NotNull FileChooserDescriptor d,
+    boolean chooseFiles, boolean chooseFolders, boolean chooseJarContents, boolean chooseMultiple
+  ) {
+    this(chooseFiles, chooseFolders, chooseJarContents, chooseMultiple, d);
     myTitle = d.getTitle();
     myDescription = d.getDescription();
     myHideIgnored = d.isHideIgnored();
     myRoots.addAll(d.getRoots());
+    myPathRoots.addAll(d.getPathRoots());
     myShowFileSystemRoots = d.isShowFileSystemRoots();
     myTreeRootVisible = d.isTreeRootVisible();
     myShowHiddenFiles = d.isShowHiddenFiles();
     myExtensionFilter = d.myExtensionFilter;
     myFileTypeFilter = d.myFileTypeFilter;
     myFileFilter = d.myFileFilter;
+    myPathFilter = d.myPathFilter;
+    myValidationErrorFilter = d.myValidationErrorFilter;
     myForcedToUseIdeaFileChooser = false;
     myEnvironmentRestricted = d.myEnvironmentRestricted;
     myLocalFileSystem = d.myLocalFileSystem;
@@ -177,26 +190,59 @@ public class FileChooserDescriptor {
     return this;
   }
 
+  /// @deprecated The method is used in the deprecated FileChooser. For the new `UniversalFileChooser`, use [#getPathRoots].
+  @Deprecated
   public List<VirtualFile> getRoots() {
     return Collections.unmodifiableList(myRoots);
   }
 
+  /// @deprecated The method is used in the deprecated FileChooser. For the new `UniversalFileChooser`, use [#withPathRoots(Path...)].
+  @Deprecated
   public void setRoots(VirtualFile @NotNull ... roots) {
     withRoots(roots);
   }
 
+  /// @deprecated The method is used in the deprecated FileChooser. For the new `UniversalFileChooser`, use [#withPathRoots(List)].
+  @Deprecated
   public void setRoots(@NotNull List<? extends VirtualFile> roots) {
     withRoots(roots);
   }
 
+  /// @deprecated The method is used in the deprecated FileChooser. For the new `UniversalFileChooser`, use [#withPathRoots(Path...)].
+  @Deprecated
   public FileChooserDescriptor withRoots(final VirtualFile... roots) {
     return withRoots(Arrays.asList(roots));
   }
 
+  /// @deprecated The method is used in the deprecated FileChooser. For the new `UniversalFileChooser`, use [#withPathRoots(List)]
+  @Deprecated
   public FileChooserDescriptor withRoots(@NotNull List<? extends VirtualFile> roots) {
     if (roots.contains(null)) throw new IllegalArgumentException("'null' in roots: " + roots);
     myRoots.clear();
     myRoots.addAll(roots);
+    return this;
+  }
+
+  /// Returns the roots that [#withPathRoots] set.
+  public @NotNull List<@NotNull Path> getPathRoots() {
+    return Collections.unmodifiableList(myPathRoots);
+  }
+
+  /// @see #withPathRoots(List)
+  public FileChooserDescriptor withPathRoots(Path @NotNull ... roots) {
+    return withPathRoots(Arrays.asList(roots));
+  }
+
+  /// Sets the roots as NIO paths.
+  ///
+  /// A path root does not need a [VirtualFile]. The caller can pass a root
+  /// that the VFS has not loaded yet, for example a path in a remote environment.
+  /// The IDE file chooser combines these roots with [#getRoots()].
+  /// The native choosers ignore them.
+  public FileChooserDescriptor withPathRoots(@NotNull List<? extends Path> roots) {
+    if (roots.contains(null)) throw new IllegalArgumentException("'null' in roots: " + roots);
+    myPathRoots.clear();
+    myPathRoots.addAll(roots);
     return this;
   }
 
@@ -231,28 +277,50 @@ public class FileChooserDescriptor {
     return this;
   }
 
-  /**
-   * Sets simple boolean condition for use in {@link #isFileVisible(VirtualFile, boolean)} and {@link #isFileSelectable(VirtualFile)}.
-   * Not applicable to directories.
-   * <p/>
-   * In native choosers, has no effect on visibility (use {@link #withExtensionFilter} for that), only on a final eligibility check.
-   * So for simple file type- or extension-based filtering it is better to use {@link #withExtensionFilter}.
-   */
+  /// Sets simple boolean condition for use in [#isFileVisible(VirtualFile, boolean)] and [#isFileSelectable(VirtualFile)].
+  /// Not applicable to directories.
+  ///
+  /// In native choosers, has no effect on visibility (use [#withExtensionFilter] for that), only on a final eligibility check.
+  /// So for simple file type- or extension-based filtering it is better to use [#withExtensionFilter].
+  ///
+  /// @deprecated The method is used in the deprecated FileChooser. For the new `UniversalFileChooser`, use [#withPathFilter(Condition)].
+  @Deprecated
   public FileChooserDescriptor withFileFilter(@Nullable Condition<? super VirtualFile> filter) {
     myFileFilter = filter;
     return this;
   }
 
-  /**
-   * @see #withExtensionFilter(String, String...)
-   */
+  /// Sets a condition for files, like [#withFileFilter], but for an NIO path.
+  /// The condition applies to the file visibility and to the selection check.
+  /// Not applicable to directories.
+  ///
+  /// Only the IDE file chooser applies this condition; the native choosers ignore it
+  /// (use [#withExtensionFilter] for them). The condition can touch the file system,
+  /// so the chooser calls it on a background thread.
+  @ApiStatus.Experimental
+  public FileChooserDescriptor withPathFilter(@Nullable Condition<? super Path> filter) {
+    myPathFilter = filter;
+    return this;
+  }
+
+  /// Sets a condition for the exceptions from [#validateSelectedFiles].
+  /// A file chooser shows the message of an exception that matches the condition in an error dialog.
+  /// It rethrows an exception that does not match, and the platform reports it as an IDE error.
+  /// Without a condition, the file chooser shows all exceptions.
+  ///
+  /// Use it to show only the exceptions that tell the user about wrong input.
+  @ApiStatus.Internal
+  public FileChooserDescriptor withValidationErrorFilter(@Nullable Condition<? super Exception> filter) {
+    myValidationErrorFilter = filter;
+    return this;
+  }
+
+  /// @see #withExtensionFilter(String, String...)
   public FileChooserDescriptor withExtensionFilter(@NotNull FileType type) {
     return withExtensionFilter(IdeCoreBundle.message("file.chooser.files.label", type.getName()), type);
   }
 
-  /**
-   * @see #withExtensionFilter(String, String...)
-   */
+  /// @see #withExtensionFilter(String, String...)
   public FileChooserDescriptor withExtensionFilter(@NlsContexts.Label @NotNull String label, @SuppressWarnings("SSBasedInspection") @NotNull FileType @NotNull ... types) {
     if (types.length == 0) throw new IllegalArgumentException("The list must not be empty");
     var extensions = Stream.of(types)
@@ -264,19 +332,15 @@ public class FileChooserDescriptor {
     return withExtensionFilter(label, extensions);
   }
 
-  /**
-   * @see #withExtensionFilter(String, String...)
-   */
+  /// @see #withExtensionFilter(String, String...)
   public FileChooserDescriptor withExtensionFilter(@NotNull String extension) {
     return withExtensionFilter(IdeCoreBundle.message("file.chooser.files.label", extension.toUpperCase(Locale.ROOT)), extension);
   }
 
-  /**
-   * Adds a simple filter based on file extensions that is compatible with native (OS) file chooser dialogs.
-   * The behavior is platform-dependent (some dialogs make non-matching files non-selectable, others hide them completely).
-   * The {@code label} parameter is used in a combobox to switch between showing only matching or all files
-   * in dialogs supporting this feature.
-   */
+  /// Adds a simple filter based on file extensions that is compatible with native (OS) file chooser dialogs.
+  /// The behavior is platform-dependent (some dialogs make non-matching files non-selectable, others hide them completely).
+  /// The `label` parameter is used in a combobox to switch between showing only matching or all files
+  /// in dialogs supporting this feature.
   public FileChooserDescriptor withExtensionFilter(@NlsContexts.Label @NotNull String label, @SuppressWarnings("SSBasedInspection") @NotNull String @NotNull ... extensions) {
     if (extensions.length == 0) throw new IllegalArgumentException("The list must not be empty");
     myExtensionFilter = new Pair<>(label, List.of(extensions));
@@ -289,7 +353,7 @@ public class FileChooserDescriptor {
     return this;
   }
 
-  /** @deprecated ignored by native file choosers; use {@link #withExtensionFilter} instead */
+  /// @deprecated ignored by native file choosers; use [#withExtensionFilter] instead
   @Deprecated
   @ApiStatus.NonExtendable
   @SuppressWarnings("DeprecatedIsStillUsed")
@@ -318,7 +382,7 @@ public class FileChooserDescriptor {
     return true;
   }
 
-  /** @deprecated results in bad UX when used with native file choosers; use {@link #withExtensionFilter} and/or {@link #validateSelectedFiles} instead */
+  /// @deprecated results in bad UX when used with native file choosers; use [#withExtensionFilter] and/or [#validateSelectedFiles] instead
   @Contract("null -> false")
   @Deprecated
   @ApiStatus.NonExtendable
@@ -368,13 +432,12 @@ public class FileChooserDescriptor {
     return FileTypeRegistry.getInstance().isFileOfType(file, ArchiveFileType.INSTANCE);
   }
 
-  /**
-   * Called upon <em>OK</em> action before closing dialog (after closing for native choosers).
-   * Override to customize the validation of user input.
-   *
-   * @param files selected files to be checked
-   * @throws Exception if selected files cannot be accepted, the exception message will be shown in the UI.
-   */
+  /// Called upon _OK_ action before closing dialog (after closing for native choosers).
+  /// Override to customize the validation of user input.
+  ///
+  /// @param files selected files to be checked
+  /// @throws Exception if selected files cannot be accepted, the exception message will be shown in the UI
+  ///                   if [#isValidationErrorShown(Exception)] allows it.
   public void validateSelectedFiles(@SuppressWarnings("SSBasedInspection") @NotNull VirtualFile @NotNull [] files) throws Exception {
     if (myBaseDescriptor != null) {
       myBaseDescriptor.validateSelectedFiles(files);
@@ -405,62 +468,64 @@ public class FileChooserDescriptor {
     myForcedToUseIdeaFileChooser = forcedToUseIdeaFileChooser;
   }
 
-  /**
-   * When {@code true}, the file chooser restricts selection to files reachable in the current execution environment
-   * (e.g., a container environment such as WSL or Docker). Works only with {@code UniversalFileChooser}
-   */
+  /// When `true`, the file chooser restricts selection to files reachable in the current execution environment
+  /// (e.g., a container environment such as WSL or Docker). Works only with `UniversalFileChooser`
   public boolean isEnvironmentRestricted() {
     return myEnvironmentRestricted;
   }
 
-  /**
-   * @param environmentRestricted Enforces choosing files only in a specific environment
-   * @see #isEnvironmentRestricted
-   */
+  /// @param environmentRestricted Enforces choosing files only in a specific environment
+  /// @see #isEnvironmentRestricted
   public void setEnvironmentRestricted(boolean environmentRestricted) {
     withEnvironmentRestricted(environmentRestricted);
   }
 
-  /**
-   * @see #setEnvironmentRestricted(boolean)
-   */
+  /// @see #setEnvironmentRestricted(boolean)
   public FileChooserDescriptor withEnvironmentRestricted(boolean environmentRestricted) {
     myEnvironmentRestricted = environmentRestricted;
     return this;
   }
 
-  /**
-   * When {@code true}, the file chooser also exposes the local file system roots in addition
-   * to whatever environment the descriptor is otherwise restricted to. Effective only when combined
-   * with {@link #withEnvironmentRestricted(boolean)}; without environment restriction all contributors
-   * (including local) are shown anyway, and this flag has no effect. Works only with {@code UniversalFileChooser}.
-   *
-   * @see #withLocalFileSystem()
-   * @see #withEnvironmentRestricted(boolean)
-   */
+  /// When `true`, the file chooser also exposes the local file system roots in addition
+  /// to whatever environment the descriptor is otherwise restricted to. Effective only when combined
+  /// with [#withEnvironmentRestricted(boolean)]; without environment restriction all contributors
+  /// (including local) are shown anyway, and this flag has no effect. Works only with `UniversalFileChooser`.
+  ///
+  /// @see #withLocalFileSystem()
+  /// @see #withEnvironmentRestricted(boolean)
   public boolean isLocalFileSystem() {
     return myLocalFileSystem;
   }
 
-  /**
-   * Requests that the local file system is shown by the file chooser in addition to the environment
-   * selected via {@link #withEnvironmentRestricted(boolean)}. When {@code withEnvironmentRestricted(true)}
-   * is used alone, only the current project's context environment is shown. When {@code withLocalFileSystem()}
-   * is used together with it, the local file system roots are shown too, <em>in addition</em> to the project
-   * context environment. Works only with {@code UniversalFileChooser}.
-   *
-   * @see #isLocalFileSystem()
-   * @see #withEnvironmentRestricted(boolean)
-   */
+  /// Requests that the local file system is shown by the file chooser in addition to the environment
+  /// selected via [#withEnvironmentRestricted(boolean)]. When `withEnvironmentRestricted(true)`
+  /// is used alone, only the current project's context environment is shown. When `withLocalFileSystem()`
+  /// is used together with it, the local file system roots are shown too, _in addition_ to the project
+  /// context environment. Works only with `UniversalFileChooser`.
+  ///
+  /// @see #isLocalFileSystem()
+  /// @see #withEnvironmentRestricted(boolean)
   public FileChooserDescriptor withLocalFileSystem() {
     return withLocalFileSystem(true);
   }
 
-  /**
-   * @see #withLocalFileSystem()
-   */
+  /// @see #withLocalFileSystem()
   public FileChooserDescriptor withLocalFileSystem(boolean localFileSystem) {
     myLocalFileSystem = localFileSystem;
+    return this;
+  }
+
+  /// @see #withKeepPopupsOpen
+  @ApiStatus.Internal
+  public boolean isKeepPopupsOpen() {
+    return myKeepPopupsOpen;
+  }
+
+  /// Use it for file choosers opened from popups to prevent clicking in the chooser dialog from closing the popup.
+  ///
+  /// @see com.intellij.openapi.ui.DialogWrapper#setKeepPopupsOpen
+  public FileChooserDescriptor withKeepPopupsOpen(boolean keepPopupsOpen) {
+    myKeepPopupsOpen = keepPopupsOpen;
     return this;
   }
 
@@ -481,6 +546,12 @@ public class FileChooserDescriptor {
   @ApiStatus.Internal
   public @Nullable Pair<@Nls String, List<@NlsSafe String>> getExtensionFilter() {
     return myExtensionFilter;
+  }
+
+  /// @see #withPathFilter(Condition)
+  @ApiStatus.Internal
+  public @Nullable Predicate<? super Path> getPathFilter() {
+    return myPathFilter;
   }
 
   public @Nullable Object getUserData(@NotNull String dataId) {
@@ -508,5 +579,14 @@ public class FileChooserDescriptor {
   @Override
   public String toString() {
     return "FileChooserDescriptor [" + myTitle + "]";
+  }
+
+  /// Tells if a file chooser shows the message of `e` from [#validateSelectedFiles(VirtualFile\[\])] in an error dialog.
+  ///
+  /// @see #withValidationErrorFilter(Condition)
+  @ApiStatus.Internal
+  public final boolean isValidationErrorShown(@NotNull Exception e) {
+    var filter = myValidationErrorFilter;
+    return filter == null || filter.test(e);
   }
 }

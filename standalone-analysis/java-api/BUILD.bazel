@@ -1,0 +1,38 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `build intellij.standaloneAnalysis.java` start
+jvm_library(
+    name = "standaloneAnalysis-java",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.standaloneAnalysis.java",
+    visibility = ["//visibility:public"],
+    exports = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//standalone-analysis/platform-api:standaloneAnalysis-platform",
+        "//java/java-psi-api:psi",
+        "//java/java-frontback-psi-api:frontback-psi",
+        "//java/java-syntax:syntax",
+    ],
+    runtime_deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//standalone-analysis/platform-api:standaloneAnalysis-platform",
+        "//java/java-psi-api:psi",
+        "//java/java-frontback-psi-api:frontback-psi",
+        "//java/java-syntax:syntax",
+    ],
+)
+### auto-generated section `build intellij.standaloneAnalysis.java` end
+
+### auto-generated section `iml intellij.standaloneAnalysis.java` start
+jps_module(
+    name = "intellij.standaloneAnalysis.java",
+    resources = False,
+    target = "standaloneAnalysis-java",
+)
+### auto-generated section `iml intellij.standaloneAnalysis.java` end

@@ -1,6 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_filegroup", "pkg_files")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 jps_test(
     name = "ant-tests_test",
@@ -11,19 +15,39 @@ jps_test(
 ### skip generation section `test intellij.ant.tests`
 
 ### auto-generated section `dev intellij.ant` start
-dev_dist_plugin(
-    content_modules = ["intellij.ant.jps"],
+dist_plugin(
+    content_modules = {"intellij.ant.jps": "//plugins/ant/jps-plugin:jps"},
     descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/ant-jps.jar": ["intellij.ant.jps"],
-        "lib/antIntegration.jar": ["intellij.ant"],
-    },
+    jars = {"lib/ant.jar": ["intellij.ant"]},
     main_module = "intellij.ant",
+    module_jar_paths = {"intellij.ant.jps": "lib/intellij.ant.jps.jar"},
+    module_labels = {"intellij.ant": "//plugins/ant"},
 )
 ### auto-generated section `dev intellij.ant` end
 
+# the Ant distribution, in the same layout as `copyAnt` in CommunityRepositoryModules.kt creates it
+pkg_files(
+    name = "ant_distribution_root",
+    srcs = ["@lib//:ant_distribution_root_files"],
+    prefix = "dist",
+)
+
+pkg_files(
+    name = "ant_distribution_lib",
+    srcs = ["@lib//ant/lib:ant_distribution_lib_files"],
+    prefix = "dist/lib",
+)
+
+pkg_filegroup(
+    name = "ant_distribution",
+    srcs = [
+        ":ant_distribution_lib",
+        ":ant_distribution_root",
+    ],
+)
+
 ### auto-generated section `build intellij.ant` start
-jvm_library(
+ij_plugin_module(
     name = "ant",
     srcs = glob(
         [
@@ -34,12 +58,22 @@ jvm_library(
         allow_empty = True,
     ),
     module_name = "intellij.ant",
+    # manually written attribute
+    non_classpath_data = [":ant_distribution"],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
+        allow_empty = True,
         exclude = ["resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/properties:properties-backend",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//platform/code-style-api:codeStyle",
+        "//java/java-backend:backend",
+    ],
     deps = [
         # do not sort,
         "//java/openapi:java",
@@ -64,7 +98,6 @@ jvm_library(
         "//java/java-runtime:rt",
         "//java/execution/impl",
         "//xml/impl",
-        "//plugins/properties:properties-backend",
         "//platform/indexing-impl",
         "//java/execution/openapi:java-execution",
         "//java/idea-ui:ui",
@@ -90,116 +123,33 @@ jvm_library(
         "//xml/xml-psi-api:psi",
         "//platform/execution",
         "//platform/consoleView",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//platform/util/concurrency",
         "//jps/model-api:model",
-        "//platform/code-style-api:codeStyle",
         "//platform/lang-api:lang",
         "//platform/testRunner",
-        "//java/java-backend:backend",
-    ],
-)
-
-jvm_library(
-    name = "ant_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.ant",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":ant",
-        "//java/openapi:java_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//xml/xml-analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/ide-core-impl:ide-core-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//java/compiler/impl:impl_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/lvcs-api:lvcs_test_lib",
-        "//platform/macro:macro_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/refactoring:refactoring_test_lib",
-        "//platform/platform-impl/concurrency:concurrency_test_lib",
-        "//java/java-runtime:rt_test_lib",
-        "//java/execution/impl:impl_test_lib",
-        "//xml/impl:impl_test_lib",
-        "//plugins/properties:properties-backend_test_lib",
-        "//platform/indexing-impl:indexing-impl_test_lib",
-        "//java/execution/openapi:java-execution_test_lib",
-        "//java/idea-ui:ui_test_lib",
-        "//xml/dom-openapi:dom_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//plugins/ant/jps-plugin:jps_test_lib",
-        "//xml/dom-impl:dom-impl_test_lib",
-        "//plugins/properties/properties-psi-api:psi_test_lib",
-        "//platform/util/nanoxml:nanoxml_test_lib",
-        "//libraries/stream:stream_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/external-system-api:externalSystem_test_lib",
-        "//platform/util-class-loader:util-classLoader_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//plugins/properties/properties-psi-impl:backend-psi_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//platform/consoleView:consoleView_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/testRunner:testRunner_test_lib",
-        "//java/java-backend:backend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.ant` end
 
-### auto-generated section `iml intellij.ant` start
-exports_files(
-    [
-        "intellij.ant.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.ant` start
+ij_plugin(
+    name = "ant_plugin",
+    descriptor_module = ":ant_plugin_module",
+    content_modules = ["//plugins/ant/jps-plugin:jps"],
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.ant` end
+
+### auto-generated section `iml intellij.ant` start
+jps_module(
+    name = "intellij.ant",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "ant",
 )
 ### auto-generated section `iml intellij.ant` end
 
 ### auto-generated section `build intellij.ant.tests` start
-jvm_library(
-    name = "ant-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.ant.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "//platform/vcs/plugin",
-        "//platform/structuralsearch/plugin",
-        "//platform/structure-view-impl/plugin",
-        "//platform/todo/plugin",
-        "//platform/testRunner/plugin",
-        "//xml/plugin",
-    ],
-)
-
 jvm_library(
     name = "ant-tests_test_lib",
     testonly = True,
@@ -211,147 +161,69 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//plugins/ant",
-        "//plugins/ant:ant_test_lib",
-    ],
+    module_name = "intellij.ant.tests",
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":ant-tests",
-        "//platform/vcs/plugin:plugin_test_lib",
-        "//platform/ide-core-impl:ide-core-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/platform-impl/concurrency:concurrency_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/structuralsearch/plugin:plugin_test_lib",
-        "//platform/structure-view-impl/plugin:plugin_test_lib",
-        "//platform/todo/plugin:plugin_test_lib",
-        "//platform/testRunner/plugin:plugin_test_lib",
-        "//xml/plugin:plugin_test_lib",
+        "//platform/vcs/plugin",
+        "//platform/structuralsearch/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//platform/todo/plugin",
+        "//platform/testRunner/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//xml/plugin",
+        "//plugins/properties/plugin",
     ],
     deps = [
         # do not sort,
         "//java/openapi:java",
-        "//java/openapi:java_test_lib",
         "//java/testFramework",
-        "//java/testFramework:testFramework_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//platform/testFramework/junit5",
+        "//platform/testFramework/junit5/codeInsight",
+        "//libraries/junit6",
         "@lib//ant/lib:ant",
         "//platform/analysis-api:analysis",
-        "//platform/analysis-api:analysis_test_lib",
         "//xml/xml-analysis-api:analysis",
-        "//xml/xml-analysis-api:analysis_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
         "//platform/ide-core-impl",
         "//platform/ide-core",
-        "//platform/forms_rt:java-guiForms-rt",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//java/compiler/impl",
-        "//java/compiler/impl:impl_test_lib",
         "//platform/indexing-api:indexing",
-        "//platform/indexing-api:indexing_test_lib",
         "//platform/core-impl",
-        "//platform/core-impl:core-impl_test_lib",
         "//platform/lang-core",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/lvcs-api:lvcs",
-        "//platform/lvcs-api:lvcs_test_lib",
-        "//platform/macro",
-        "//platform/macro:macro_test_lib",
         "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
         "//platform/refactoring",
-        "//platform/refactoring:refactoring_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
-        "//platform/platform-impl/concurrency",
-        "//java/java-runtime:rt",
-        "//java/java-runtime:rt_test_lib",
-        "//java/execution/impl",
-        "//java/execution/impl:impl_test_lib",
         "//xml/impl",
-        "//xml/impl:impl_test_lib",
-        "//plugins/properties:properties-backend",
-        "//plugins/properties:properties-backend_test_lib",
         "//platform/indexing-impl",
-        "//platform/indexing-impl:indexing-impl_test_lib",
-        "//java/execution/openapi:java-execution",
-        "//java/execution/openapi:java-execution_test_lib",
-        "//java/idea-ui:ui",
-        "//java/idea-ui:ui_test_lib",
         "//xml/dom-openapi:dom",
-        "//xml/dom-openapi:dom_test_lib",
         "//platform/util",
-        "//platform/util:util_test_lib",
         "//platform/lang-impl",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/execution-impl",
-        "//platform/execution-impl:execution-impl_test_lib",
         "//platform/platform-impl:ide-impl",
-        "//plugins/ant/jps-plugin:jps",
-        "//plugins/ant/jps-plugin:jps_test_lib",
         "//xml/dom-impl",
-        "//xml/dom-impl:dom-impl_test_lib",
-        "//plugins/properties/properties-psi-api:psi",
-        "//plugins/properties/properties-psi-api:psi_test_lib",
-        "//platform/util/nanoxml",
-        "//platform/util/nanoxml:nanoxml_test_lib",
-        "//libraries/stream",
-        "//libraries/stream:stream_test_lib",
-        "//platform/statistics",
-        "//platform/statistics:statistics_test_lib",
         "//libraries/fastutil",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/external-system-api:externalSystem",
-        "//platform/external-system-api:externalSystem_test_lib",
-        "//platform/util-class-loader:util-classLoader",
-        "//platform/util-class-loader:util-classLoader_test_lib",
         "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
-        "//plugins/properties/properties-psi-impl:backend-psi",
-        "//plugins/properties/properties-psi-impl:backend-psi_test_lib",
         "//platform/platform-util-io:ide-util-io",
-        "//platform/util/jdom",
-        "//platform/util/jdom:jdom_test_lib",
         "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark",
-        "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark_test_lib",
         "//xml/xml-psi-api:psi",
-        "//xml/xml-psi-api:psi_test_lib",
         "//xml/xml-parser:parser",
-        "//xml/xml-parser:parser_test_lib",
         "//xml/testFramework",
-        "//xml/testFramework:testFramework_test_lib",
         "//platform/execution",
-        "//platform/execution:execution_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
         "//platform/util/concurrency",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//jps/model-api:model",
-        "//jps/model-api:model_test_lib",
         "//platform/code-style-api:codeStyle",
-        "//platform/code-style-api:codeStyle_test_lib",
+        "//plugins/ant",
         "//platform/lang-api:lang",
-        "//platform/lang-api:lang_test_lib",
         "//java/plugin",
-        "//java/plugin:plugin_test_lib",
         "//aether-dependency-resolver/plugin",
-        "//aether-dependency-resolver/plugin:plugin_test_lib",
     ],
 )
 ### auto-generated section `build intellij.ant.tests` end
 
 ### auto-generated section `iml intellij.ant.tests` start
-exports_files(
-    [
-        "intellij.ant.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.ant.tests",
+    resources = False,
+    target = "ant-tests_test_lib",
 )
 ### auto-generated section `iml intellij.ant.tests` end

@@ -15,6 +15,7 @@
  */
 package com.jetbrains.python.ast;
 
+import com.jetbrains.python.PyElementTypes;
 import com.intellij.lang.ASTNode;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.TokenType;
@@ -61,8 +62,9 @@ public interface PyAstFromImportStatement extends PyAstImportStatementBase,
   /**
    * @return the star in "from ... import *"
    */
-  @Nullable
-  PyAstStarImportElement getStarImportElement();
+  default @Nullable PyAstStarImportElement getStarImportElement() {
+    return childToPsi(PyElementTypes.STAR_IMPORT_ELEMENT);
+  }
 
   /**
    * @return number of dots in relative "from" clause, or 0 in absolute import.
@@ -83,18 +85,11 @@ public interface PyAstFromImportStatement extends PyAstImportStatementBase,
   }
 
   /**
-   * @return true iff the statement is an import from __future__.
+   * @return true iff the statement is an import from __future__, not from a module of the same name in a package.
    */
   default boolean isFromFuture() {
     final QualifiedName qName = getImportSourceQName();
-    return qName != null && qName.matches(PyNames.FUTURE_MODULE);
-  }
-
-  /**
-   * @return {@code true} iff this is a {@code lazy from ... import ...} statement (PEP 810, Python 3.15+).
-   */
-  default boolean isLazy() {
-    return getNode().findChildByType(PyTokenTypes.LAZY_KEYWORD) != null;
+    return qName != null && qName.matches(PyNames.FUTURE_MODULE) && getRelativeLevel() == 0;
   }
 
   /**

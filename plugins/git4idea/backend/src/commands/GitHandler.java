@@ -28,6 +28,7 @@ import com.intellij.platform.vcs.impl.shared.telemetry.VcsScopeKt;
 import com.intellij.util.EnvironmentUtil;
 import com.intellij.util.EventDispatcher;
 import com.intellij.util.ThrowableConsumer;
+import com.intellij.util.system.OS;
 import com.intellij.vcsUtil.VcsFileUtil;
 import git4idea.GitVcs;
 import git4idea.config.GitExecutable;
@@ -35,6 +36,7 @@ import git4idea.config.GitExecutableContext;
 import git4idea.config.GitExecutableManager;
 import git4idea.telemetry.GitBackendTelemetrySpan;
 import io.opentelemetry.api.trace.SpanBuilder;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -70,6 +72,7 @@ public abstract class GitHandler {
 
   private boolean myPreValidateExecutable = true;
   private boolean myEnableInteractiveCallbacks = true;
+  private boolean myAllowUntrustedWorkingDirectory;
 
   protected final GeneralCommandLine myCommandLine;
   private final Map<String, String> myCustomEnv = new HashMap<>();
@@ -163,6 +166,11 @@ public abstract class GitHandler {
     List<@NonNls String> toPass = new ArrayList<>();
     toPass.add("core.quotepath=false");
     toPass.add("log.showSignature=false");
+    if (OS.CURRENT == OS.OHOS) {
+      // On OHOS, the system file manager owns the user files, whoever creates them.
+      // Thus the dubious ownership check of Git fails for every repository in the user files.
+      toPass.add("safe.directory=*");
+    }
     toPass.addAll(requestedConfigParameters);
 
     if (ApplicationManager.getApplication().isUnitTestMode()) {
@@ -183,6 +191,16 @@ public abstract class GitHandler {
   @Nullable
   Path getWorkingDirectory() {
     return myCommandLine.getWorkingDirectory();
+  }
+
+  /**
+   * Allows the command to run in a working directory that is not trusted.
+   * Use it only for a command that does not read the working directory, such as {@code git version}.
+   * The trust check of the project still applies.
+   */
+  @ApiStatus.Internal
+  public void setAllowUntrustedWorkingDirectory() {
+    myAllowUntrustedWorkingDirectory = true;
   }
 
   public VcsExecutableContext getExecutableContext() {
@@ -464,7 +482,9 @@ public abstract class GitHandler {
   }
 
   private void start() throws IOException {
-    if (myProject == null && !TrustedProjects.isProjectTrusted(Objects.requireNonNull(getWorkingDirectory()))) {
+    if (myProject == null &&
+        !myAllowUntrustedWorkingDirectory &&
+        !TrustedProjects.isProjectTrusted(Objects.requireNonNull(getWorkingDirectory()))) {
       throw new GitCommandNotTrustedException("Shouldn't be possible to run a Git command in potentially untrusted project. " +
                                               "Pass Project to GitHandler constructor if applicable.");
     }
@@ -493,6 +513,9 @@ public abstract class GitHandler {
       }
 
       prepareEnvironment();
+      if (!shouldSuppressReadLocks()) {
+        GitCommandLineCustomizer.apply(this, myCommandLine);
+      }
       myExecutable.patchCommandLine(this, myCommandLine, myExecutableContext);
 
       OUTPUT_LOG.debug(String.format("%s %% %s started: %s", getCommand(), this.hashCode(), myCommandLine));

@@ -2,6 +2,8 @@
 package com.intellij.workspaceModel.core.fileIndex.impl
 
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.impl.RootDescriptor
+import com.intellij.openapi.util.registry.RegistryManager
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.workspace.storage.EntityPointer
 import com.intellij.platform.workspace.storage.WorkspaceEntity
@@ -135,6 +137,17 @@ internal class WorkspaceFileSetImpl(
   override val data: WorkspaceFileSetData,
   override val recursive: Boolean = true,
 ) : WorkspaceFileSetWithCustomData<WorkspaceFileSetData>, StoredFileSet, WorkspaceFileInternalInfo {
+
+  /**
+   * The [RootDescriptor] this file set resolves to, computed on first demand - see `FileSet2RootDescriptor.kt`.
+   *
+   * The slot may be filled but never invalidated: when the entity behind a file set changes, the index discards the
+   * whole file set and stores a fresh instance (see [WorkspaceFileIndexDataImpl.onEntitiesChanged] and
+   * [WorkspaceFileIndexDataImpl.updateDirtyEntities]), and the module, library or SDK bridge the descriptor holds is
+   * itself stable per entity. The race on the field is benign - two threads can only store equal descriptors.
+   */
+  @Volatile
+  internal var cachedRootDescriptor: RootDescriptor? = null
 
   override val fileSets: List<WorkspaceFileSetWithCustomData<*>> get() = listOf(this)
 
@@ -465,7 +478,8 @@ internal sealed interface ExcludedFileSet : StoredFileSet, WorkspaceExcludeFileS
   }
 
   /**
-   * Excludes matching files and directories strictly below [root] from all kinds.
+   * Excludes matching files and directories from all kinds.
+   * The rule applies to [root] when `workspace.model.exclude.by.pattern.apply.to.root.enable` is enabled, and always to its descendants.
    * The [patterns] match file names and support `*` and `?` wildcards.
    * The rule also excludes the descendants of matching directories.
    * A nested inclusion rule can include files again.
@@ -491,7 +505,8 @@ internal sealed interface ExcludedFileSet : StoredFileSet, WorkspaceExcludeFileS
         }
         current = current.parent
       }
-      return false
+      return RegistryManager.getInstance().`is`("workspace.model.exclude.by.pattern.apply.to.root.enable", false)
+             && matches(root.nameSequence)
     }
 
     override fun computeMasks(currentMasks: Int, project: Project, honorExclusion: Boolean, file: VirtualFile): Int {
@@ -577,17 +592,18 @@ internal sealed interface ExcludedFileSet : StoredFileSet, WorkspaceExcludeFileS
                             override val entityStorageKind: EntityStorageKind)
     : ExcludedFileSet, WorkspaceExcludeFileSet.ByUnscopedCondition {
     /**
-     * Returns `true` if [condition] matches [file] or a parent of it up to [nestedRoot], with [nestedRoot] included.
-     * [nestedRoot] is the root of the nearest inclusion rule of [file] below [root].
-     * A match above [nestedRoot] does not count, so that inclusion rule includes the files again.
+     * Returns `true` if [condition] matches [file] or a parent of it up to [upTo], with [upTo] included.
+     * [upTo] is the root of the nearest inclusion rule of [file] below [root], or a file below that root if the index knows that
+     * [condition] matches nothing above [upTo].
+     * A match above that root does not count, so that inclusion rule includes the files again.
      */
-    fun excludesUpTo(file: VirtualFile, nestedRoot: VirtualFile): Boolean {
+    fun excludesUpTo(file: VirtualFile, upTo: VirtualFile): Boolean {
       var current: VirtualFile? = file
       while (current != null) {
         if (condition.shouldExclude(current)) {
           return true
         }
-        if (current == nestedRoot) {
+        if (current == upTo) {
           return false
         }
         current = current.parent

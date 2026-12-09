@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,38 +23,19 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/util-rt"],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
         "@lib//:kotlin-stdlib",
-        "//platform/util-rt",
-    ],
-)
-
-jvm_library(
-    name = "vcs-log-graph_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.vcs.log.graph",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":vcs-log-graph",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util-rt:util-rt_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.vcs.log.graph` end
 
 ### auto-generated section `iml intellij.platform.vcs.log.graph` start
-exports_files(
-    [
-        "intellij.platform.vcs.log.graph.iml",
-        "resources/intellij.platform.vcs.log.graph.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.vcs.log.graph",
+    descriptors = ["resources/intellij.platform.vcs.log.graph.xml"],
+    target = "vcs-log-graph",
 )
 ### auto-generated section `iml intellij.platform.vcs.log.graph` end

@@ -9,6 +9,7 @@ import com.intellij.python.pytools.backend.runtime.cliArgs
 import com.intellij.python.pytools.backend.runtime.cliOption
 import com.intellij.python.uv.backend.PyUvBundle
 import com.jetbrains.python.errorProcessing.PyResult
+import com.jetbrains.python.psi.LanguageLevel
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
@@ -60,7 +61,21 @@ data class UvPythonEntry(
 
   /** True for a free-threaded (no-GIL) build. */
   val isFreeThreaded: Boolean get() = variant == FREE_THREADED_VARIANT
+
+  /** True for an alpha, a beta, a release candidate or a development build, such as `3.16.0a1`. */
+  val isPreRelease: Boolean get() = PRE_RELEASE_SUFFIX.containsMatchIn(version)
+
+  /**
+   * The [LanguageLevel] of [versionParts], or `null` when this IDE has no level for it, such as `3.16`.
+   *
+   * [LanguageLevel.fromPythonVersion] is not used: it gives `PYTHON310` for a version that it does not know.
+   */
+  val languageLevelOrNull: LanguageLevel?
+    get() = LanguageLevel.entries.firstOrNull { it.majorVersion == versionParts.major && it.minorVersion == versionParts.minor }
 }
+
+/** The PEP 440 suffix of a pre-release or a development build: `a1`, `b4`, `rc2`, `.dev0`. */
+private val PRE_RELEASE_SUFFIX: Regex = Regex("""\d(a|b|rc)\d+|\.dev\d*""")
 
 // Top level rather than a companion of the class it belongs to: the serialization plugin puts the generated
 // `serializer()` on whatever companion the class declares, so a private one makes it unreachable and decoding dies with
@@ -100,12 +115,12 @@ class UvPython(runtime: PyToolRuntime) : UvCommand("python", runtime) {
     onlyInstalled: Boolean? = null,
     allVersions: Boolean? = null,
   ): PyResult<List<UvPythonEntry>> {
-    val arguments = cliArgs(
-      cliArg(request),
-      cliArg("--only-installed".takeIf { onlyInstalled == true }),
-      cliArg("--all-versions".takeIf { allVersions == true }),
-      cliOption("--output-format", "json"),
-    )
+    val arguments = cliArgs {
+      request?.let { add(cliArg(it)) }
+      if (onlyInstalled == true) add(cliArg("--only-installed"))
+      if (allVersions == true) add(cliArg("--all-versions"))
+      add(cliOption("--output-format", "json"))
+    }
     val stdout = executeAndHandleErrors("list", *arguments, transformer = ZeroCodeStdoutTransformer)
       .getOr { return it }
     return parseUvPythonList(stdout)
@@ -119,10 +134,10 @@ class UvPython(runtime: PyToolRuntime) : UvCommand("python", runtime) {
    * @param reinstall install the version again even where uv already has it.
    */
   suspend fun install(vararg targets: String, reinstall: Boolean? = null): PyResult<Unit> {
-    val arguments = cliArgs(
-      targets.asList(),
-      cliArg("--reinstall".takeIf { reinstall == true }),
-    )
+    val arguments = cliArgs {
+      add(targets.asList())
+      if (reinstall == true) add(cliArg("--reinstall"))
+    }
     executeAndHandleErrors("install", *arguments, transformer = ZeroCodeStdoutTransformer).getOr { return it }
     return PyResult.success(Unit)
   }
@@ -147,11 +162,11 @@ class UvPython(runtime: PyToolRuntime) : UvCommand("python", runtime) {
    *   while `uv venv --clear` builds the replacement on uv's default.
    */
   suspend fun find(request: String? = null, showVersion: Boolean? = null, system: Boolean? = null): PyResult<String> {
-    val arguments = cliArgs(
-      cliArg(request),
-      cliArg("--show-version".takeIf { showVersion == true }),
-      cliArg("--system".takeIf { system == true }),
-    )
+    val arguments = cliArgs {
+      request?.let { add(cliArg(it)) }
+      if (showVersion == true) add(cliArg("--show-version"))
+      if (system == true) add(cliArg("--system"))
+    }
     return executeAndHandleErrors("find", *arguments, transformer = ZeroCodeStdoutTransformer)
   }
 

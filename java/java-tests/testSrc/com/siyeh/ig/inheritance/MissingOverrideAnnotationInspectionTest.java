@@ -1,78 +1,92 @@
 // Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.siyeh.ig.inheritance;
 
-import com.intellij.codeInsight.daemon.quickFix.LightQuickFixParameterizedTestCase;
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.intellij.openapi.application.PathManager;
+import com.intellij.JavaTestUtil;
+import com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixture;
 import com.intellij.pom.java.LanguageLevel;
 import com.intellij.testFramework.IdeaTestUtil;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaCodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.LightJavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-public class MissingOverrideAnnotationInspectionTest extends LightJavaInspectionTestCase {
+import java.util.List;
 
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixFixture;
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixTestFiles;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaTestDescriptor;
+import static com.siyeh.ig.LightJavaInspectionFixtureKt.lightJavaInspectionFixture;
+
+@TestApplication
+public class MissingOverrideAnnotationInspectionTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture(JavaLightProjectDescriptors.JAVA_8);
+  private final TestFixture<LightJavaInspectionFixture> inspectionFixture =
+    lightJavaInspectionFixture(projectFixture, () -> new MissingOverrideAnnotationInspection());
+
+  @Test
   public void testSimple() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testNotAvailable() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testHierarchy() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testHierarchy2() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
   
+  @Test
   public void testSimpleJava5() {
-    IdeaTestUtil.withLevel(getModule(), LanguageLevel.JDK_1_5, this::doTest);
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), LanguageLevel.JDK_1_5, inspectionFixture.get()::doTest);
   }
   
+  @Test
   public void testNotAvailableMethodInLanguageLevel7() {
-    IdeaTestUtil.withLevel(getModule(), LanguageLevel.JDK_1_7, this::doTest);
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), LanguageLevel.JDK_1_7, inspectionFixture.get()::doTest);
   }
   
   public void _testRecordAccessorJava14() {
-    IdeaTestUtil.withLevel(getModule(), LanguageLevel.HIGHEST, this::doTest);
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), LanguageLevel.HIGHEST, inspectionFixture.get()::doTest);
   }
   
+  @Test
   public void testRecordAccessorJava15() {
-    IdeaTestUtil.withLevel(getModule(), LanguageLevel.HIGHEST, this::doTest);
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), LanguageLevel.HIGHEST, inspectionFixture.get()::doTest);
   }
 
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_8;
-  }
+  @TestApplication
+  public static class MissingOverrideAnnotationInspectionFixTest {
+    private static final String FIX_TEST_DATA_PATH = JavaTestUtil.getJavaTestDataPath() + "/ig/com/siyeh/igtest/inheritance/missing_override_annotation";
+    private static final TestFixture<LightJavaProject> fixProjectFixture = lightJavaProjectFixture(lightJavaTestDescriptor());
+    private final TestFixture<LightQuickFixFixture> fixQuickFixFixture =
+      lightQuickFixFixture(fixProjectFixture, FIX_TEST_DATA_PATH, () -> List.of(new MissingOverrideAnnotationInspection()));
 
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new MissingOverrideAnnotationInspection();
-  }
-
-  public static class MissingOverrideAnnotationInspectionFixTest extends LightQuickFixParameterizedTestCase {
-    @Override
-    protected LocalInspectionTool @NotNull [] configureLocalInspectionTools() {
-      return new MissingOverrideAnnotationInspection[]{new MissingOverrideAnnotationInspection()};
+    static List<String> files() {
+      return lightQuickFixTestFiles(FIX_TEST_DATA_PATH);
     }
 
-    @Override
-    protected String getBasePath() {
-      return "/com/siyeh/igtest/inheritance/missing_override_annotation";
-    }
-
-    @NotNull
-    @Override
-    protected String getTestDataPath() {
-      return PathManager.getCommunityHomePath() + "/java/java-tests/testData/ig";
+    @ParameterizedTest(name = "{argumentSetNameOrArgumentsWithNames}")
+    @MethodSource("files")
+    void parameterized(String fileName) {
+      fixQuickFixFixture.get().doTest(fileName);
     }
   }
 }

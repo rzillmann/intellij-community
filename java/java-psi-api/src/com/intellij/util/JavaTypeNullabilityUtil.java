@@ -327,7 +327,7 @@ public final class JavaTypeNullabilityUtil {
         rightType = GenericsUtil.getWildcardBound(rightType);
       }
       if (level > 0) {
-        NullabilityConflictContext context = getNullabilityConflictTypeContext(rightType, leftBound);
+        NullabilityConflictContext context = getNullabilityConflictInBound(rightType, leftBound);
         if (isAllowedNullabilityConflictType(level > 1 && options.checkNotNullToNull, context)) {
           context = new NullabilityConflictContext(NullabilityConflict.COMPLEX, leftBound, rightType);
           return context;
@@ -341,11 +341,28 @@ public final class JavaTypeNullabilityUtil {
     }
     else {
       if (level > 0) {
-        NullabilityConflictContext context = getNullabilityConflictTypeContext(leftBound, rightType);
+        NullabilityConflictContext context = getNullabilityConflictInBound(leftBound, rightType);
         if (isAllowedNullabilityConflictType(level > 1 && options.checkNotNullToNull, context)) return context;
       }
       return getNullabilityConflictInAssignment(leftBound, null, rightType, level, options);
     }
+  }
+
+  /**
+   * Checks whether {@code subType} satisfies the wildcard bound relation {@code subType <: superType} from the point of nullability.
+   * <p>
+   * Unlike {@link #getNullabilityConflictTypeContext(PsiType, PsiType)}, this check accepts a type variable {@code T}
+   * with a nullable bound where {@code @Nullable T} is expected.
+   * For example, {@code Foo<T>} is assignable to {@code Foo<? extends @Nullable T>}.
+   */
+  private static @NotNull NullabilityConflictContext getNullabilityConflictInBound(@Nullable PsiType superType,
+                                                                                   @Nullable PsiType subType) {
+    NullabilityConflictContext context = getNullabilityConflictTypeContext(superType, subType);
+    if (context.nullabilityConflict == NullabilityConflict.COMPLEX && superType != null &&
+        !isInheritedFromBound(superType.getNullability())) {
+      return NullabilityConflictContext.UNKNOWN;
+    }
+    return context;
   }
 
   /**
@@ -413,7 +430,10 @@ public final class JavaTypeNullabilityUtil {
       // capture conversion in nullness-subtyping.
       // We approximate that captured upper bound as nullable so that
       // '? super' is not contained in a non-null '? extends' bound.
+      // The capture of such a wildcard is not-null if the type parameter has a not-null bound.
       if (rightInNullMarkedScope &&
+          (i >= typeParameters.length ||
+           TypeNullability.ofTypeParameter(typeParameters[i]).nullability() != Nullability.NOT_NULL) &&
           rightParameterType instanceof PsiWildcardType &&
           rightParameterType.getNullability().nullability() == Nullability.UNKNOWN &&
           (!((PsiWildcardType)rightParameterType).isBounded() ||

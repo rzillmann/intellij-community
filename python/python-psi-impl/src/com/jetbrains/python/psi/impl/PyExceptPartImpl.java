@@ -3,14 +3,16 @@ package com.jetbrains.python.psi.impl;
 
 import com.intellij.lang.ASTNode;
 import com.intellij.psi.PsiNamedElement;
-import com.jetbrains.python.PyStubElementTypes;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.psi.PyElementVisitor;
 import com.jetbrains.python.psi.PyExceptPart;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.stubs.PyExceptPartStub;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+@ApiStatus.Internal
 public class PyExceptPartImpl extends PyBaseElementImpl<PyExceptPartStub> implements PyExceptPart {
 
   public PyExceptPartImpl(ASTNode astNode) {
@@ -18,7 +20,7 @@ public class PyExceptPartImpl extends PyBaseElementImpl<PyExceptPartStub> implem
   }
 
   public PyExceptPartImpl(PyExceptPartStub stub) {
-    super(stub, PyStubElementTypes.EXCEPT_PART);
+    super(stub, PyElementTypes.EXCEPT_PART);
   }
 
   @Override

@@ -1,0 +1,522 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+package com.intellij.refactoring.modplan;
+
+import com.intellij.codeInspection.options.CustomComponentExtension;
+import com.intellij.codeInspection.options.OptControl;
+import com.intellij.codeInspection.options.OptCustom;
+import com.intellij.codeInspection.options.OptDropdown;
+import com.intellij.codeInspection.options.OptMultiSelector;
+import com.intellij.codeInspection.options.OptPane;
+import com.intellij.codeInspection.options.OptRegularComponent;
+import com.intellij.codeInspection.options.OptionContainer;
+import com.intellij.codeInspection.options.OptionController;
+import com.intellij.modcommand.ModCommand;
+import com.intellij.modcommand.ModEditOptions;
+import com.intellij.model.SymbolPointer;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.NlsContexts;
+import com.intellij.util.concurrency.annotations.RequiresEdt;
+import com.intellij.util.containers.ContainerUtil;
+import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.Nls;
+import org.jetbrains.annotations.NonNls;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * A question of a refactoring whose answer changes the result for the given targets. The questions are asked in the vocabulary of
+ * {@link ModCommand}, see {@link #askCommand}: the IDE shows them in dialogs, batch execution takes the initial values, and a client such
+ * as LSP reads them the same way.
+ */
+public sealed interface ModPlanQuestion {
+  /**
+   * An interpreter does not ask an answered question again.
+   *
+   * @param currentValues the answers so far
+   * @return whether {@code currentValues} answer this question
+   */
+  boolean isAnswered(@NotNull ModPlanOptionValues currentValues);
+
+  /**
+   * @return where a UI remembers the answers between runs; null if they are not remembered, such as for a custom question
+   */
+  default @Nullable Storage storage() {
+    return null;
+  }
+
+  /**
+   * Asks {@code question} in a dialog. The pane of a custom question holds one {@link OptCustom} with the id {@link Custom#COMPONENT_ID},
+   * and the IDE shows the UI of the question for it. A product without that UI, such as LSP, gets the {@linkplain Custom#fallback()
+   * fallback form} instead. Batch execution, and a client that can show neither, take {@code initialValues}.
+   *
+   * @param title         the title of the dialog
+   * @param initialValues the answers that are already known; they are the initial values of the dialog
+   * @param nextCommand   builds the command from the answers
+   * @return a command that asks the question, and runs the command {@code nextCommand} builds from the answers
+   */
+  static @NotNull ModCommand askCommand(@NlsContexts.DialogTitle @NotNull String title,
+                                        @NotNull ModPlanQuestion question,
+                                        @NotNull ModPlanOptionValues initialValues,
+                                        @NotNull Function<? super ModPlanOptionValues, ? extends ModCommand> nextCommand) {
+    return switch (question) {
+      case Form form -> askForm(title, form, initialValues, nextCommand);
+      case Custom customQuestion -> askCustom(title, customQuestion, initialValues, nextCommand);
+    };
+  }
+
+  private static @NotNull ModCommand askForm(@NlsContexts.DialogTitle @NotNull String title,
+                                             @NotNull Form form,
+                                             @NotNull ModPlanOptionValues currentValues,
+                                             @NotNull Function<? super ModPlanOptionValues, ? extends ModCommand> nextCommand) {
+    return new ModEditOptions<>(title, () -> new Form.Answers(form, currentValues), true, answers -> nextCommand.apply(answers.myValues));
+  }
+
+  private static @NotNull ModCommand askCustom(@NlsContexts.DialogTitle @NotNull String title,
+                                       @NotNull Custom question,
+                                       @NotNull ModPlanOptionValues currentValues,
+                                       @NotNull Function<? super ModPlanOptionValues, ? extends ModCommand> nextCommand) {
+    return new ModEditOptions<>(title, () -> customAnswers(question, currentValues), true,
+                                answers -> nextCommand.apply((ModPlanOptionValues)answers.getOptionController().getOption(Custom.ANSWERS_BIND_ID)));
+  }
+
+  /**
+   * @return the options of the dialog of {@code question}: the question itself, and the answers so far, which its UI replaces.
+   * A product without the renderer of {@link Custom#COMPONENT_ID}, such as LSP, gets the {@linkplain Custom#fallback() fallback form} as
+   * the pane instead; its controls bind to the ids of its options. The fallback form starts with the
+   * values that its {@linkplain Form#storage() storage} loads, as the dialog of a form does.
+   */
+  private static @NotNull OptionContainer customAnswers(@NotNull Custom question, @NotNull ModPlanOptionValues currentValues) {
+    Form fallback = question.fallback();
+    return new OptionContainer() {
+      private @NotNull ModPlanOptionValues myValues = currentValues;
+      private boolean myFallbackValuesLoaded;
+
+      /** @return the UI of the question where a product registers its renderer, such as the IDE; else the fallback form */
+      @Override
+      public @NotNull OptPane getOptionsPane() {
+        if (fallback == null || CustomComponentExtension.find(Custom.COMPONENT_ID) != null) {
+          return OptPane.pane(new OptCustom(Custom.COMPONENT_ID));
+        }
+        return fallback.pane();
+      }
+
+      @Override
+      public @NotNull OptionController getOptionController() {
+        return OptionController.of(this::getValue, this::setValue);
+      }
+
+      private @NotNull Object getValue(@NotNull String bindId) {
+        return switch (bindId) {
+          case Custom.QUESTION_BIND_ID -> question;
+          case Custom.ANSWERS_BIND_ID -> myValues;
+          default -> {
+            Form form = fallbackForm(bindId);
+            yield Form.answerOf(form, bindId, fallbackValues(form));
+          }
+        };
+      }
+
+      private void setValue(@NotNull String bindId, Object value) {
+        if (Custom.ANSWERS_BIND_ID.equals(bindId) && value instanceof ModPlanOptionValues answers) {
+          myValues = answers;
+        }
+        else {
+          Form form = fallbackForm(bindId);
+          myValues = Form.withAnswer(form, bindId, value, fallbackValues(form));
+        }
+      }
+
+      /** @return the answers so far, with the values that the storage of {@code form} loads at the first use of the fallback form */
+      private @NotNull ModPlanOptionValues fallbackValues(@NotNull Form form) {
+        if (!myFallbackValuesLoaded) {
+          myFallbackValuesLoaded = true;
+          Storage storage = form.storage();
+          if (storage != null) {
+            myValues = storage.load(myValues);
+          }
+        }
+        return myValues;
+      }
+
+      private @NotNull Form fallbackForm(@NotNull String bindId) {
+        if (fallback == null) {
+          throw new IllegalArgumentException("Unknown option: " + bindId);
+        }
+        return fallback;
+      }
+    };
+  }
+
+  /**
+   * Options asked with a pane, see {@link #askCommand}. The dialog shows the pane as it is, so one form asks several options together.
+   * {@link #of} builds the form of a list of options; a language lays out a larger pane itself: groups, tabs, the controls that a checkbox
+   * enables.
+   * <p>
+   * The pane binds to the options by id: each control of {@code pane} has the {@linkplain ModPlanOption#id id} of one of {@code options} as
+   * its bindId, and each option has one control. A form of {@link #ofValueRows} binds its one text option with a row for each key instead.
+   * The values stay in {@link ModPlanOptionValues}, so a headless caller sets them up front by id.
+   *
+   * @param pane      the controls of the options; only the controls of {@link OptPane} with no Swing UI of their own work for every client
+   * @param options   the options that the pane asks
+   * @param storage   where the answers are remembered for the next run; null if they are not. A UI that can remember starts with
+   *                  {@link Storage#load} and calls {@link Storage#store} with the answers after OK; the headless callers ignore it
+   * @param valueRows the rows of a form of {@link #ofValueRows}; empty for another form
+   */
+  record Form(@NotNull OptPane pane, @NotNull @Unmodifiable List<ModPlanOption<?>> options, @Nullable Storage storage,
+              @NotNull @Unmodifiable List<ValueRow> valueRows)
+    implements ModPlanQuestion {
+    public Form {
+      options = List.copyOf(options);
+      valueRows = List.copyOf(valueRows);
+      if (!valueRows.isEmpty() && (options.size() != 1 || options.getFirst().getType() != String.class)) {
+        throw new IllegalArgumentException("The rows of a form must bind one text option: " + options);
+      }
+      Set<String> expectedBindIds = valueRows.isEmpty()
+                                    ? options.stream().map(ModPlanOption::getId).collect(Collectors.toSet())
+                                    : rowBindIds(options.getFirst(), valueRows.size());
+      Set<String> bindIds = pane.allControls().stream().map(OptControl::bindId).collect(Collectors.toSet());
+      if (!expectedBindIds.equals(bindIds)) {
+        throw new IllegalArgumentException("The controls of the pane must bind the options one to one: " + bindIds + " for " +
+                                           expectedBindIds);
+      }
+    }
+
+    public Form(@NotNull OptPane pane, @NotNull List<ModPlanOption<?>> options, @Nullable Storage storage) {
+      this(pane, options, storage, List.of());
+    }
+
+    /**
+     * @param options the options to ask, each with the control of {@link #control}, one under another in their order
+     * @param storage see {@link #storage}
+     * @return one form of all {@code options}: they are asked and answered together
+     */
+    public static @NotNull Form of(@NotNull List<ModPlanOption<?>> options, @Nullable Storage storage) {
+      OptPane pane = OptPane.pane(ContainerUtil.map(options, Form::control).toArray(OptRegularComponent[]::new));
+      return new Form(pane, options, storage);
+    }
+
+    /**
+     * @param option  the answer of the question
+     * @param yesText the text of the answer that sets {@code option} to true
+     * @param noText  the text of the answer that sets {@code option} to false
+     * @return the form of a yes-or-no question: a dropdown of the two answers, so that each answer is a full sentence
+     */
+    public static @NotNull Form yesNo(@NotNull ModPlanOption<Boolean> option, @Nls @NotNull String yesText, @Nls @NotNull String noText) {
+      OptPane pane = OptPane.pane(OptPane.dropdown(option.getId(), "", OptPane.option("true", yesText), OptPane.option("false", noText)));
+      return new Form(pane, List.of(option), null);
+    }
+
+    /**
+     * @param option  the text option that holds the value of each key of {@code rows}, see {@link ModPlanOptionValues#valueOf}
+     * @param title   the label of the group of the rows
+     * @param rows    the rows, one under another in their order; not empty
+     * @param storage see {@link #storage}
+     * @return the form of the rows: each row has a checkbox that chooses its key, and an edit box of the value of the key
+     */
+    public static @NotNull Form ofValueRows(@NotNull ModPlanOption<String> option,
+                                            @NlsContexts.Label @NotNull String title,
+                                            @NotNull List<ValueRow> rows,
+                                            @Nullable Storage storage) {
+      OptRegularComponent[] controls = new OptRegularComponent[rows.size()];
+      for (int i = 0; i < rows.size(); i++) {
+        ValueRow row = rows.get(i);
+        String splitLabel = row.note() == null ? "" : "|" + row.note(); //NON-NLS
+        controls[i] = OptPane.horizontalStack(OptPane.checkbox(rowBindId(option, i, false), row.label()),
+                                              OptPane.string(rowBindId(option, i, true), splitLabel));
+      }
+      return new Form(OptPane.pane(OptPane.group(title, controls)), List.of(option), storage, rows);
+    }
+
+    /** @return the bindIds of the controls of {@code rowCount} rows of {@code option}, see {@link #ofValueRows} */
+    private static @NotNull Set<String> rowBindIds(@NotNull ModPlanOption<?> option, int rowCount) {
+      Set<String> result = new HashSet<>();
+      for (int i = 0; i < rowCount; i++) {
+        result.add(rowBindId(option, i, false));
+        result.add(rowBindId(option, i, true));
+      }
+      return result;
+    }
+
+    /** @return the bindId of the checkbox of the row {@code index} of {@code option}, or of its edit box if {@code editBox} */
+    private static @NotNull String rowBindId(@NotNull ModPlanOption<?> option, int index, boolean editBox) {
+      return option.getId() + index + (editBox ? "Value" : "Chosen");
+    }
+
+    /** @return the row whose checkbox, or edit box if {@code editBox}, has the bindId {@code id}; null for another control */
+    private @Nullable ValueRow rowOf(@NotNull String id, boolean editBox) {
+      for (int i = 0; i < valueRows.size(); i++) {
+        if (id.equals(rowBindId(options.getFirst(), i, editBox))) {
+          return valueRows.get(i);
+        }
+      }
+      return null;
+    }
+
+    /**
+     * @return the control of {@code option}: it binds to the id of the option and shows its description. A boolean option is a checkbox, a
+     * text option an edit box, an enum option a dropdown
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static @NotNull OptRegularComponent control(@NotNull ModPlanOption<?> option) {
+      String label = option.getDescription().get();
+      if (option.getType() == Boolean.class) {
+        return OptPane.checkbox(option.getId(), label);
+      }
+      if (option.getType() == String.class) {
+        return OptPane.string(option.getId(), label);
+      }
+      return dropdown((ModPlanOption)option, label);
+    }
+
+    private static <E extends Enum<E>> @NotNull OptDropdown dropdown(@NotNull ModPlanOption<E> option, @Nls @NotNull String label) {
+      Function<? super E, String> text = Objects.requireNonNull(option.getValueText());
+      return OptPane.dropdown(option.getId(), label, option.getType(), text::apply);
+    }
+
+    /** @return whether all {@link #options} have explicit values in {@code currentValues}, such as answers earlier in the run */
+    @Override
+    public boolean isAnswered(@NotNull ModPlanOptionValues currentValues) {
+      return ContainerUtil.and(options, currentValues::has);
+    }
+
+    /** The options of the dialog of a form: the controls of its pane bind to the ids of the options. */
+    private static final class Answers implements OptionContainer {
+      private final @NotNull Form myForm;
+      private @NotNull ModPlanOptionValues myValues;
+
+      private Answers(@NotNull Form form, @NotNull ModPlanOptionValues initialValues) {
+        myForm = form;
+        myValues = initialValues;
+      }
+
+      @Override
+      public @NotNull OptPane getOptionsPane() {
+        return myForm.pane();
+      }
+
+      @Override
+      public @NotNull OptionController getOptionController() {
+        return OptionController.of(this::getAnswer, this::setAnswer);
+      }
+
+      private Object getAnswer(@NotNull String id) {
+        return answerOf(myForm, id, myValues);
+      }
+
+      private void setAnswer(@NotNull String id, Object value) {
+        myValues = withAnswer(myForm, id, value, myValues);
+      }
+    }
+
+    /**
+     * @return the value of the control {@code id} of {@code form}: the chosen {@link Choice}s for a multi-selector, the choice or the value
+     * of the key of a row, else the value of the option
+     */
+    private static @NotNull Object answerOf(@NotNull Form form, @NotNull String id, @NotNull ModPlanOptionValues values) {
+      ModPlanOption<?> option = form.optionOf(id);
+      @SuppressWarnings("unchecked") ModPlanOption<String> textOption = (ModPlanOption<String>)option;
+      ValueRow chosenRow = form.rowOf(id, false);
+      if (chosenRow != null) {
+        return values.isChosen(textOption, chosenRow.key());
+      }
+      ValueRow valueRow = form.rowOf(id, true);
+      if (valueRow != null) {
+        return Objects.requireNonNullElse(values.valueOf(textOption, valueRow.key()), "");
+      }
+      if (ContainerUtil.getOnlyItem(form.pane().findControls(id)) instanceof OptMultiSelector selector && option.getType() == String.class) {
+        @SuppressWarnings("unchecked") Set<String> keys = values.chosenKeys((ModPlanOption<String>)option);
+        return new ArrayList<>(ContainerUtil.filter(selector.elements(),
+                                                    element -> element instanceof Choice choice && keys.contains(choice.key())));
+      }
+      return values.get(option);
+    }
+
+    /**
+     * @return {@code values} with the value of the control {@code id} of {@code form}. A multi-selector answers about the keys of all its
+     * {@link Choice}s, as {@link ModPlanOptionValues#withChosenKeys} does, and keeps the answers about other keys of the option. A control
+     * of a row changes the line of its key only.
+     */
+    @SuppressWarnings("unchecked")
+    private static @NotNull ModPlanOptionValues withAnswer(@NotNull Form form, @NotNull String id, Object value,
+                                                           @NotNull ModPlanOptionValues values) {
+      ModPlanOption<?> option = form.optionOf(id);
+      ModPlanOption<String> textOption = (ModPlanOption<String>)option;
+      ValueRow chosenRow = form.rowOf(id, false);
+      if (chosenRow != null && value instanceof Boolean chosen) {
+        String key = chosenRow.key();
+        return values.withValue(textOption, key, chosen, Objects.requireNonNullElse(values.valueOf(textOption, key), ""));
+      }
+      ValueRow valueRow = form.rowOf(id, true);
+      if (valueRow != null && value instanceof String keyValue) {
+        return values.withValue(textOption, valueRow.key(), values.isChosen(textOption, valueRow.key()), keyValue);
+      }
+      if (ContainerUtil.getOnlyItem(form.pane().findControls(id)) instanceof OptMultiSelector selector && option.getType() == String.class &&
+          value instanceof List<?> elements) {
+        List<String> askedKeys = ContainerUtil.mapNotNull(selector.elements(), element -> element instanceof Choice choice ? choice.key() : null);
+        List<String> chosenKeys = ContainerUtil.mapNotNull(elements, element -> element instanceof Choice choice ? choice.key() : null);
+        return values.withChosenKeys((ModPlanOption<String>)option, askedKeys, chosenKeys);
+      }
+      return with(values, option, value);
+    }
+
+    /** @return the option of the control {@code id}: the option of its id, or the one option of a form of {@link #ofValueRows} */
+    private @NotNull ModPlanOption<?> optionOf(@NotNull String id) {
+      if (!valueRows.isEmpty()) return options.getFirst();
+      ModPlanOption<?> option = ContainerUtil.find(options, o -> o.getId().equals(id));
+      if (option == null) {
+        throw new IllegalArgumentException("Unknown option: " + id);
+      }
+      return option;
+    }
+
+    private static <T> @NotNull ModPlanOptionValues with(@NotNull ModPlanOptionValues optionValues, @NotNull ModPlanOption<T> option,
+                                                         Object value) {
+      T typedValue = option.fromRaw(value);
+      return typedValue == null ? optionValues : optionValues.with(option, typedValue);
+    }
+  }
+
+  /**
+   * An element of a multi-selector in a {@link Form}. The multi-selector binds to a text option, and the option keeps the keys of the
+   * chosen elements, one per line, see {@link ModPlanOptionValues#chosenKeys}.
+   *
+   * @param key           the key of the element in the option
+   * @param text          the text of the element
+   * @param secondaryText the additional text of the element, or null
+   */
+  record Choice(@NotNull @NonNls String key, @NotNull @Nls String text, @Nullable @Nls String secondaryText)
+    implements OptMultiSelector.OptElement {
+    @Override
+    public @NotNull String getText() {
+      return text;
+    }
+
+    @Override
+    public @Nullable String getSecondaryText() {
+      return secondaryText;
+    }
+  }
+
+  /**
+   * A row of a form of {@link Form#ofValueRows}: a checkbox that chooses the key, and an edit box of the value of the key.
+   *
+   * @param key   the key of the row in the option, see {@link ModPlanOptionValues#valueOf}; it has no tab
+   * @param label the label of the checkbox, such as the old name of an element
+   * @param note  the text after the edit box, such as the location of an element; null for none
+   */
+  record ValueRow(@NotNull @NonNls String key, @NotNull @Nls String label, @Nullable @Nls String note) {
+  }
+
+  /**
+   * Where a UI keeps the answers to {@link Form} questions between runs, for example in the settings of the refactoring, see
+   * {@link ModPlanQuestion#storage()}.
+   */
+  interface Storage {
+    /**
+     * @return {@code optionValues} with the remembered values of the options that this storage keeps
+     */
+    @NotNull ModPlanOptionValues load(@NotNull ModPlanOptionValues optionValues);
+
+    /**
+     * Remembers the values of the options that this storage keeps.
+     *
+     * @param answers the answers of the user, after OK
+     */
+    void store(@NotNull ModPlanOptionValues answers);
+
+    /**
+     * @return the storage that starts with every one of {@code keys} chosen in {@code option}, such as the start values of a multi-selector
+     * of a fallback form. It remembers nothing between runs.
+     */
+    static @NotNull Storage chooseAll(@NotNull ModPlanOption<String> option, @NotNull List<String> keys) {
+      List<String> allKeys = List.copyOf(keys);
+      return new Storage() {
+        @Override
+        public @NotNull ModPlanOptionValues load(@NotNull ModPlanOptionValues optionValues) {
+          return optionValues.withChosenKeys(option, allKeys, allKeys);
+        }
+
+        @Override
+        public void store(@NotNull ModPlanOptionValues answers) {
+        }
+      };
+    }
+  }
+
+  /**
+   * A question that a language asks with its own UI. The answers are values of {@link #options()}: a headless caller sets them
+   * up front instead.
+   * <p>
+   * <b>Do not keep a live PSI element in a question.</b> A question is created in a read action of a {@link ModPlanChain} and asked later
+   * on the EDT, after the read action ends. A write action can change PSI while the dialog is open. A {@code ModCommand} can keep the
+   * question long after the run. So an element that the question keeps can become invalid, or keep a whole file in memory.
+   * <ul>
+   *   <li>Keep the data of the question: the texts, the names and the keys that the dialog shows and the answer holds.</li>
+   *   <li>Keep an element only as a {@link SymbolPointer} or a {@link com.intellij.psi.SmartPsiElementPointer}, and get the
+   *   element again in {@link #ask}. It can be gone: then {@link #ask} returns null.</li>
+   *   <li>This also applies to a lambda or an inner class of the question, and to the objects that they capture, such as a
+   *   {@code UsageInfo} or a {@code PsiMethod}.</li>
+   * </ul>
+   */
+  non-sealed interface Custom extends ModPlanQuestion {
+    /** The id of the {@link OptCustom} that stands for a custom question in {@link ModPlanQuestion#askCommand}. */
+    @ApiStatus.Internal
+    @NonNls String COMPONENT_ID = "modPlan.question";
+
+    /** The bindId of the question in the dialog of a custom question: its value is the {@link Custom} itself. */
+    @ApiStatus.Internal
+    @NonNls String QUESTION_BIND_ID = "question";
+
+    /**
+     * The bindId of the answers in the dialog of a custom question: its value is {@link ModPlanOptionValues}, and the answer sets it whole.
+     */
+    @ApiStatus.Internal
+    @NonNls String ANSWERS_BIND_ID = "answers";
+
+    /**
+     * @return the options this question answers
+     */
+    @NotNull @Unmodifiable List<ModPlanOption<?>> options();
+
+    /**
+     * Override it for a question whose options other questions answer too, such as the subset of the overriding methods of one method in
+     * a list of all the chosen ones.
+     *
+     * @return by default, whether the question has options and all of them have explicit values
+     */
+    @Override
+    default boolean isAnswered(@NotNull ModPlanOptionValues currentValues) {
+      List<ModPlanOption<?>> answeredOptions = options();
+      return !answeredOptions.isEmpty() && ContainerUtil.and(answeredOptions, currentValues::has);
+    }
+
+    /**
+     * Shows the UI of the question.
+     *
+     * @param currentValues the answers known so far
+     * @return {@code currentValues} with the answers to {@link #options()}; null if the user cancelled the refactoring
+     */
+    @RequiresEdt
+    @Nullable ModPlanOptionValues ask(@NotNull Project project, @NotNull ModPlanOptionValues currentValues);
+
+    /**
+     * A client without the Swing UI of {@link #ask}, such as LSP, shows this form instead. Batch execution takes the current values.
+     * The form starts with the values that its {@link Form#storage() storage} loads; the request gets them only after the user accepts
+     * the form.
+     *
+     * @return the form of some or all of {@link #options()}; null if such a client takes the current values
+     */
+    default @Nullable Form fallback() {
+      return null;
+    }
+  }
+}

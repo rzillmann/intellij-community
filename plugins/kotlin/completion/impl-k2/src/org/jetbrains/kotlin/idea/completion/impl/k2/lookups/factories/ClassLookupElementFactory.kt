@@ -7,14 +7,16 @@ import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import kotlinx.serialization.Serializable
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.renderer.render
-import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource.WITH_SHORT_NAMES
+import org.jetbrains.kotlin.analysis.api.rendering.KaRenderer
+import org.jetbrains.kotlin.analysis.api.rendering.renderToString
 import org.jetbrains.kotlin.analysis.api.signatures.asSignature
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSamConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.importableFqName
 import org.jetbrains.kotlin.analysis.api.symbols.nameOrAnonymous
 import org.jetbrains.kotlin.analysis.api.types.KaStarTypeProjection
@@ -22,6 +24,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaTypeArgumentWithVariance
 import org.jetbrains.kotlin.analysis.api.types.KaTypeProjection
 import org.jetbrains.kotlin.analysis.api.types.defaultType
 import org.jetbrains.kotlin.analysis.api.types.lowerBoundIfFlexible
+import org.jetbrains.kotlin.analysis.api.types.symbol
 import org.jetbrains.kotlin.analysis.api.types.upperBoundIfFlexible
 import org.jetbrains.kotlin.idea.KotlinIcons
 import org.jetbrains.kotlin.idea.base.analysis.withRootPrefixIfNeeded
@@ -43,13 +46,19 @@ import org.jetbrains.kotlin.idea.completion.impl.k2.lookups.withClassifierSymbol
 import org.jetbrains.kotlin.idea.completion.impl.k2.weighers.KindWeigher.isConstructorCall
 import org.jetbrains.kotlin.idea.completion.impl.k2.weighers.TrailingLambdaWeigher.hasTrailingLambda
 import org.jetbrains.kotlin.idea.util.realName
+import org.jetbrains.kotlin.idea.util.withQualifiedNames
+import org.jetbrains.kotlin.idea.util.withShortNames
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.renderer.render
-import org.jetbrains.kotlin.types.Variance
 
 internal object ClassLookupElementFactory {
+
+    private fun KaClassLikeSymbol.isObjectSymbol(): Boolean = when (this) {
+        is KaTypeAliasSymbol -> expandedType.symbol?.isObjectSymbol() == true
+        is KaClassSymbol -> classKind.isObject
+    }
 
     context(_: KaSession)
     fun createLookup(
@@ -58,7 +67,8 @@ internal object ClassLookupElementFactory {
         aliasName: Name? = null,
     ): LookupElementBuilder {
         val name = aliasName ?: symbol.nameOrAnonymous
-        return LookupElementBuilder.create(ClassifierLookupObject(name, importingStrategy), name.asString())
+        val lookupObject = ClassifierLookupObject(name, importingStrategy, symbol.isObjectSymbol())
+        return LookupElementBuilder.create(lookupObject, name.asString())
             .withInsertHandler(ClassifierInsertionHandler)
             .withTailText(TailTextProvider.getTailText(symbol, useFqnAsTailText = aliasName != null), true)
             .let { withClassifierSymbolInfo(symbol, it) }
@@ -79,15 +89,14 @@ internal object ClassLookupElementFactory {
         val renderedFullTypeArgs = typeArguments?.takeIf { hasTypeArguments }?.joinToString(", ", "<", ">") {
             when (it) {
                 is KaStarTypeProjection -> "Any?"
-                is KaTypeArgumentWithVariance -> it.type.upperBoundIfFlexible().render(position = Variance.INVARIANT)
+                is KaTypeArgumentWithVariance -> KaRenderer.withQualifiedNames.renderToString(it.type.upperBoundIfFlexible())
             }
         }
 
         val renderedShortTypeArgs = typeArguments?.takeIf { hasTypeArguments }?.joinToString(", ", "<", ">") {
             when (it) {
                 is KaStarTypeProjection -> "Any?"
-                is KaTypeArgumentWithVariance -> it.type.upperBoundIfFlexible()
-                    .render(renderer = WITH_SHORT_NAMES, position = Variance.INVARIANT)
+                is KaTypeArgumentWithVariance -> KaRenderer.withShortNames.renderToString(it.type.upperBoundIfFlexible())
             }
         }
 
@@ -179,9 +188,7 @@ internal object ClassLookupElementFactory {
             " {...} "
         } else {
             samFunction.valueParameters.joinToString(prefix = " { ", postfix = " -> ... } ") {
-                val renderedType = it.returnType
-                    .lowerBoundIfFlexible()
-                    .render(renderer = WITH_SHORT_NAMES, position = Variance.INVARIANT)
+                val renderedType = KaRenderer.withShortNames.renderToString(it.returnType.lowerBoundIfFlexible())
                 it.realName?.asString() ?: renderedType
             }
         }
@@ -229,7 +236,8 @@ internal object ClassLookupElementFactory {
 @Serializable
 internal data class ClassifierLookupObject(
     @Serializable(with = KotlinNameSerializer::class) override val shortName: Name,
-    val importingStrategy: ImportStrategy
+    val importingStrategy: ImportStrategy,
+    val isObject: Boolean,
 ) : KotlinLookupObject
 
 @Serializable

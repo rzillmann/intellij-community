@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -39,45 +40,15 @@ jvm_library(
         "//platform/util:util-ui",
         "//platform/platform-impl/rpc",
         "//platform/lang-impl",
-    ],
-)
-
-jvm_library(
-    name = "backend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.ide.nonModalWelcomeScreen.backend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":backend",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/non-modal-welcome-screen:non-modal-welcome-screen_test_lib",
-        "//platform/kernel/rpc.backend:rpc.backend_test_lib",
-        "//platform/project/shared:project_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/ide-core-impl:ide-core-impl_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/platform-impl/rpc:rpc_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
+        "//platform/analysis-api:analysis",
     ],
 )
 ### auto-generated section `build intellij.platform.ide.nonModalWelcomeScreen.backend` end
 
 ### auto-generated section `iml intellij.platform.ide.nonModalWelcomeScreen.backend` start
-exports_files(
-    [
-        "intellij.platform.ide.nonModalWelcomeScreen.backend.iml",
-        "resources/intellij.platform.ide.nonModalWelcomeScreen.backend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.ide.nonModalWelcomeScreen.backend",
+    descriptors = ["resources/intellij.platform.ide.nonModalWelcomeScreen.backend.xml"],
+    target = "backend",
 )
 ### auto-generated section `iml intellij.platform.ide.nonModalWelcomeScreen.backend` end

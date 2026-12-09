@@ -11,7 +11,6 @@
     <module name="intellij.libraries.commons.compress"/>
     <module name="intellij.libraries.commons.io"/>
     <module name="intellij.libraries.fastutil"/>
-    <module name="intellij.libraries.http.client"/>
     <module name="intellij.libraries.jackson"/>
     <module name="intellij.libraries.jackson.databind"/>
     <module name="intellij.libraries.jackson3"/>
@@ -35,7 +34,6 @@
     <module name="intellij.platform.backend.workspace"/>
     <module name="intellij.platform.bazel.runfiles"/>
     <module name="intellij.platform.buildScripts.downloader"/>
-    <module name="intellij.platform.buildView"/>
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.codeStyle.impl"/>
     <module name="intellij.platform.concurrency"/>
@@ -49,13 +47,15 @@
     <module name="intellij.platform.diagnostic.telemetry"/>
     <module name="intellij.platform.editor.ex"/>
     <module name="intellij.platform.editor.ui"/>
+    <module name="intellij.platform.eel.impl"/>
+    <module name="intellij.platform.eel.impl.base"/>
+    <module name="intellij.platform.eel.nioFs.impl"/>
     <module name="intellij.platform.eel.provider"/>
     <module name="intellij.platform.execution"/>
     <module name="intellij.platform.execution.impl"/>
     <module name="intellij.platform.foldings"/>
     <module name="intellij.platform.ide"/>
     <module name="intellij.platform.ide.bootstrap"/>
-    <module name="intellij.platform.ide.bootstrap.kernel"/>
     <module name="intellij.platform.ide.codeinsight.inline"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.core.impl"/>
@@ -78,12 +78,15 @@
     <module name="intellij.platform.projectModel.impl"/>
     <module name="intellij.platform.refactoring"/>
     <module name="intellij.platform.runtime.product"/>
+    <module name="intellij.platform.searchEverywhere"/>
     <module name="intellij.platform.serviceContainer"/>
+    <module name="intellij.platform.settings.v2.shared"/>
     <module name="intellij.platform.syntax"/>
     <module name="intellij.platform.syntax.psi"/>
     <module name="intellij.platform.syntax.util"/>
     <module name="intellij.platform.usageView"/>
     <module name="intellij.platform.usageView.impl"/>
+    <module name="intellij.platform.util.annotations"/>
     <module name="intellij.platform.util.coroutines"/>
     <module name="intellij.platform.util.ex"/>
     <module name="intellij.platform.util.ui"/>
@@ -138,6 +141,8 @@
     <!-- chain: moduleSet platform.testFrameworks.core -->
     <module name="intellij.platform.testFramework.core"/>
     <!-- chain: moduleSet platform.testFrameworks.core -->
+    <module name="intellij.platform.testFramework.eelJava"/>
+    <!-- chain: moduleSet platform.testFrameworks.core -->
     <module name="intellij.platform.testFramework.impl"/>
     <!-- chain: moduleSet platform.testFrameworks.core -->
     <module name="intellij.platform.testFramework.teamCity"/>
@@ -148,6 +153,8 @@
     <module name="intellij.platform.testFramework.junit5"/>
     <!-- chain: moduleSet platform.testFrameworks.junit5 -->
     <module name="intellij.platform.testFramework.junit5.codeInsight"/>
+    <!-- chain: moduleSet platform.testFrameworks.junit5 -->
+    <module name="intellij.platform.testFramework.junit5.eel"/>
     <!-- chain: moduleSet platform.testFrameworks.junit5 -->
     <module name="intellij.platform.testFramework.junit5.eel.tests"/>
     <!-- chain: moduleSet platform.testFrameworks.junit5 -->
@@ -175,7 +182,7 @@
   <content>
     <!-- chain: direct -->
     <module name="intellij.libraries.assertj.core"/>
-    <!-- chain: intellij.platform.testFramework.core -> intellij.libraries.opentest4j -->
+    <!-- chain: intellij.libraries.junit6 -> intellij.libraries.opentest4j -->
     <module name="intellij.libraries.opentest4j"/>
     <!-- chain: intellij.tools.ide.starter -> intellij.libraries.qodana.sarif -->
     <module name="intellij.libraries.qodana.sarif"/>

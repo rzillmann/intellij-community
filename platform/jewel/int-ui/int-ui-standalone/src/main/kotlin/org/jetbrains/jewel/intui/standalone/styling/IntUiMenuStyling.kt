@@ -53,7 +53,7 @@ public fun MenuItemColors.Companion.light(
     background: Color = IntUiLightTheme.colors.gray(14),
     backgroundDisabled: Color = IntUiLightTheme.colors.gray(14),
     backgroundFocused: Color = IntUiLightTheme.colors.blue(11),
-    backgroundPressed: Color = background,
+    backgroundPressed: Color = backgroundFocused,
     backgroundHovered: Color = backgroundFocused,
     content: Color = IntUiLightTheme.colors.gray(1),
     contentDisabled: Color = IntUiLightTheme.colors.gray(8),
@@ -101,7 +101,7 @@ public fun MenuItemColors.Companion.dark(
     background: Color = IntUiDarkTheme.colors.gray(2),
     backgroundDisabled: Color = IntUiDarkTheme.colors.gray(2),
     backgroundFocused: Color = IntUiDarkTheme.colors.blue(2),
-    backgroundPressed: Color = background,
+    backgroundPressed: Color = backgroundFocused,
     backgroundHovered: Color = backgroundFocused,
     content: Color = IntUiDarkTheme.colors.gray(12),
     contentDisabled: Color = IntUiDarkTheme.colors.gray(7),
@@ -194,7 +194,7 @@ public fun MenuItemMetrics.Companion.defaults(
     )
 
 /** Creates an Int UI default [SubmenuMetrics] with the provided parameters. */
-public fun SubmenuMetrics.Companion.defaults(offset: DpOffset = DpOffset(0.dp, (-8).dp)): SubmenuMetrics =
+public fun SubmenuMetrics.Companion.defaults(offset: DpOffset = DpOffset(2.dp, (-7).dp)): SubmenuMetrics =
     SubmenuMetrics(offset)
 
 /** Creates an Int UI default [MenuIcons] with the provided parameters. */

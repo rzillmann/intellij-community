@@ -20,6 +20,7 @@ import com.intellij.ide.plugins.IdeaPluginDescriptorImplKt;
 import com.intellij.ide.plugins.PluginManagerCore;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ExitStarter;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.WriteAction;
@@ -49,7 +50,6 @@ import org.apache.commons.lang3.ClassUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.SwingUtilities;
 import java.awt.IllegalComponentStateException;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
@@ -127,10 +127,7 @@ public class Invoker implements InvokerMBean {
 
   @Override
   public void exit() {
-    SwingUtilities.invokeLater(() -> {
-      var app = ApplicationManager.getApplication();
-      app.invokeLater(() -> app.exit(true, true, false), ModalityState.current());
-    });
+    ExitStarter.forceExitApplication("Driver requested exit", false);
   }
 
   @Override
@@ -168,24 +165,16 @@ public class Invoker implements InvokerMBean {
 
     if (call.getDispatcher() == OnDispatcher.EDT) {
       Object[] res = new Object[1];
-      ModalityState[] modalityState = new ModalityState[1];
-      try {
-        SwingUtilities.invokeAndWait(() -> {
-          modalityState[0] = ModalityState.current();
-        });
-      }
-      catch (Throwable e) {
-        throw new RuntimeException(e);
-      }
       Application app = ApplicationManager.getApplication();
       Runnable runnable = () -> {
         res[0] = withSemantics(call, () -> invokeMethod(callTarget, instance, transformedArgs));
       };
+      ModalityState modalityState = call.getLockSemantics() == LockSemantics.WRITE_ACTION ? ModalityState.nonModal() : ModalityState.any();
       if (call.getLockSemantics() == LockSemantics.NO_LOCK && app instanceof ApplicationEx applicationEx) {
-        applicationEx.invokeAndWaitRelaxed(runnable, modalityState[0]);
+        applicationEx.invokeAndWaitRelaxed(runnable, modalityState);
       }
       else {
-        app.invokeAndWait(runnable, modalityState[0]);
+        app.invokeAndWait(runnable, modalityState);
       }
       result = res[0];
     }
@@ -308,7 +297,7 @@ public class Invoker implements InvokerMBean {
       }
       case READ_ACTION -> {
         if (call.getDispatcher() == OnDispatcher.EDT) {
-          return WriteIntentReadAction.compute((Computable<Object>)() -> call(call, supplier));
+          return WriteIntentReadAction.compute(() -> call(call, supplier));
         }
         else {
           return ReadAction.compute(() -> call(call, supplier));

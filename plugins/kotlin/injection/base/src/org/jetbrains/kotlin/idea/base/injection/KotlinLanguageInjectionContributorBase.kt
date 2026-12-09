@@ -24,11 +24,10 @@ import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiReference
 import com.intellij.psi.search.LocalSearchScope
 import com.intellij.psi.search.searches.ReferencesSearch
-import com.intellij.psi.util.CachedValue
 import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.util.asSafely
+import com.intellij.util.containers.ContainerUtil
 import org.intellij.plugins.intelliLang.Configuration
 import org.intellij.plugins.intelliLang.inject.LanguageInjectionSupport
 import org.intellij.plugins.intelliLang.inject.TemporaryPlacesRegistry
@@ -60,13 +59,12 @@ import org.jetbrains.kotlin.lexer.KtSingleValueToken
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
-import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtConstructorCalleeExpression
 import org.jetbrains.kotlin.psi.KtContainerNode
@@ -77,7 +75,6 @@ import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
-import org.jetbrains.kotlin.psi.KtLiteralStringTemplateEntry
 import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
@@ -94,8 +91,6 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.calls.util.getCalleeExpressionIfAny
 import org.jetbrains.kotlin.types.expressions.OperatorConventions
 import org.jetbrains.kotlin.util.match
-import org.jetbrains.kotlin.utils.addIfNotNull
-import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import com.intellij.lang.injection.general.Injection as GeneralInjection
 
 @ApiStatus.Internal
@@ -103,7 +98,7 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
     // Abstract variables and functions are front-end dependent (K1 or K2).
     abstract val kotlinSupport: KotlinLanguageInjectionSupportBase?
 
-    abstract fun KtCallExpression.hasCallableId(packageName: FqName, callableName: Name): Boolean
+    abstract fun KtCallExpression.trimIndentHandler(): IndentHandler?
 
     abstract fun resolveReference(reference: PsiReference): PsiElement?
 
@@ -114,11 +109,6 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
     abstract fun injectionInfoByExtensionReceiverParameter(callableDeclaration: KtCallableDeclaration): InjectionInfo?
 
     private val absentKotlinInjection: BaseInjection = BaseInjection("ABSENT_KOTLIN_BASE_INJECTION")
-
-    companion object {
-        private val trimIndentName = Name.identifier("trimIndent")
-        private val trimMarginName = Name.identifier("trimMargin")
-    }
 
     private data class KotlinCachedInjection(val modificationCount: Long, val baseInjection: BaseInjection)
 
@@ -192,7 +182,7 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
 
         val languageInjectionHost = when (host) {
             is PsiLanguageInjectionHost -> host
-            is KtBinaryExpression -> flattenBinaryExpression(host).firstIsInstanceOrNull<PsiLanguageInjectionHost>()
+            is KtBinaryExpression -> flattenBinaryExpression(host).firstNotNullOfOrNull { it as? PsiLanguageInjectionHost }
             else -> null
         } ?: return null
 
@@ -212,18 +202,10 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
     private fun unwrapTrims(ktHost: KtElement): KtElement {
         if (!Registry.`is`("kotlin.injection.handle.trimindent", true)) return ktHost
         val dotQualifiedExpression = ktHost.parent as? KtDotQualifiedExpression ?: return ktHost
-        val callExpression = dotQualifiedExpression.selectorExpression.asSafely<KtCallExpression>() ?: return ktHost
-        if (callExpression.hasCallableId(StandardClassIds.BASE_TEXT_PACKAGE, trimIndentName)) {
-            ktHost.indentHandler = TrimIndentHandler()
-            return dotQualifiedExpression
-        }
-        if (callExpression.hasCallableId(StandardClassIds.BASE_TEXT_PACKAGE, trimMarginName)) {
-            val marginChar = callExpression.valueArguments.getOrNull(0)?.getArgumentExpression().asSafely<KtStringTemplateExpression>()
-                ?.entries?.singleOrNull()?.asSafely<KtLiteralStringTemplateEntry>()?.text ?: "|"
-            ktHost.indentHandler = TrimIndentHandler(marginChar)
-            return dotQualifiedExpression
-        }
-        return ktHost
+        val callExpression = dotQualifiedExpression.selectorExpression as? KtCallExpression ?: return ktHost
+        val indentHandler = callExpression.trimIndentHandler() ?: return ktHost
+        ktHost.indentHandler = indentHandler
+        return dotQualifiedExpression
     }
 
     private fun findInjectionInfo(place: KtElement, containingFile: PsiFile, configuration: Configuration, originalHost: Boolean = true): InjectionInfo? {
@@ -323,7 +305,7 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
 
         val searchScope = LocalSearchScope(arrayOf(containingFile), "", true)
         val targetProperty = getTargetProperty(ktProperty, containingFile)
-        return ReferencesSearch.search(targetProperty, searchScope).asIterable().asSequence().mapNotNull { psiReference ->
+        return ReferencesSearch.search(targetProperty, searchScope).mapNotNull { psiReference ->
             val element = psiReference.element as? KtElement ?: return@mapNotNull null
             findInjectionInfo(element, containingFile, configuration, false)
         }.firstOrNull()
@@ -338,7 +320,8 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
     protected open fun getTargetProperty(ktProperty: KtProperty, containingFile: PsiFile): KtProperty = ktProperty
 
     private tailrec fun injectWithCall(host: KtElement, configuration: Configuration): InjectionInfo? {
-        val argument = getArgument(host) ?: return null
+        val deparenthesized = (host.deparenthesized() as? KtParenthesizedExpression)?.parent as? KtElement ?: host
+        val argument = getArgument(deparenthesized) ?: return null
         val callExpression = PsiTreeUtil.getParentOfType(argument, KtCallElement::class.java) ?: return null
 
         if (getCallableShortName(callExpression) == "arrayOf") {
@@ -357,7 +340,16 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
 
         for (reference in callee.references) {
             ProgressManager.checkCanceled()
-            when (val resolvedTo = resolveReference(reference)) {
+            val resolveReference = resolveReference(reference)
+            when (val resolvedTo = resolveReference) {
+                is PsiClass -> {
+                    val constructors = resolvedTo.constructors
+                    for (constructor in constructors) {
+                        injectionForJavaMethod(argument, constructor, configuration)
+                            ?.let { return it }
+                    }
+                }
+
                 is PsiMethod ->
                     injectionForJavaMethod(argument, resolvedTo, configuration)
                         ?.let { return it }
@@ -474,11 +466,13 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
         return callee as? KtSimpleNameExpression
     }
 
-    private fun getArgument(host: KtElement): KtValueArgument? = when (val parent = host.parent) {
-        is KtValueArgument -> parent
-        is KtCollectionLiteralExpression, is KtCallElement -> parent.parent as? KtValueArgument
-        else -> null
-    }
+    private fun getArgument(host: KtElement): KtValueArgument? =
+        PsiTreeUtil.getParentOfType(
+            /* element = */ host,
+            /* aClass = */ KtValueArgument::class.java,
+            /* strict = */ false,
+            /* ...stopAt = */ KtBlockExpression::class.java
+        )
 
     private tailrec fun injectInAnnotationCall(host: KtElement, configuration: Configuration): InjectionInfo? {
         val argument = getArgument(host) ?: return null
@@ -622,14 +616,14 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
         }
     }
 
-    private fun getInjectableTargetCallableNames(project: Project): CachedValue<Set<String>> =
-        CachedValuesManager.getManager(project).createCachedValue {
+    private fun getInjectableTargetCallableNames(project: Project): Set<String> =
+        CachedValuesManager.getManager(project).getCachedValue(project) {
             calculateInjectableTargetCallableNames(project)
         }
 
     private fun fastCheckInjectionsExists(
         callableName: String, project: Project
-    ): Boolean = callableName in getInjectableTargetCallableNames(project).value
+    ): Boolean = callableName in getInjectableTargetCallableNames(project)
 
     private fun getCallableShortName(annotationEntry: KtCallElement): String? {
         val referencedName = getNameReference(annotationEntry.calleeExpression)?.getReferencedName() ?: return null
@@ -676,16 +670,16 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
                         for (item in namePatternCondition.valuePattern.condition.conditions) {
                             val condition = item as? ValuePatternCondition<*> ?: continue
                             condition.values.forEach {
-                                methodNames.addIfNotNull(it as? String)
+                                ContainerUtil.addIfNotNull(methodNames, it as? String)
                             }
                         }
                     }
                 }
                 "definedInClass" -> {
                     val psiClassNamePatternCondition =
-                        conditionPlus.valuePattern.condition.conditions.firstIsInstanceOrNull<PsiClassNamePatternCondition>() ?: return
+                        conditionPlus.valuePattern.condition.conditions.firstNotNullOfOrNull { it as? PsiClassNamePatternCondition } ?: return
                     val valuePatternCondition =
-                        psiClassNamePatternCondition.namePattern.condition.conditions.firstIsInstanceOrNull<ValuePatternCondition<String>>()
+                        psiClassNamePatternCondition.namePattern.condition.conditions.filterIsInstance<ValuePatternCondition<String>>().firstOrNull()
                             ?: return
                     valuePatternCondition.values.forEach { classNames.add(StringUtilRt.getShortName(it)) }
                 }
@@ -706,13 +700,14 @@ abstract class KotlinLanguageInjectionContributorBase : LanguageInjectionContrib
 }
 
 internal fun isSupportedElement(context: KtElement): Boolean {
+    val isValidHost = context is KtStringTemplateExpression && context.isValidHost
+    val isPlus = context is KtBinaryExpression && context.operationTokenOrNull == KtTokens.PLUS
+    val isInBinaryExpression = context.parent?.parent is KtBinaryExpression
+    if (!isValidHost && !isPlus && !isInBinaryExpression) return false
     if (context.parent?.isStandardConcatenationExpression() != false) return false // we will handle the top concatenation only, will not handle KtFile-s
-    if (context is KtStringTemplateExpression && context.isValidHost) return true
+    if (isValidHost) return true
     if (context.isStandardConcatenationExpression()) return true
-    if (context.parent.parent is KtBinaryExpression) {
-        return true
-    }
-    return false
+    return isInBinaryExpression
 }
 
 internal var KtElement.indentHandler: IndentHandler? by UserDataProperty(

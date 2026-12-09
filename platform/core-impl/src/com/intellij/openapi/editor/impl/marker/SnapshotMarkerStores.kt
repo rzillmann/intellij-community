@@ -2,149 +2,179 @@
 package com.intellij.openapi.editor.impl.marker
 
 import com.intellij.openapi.editor.ex.DocumentOp
-import com.intellij.openapi.editor.ex.DocumentSnapshot
 import com.intellij.openapi.editor.ex.DocumentPatch
+import com.intellij.openapi.editor.ex.DocumentSnapshot
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore.CapturedRoot
+import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore.CurrentRootCache
 import com.intellij.util.containers.ContainerUtil
-import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.annotations.TestOnly
 
 /**
  * Applies each [DocumentOp] to all marker roots for one document.
  *
  * The registry holds each active store strongly. This ownership ensures that every active store receives each document operation.
  * A store registers itself during construction. [SnapshotMarkerRootStore.dispose] removes the store from this registry.
+ *
+ * Its monitor guards validation and publication. Tree transformations run outside the monitor.
  */
-@ApiStatus.Internal
 class SnapshotMarkerStores {
-  private val stores: MutableList<SnapshotMarkerRootStore> = ContainerUtil.createEmptyCOWList()
+  private val registrations: MutableList<CurrentRootCache> = ContainerUtil.createEmptyCOWList()
+  private var storeVersion: Long = 0
 
-  internal fun register(store: SnapshotMarkerRootStore) {
-    stores.add(store)
-  }
+  /** The commit gate guards this flag. A lookup must not fill a slot while publication changes the current snapshot. */
+  internal var isPublishing: Boolean = false
+    private set
 
-  internal fun unregister(store: SnapshotMarkerRootStore) {
-    stores.remove(store)
-  }
-
-  fun applyOp(beforeSnapshot: DocumentSnapshot, op: DocumentOp): DocumentSnapshot {
-    val capturedRoots = captureRoots(beforeSnapshot)
-    val afterSnapshot = beforeSnapshot.applyOp(op)
-    if (afterSnapshot === beforeSnapshot) return afterSnapshot
-
-    return additionalApply(op, beforeSnapshot, afterSnapshot, capturedRoots)
-  }
-
-  fun applyPatch(beforeSnapshot: DocumentSnapshot, patch: DocumentPatch): DocumentSnapshot {
-    val capturedRoots = captureRoots(beforeSnapshot)
-    val afterSnapshot = applyPatch0(beforeSnapshot, patch)
-    if (afterSnapshot === beforeSnapshot) return afterSnapshot
-
-    return additionalApply(patch, beforeSnapshot, afterSnapshot, capturedRoots)
-  }
-
-  fun applyPatch0(beforeSnapshot: DocumentSnapshot, patch: DocumentPatch): DocumentSnapshot {
-    var snapshot = beforeSnapshot
-    for (op in patch.ops()) {
-      snapshot = snapshot.applyOp(op)
-    }
-    return snapshot
-  }
-
-  private fun additionalApply(
-    op: DocumentOp,
-    beforeSnapshot: DocumentSnapshot,
-    afterSnapshot: DocumentSnapshot,
-    capturedRoots: List<CapturedRoot>,
-  ): DocumentSnapshot {
-    if (op is DocumentPatch) {
-      validatePatch(beforeSnapshot, afterSnapshot, op)
-      for (i in capturedRoots.indices) {
-        val it = capturedRoots[i]
-        it.store.applyPatch(it.root, beforeSnapshot, afterSnapshot, op)
-      }
-    }
-    else {
-      require(beforeSnapshot.text() === afterSnapshot.text()) {
-        "Snapshots must share the same text instance, but op: $op corrupted the text"
-      }
-      for (i in capturedRoots.indices) {
-        val it = capturedRoots[i]
-        it.store.inherit(it.root, afterSnapshot)
-      }
-    }
-    return afterSnapshot
-  }
-
-  private fun additionalApply(
-    patch: DocumentPatch,
-    beforeSnapshot: DocumentSnapshot,
-    afterSnapshot: DocumentSnapshot,
-    capturedRoots: List<CapturedRoot>,
-  ): DocumentSnapshot {
-    if (patch is DocumentPatch) {
-      validatePatch(beforeSnapshot, afterSnapshot, patch)
-      for (i in capturedRoots.indices) {
-        val it = capturedRoots[i]
-        it.store.applyPatch(it.root, beforeSnapshot, afterSnapshot, patch)
-      }
-    }
-    else {
-      require(beforeSnapshot.text() === afterSnapshot.text()) {
-        "Snapshots must share the same text instance, but op: $patch corrupted the text"
-      }
-      for (i in capturedRoots.indices) {
-        val it = capturedRoots[i]
-        it.store.inherit(it.root, afterSnapshot)
-      }
-    }
-    return afterSnapshot
-  }
-
-  fun mergeMarkerRoots(markerSnapshot: DocumentSnapshot, metadataSnapshot: DocumentSnapshot): DocumentSnapshot {
-    SnapshotMarkerEngineImpl.processQueue()
-    if (markerSnapshot === metadataSnapshot) return metadataSnapshot
-
-    val relevantStores = stores.filter { it.containsSnapshot(markerSnapshot) || it.containsSnapshot(metadataSnapshot) }
-    if (relevantStores.isEmpty()) {
-      return metadataSnapshot
+  /**
+   * Registers [store] for document changes and returns an empty cache for its current root.
+   * The registry holds both strongly until [unregister] removes them.
+   */
+  internal fun register(store: SnapshotMarkerRootStore<*>): CurrentRootCache =
+    synchronized(this) {
+      val cache = CurrentRootCache(store)
+      registrations.add(cache)
+      storeVersion++
+      cache
     }
 
-    val mergedSnapshot = metadataSnapshot.copyWithNewIdentity()
-    relevantStores.forEach { it.merge(markerSnapshot, metadataSnapshot, mergedSnapshot) }
-    return mergedSnapshot
+  /**
+   * Removes [store] and clears its cache for the current root under this registry's monitor.
+   * Commit attempts that captured the previous registration state must retry.
+   */
+  internal fun unregister(store: SnapshotMarkerRootStore<*>) {
+    synchronized(this) {
+      val cache = registrations.firstOrNull { it.store === store }
+      if (cache != null) {
+        registrations.remove(cache)
+        cache.state = null
+      }
+      storeVersion++
+    }
   }
 
   /**
-   * Captures immutable roots before [applyOp] creates the next snapshot.
-   * This boundary prevents a marker created during the operation from entering the new snapshot.
+   * Updates registered roots from [beforeSnapshot] to [afterSnapshot] for tests, with retries when a commit fails.
+   * A `null` [patch] carries roots and pending notifications forward. Both snapshots must then share the same text instance.
+   * Identical snapshot instances need no update. This method leaves publication of the document snapshot to the caller.
    */
-  private fun captureRoots(snapshot: DocumentSnapshot): List<CapturedRoot> {
-    SnapshotMarkerEngineImpl.processQueue()
-    val result = ArrayList<CapturedRoot>(stores.size)
-    stores.forEach { store ->
-      val capturedRoot = store.captureRoot(snapshot)?.let { CapturedRoot(store, it) }
-      if (capturedRoot != null) {
-        result.add(capturedRoot)
+  @TestOnly
+  fun applyPatch(beforeSnapshot: DocumentSnapshot, afterSnapshot: DocumentSnapshot, patch: DocumentPatch?) {
+    if (afterSnapshot === beforeSnapshot) return
+    while (true) {
+      if (tryCommit(beforeSnapshot, afterSnapshot, patch, isCurrent = { true }, publish = {})) return
+    }
+  }
+
+  /** Applies [patch] to [beforeSnapshot], updates all registered roots, and returns the resulting snapshot. */
+  @TestOnly
+  fun applyPatch(beforeSnapshot: DocumentSnapshot, patch: DocumentPatch): DocumentSnapshot {
+    var afterSnapshot = beforeSnapshot
+    for (op in patch.ops()) {
+      afterSnapshot = afterSnapshot.applyOp(op)
+    }
+    applyPatch(beforeSnapshot, afterSnapshot, patch)
+    return afterSnapshot
+  }
+
+  /**
+   * Prepares roots for [afterSnapshot] and tries to publish the snapshot.
+   *
+   * Captures roots under this registry's monitor and transforms them outside it.
+   * Under the monitor, it checks [isCurrent], the registered stores, and the captured roots before installing roots and calling [publish].
+   * It clears the caches for current roots before [publish] and fills them afterward for stores whose current snapshot is [afterSnapshot].
+   * A `null` [patch] preserves roots and pending notifications. Both snapshots must then share the same text instance.
+   *
+   * @param isCurrent checks whether the expected document state is still current; runs under this registry's monitor
+   * @param publish makes [afterSnapshot] current after the roots are installed; runs under this registry's monitor
+   * @return `true` after [publish] returns; `false` if the document state, registrations, or captured roots changed
+   * @throws IllegalArgumentException if the patch range or resulting text length is invalid, or a `null` patch changes the text instance
+   */
+  internal fun tryCommit(
+    beforeSnapshot: DocumentSnapshot,
+    afterSnapshot: DocumentSnapshot,
+    patch: DocumentPatch?,
+    isCurrent: () -> Boolean,
+    publish: () -> Unit,
+  ): Boolean {
+    SnapshotMarkerReference.processQueue()
+    val version: Long
+    val capturedRoots: List<CapturedRoot>
+    synchronized(this) {
+      version = storeVersion
+      capturedRoots = if (beforeSnapshot === afterSnapshot) {
+        emptyList()
+      }
+      else {
+        registrations.map { it.captureRoot(beforeSnapshot) }
       }
     }
-    return result
-  }
-
-  private fun validatePatch(beforeSnapshot: DocumentSnapshot, afterSnapshot: DocumentSnapshot, patch: DocumentPatch) {
-    val beforeLength = beforeSnapshot.text().length()
-    val afterLength = afterSnapshot.text().length()
-    val startOffset = patch.startOffset()
-    val endOffset = patch.endOffset()
-    require(startOffset >= 0) { "DocumentTextPatch startOffset must be non-negative" }
-    require(endOffset >= startOffset) { "DocumentTextPatch endOffset must not precede startOffset" }
-    require(endOffset <= beforeLength) { "DocumentTextPatch range exceeds before snapshot length" }
-    val expectedLength = beforeLength.toLong() - (endOffset - startOffset) + patch.newFragment().length
-    require(expectedLength == afterLength.toLong()) {
-      "After snapshot length is inconsistent with DocumentTextPatch"
+    if (patch != null) {
+      validateMarkerPatch(patch, beforeSnapshot.text(), afterSnapshot.text())
+      for (i in capturedRoots.indices) {
+        val it = capturedRoots[i]
+        val root = it.root ?: continue
+        it.afterState = it.store.preparePatch(root, beforeSnapshot, afterSnapshot, patch)
+      }
+    }
+    else {
+      require(beforeSnapshot.text() === afterSnapshot.text()) {
+        "Snapshots must share the same text instance, but op corrupted the text"
+      }
+      for (i in capturedRoots.indices) {
+        val captured = capturedRoots[i]
+        captured.afterState = captured.inheritState()
+      }
+    }
+    return synchronized(this) {
+      if (!isCurrent() || storeVersion != version) return false
+      for (i in capturedRoots.indices) {
+        val captured = capturedRoots[i]
+        if (captured.store.root(beforeSnapshot) !== captured.root) return false
+      }
+      for (i in capturedRoots.indices) {
+        val captured = capturedRoots[i]
+        val state = captured.afterState ?: continue
+        captured.afterState = captured.store.installRoot(afterSnapshot, state)
+      }
+      isPublishing = true
+      for (cache in registrations) cache.state = null
+      try {
+        publish()
+      }
+      finally {
+        isPublishing = false
+      }
+      for (i in capturedRoots.indices) {
+        val captured = capturedRoots[i]
+        val state = captured.afterState ?: continue
+        if (captured.store.isCurrentSnapshot(afterSnapshot)) {
+          captured.cache.state = CurrentRootCache.State(afterSnapshot, state.rootReference)
+        }
+      }
+      true
     }
   }
 
-  private class CapturedRoot(
-    val store: SnapshotMarkerRootStore,
-    val root: PMarkerRoot,
-  )
+  /**
+   * Returns a snapshot with metadata from [metadataSnapshot] and marker states from both snapshots.
+   * Each store keeps the states from [markerSnapshot] and adds valid markers found only in [metadataSnapshot].
+   * A store with a root for only one input snapshot keeps that root.
+   *
+   * @return [metadataSnapshot] if the snapshots are identical or no store contains either snapshot; otherwise, a new snapshot
+   */
+  fun mergeMarkerRoots(markerSnapshot: DocumentSnapshot, metadataSnapshot: DocumentSnapshot): DocumentSnapshot {
+    SnapshotMarkerReference.processQueue()
+    if (markerSnapshot === metadataSnapshot) return metadataSnapshot
+
+    val relevantRegistrations = registrations.filter {
+      it.store.containsSnapshot(markerSnapshot) || it.store.containsSnapshot(metadataSnapshot)
+    }
+    if (relevantRegistrations.isEmpty()) {
+      return metadataSnapshot
+    }
+
+    val mergedSnapshot = metadataSnapshot.newInstance()
+    relevantRegistrations.forEach { it.store.merge(markerSnapshot, metadataSnapshot, mergedSnapshot) }
+    return mergedSnapshot
+  }
 }

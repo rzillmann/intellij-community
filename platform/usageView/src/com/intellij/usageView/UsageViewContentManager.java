@@ -2,12 +2,18 @@
 package com.intellij.usageView;
 
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.MessageType;
 import com.intellij.openapi.util.NlsContexts;
+import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.ui.content.Content;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
+import javax.swing.Icon;
 import javax.swing.JComponent;
+import javax.swing.event.HyperlinkListener;
 
 
 public abstract class UsageViewContentManager {
@@ -33,4 +39,16 @@ public abstract class UsageViewContentManager {
 
   @RequiresEdt
   public abstract void closeContent(@NotNull Content usageView);
+
+  /** The Find tool window of the project of this manager. It shows the contents of this manager. */
+  @ApiStatus.Experimental
+  public abstract @NotNull ToolWindow getToolWindow();
+
+  /** Shows a balloon at {@link #getToolWindow()}. */
+  @ApiStatus.Experimental
+  @RequiresEdt
+  public abstract void notifyByBalloon(@NotNull MessageType type,
+                                       @NlsContexts.PopupContent @NotNull String html,
+                                       @Nullable Icon icon,
+                                       @Nullable HyperlinkListener listener);
 }

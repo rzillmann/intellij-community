@@ -1,0 +1,40 @@
+<html>
+<body>
+Reports <code>.compareTo()</code> calls whose result is compared with <code>0</code> using
+<code>==</code> or <code>!=</code> to check for equality. A direct <code>equals()</code> call expresses
+the intent more clearly.
+<p>
+Not all classes have a <code>compareTo()</code> implementation that is consistent with <code>equals()</code>.
+Currently, <code>compareTo()</code> calls on the following class types can be reported:
+<ul>
+  <li><code>java.lang.String</code>
+  <li><code>java.lang.Enum</code>, i.e. all enum classes
+  <li><code>java.lang.Number</code> subclasses, but not <code>java.math.BigDecimal</code>
+  <li><code>java.lang.Character</code>
+  <li><code>java.lang.Boolean</code>
+  <li>Most classes from the <code>java.time</code> package e.g. <code>java.time.LocalTime</code>
+</ul>
+The inspection does not report when the argument may be <code>null</code>, because
+<code>compareTo(null)</code> throws a <code>NullPointerException</code> while <code>equals(null)</code>
+returns <code>false</code>, so the replacement would change behavior.
+<p>
+The quick-fix is available even when nothing is reported,
+so it's always possible to convert <code>compareTo()</code> method call expressions to <code>equals()</code> calls. 
+<p><b>Example:</b></p>
+<pre><code>
+  boolean isSame(String name) {
+    return name.compareTo("value") == 0;
+  }
+</code></pre>
+<p>After the quick-fix is applied:</p>
+<pre><code>
+  boolean isSame(String name) {
+    return name.equals("value");
+  }
+</code></pre>
+<!-- tooltip end -->
+<p>
+  <small>New in 2027.1</small>
+</p>
+</body>
+</html>

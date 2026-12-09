@@ -2,6 +2,7 @@
 
 package org.jetbrains.kotlin.idea.core.script.script
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.execution.CantRunException
 import com.intellij.execution.CommonJavaRunConfigurationParameters
 import com.intellij.execution.ExecutionBundle
@@ -29,7 +30,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.OrderEnumerator
 import com.intellij.openapi.util.DefaultJDOMExternalizer
 import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiElement
@@ -39,15 +39,15 @@ import com.intellij.util.PathUtil
 import com.intellij.util.lang.JavaVersion
 import org.jdom.Element
 import org.jetbrains.annotations.Nls
+import org.jetbrains.kotlin.ide.kotlinc.AnalyzerKotlincProvider
 import org.jetbrains.kotlin.idea.KotlinRunConfigurationsBundle
-import org.jetbrains.kotlin.idea.base.plugin.artifacts.KotlinArtifacts
+import org.jetbrains.kotlin.idea.base.plugin.artifacts.KotlinArtifactNames
 import org.jetbrains.kotlin.idea.base.projectStructure.RootKindFilter
 import org.jetbrains.kotlin.idea.base.projectStructure.matches
-import org.jetbrains.kotlin.idea.compiler.configuration.KotlinPluginLayout
 import org.jetbrains.kotlin.idea.core.script.configurations.ScriptConfigurationsProviderImpl
-import org.jetbrains.kotlin.idea.core.script.ScriptAfterRunCallbackProvider
-import org.jetbrains.kotlin.idea.run.KotlinRunConfiguration
 import org.jetbrains.kotlin.idea.core.script.script.KotlinStandaloneScriptRunConfigurationProducer.Companion.pathFromPsiElement
+import org.jetbrains.kotlin.idea.core.script.scriptingInfoLog
+import org.jetbrains.kotlin.idea.run.KotlinRunConfiguration
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.scripting.definitions.ScriptDefinitionProvider
 import org.jetbrains.kotlin.scripting.resolve.VirtualFileScriptSource
@@ -64,24 +64,14 @@ class KotlinStandaloneScriptRunConfiguration(
      * A path to the script file. Please use with caution!
      *
      * There is no guarantee about path format and separators. Using the value of this variable without preprocessing may lead to problems
-     * on specific platform. If possible, please don't read it directly, and use [systemIndependentPath] instead.
+     * on specific platform.
      */
     @JvmField
     @NlsSafe
     var filePath: String? = null
 
-    /**
-     * System-independent path to the script file.
-     */
-    val systemIndependentPath: String?
-        get() = filePath?.let { FileUtil.toSystemIndependentName(it) }
-
-    override fun getState(executor: Executor, executionEnvironment: ExecutionEnvironment): RunProfileState {
-        systemIndependentPath?.let {
-            executionEnvironment.callback = ScriptAfterRunCallbackProvider.getCallback(project, it)
-        }
-        return ScriptCommandLineState(executionEnvironment, this)
-    }
+    override fun getState(executor: Executor, executionEnvironment: ExecutionEnvironment): RunProfileState =
+        ScriptCommandLineState(executionEnvironment, this)
 
     override fun suggestedName() = filePath?.substringAfterLast('/')
 
@@ -190,18 +180,25 @@ private class ScriptCommandLineState(
         val virtualFile = StandardFileSystems.local().findFileByPath(File(filePath).absolutePath)
             ?: throw CantRunException(KotlinRunConfigurationsBundle.message("dialog.message.script.file.was.not.found.in.project"))
 
-        params.classPath.add(KotlinArtifacts.kotlinCompilerPath)
+        val kotlinc = try {
+            AnalyzerKotlincProvider.getKotlincHomeBlocking()
+        } catch (e: Exception) {
+            rethrowControlFlowException(e)
+            throw CantRunException(KotlinRunConfigurationsBundle.message("dialog.message.kotlin.compiler.not.prepared", e.message.orEmpty()), e)
+        }
+        scriptingInfoLog("running $filePath with kotlinc $kotlinc")
+        params.classPath.add(kotlinc.resolve("lib/${KotlinArtifactNames.KOTLIN_COMPILER}"))
         params.mainClass = "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"
         params.silenceCompilerJdkWarnings()
 
-        ScriptDefinitionProvider.getInstance(environment.project)?.findDefinition(VirtualFileScriptSource(virtualFile))?.let {
+        ScriptDefinitionProvider.getInstance(environment.project)?.findDefinition(VirtualFileScriptSource(virtualFile))?.takeUnless { it.isDefault }?.let {
             params.programParametersList.prepend("plugin:kotlin.scripting:script-definitions=${it.baseClassType.typeName}")
             params.programParametersList.prepend("-P")
         }
 
         params.programParametersList.prepend(CompositeParameterTargetedValue().addPathPart(filePath))
         params.programParametersList.prepend("-script")
-        params.programParametersList.prepend(CompositeParameterTargetedValue().addPathPart(KotlinPluginLayout.kotlinc.absolutePath))
+        params.programParametersList.prepend(CompositeParameterTargetedValue().addPathPart(kotlinc.toAbsolutePath().toString()))
         params.programParametersList.prepend("-kotlin-home")
 
         val classpath = buildSet {

@@ -44,11 +44,15 @@ class MavenArtifactsBuilderTest {
     checkCoordinates("intellij.platform.testFramework.junit5", "com.jetbrains.intellij.platform", "test-framework-junit5")
     checkCoordinates("intellij.platform.testFramework.teamCity", "com.jetbrains.intellij.platform", "test-framework-team-city")
     checkCoordinates("intellij.platform.testFramework", "com.jetbrains.intellij.platform", "test-framework")
+    checkCoordinates("intellij.platform.testFramework.structureView", "com.jetbrains.intellij.platform", "test-framework-structure-view")
+    checkCoordinates("intellij.platform.testFramework.buildView", "com.jetbrains.intellij.platform", "test-framework-build-view")
     checkCoordinates("intellij.java.compiler.antTasks", "com.jetbrains.intellij.java", "java-compiler-ant-tasks")
     checkCoordinates("intellij.platform.vcs.log", "com.jetbrains.intellij.platform", "vcs-log")
     checkCoordinates("intellij.spring", "com.jetbrains.intellij.spring", "spring")
     checkCoordinates("intellij.spring.boot", "com.jetbrains.intellij.spring", "spring-boot")
     checkCoordinates("intellij.junit.v5.rt", "com.jetbrains.intellij.junit", "junit-v5-rt")
+    checkCoordinates("intellij.standaloneAnalysis.platform", "com.jetbrains.intellij.standaloneAnalysis", "platform")
+    checkCoordinates("intellij.standaloneAnalysis.java.impl", "com.jetbrains.intellij.standaloneAnalysis", "java-impl")
   }
 
   private fun checkCoordinates(moduleName: String, expectedGroupId: String, expectedArtifactId: String) {
@@ -122,19 +126,18 @@ class MavenArtifactsBuilderTest {
   }
 
   /**
-   * `intellij.libraries.jna` has a source root, so the build publishes it as `com.jetbrains.intellij.libraries:jna`.
-   * The Jewel Standalone artifacts go to Maven Central and cannot depend on that artifact, so their POMs
-   * inline the JNA library instead. Jewel loads the library with its own `JnaLoader`.
+   * Jewel Standalone calls the macOS APIs through FFM, so its POM must not declare JNA.
+   * The artifacts go to Maven Central, so they also must not depend on a `com.jetbrains.intellij.libraries` artifact.
    */
   @Test
-  fun `jewel int-ui-standalone pom inlines the jna library module`() {
+  fun `jewel int-ui-standalone pom does not depend on jna`() {
     val moduleName = "intellij.platform.jewel.intUi.standalone"
     val artifactData = builder.generateMavenArtifactData(listOf(moduleName), ignoreNonMavenizable = false)
     val dependencies = artifactData.entries.single { it.key.name == moduleName }.value.dependencies
     val coordinates = dependencies.map { it.coordinates }
     Assert.assertTrue(
-      "$moduleName must declare net.java.dev.jna:jna-platform, but declares $coordinates",
-      coordinates.any { it.groupId == "net.java.dev.jna" && it.artifactId == "jna-platform" },
+      "$moduleName must not depend on net.java.dev.jna, but declares $coordinates",
+      coordinates.none { it.groupId == "net.java.dev.jna" },
     )
     Assert.assertTrue(
       "$moduleName must not depend on a com.jetbrains.intellij.libraries artifact, but declares $coordinates",
@@ -162,5 +165,32 @@ class MavenArtifactsBuilderTest {
         )
       }
     }
+  }
+
+  /**
+   * The benchmark module depends on the code owner resolver directly.
+   * Its artifact must stay published, but no artifact of [CODE_OWNER_MODULES] may appear in the result or in a `pom.xml`.
+   */
+  @Test
+  fun `code owner modules are neither published nor declared in a pom`() {
+    val benchmarkModule = "intellij.tools.ide.metrics.benchmark"
+    val artifacts = builder.generateMavenArtifactData(listOf(benchmarkModule), ignoreNonMavenizable = false).values
+    Assert.assertTrue("Module '$benchmarkModule' is not published anymore", artifacts.any { it.module.name == benchmarkModule })
+    Assert.assertEquals(emptyList<String>(), artifacts.map { it.module.name }.filter { it in CODE_OWNER_MODULES })
+    val codeOwnerDependencies = artifacts.flatMap { artifact ->
+      artifact.dependencies.filter { it.coordinates.groupId == "com.jetbrains.intellij.codeowners" }.map { "${artifact.module.name} -> ${it.coordinates}" }
+    }
+    Assert.assertEquals(emptyList<String>(), codeOwnerDependencies)
+  }
+
+  /**
+   * A squashed artifact holds the classes of its runtime modules.
+   * When it reaches a module of [CODE_OWNER_MODULES], the squashed jar must not hold that module or its dependencies.
+   */
+  @Test
+  fun `a squashed artifact holds no code owner module`() {
+    val modules = builder.squashedModules(context.outputProvider.findRequiredModule("intellij.tools.ide.metrics.benchmark"))
+    Assert.assertTrue("The benchmark module is not in its own squashed artifact", modules.any { it.name == "intellij.tools.ide.metrics.benchmark" })
+    Assert.assertEquals(emptyList<String>(), modules.map { it.name }.filter { it.startsWith("intellij.codeowners") })
   }
 }

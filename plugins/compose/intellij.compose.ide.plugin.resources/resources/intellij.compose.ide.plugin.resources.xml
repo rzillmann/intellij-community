@@ -1,4 +1,4 @@
-<idea-plugin package="com.intellij.compose.ide.plugin.resources" visibility="internal">
+<idea-plugin visibility="internal">
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <plugin id="com.intellij.modules.xml"/>
@@ -19,9 +19,9 @@
     <module name="intellij.kotlin.refactorings.base"/>
     <module name="intellij.kotlin.references"/>
     <module name="intellij.libraries.kotlin.reflect"/>
-    <module name="intellij.libraries.kotlinc.analysis.api"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
-    <module name="intellij.libraries.kotlinc.symbol.light.classes"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.core"/>
@@ -107,12 +107,15 @@
     <renamePsiElementProcessor id="ComposeResources"
                                implementation="com.intellij.compose.ide.plugin.resources.rename.ComposeResourcesRenameProcessor"
                                order="first, before KotlinProperty"/>
-    <headlessRenamePsiElementProcessor id="ComposeResources"
-                                       implementation="com.intellij.compose.ide.plugin.resources.rename.ComposeResourcesRenameProcessor"
-                                       order="first, before KotlinProperty"/>
+    <refactoring.modPlanRenameProvider
+      implementation="com.intellij.compose.ide.plugin.resources.rename.ComposeResourcesRenameProcessor$ModPlanComposeResourcesRenameProvider"
+      order="first, before KotlinProperty"/>
     <renamePsiElementProcessor id="ComposeResourcesFile"
                                implementation="com.intellij.compose.ide.plugin.resources.rename.ComposeResourcesFileRenameProcessor"
                                order="first"/>
+    <refactoring.modPlanRenameProvider
+      implementation="com.intellij.compose.ide.plugin.resources.rename.ComposeResourcesFileRenameProcessor$ModPlanComposeResourcesFileRenameProvider"
+      order="first"/>
     <renamePsiElementProcessor id="ComposeResourcesXml"
                                implementation="com.intellij.compose.ide.plugin.resources.rename.ComposeResourcesXmlRenameProcessor"
                                order="first, before ResourceReference"/>
@@ -130,7 +133,7 @@
     <statistics.counterUsagesCollector implementationClass="com.intellij.compose.ide.plugin.resources.ComposeResourcesUsageCollector"/>
     <lang.foldingBuilder language="kotlin"
                          implementationClass="com.intellij.compose.ide.plugin.resources.folding.ComposeResourcesFoldingBuilder"/>
-    <fileEditorProvider implementation="com.intellij.compose.ide.plugin.resources.vectorDrawable.preview.ComposeResourceEditorProvider"/>
+    <fileEditorProvider id="compose-drawable-preview-editor" implementation="com.intellij.compose.ide.plugin.resources.vectorDrawable.preview.ComposeResourceEditorProvider"/>
     <xml.xmlExtension implementation="com.intellij.compose.ide.plugin.resources.ComposeResourcesDrawableXmlExtension"/>
     <xml.schemaProvider implementation="com.intellij.compose.ide.plugin.resources.ComposeResourcesDrawableXmlSchemaProvider"/>
     <xml.elementDescriptorProvider

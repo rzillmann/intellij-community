@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeFileR
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinEvaluateExpressionTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinSteppingTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinEvaluationExpressionTest
+import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinSetValueTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeKotlinVariablePrintingTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeSuspendStackTraceTest
 import org.jetbrains.kotlin.idea.k2.debugger.test.cases.AbstractK2IdeK2CodeXCoroutinesStackTraceTest
@@ -33,6 +34,7 @@ import org.jetbrains.kotlin.test.TargetBackend
 import org.jetbrains.kotlin.testGenerator.model.GroupCategory.CODE_INSIGHT
 import org.jetbrains.kotlin.testGenerator.model.GroupCategory.COMPLETION
 import org.jetbrains.kotlin.testGenerator.model.GroupCategory.DEBUGGER
+import org.jetbrains.kotlin.testGenerator.model.Junit5Suite
 import org.jetbrains.kotlin.testGenerator.model.MutableTWorkspace
 import org.jetbrains.kotlin.testGenerator.model.Patterns
 import org.jetbrains.kotlin.testGenerator.model.Patterns.KT
@@ -73,12 +75,12 @@ internal fun MutableTWorkspace.generateK2DebuggerTests() {
             model("evaluation/multipleBreakpoints", testMethodName = "doMultipleBreakpointsTest", targetBackend = TargetBackend.JVM)
         }
 
-        testClass<AbstractK2SelectExpressionForDebuggerTest> {
+        testClass<AbstractK2SelectExpressionForDebuggerTest>(junit5 = Junit5Suite()) {
             model("selectExpression")
         }
 
 
-        testClass<AbstractK2PositionManagerTest> {
+        testClass<AbstractK2PositionManagerTest>(junit5 = Junit5Suite()) {
             model("positionManager", isRecursive = false, pattern = Patterns.KT, testClassName = "SingleFile")
             model("positionManager", isRecursive = false, pattern = Patterns.DIRECTORY, testClassName = "MultiFile")
         }
@@ -89,11 +91,11 @@ internal fun MutableTWorkspace.generateK2DebuggerTests() {
             }
         }
 
-        testClass<AbstractK2SmartStepIntoTest> {
+        testClass<AbstractK2SmartStepIntoTest>(junit5 = Junit5Suite()) {
             model("smartStepInto")
         }
 
-        testClass<AbstractK2BreakpointApplicabilityTest> {
+        testClass<AbstractK2BreakpointApplicabilityTest>(junit5 = Junit5Suite()) {
             model("breakpointApplicability")
         }
 
@@ -147,6 +149,12 @@ internal fun MutableTWorkspace.generateK2DebuggerTests() {
             }
         }
 
+        listOf(AbstractK2IdeK2CodeKotlinSetValueTest::class,).forEach {
+            testClass(it) {
+                model("setValue", isRecursive = false)
+            }
+        }
+
         listOf(AbstractK2IdeK2CodeKotlinEvaluationExpressionTest::class,).forEach {
             testClass(it) {
                 model("evaluationExpression", isRecursive = false)
@@ -161,11 +169,11 @@ internal fun MutableTWorkspace.generateK2DebuggerTests() {
             }
         }
 
-        testClass<AbstractK2ClassNameCalculatorTest> {
+        testClass<AbstractK2ClassNameCalculatorTest>(junit5 = Junit5Suite()) {
             model("classNameCalculator")
         }
 
-        testClass<AbstractK2KotlinExceptionFilterTest> {
+        testClass<AbstractK2KotlinExceptionFilterTest>(junit5 = Junit5Suite()) {
             model("exceptionFilter", pattern = Patterns.forRegex("""^([^.]+)$"""), isRecursive = false)
         }
 

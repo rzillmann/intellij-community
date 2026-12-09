@@ -4,11 +4,11 @@ package com.intellij.debugger.ui.impl.watch;
 import com.intellij.debugger.DebuggerContext;
 import com.intellij.debugger.DebuggerManagerEx;
 import com.intellij.debugger.JavaDebuggerBundle;
-import com.intellij.debugger.SourcePosition;
 import com.intellij.debugger.engine.ContextUtil;
+import com.intellij.debugger.engine.DebuggerManagerThreadImpl;
 import com.intellij.debugger.engine.JavaValue;
 import com.intellij.debugger.engine.JavaValueModifier;
-import com.intellij.debugger.engine.StackFrameContext;
+import com.intellij.debugger.engine.evaluation.DebuggerEvaluationExpressionConverter;
 import com.intellij.debugger.engine.evaluation.EvaluateException;
 import com.intellij.debugger.engine.evaluation.EvaluateExceptionUtil;
 import com.intellij.debugger.engine.evaluation.EvaluationContextImpl;
@@ -19,16 +19,21 @@ import com.intellij.debugger.engine.evaluation.expression.UnsupportedExpressionE
 import com.intellij.debugger.impl.DebuggerContextImpl;
 import com.intellij.debugger.impl.DebuggerUtilsEx;
 import com.intellij.debugger.jdi.StackFrameProxyImpl;
+import com.intellij.lang.Language;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.IndexNotReadyException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.util.registry.Registry;
+import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiCodeFragment;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiExpression;
 import com.intellij.psi.PsiExpressionCodeFragment;
+import com.intellij.util.concurrency.annotations.RequiresReadLock;
+import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence;
 import com.intellij.xdebugger.XExpression;
 import com.intellij.xdebugger.frame.XValueModifier;
 import com.intellij.xdebugger.impl.evaluate.XEvaluationOrigin;
@@ -40,6 +45,8 @@ import com.sun.jdi.Value;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.HashSet;
 
 public abstract class EvaluationDescriptor extends ValueDescriptorImpl {
   private Modifier myModifier;
@@ -60,22 +67,34 @@ public abstract class EvaluationDescriptor extends ValueDescriptorImpl {
 
   protected abstract EvaluationContextImpl getEvaluationContext(EvaluationContextImpl evaluationContext);
 
-  protected abstract PsiCodeFragment getEvaluationCode(StackFrameContext context) throws EvaluateException;
+  /**
+   * Builds a code fragment from the PSI context that the caller has already prepared.
+   * Runs under a read action. Overrides may use a different PSI context but must perform only PSI work.
+   * Collect any required JVM data before calling this method.
+   */
+  @RequiresReadLock
+  protected PsiCodeFragment getEvaluationCode(PsiElement context) throws EvaluateException {
+    return createCodeFragment(context);
+  }
 
+  @RequiresReadLock
   public PsiCodeFragment createCodeFragment(PsiElement context) {
     TextWithImports text = getEvaluationText();
     return DebuggerUtilsEx.findAppropriateCodeFragmentFactory(text, context).createPsiCodeFragment(text, context, myProject);
   }
 
   @ApiStatus.Experimental
+  @RequiresReadLockAbsence
   protected @NotNull ExpressionEvaluator getEvaluator(EvaluationContextImpl evaluationContext) throws EvaluateException {
-    SourcePosition position = ContextUtil.getSourcePosition(evaluationContext);
-    return ReadAction.compute(() -> {
-      PsiCodeFragment code = getEvaluationCode(evaluationContext);
-      PsiElement psiContext = ContextUtil.getContextElement(evaluationContext, position);
+    DebuggerManagerThreadImpl.assertIsManagerThread();
+    var preparedContext = ContextUtil.prepareContext(evaluationContext);
+    return ReadAction.computeBlocking(() -> {
+      PsiElement psiContext = preparedContext.getContextElement();
+      PsiCodeFragment code = getEvaluationCode(psiContext);
       try {
         if (Registry.is("debugger.compiling.evaluator.force")) throw new UnsupportedExpressionException("force compilation");
-        return DebuggerUtilsEx.findAppropriateCodeFragmentFactory(getEvaluationText(), psiContext).getEvaluatorBuilder().build(code, position);
+        return DebuggerUtilsEx.findAppropriateCodeFragmentFactory(getEvaluationText(), psiContext).getEvaluatorBuilder()
+          .build(code, preparedContext.getSourcePosition());
       }
       catch (UnsupportedExpressionException ex) {
         ExpressionEvaluator eval = CompilingEvaluatorImpl.create(myProject, code.getContext(), element -> code);
@@ -88,7 +107,9 @@ public abstract class EvaluationDescriptor extends ValueDescriptorImpl {
   }
 
   @Override
+  @RequiresReadLockAbsence
   public final Value calcValue(EvaluationContextImpl evaluationContext) throws EvaluateException {
+    DebuggerManagerThreadImpl.assertIsManagerThread();
     try {
       PsiDocumentManager.getInstance(myProject).commitAndRunReadAction(() -> {});
 
@@ -133,14 +154,36 @@ public abstract class EvaluationDescriptor extends ValueDescriptorImpl {
   }
 
   @Override
+  @RequiresReadLock
   public PsiExpression getDescriptorEvaluation(DebuggerContext context) throws EvaluateException {
-    PsiElement evaluationCode = getEvaluationCode(context);
+    PsiCodeFragment evaluationCode = getEvaluationCode(((DebuggerContextImpl)context).getContextElement());
     if (evaluationCode instanceof PsiExpressionCodeFragment fragment) {
       return fragment.getExpression();
     }
-    else {
+    // A user expression evaluates against its parent object, not as a tree root.
+    PsiExpression watchRoot = this instanceof WatchItemDescriptor && evaluationCode != null ? createWatchRoot(evaluationCode) : null;
+    if (watchRoot == null) {
       throw new EvaluateException(JavaDebuggerBundle.message("error.cannot.create.expression.from.code.fragment"), null);
     }
+    return watchRoot;
+  }
+
+  /**
+   * Returns the Java placeholder for the value of a watch in another language, so that its children get evaluation expressions
+   * in that language, or {@code null} if the language does not name the watch.
+   */
+  private @Nullable PsiExpression createWatchRoot(@NotNull PsiCodeFragment fragment) {
+    Language language = fragment.getLanguage();
+    DebuggerEvaluationExpressionConverter converter = DebuggerEvaluationExpressionConverter.forLanguage(language);
+    String rootText = converter != null ? converter.watchRootText(fragment) : null;
+    if (rootText == null) return null;
+    PsiExpression root = JavaPsiFacade.getElementFactory(myProject).createExpressionFromText(DebuggerTreeNodeExpression.WATCH_ROOT_NAME, null);
+    root.putUserData(DebuggerTreeNodeExpression.WATCH_ROOT_KEY, new DebuggerTreeNodeExpression.WatchRoot(rootText, language));
+    String imports = getEvaluationText().getImports();
+    if (!StringUtil.isEmpty(imports)) {
+      root.putUserData(DebuggerTreeNodeExpression.ADDITIONAL_IMPORTS_KEY, new HashSet<>(StringUtil.split(imports, ",")));
+    }
+    return root;
   }
 
   @Override

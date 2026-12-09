@@ -3,6 +3,7 @@ package com.intellij.platform.util.io.storages.durablemap.dev;
 
 import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.ThrowableComputable;
+import com.intellij.platform.util.io.storages.ByteBufferFFMBridge;
 import com.intellij.platform.util.io.storages.DataExternalizerEx;
 import com.intellij.platform.util.io.storages.DataExternalizerEx.KnownSizeRecordWriter;
 import com.intellij.platform.util.io.storages.KeyDescriptorEx;
@@ -10,7 +11,6 @@ import com.intellij.platform.util.io.storages.StorageFactory;
 import com.intellij.platform.util.io.storages.durablemap.Compactable;
 import com.intellij.platform.util.io.storages.durablemap.DurableMap;
 import com.intellij.platform.util.io.storages.durablemap.DurableMapFactory;
-import com.intellij.platform.util.io.storages.durablemap.DurableMapOverAppendOnlyLog;
 import com.intellij.platform.util.io.storages.durablemap.EntryExternalizer;
 import com.intellij.platform.util.io.storages.durablemap.EntryExternalizer.Entry;
 import com.intellij.platform.util.io.storages.intmultimaps.DurableIntToMultiIntMap;
@@ -22,6 +22,7 @@ import com.intellij.util.Processor;
 import com.intellij.util.containers.hash.EqualityPolicy;
 import com.intellij.util.io.AppendablePersistentMap;
 import com.intellij.util.io.IOUtil;
+import com.intellij.util.io.MeasurableIndexStore;
 import com.intellij.util.io.Unmappable;
 import com.intellij.util.io.blobstorage.StreamlinedBlobStorage;
 import org.jetbrains.annotations.ApiStatus;
@@ -44,7 +45,8 @@ import static com.intellij.platform.util.io.storages.intmultimaps.extendiblehash
  * It works, and has a good performance, but the API design could be better. Use on your own risk.
  */
 @ApiStatus.Internal
-public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compactable<DurableMapOverBlobStorage<K, V>>, Unmappable {
+public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compactable<DurableMapOverBlobStorage<K, V>>, Unmappable,
+                                                        MeasurableIndexStore {
 
   private final StreamlinedBlobStorage keyValuesStorage;
   private final DurableIntToMultiIntMap keyHashToIdMap;
@@ -77,7 +79,7 @@ public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compac
     int foundRecordId = keyHashToIdMap.lookup(adjustedHash, recordId -> {
       int logRecordId = convertStoredIdToLogId(recordId);
       return keyValuesStorage.readRecord(logRecordId, recordBuffer -> {
-        K recordKey = entryExternalizer.readKey(recordBuffer);
+        K recordKey = entryExternalizer.readKey(ByteBufferFFMBridge.remainingSegment(recordBuffer));
         return recordKey != null;
       });
     });
@@ -276,6 +278,16 @@ public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compac
   }
 
   @Override
+  public int keysCountApproximately() {
+    try {
+      return size(); // keyHashToIdMap.size() is O(1) => should be fast enough
+    }
+    catch (Throwable t) {
+      return KEYS_COUNT_UNKNOWN;
+    }
+  }
+
+  @Override
   public @NotNull CompactionScore compactionScore() throws IOException {
     int activeRecords = keyHashToIdMap.size();
     int totalRecords = keyValuesStorage.liveRecordsCount();
@@ -431,17 +443,17 @@ public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compac
   private Entry<K, V> readEntryIfKeyMatch(int logRecordId,
                                           @NotNull K expectedKey) throws IOException {
     return keyValuesStorage.readRecord(logRecordId, recordBuffer -> {
-      return entryExternalizer.readIfKeyMatch(recordBuffer, expectedKey);
+      return entryExternalizer.readIfKeyMatch(ByteBufferFFMBridge.remainingSegment(recordBuffer), expectedKey);
     });
   }
 
   private Entry<K, V> readEntry(int logRecordId) throws IOException {
-    return keyValuesStorage.readRecord(logRecordId, entryExternalizer::read);
+    return keyValuesStorage.readRecord(logRecordId, buffer -> entryExternalizer.read(ByteBufferFFMBridge.remainingSegment(buffer)));
   }
 
   /** @return a key from record(logRecordId), or null, if the record is deleted */
   private @Nullable K readKey(int logRecordId) throws IOException {
-    return keyValuesStorage.readRecord(logRecordId, entryExternalizer::readKey);
+    return keyValuesStorage.readRecord(logRecordId, buffer -> entryExternalizer.readKey(ByteBufferFFMBridge.remainingSegment(buffer)));
   }
 
   private int updateOrWriteEntry(int foundRecordId,
@@ -468,7 +480,7 @@ public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compac
         toWrite.position(0)
           .limit(recordSize);
 
-        entryWriter.write(toWrite);
+        ByteBufferFFMBridge.write(entryWriter, toWrite);
 
         toWrite.position(recordSize)
           .limit(recordSize);
@@ -498,11 +510,11 @@ public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compac
         buffer -> {
           buffer.position(0).limit(headerAndKeySize);
 
-          headerAndKeyWriter.write(buffer);
+          ByteBufferFFMBridge.write(headerAndKeyWriter, buffer);
 
           buffer.position(headerAndKeySize).limit(totalRecordSize);
 
-          valueAppender.write(buffer);
+          ByteBufferFFMBridge.write(valueAppender, buffer);
 
           buffer.position(totalRecordSize).limit(totalRecordSize);
           return buffer;
@@ -528,7 +540,7 @@ public class DurableMapOverBlobStorage<K, V> implements DurableMap<K, V>, Compac
           toWrite.position(currentRecordSize)
             .limit(newRecordSize);
 
-          valueAppender.write(toWrite);
+          ByteBufferFFMBridge.write(valueAppender, toWrite);
 
           toWrite.position(newRecordSize)
             .limit(newRecordSize);

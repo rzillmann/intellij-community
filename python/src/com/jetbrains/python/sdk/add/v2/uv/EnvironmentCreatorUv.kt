@@ -2,7 +2,6 @@
 package com.jetbrains.python.sdk.add.v2.uv
 
 import com.intellij.ide.BrowserUtil
-import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.observable.properties.ObservableMutableProperty
@@ -15,6 +14,7 @@ import com.intellij.openapi.ui.validation.DialogValidationRequestor
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.python.community.execService.ExecOptions
+import com.intellij.python.community.execService.UploadConfig
 import com.intellij.python.pyproject.PY_PROJECT_TOML
 import com.intellij.python.pyproject.PyProjectToml
 import com.intellij.python.pytools.backend.PyTool
@@ -37,6 +37,7 @@ import com.jetbrains.python.PyBundle.message
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.newProjectWizard.collector.PythonNewProjectWizardCollector
+import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.add.v2.CustomNewEnvironmentCreator
 import com.jetbrains.python.sdk.add.v2.InterpreterCreationContext
 import com.jetbrains.python.sdk.add.v2.PathHolder
@@ -69,12 +70,17 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
 
 /**
  * The `major.minor` head of a version as uv prints it. Taken as a prefix rather than parsed, because a pre-release
  * (`3.15.0b4`) is not a dotted triple and the combo shows the language level anyway.
  */
 private val LANGUAGE_LEVEL_PREFIX: Regex = Regex("""^\d+\.\d+""")
+
+/** The files of a directory that `uv python find` reads to choose the version. */
+private val UV_PYTHON_FIND_FILES: List<String> = listOf(".python-version", PY_PROJECT_TOML)
 
 /** The granularity uv's `--python` resolves at, and the granularity the version combo shows: `3.14`. */
 private fun Version.languageLevel(): @NlsSafe String = "$major.$minor"
@@ -98,7 +104,6 @@ internal fun Panel.uvProjectModeRow(uvViewModel: UvViewModel<*>): Row = row("") 
 private fun Panel.uvProjectBannerRow(uvViewModel: UvViewModel<*>): Row = row {
   cell(InlineBanner(message("sdk.create.uv.project.banner"), EditorNotificationPanel.Status.Info))
     .applyToComponent {
-      showCloseButton(false)
       addAction(message("sdk.create.uv.project.banner.link")) { BrowserUtil.browse(message("sdk.create.uv.project.banner.url")) }
     }
     .align(AlignX.FILL)
@@ -240,10 +245,11 @@ internal class EnvironmentCreatorUv<P : PathHolder>(
 
           val pyProjectTomlPath = projectPath.resolve(PY_PROJECT_TOML)
 
+          val uv = executable.pathHolder.successOrNull
           val pythonVersions = withContext(Dispatchers.IO) {
             val versionRequest = PyProjectToml.parseOrNull(pyProjectTomlPath)?.project?.requiresPython
 
-            val cli = validateAndCreateUvCli(executable.pathHolder.successOrNull, model.fileSystem).getOr { return@withContext emptyList() }
+            val cli = validateAndCreateUvCli(uv, model.fileSystem).getOr { return@withContext emptyList() }
             // The supported Python versions of uv do not depend on a directory, so this runs with none.
             val uvLowLevel = createUvLowLevel(cwd = null, cli)
             uvLowLevel.listSupportedPythonVersions(versionRequest)
@@ -251,7 +257,7 @@ internal class EnvironmentCreatorUv<P : PathHolder>(
           }
 
           // Resolved before the items are added so the renderer already knows which row to mark on its first paint.
-          defaultLanguageLevel = executable.pathHolder.successOrNull?.let { uvExecutable ->
+          defaultLanguageLevel = uv?.let { uvExecutable ->
             withContext(Dispatchers.IO) { resolveDefaultLanguageLevel(uvExecutable, projectPath) }
           }
 
@@ -284,16 +290,27 @@ internal class EnvironmentCreatorUv<P : PathHolder>(
    * `.python-version` and for a `pyproject.toml` whose `requires-python` narrows the choice, so an ancestor of a
    * project directory yet to be created answers as that directory will once it is created there.
    *
+   * PY-93443: [projectPath] is an IDE path, such as `C:\...` or `\\wsl$\Ubuntu\...`, thus the IDE checks each candidate
+   * itself. A target shell can not read an IDE path, and the eel path of a local project is a Windows path, not the path
+   * on the target (`/mnt/c/...`). ExecService maps the working directory to the target.
+   *
    * `system = true` is what makes this a prediction rather than a report. Without it uv answers with the interpreter of
    * the `.venv` already in the directory, while the environment this dialog goes on to build is created by
    * `uv venv --clear`, which ignores that venv and takes uv's default instead.
    */
-  private suspend fun resolveDefaultLanguageLevel(uvExecutable: P, projectPath: Path): String? {
-    val workingDir = generateSequence(projectPath) { it.parent }.firstOrNull { candidate ->
-      model.fileSystem.parsePath(candidate.toString()).successOrNull?.let { model.fileSystem.fileExists(it) } == true
-    } ?: return null
+  internal suspend fun resolveDefaultLanguageLevel(uvExecutable: P, projectPath: Path): String? {
+    val workingDir =
+      generateSequence(projectPath) { it.parent }.firstOrNull { withContext(Dispatchers.IO) { it.isDirectory() } } ?: return null
 
-    val runtime = PyToolRuntime(model.fileSystem.getBinaryToExec(uvExecutable, workingDir), ExecOptions())
+    // On a target, uv gets only the files of workingDir that it reads, not a copy of the full workingDir.
+    val uploadConfig = when (uvExecutable) {
+      is PathHolder.Eel -> null
+      is PathHolder.Target -> withContext(Dispatchers.IO) {
+        UploadConfig(relativePaths = UV_PYTHON_FIND_FILES.filter { workingDir.resolve(it).isRegularFile() })
+      }
+    }
+    val runtime =
+      PyToolRuntime(model.fileSystem.getBinaryToExec(uvExecutable, workingDir), ExecOptions(uploadBeforeExecution = uploadConfig))
     val reported = runtime.uvCli().python().find(showVersion = true, system = true).successOrNull ?: return null
     return LANGUAGE_LEVEL_PREFIX.find(reported)?.value
   }

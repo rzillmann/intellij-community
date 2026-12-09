@@ -58,6 +58,10 @@ internal class FirOverrideImplementTest : OverrideImplementTest<KtClassMember>()
         doImplementFileTest()
     }
 
+    fun testAnnotatedContextFunction() {
+        doImplementFileTest()
+    }
+
     fun testImplementDeprecatedFunction() {
         doImplementFileTest()
     }
@@ -68,6 +72,10 @@ internal class FirOverrideImplementTest : OverrideImplementTest<KtClassMember>()
 
     fun testImplementFromMultipleSupers() {
         doMultiImplementFileTest()
+    }
+
+    fun testOverrideLateinitVal() {
+        doOverrideFileTest("name")
     }
 
     // Shared with K1

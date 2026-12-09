@@ -1,0 +1,56 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+jps_test(
+    name = "tests_test",
+    timeout = "moderate",
+    tags = ["community-aggregator"],
+    runtime_deps = [":tests_test_lib"],
+)
+### skip generation section `test intellij.platform.terminal.tests`
+
+### auto-generated section `build intellij.platform.terminal.tests` start
+jvm_library(
+    name = "tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.platform.terminal.tests",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
+    deps = [
+        # do not sort,
+        "//platform/terminal",
+        "@lib//:kotlin-stdlib",
+        "//platform/core-api:core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/platform-api:ide",
+        "//platform/consoleView",
+        "//platform/consoleView/impl",
+        "//platform/testFramework",
+        "//platform/testFramework/junit5",
+        "//libraries/assertj-core",
+        "//libraries/junit6",
+        "//libraries/kotlinx/coroutines/core",
+    ],
+)
+### auto-generated section `build intellij.platform.terminal.tests` end
+
+### auto-generated section `iml intellij.platform.terminal.tests` start
+jps_module(
+    name = "intellij.platform.terminal.tests",
+    resources = False,
+    target = "tests_test_lib",
+)
+### auto-generated section `iml intellij.platform.terminal.tests` end

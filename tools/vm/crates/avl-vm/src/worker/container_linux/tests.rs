@@ -1,8 +1,6 @@
 //! The container-linux backend's suite. Hermetic: no script runs, so what is asserted is the argv the script would get,
 //! the reading of `list`, and the files the container writes.
 
-use std::time::Duration;
-
 use avl_base::config::WORKSPACE_DIR;
 use avl_base::format::words;
 use avl_base::phase::Timeline;
@@ -12,6 +10,7 @@ use avl_host_sys::Interrupts;
 use pretty_assertions::assert_eq;
 
 use super::*;
+use crate::worker::testing::assert_counts_one_guest_call;
 
 const WORKER: &str = "container-linux-1";
 
@@ -26,6 +25,7 @@ fn settings_of_checkout(checkout: &Path, repo: &str, bazel: &str) -> Arc<Config>
     let runtime = checkout.join("runtime").to_string_lossy().into_owned();
     let environment = Environment::from_pairs([("HOME", "/Users/air"), ("AIR_VM_RUNTIME_ROOT", runtime.as_str())]);
     let settings = Config::load(
+        avl_base::HostFacts::without_memory(),
         Selection {
             backend: Backend::ContainerLinux,
             guest_os: GuestOs::Linux,
@@ -55,10 +55,10 @@ fn backend(settings: &Arc<Config>) -> ContainerLinux {
 
 // --- start ----------------------------------------------------------------------------------------------------
 
-/// The two shares are read-only mounts at their guest roots, which on a Unix host are the host paths themselves, so
-/// the guest needs no parity layout.
+/// The Bazel share is a read-only mount at its guest root, which on a Unix host is the host path itself, so the guest
+/// needs no parity layout. The checkout is not mounted at all.
 #[test]
-fn start_mounts_the_shares_read_only_at_their_host_paths() {
+fn start_mounts_the_bazel_share_read_only_at_its_host_path_and_no_checkout() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let settings = settings(root.path(), "/Users/air/idea", "/Users/air/.cache/bazel");
     let backend = backend(&settings);
@@ -69,8 +69,6 @@ fn start_mounts_the_shares_read_only_at_their_host_paths() {
             driver(&settings).as_str(),
             "start",
             &worker_dir,
-            "--ro",
-            "/Users/air/idea:/Users/air/idea",
             "--ro",
             "/Users/air/.cache/bazel:/Users/air/.cache/bazel",
             "--publish",
@@ -83,10 +81,10 @@ fn start_mounts_the_shares_read_only_at_their_host_paths() {
 #[test]
 fn a_share_path_with_a_colon_is_refused() {
     let root = tempfile::tempdir().expect("a temporary directory");
-    let settings = settings(root.path(), "/Users/air/a:b/idea", "/Users/air/.cache/bazel");
+    let settings = settings(root.path(), "/Users/air/idea", "/Users/air/a:b/bazel");
     let refusal = backend(&settings).start_argv(WORKER).unwrap_err();
     assert_eq!((refusal.code.as_ref(), refusal.exit), ("unsafe_share_path", Exit::DATA_ERR));
-    assert!(refusal.message.contains("/Users/air/a:b/idea"), "{}", refusal.message);
+    assert!(refusal.message.contains("/Users/air/a:b/bazel"), "{}", refusal.message);
 }
 
 /// A Windows path carries its drive colon, which the runtime reads as Docker does, so that one colon passes; any
@@ -119,12 +117,7 @@ fn the_exec_head_is_the_script_and_is_declared_to_the_timeline() {
     let ctx = Ctx::background().with_timeline(timeline.clone());
     let line = backend(&settings).guest_argv(&ctx, WORKER, &words(["/usr/bin/true"]), true);
     assert_eq!(line, words([driver(&settings).as_str(), "exec", "/usr/bin/true"]));
-    let (inner, phase) = ctx.begin("probe");
-    inner.phase().record_subprocess(&line, Duration::from_secs(1));
-    inner.phase().record_subprocess(&["git", "rev-parse"], Duration::from_secs(1));
-    drop(phase);
-    let timing = &timeline.take()[0];
-    assert_eq!((timing.guest_calls, timing.host_calls), (1, 1), "{timing:?}");
+    assert_counts_one_guest_call(&ctx, &timeline, &line);
 }
 
 // --- list -----------------------------------------------------------------------------------------------------

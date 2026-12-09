@@ -12,11 +12,12 @@ import com.intellij.workspaceModel.test.api.impl.SimpleSymbolicIdEntityImpl
 
 @GeneratedCodeApiVersion(3)
 interface SimpleSymbolicIdEntityBuilder: WorkspaceEntityBuilder<SimpleSymbolicIdEntity>{
-override var entitySource: EntitySource
 var version: Int
 var name: String
 var related: SimpleId
 var sealedClassWithLinks: SealedClassWithLinks
+val symbolicId: SimpleId
+get() = SimpleId(name)
 }
 internal object SimpleSymbolicIdEntityType : EntityType<SimpleSymbolicIdEntity, SimpleSymbolicIdEntityBuilder>(){
 override val entityImplClass: Class<*> get() = SimpleSymbolicIdEntityImpl::class.java

@@ -33,6 +33,7 @@ import com.jetbrains.python.psi.resolve.QualifiedResolveResult;
 import com.jetbrains.python.psi.types.PyClassLikeType;
 import com.jetbrains.python.psi.types.TypeEvalContext;
 import com.jetbrains.python.refactoring.PyPsiRefactoringUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -42,17 +43,14 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+@ApiStatus.Internal
 public final class PyAbstractClassInspection extends PyInspection {
 
   @Override
   public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder,
                                                  boolean isOnTheFly,
                                                  @NotNull LocalInspectionToolSession session) {
-    TypeEvalContext context = PyInspectionVisitor.getContext(session);
-    if (context.getUsesExternalTypeEngine()) {
-      return PsiElementVisitor.EMPTY_VISITOR;
-    }
-    return new Visitor(holder, context);
+    return new Visitor(holder, PyInspectionVisitor.getContext(session));
   }
 
   private static final class Visitor extends PyInspectionVisitor {
@@ -77,8 +75,7 @@ public final class PyAbstractClassInspection extends PyInspection {
             }
             else if (isAbstract(pyClass)) {
               registerProblem(node, PyPsiBundle.problemMessage("INSP.abstract.class.cannot.instantiate.abstract.class",
-                                                               CodifiedParam.ofReference(pyClass)),
-                              ProblemHighlightType.GENERIC_ERROR_OR_WARNING);
+                                                               CodifiedParam.ofReference(pyClass)));
             }
           }
         }
@@ -97,8 +94,8 @@ public final class PyAbstractClassInspection extends PyInspection {
         if (decoratorList == null) continue;
 
         for (PyDecorator decorator : decoratorList.getDecorators()) {
-          boolean isAbstract = ContainerUtil.exists(PyKnownDecoratorUtil.asKnownDecorators(decorator, myTypeEvalContext),
-                                                    PyKnownDecorator::isAbstract);
+          boolean isAbstract = PyKnownDecoratorUtil.knownDecoratorsOf(decorator, myTypeEvalContext)
+            .hasTrait(PyKnownDecorator::isAbstract);
           if (isAbstract) {
             abstractDecorators.add(decorator);
           }

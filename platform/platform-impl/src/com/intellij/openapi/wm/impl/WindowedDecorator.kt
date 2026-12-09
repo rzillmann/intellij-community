@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.wm.impl
 
 import com.intellij.openapi.diagnostic.Logger
@@ -19,14 +19,14 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 
 internal class WindowedDecorator(
-  project: Project,
+  private val project: Project,
   @NlsContexts.DialogTitle title: String,
-  component: InternalDecoratorImpl,
-) : FrameWrapper(project = project, title = title, component = component), ToolWindowExternalDecorator {
+  private val decorator: InternalDecoratorImpl,
+) : FrameWrapper(project = project, title = title, component = decorator), ToolWindowExternalDecorator {
 
   private val boundsHelper = ToolWindowExternalDecoratorBoundsHelper(this)
 
-  override val id = component.toolWindowId
+  override val id = decorator.toolWindowId
 
   init {
     val frame = getFrame()
@@ -39,7 +39,7 @@ internal class WindowedDecorator(
             " scheduling bounds update"
           )
         }
-        component.toolWindow.onMovedOrResized()
+        decorator.toolWindow.onMovedOrResized()
       }
       // resize is handled by the internal decorator
     })
@@ -85,6 +85,13 @@ internal class WindowedDecorator(
     }
 
   override fun log(): Logger = LOG
+
+  /**
+   * Shows the tool window header in the title bar row of macOS. See [mergeToolWindowHeaderIntoMacTitleBar].
+   */
+  fun mergeHeaderIntoTitleBar() {
+    mergeToolWindowHeaderIntoMacTitleBar(window = getFrame(), decorator = decorator, project = project, parentDisposable = this)
+  }
 }
 
 private val LOG = logger<WindowedDecorator>()

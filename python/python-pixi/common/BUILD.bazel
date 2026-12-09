@@ -1,0 +1,51 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.python.pixi.common` start
+content_module_jar(module = ":common")
+### auto-generated section `dev intellij.python.pixi.common` end
+
+### auto-generated section `build intellij.python.pixi.common` start
+create_kotlinc_options(
+    name = "custom_common",
+    warn = "error",
+)
+
+jvm_library(
+    name = "common",
+    srcs = glob(
+        [
+            "gen/**/*.kt",
+            "gen/**/*.java",
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    kotlinc_opts = ":custom_common",
+    module_name = "intellij.python.pixi.common",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = ["//python/python-pytools/common"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/jetbrains/annotations",
+        "//platform/util",
+    ],
+)
+### auto-generated section `build intellij.python.pixi.common` end
+
+### auto-generated section `iml intellij.python.pixi.common` start
+jps_module(
+    name = "intellij.python.pixi.common",
+    descriptors = ["resources/intellij.python.pixi.common.xml"],
+    target = "common",
+)
+### auto-generated section `iml intellij.python.pixi.common` end

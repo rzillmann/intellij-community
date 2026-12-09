@@ -3,13 +3,15 @@
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_java//java:defs.bzl", "JavaInfo")
 load("@rules_kotlin//kotlin/internal:defs.bzl", _KtJvmInfo = "KtJvmInfo")
-load("//build:dev_launch_dependencies.bzl", "HOST_PLATFORMS", "platform_parts")
+load("//build:host_platforms.bzl", "HOST_PLATFORMS", "platform_parts")
 load(":content_module_jar.bzl", "ContentModuleJarInfo", "library_entries", "module_output_jar")
-load(":dev_dist_content.bzl", "DevDistContentInfo")
-load(":dev_dist_plugin_descriptor.bzl", "DevDistPluginDescriptorInfo", "DevDistProductInfo", "dev_dist_neutral_product_transition")
-load(":dev_plugin.bzl", "DevDistRuntimeLayoutInfo", "dev_dist_plugin_directory")
+load(":dev_plugin.bzl", "DistRuntimeLayoutInfo", "dist_plugin_directory")
 load(":dev_plugin_source_tree.bzl", "source_tree_entries", "source_tree_prefix")
-load(":intellij_dev_dist.bzl", "DevDistPlacementInfo", "IntellijDevFragmentInfo")
+load(":dist_content.bzl", "DistContentInfo")
+load(":dist_plugin_descriptor.bzl", "DIST_STAMP_CLASS_ATTRS", "DIST_STAMP_CLASS_FLAG_ATTR", "DistPluginDescriptorInfo", "dist_check_stamp_class", "dist_mode_refusals", "dist_neutral_product_transition", "dist_stamp_class_transition")
+load(":dist_tool_info.bzl", "dist_tool_inputs")
+load(":intellij_dist.bzl", "DistPlacementInfo", "IntellijDevComponentInfo")
+load(":java_glob.bzl", "executable_destinations")
 
 def _graph_info_init(**_kwargs):
     fail("DevPluginGraphInfo must come from dev_plugin_file_graph")
@@ -28,7 +30,7 @@ def _remainder_info_init(**_kwargs):
     fail("DevPluginRemainderInfo must come from dev_plugin_remainder_from_plan")
 
 DevPluginRemainderInfo, _new_remainder_info = provider(
-    doc = """One packed plugin remainder with its inventory, the asset table and the classpath record.
+    doc = """One packed plugin remainder with its inventory and the asset table.
 
     `dev_plugin_remainder_from_plan` writes all of them in the packing action.""",
     fields = {
@@ -40,11 +42,39 @@ DevPluginRemainderInfo, _new_remainder_info = provider(
         "executables": "The destinations of `outputs` that the packer writes with the executable bit.",
         "metadata": "File containing the remainder file inventory and hashes.",
         "assets": "File containing the complete ordered asset table.",
-        "classpath": "File containing the plugin classpath record.",
+        "classpath_descriptor": "The classpath descriptor. The collector embeds it in the plugin classpath record.",
         "independent_artifacts": "Independent artifact references, excluded from the packing action.",
         "refused_modules": "The content modules the product's mode refuses. No jar of them is placed, see `--refused-module`.",
+        "descriptor": "The `DistPluginDescriptorInfo` of the chain. The component checks its stamp class against it.",
+        "neutral": """`struct(root, metadata, omitted)` of the neutral part of a split remainder, or None.
+
+        A split remainder packs every asset that reads no descriptor in `dev_plugin_neutral_remainder`, in the default
+        configuration. `root` and `metadata` then hold only the assets that read the descriptor. `omitted` names the file
+        assets of the neutral part that the mode of the chain refuses.""",
     },
     init = _remainder_info_init,
+)
+
+DevPluginNeutralRemainderInfo = provider(
+    doc = "The neutral part of a split remainder: every asset that reads no descriptor.",
+    fields = {
+        "root": "The path of the directory that the packer writes, `<name>.plugin`.",
+        "outputs": "Dictionary from a destination below the plugin directory to its declared `File`.",
+        "metadata": "File containing the inventory of the part.",
+        "descriptor_files": "The file assets that read the descriptor. The part does not pack them.",
+    },
+)
+
+DevPluginDescriptorRemainderInfo = provider(
+    doc = """The descriptor part of a split remainder: the assets that read the descriptor, and the rows of each mode.""",
+    fields = {
+        "root": "The path of the directory that the packer writes, `<name>.plugin`.",
+        "outputs": "Dictionary from a destination below the plugin directory to its declared `File`.",
+        "executables": "The destinations of `outputs` that the packer writes with the executable bit.",
+        "metadata": "File containing the inventory of the part.",
+        "rows": """Dictionary from a mode to `struct(assets)`: the asset table of the whole plugin under that mode. The
+        empty text is the default mode.""",
+    },
 )
 
 DevPluginArtifactCatalogueInfo = provider(
@@ -54,6 +84,13 @@ DevPluginArtifactCatalogueInfo = provider(
         "artifacts": "Dictionary from stable artifact IDs to declared Files. A library member is `<library ID>/<jar basename>`.",
         "libraries": "Dictionary from stable library IDs to the ordered member artifact IDs the rule expanded from the container.",
     },
+)
+
+# The packer of the source tree archive of `_declare_source_trees`.
+_SOURCE_TREE_PACKER = attr.label(
+    default = "//platform/build-scripts/bazel-rules:content_module_packer",
+    executable = True,
+    cfg = "exec",
 )
 
 def _declare_source_trees(ctx):
@@ -77,18 +114,28 @@ def _declare_source_trees(ctx):
 
         archive = ctx.actions.declare_file(ctx.label.name + ".source-tree-%d.zip" % index)
         directory = ctx.actions.declare_directory(ctx.label.name + ".source-tree-%d" % index)
-        args = ctx.actions.args()
+
+        # The packer writes each entry with the mode of a file that is not executable, whatever the mode on disk is.
+        # So the archive bytes, and the key of the extract action, are equal on every host and under every umask. The
+        # packer adds the `__index__` entry of a distribution jar, so the extract names the entries of the tree.
+        recipe = ctx.actions.args()
+        recipe.add(archive, format = "output=%s")
+        extracted = ctx.actions.args()
         inputs = []
         for entry in sorted(entries.keys()):
             file = entries[entry]
             inputs.append(file)
-            args.add("%s=%s" % (entry, file.path))
-        args.use_param_file("@%s", use_always = True)
-        args.set_param_file_format("multiline")
+            recipe.add("file=%s=%s" % (entry, file.path))
+            extracted.add(entry)
+        recipe.use_param_file("--flagfile=%s", use_always = True)
+        recipe.set_param_file_format("multiline")
+        extracted.use_param_file("@%s", use_always = True)
+        extracted.set_param_file_format("multiline")
         if entries:
             ctx.actions.run(
-                executable = ctx.executable._zipper,
-                arguments = ["c", archive.path, args],
+                executable = ctx.executable._source_tree_packer,
+                tools = dist_tool_inputs(ctx.attr._source_tree_packer),
+                arguments = [recipe],
                 inputs = inputs,
                 outputs = [archive],
                 mnemonic = "DevPluginSourceTreeArchive",
@@ -98,7 +145,7 @@ def _declare_source_trees(ctx):
             ctx.actions.write(archive, "PK\005\006" + ("\000" * 18))
         ctx.actions.run(
             executable = ctx.executable._zipper,
-            arguments = ["x", archive.path, "-d", directory.path],
+            arguments = ["x", archive.path, "-d", directory.path, extracted],
             inputs = [archive],
             outputs = [directory],
             mnemonic = "DevPluginSourceTreeExtract",
@@ -212,6 +259,7 @@ dev_jupyter_frontend = rule(
         "source_tree_targets": attr.string_keyed_label_dict(allow_files = True),
         "source_tree_prefixes": attr.string_dict(),
         "optional_source_trees": attr.string_list(),
+        "_source_tree_packer": _SOURCE_TREE_PACKER,
         "_zipper": attr.label(default = "@bazel_tools//tools/zip:zipper", executable = True, cfg = "exec"),
     },
     doc = "Runs typed Jupyter preparation with resolved inputs. Skipping contributes an empty resource tree and no licenses.",
@@ -259,6 +307,7 @@ dev_debugger_egg = rule(
         "build_number": attr.string(mandatory = True),
         "file_name": attr.string(default = "pydevd-pycharm.egg"),
         "preparer": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "_source_tree_packer": _SOURCE_TREE_PACKER,
         "_zipper": attr.label(
             default = "@bazel_tools//tools/zip:zipper",
             executable = True,
@@ -342,6 +391,7 @@ dev_plugin_file_graph = rule(
         "optional_source_trees": attr.string_list(
             doc = "Source tree IDs that may have no files and then materialize as empty directories.",
         ),
+        "_source_tree_packer": _SOURCE_TREE_PACKER,
         "_zipper": attr.label(
             default = "@bazel_tools//tools/zip:zipper",
             executable = True,
@@ -369,7 +419,7 @@ def _overlapping_artifacts(first, second):
     )
 
 # The reset of the product flag, shared with `dev_plugin.bzl`.
-_module_transition = dev_dist_neutral_product_transition
+_module_transition = dist_neutral_product_transition
 
 def _transitioned_target(value, attribute, optional = False):
     if optional and not value:
@@ -379,21 +429,32 @@ def _transitioned_target(value, attribute, optional = False):
     return value[0]
 
 _CompiledArtifactInputsInfo = provider(
-    doc = "Resolved compiled inputs and library containers in the neutral product configuration.",
+    doc = "Resolved compiled inputs, library archives and library containers in the neutral product configuration.",
     fields = {
         "inputs": "The resolved artifact_inputs dictionary.",
+        "archives": "The resolved archive_inputs dictionary: one library jar per artifact ID.",
         "libraries": "The resolved libraries dictionary: one library container target per library ID.",
     },
 )
 
 def _compiled_artifact_inputs_impl(ctx):
-    return [DefaultInfo(files = depset()), _CompiledArtifactInputsInfo(inputs = ctx.attr.artifact_inputs, libraries = ctx.attr.libraries)]
+    return [
+        DefaultInfo(files = depset()),
+        _CompiledArtifactInputsInfo(inputs = ctx.attr.artifact_inputs, archives = ctx.attr.archive_inputs, libraries = ctx.attr.libraries),
+    ]
 
 _compiled_artifact_inputs = rule(
     implementation = _compiled_artifact_inputs_impl,
+    # A rule transition: a Starlark transition on a label-keyed dict attribute crashes Bazel 9.1.
     cfg = _module_transition,
     attrs = {
         "artifact_inputs": attr.label_keyed_string_dict(allow_files = True),
+        "archive_inputs": attr.label_keyed_string_dict(
+            allow_files = [".jar"],
+            doc = """The library jars the plan names jar by jar, mapped to stable artifact IDs. They are in the neutral
+product configuration, like every library container. A simple plugin of the same product names such a jar by the same
+label, and the content boundary accepts one file per label.""",
+        ),
         "libraries": attr.label_keyed_string_dict(
             providers = [JavaInfo],
             doc = "Library containers mapped to stable library IDs. The catalogue expands each to its member jars.",
@@ -404,20 +465,20 @@ _compiled_artifact_inputs = rule(
 
 def _descriptor_primary_file(target):
     """Selects the descriptor provider's generated File."""
-    descriptor = getattr(target[DevDistPluginDescriptorInfo], "descriptor", None)
+    descriptor = getattr(target[DistPluginDescriptorInfo], "descriptor", None)
     if type(descriptor) != "File" or descriptor.is_directory or descriptor.is_source:
         fail("descriptor provider %s requires a generated regular primary File" % target.label)
     return descriptor
 
 def _descriptor_classpath_file(target):
     """Selects the embedded descriptor used for classpath generation."""
-    descriptor = getattr(target[DevDistPluginDescriptorInfo], "classpath_descriptor", None)
+    descriptor = getattr(target[DistPluginDescriptorInfo], "classpath_descriptor", None)
     if type(descriptor) != "File" or descriptor.is_directory or descriptor.is_source:
         fail("descriptor provider %s requires a generated regular classpath File" % target.label)
     return descriptor
 
 def _artifact_file(target, compiled_module = True):
-    if DevDistPluginDescriptorInfo in target:
+    if DistPluginDescriptorInfo in target:
         if _KtJvmInfo in target:
             fail("artifact input %s has ambiguous module and descriptor providers" % target.label)
         return _descriptor_primary_file(target)
@@ -484,17 +545,23 @@ def _library_members(ctx, identifier, target, artifacts, libraries, members_by_p
         members.append(member)
     return members
 
+def _is_one_jar(target, file):
+    """Whether a catalogue input is one jar file and not a descriptor."""
+    return DistPluginDescriptorInfo not in target and file.extension == "jar" and not file.is_directory
+
 def _dev_plugin_artifact_catalogue_impl(ctx):
     artifacts = {}
     compiled = ctx.attr.compiled_inputs[_CompiledArtifactInputsInfo]
-    for attribute, inputs in [("artifact_inputs", compiled.inputs), ("resource_inputs", ctx.attr.resource_inputs)]:
+    for attribute, inputs in [("artifact_inputs", compiled.inputs), ("archive_inputs", compiled.archives), ("resource_inputs", ctx.attr.resource_inputs)]:
         for target, identifier in inputs.items():
             identifier = _catalogue_id(identifier)
             if identifier in artifacts:
                 fail("duplicate catalogue ID: %s" % identifier)
             file = _artifact_file(target)
-            if attribute == "resource_inputs" and _KtJvmInfo in target:
-                fail("compiled modules must use artifact_inputs, not resource_inputs: %s" % target.label)
+            if attribute != "artifact_inputs" and _KtJvmInfo in target:
+                fail("compiled modules must use artifact_inputs, not %s: %s" % (attribute, target.label))
+            if attribute == "archive_inputs" and not _is_one_jar(target, file):
+                fail("archive_inputs must name one jar file: %s" % target.label)
             _validate_catalogue_root(file, artifacts)
             artifacts[identifier] = file
     source_tree_graph = _transitioned_target(ctx.attr.source_tree_graph, "source_tree_graph", optional = True)
@@ -516,25 +583,20 @@ def _dev_plugin_artifact_catalogue_impl(ctx):
         content_library_jars.append(library_entries(ctx, [target], attr_name = "libraries")[0])
     catalogue = _write_catalogue(ctx, artifacts, libraries)
 
-    # The raw content: the compiled module jars and the library containers, in the neutral configuration, and the
-    # archives. A compiled input is a module target or the `<target>.jar` output file of one; both give the module's
+    # The raw content: the compiled module jars, the library containers and the archives, all in the neutral product
+    # configuration. A compiled input is a module target or the `<target>.jar` output file of one; both give the module's
     # own jar, whose owner is the module rule. An archive is one jar of a library the plan names jar by jar, because the
-    # library shares another jar with a second library. It arrives as a resource input and is keyed by its own label,
-    # the way `dev_plugin.bzl` carries a jar file token. A descriptor or any other resource is no content, so a
-    # reference that lays the plugin out without packing it declares neither.
+    # library shares another jar with a second library. It is keyed by its own label, the way `dev_plugin.bzl` carries a
+    # jar file token. A descriptor or any other resource is no content.
     content_module_jars = []
     for target in compiled.inputs.keys():
-        if DevDistPluginDescriptorInfo in target:
+        if DistPluginDescriptorInfo in target:
             continue
         jar = _artifact_file(target)
         if jar.extension == "jar" and not jar.is_directory:
             content_module_jars.append(jar)
-    for target in ctx.attr.resource_inputs.keys():
-        if DevDistPluginDescriptorInfo in target or _KtJvmInfo in target:
-            continue
-        files = target[DefaultInfo].files.to_list()
-        if len(files) == 1 and files[0].extension == "jar" and not files[0].is_directory:
-            content_library_jars.append(struct(label = str(target.label), jars = (files[0],)))
+    for target in compiled.archives.keys():
+        content_library_jars.append(struct(label = str(target.label), jars = (_artifact_file(target),)))
     return [
         DefaultInfo(files = depset([catalogue])),
         DevPluginArtifactCatalogueInfo(
@@ -542,7 +604,7 @@ def _dev_plugin_artifact_catalogue_impl(ctx):
             artifacts = artifacts,
             libraries = libraries,
         ),
-        DevDistContentInfo(module_jars = depset(content_module_jars), library_jars = depset(content_library_jars)),
+        DistContentInfo(module_jars = depset(content_module_jars), library_jars = depset(content_library_jars)),
     ]
 
 _dev_plugin_artifact_catalogue = rule(
@@ -551,7 +613,7 @@ _dev_plugin_artifact_catalogue = rule(
         "compiled_inputs": attr.label(mandatory = True, providers = [_CompiledArtifactInputsInfo]),
         "resource_inputs": attr.label_keyed_string_dict(
             allow_files = True,
-            doc = "Resources and descriptor providers in the catalogue's product configuration.",
+            doc = "Resources and descriptor providers in the catalogue's product configuration. A library jar is an archive input.",
         ),
         "source_tree_graph": attr.label(
             cfg = _module_transition,
@@ -562,12 +624,14 @@ _dev_plugin_artifact_catalogue = rule(
     },
 )
 
-def dev_plugin_artifact_catalogue(name, artifact_inputs = {}, libraries = {}, tags = [], **kwargs):
-    """Binds neutral compiled inputs, library containers and product-scoped resources to the catalogue.
+def dev_plugin_artifact_catalogue(name, artifact_inputs = {}, archive_inputs = {}, libraries = {}, tags = [], **kwargs):
+    """Binds neutral compiled inputs, library archives and library containers, and product-scoped resources, to the catalogue.
 
     Args:
         name: The target name.
         artifact_inputs: Compiled targets mapped to stable artifact IDs.
+        archive_inputs: The library jars the plan names jar by jar, mapped to stable artifact IDs. Neutral like the
+            compiled inputs.
         libraries: Library container targets mapped to stable library IDs. The catalogue expands each to its member
             jars, so no label here carries a version.
         tags: Additional tags for the catalogue target.
@@ -578,6 +642,7 @@ def dev_plugin_artifact_catalogue(name, artifact_inputs = {}, libraries = {}, ta
     _compiled_artifact_inputs(
         name = compiled_inputs,
         artifact_inputs = artifact_inputs,
+        archive_inputs = archive_inputs,
         libraries = libraries,
         tags = ["manual"],
         visibility = ["//visibility:private"],
@@ -612,7 +677,7 @@ def _catalogue_binding(ctx, artifact_catalogue, reused_jars):
                 fail("catalogue artifact %s overlaps independent artifact %s" % (identifier, independent.path))
     return binding
 
-def _remainder_providers(ctx, graph, execution_version, packed, metadata, assets, classpath, independent_artifacts, content, refused_modules):
+def _remainder_providers(ctx, graph, execution_version, packed, metadata, assets, classpath_descriptor, independent_artifacts, content, refused_modules, descriptor, neutral = None):
     """The providers of a packed remainder. The component reads this one contract."""
     files = packed.outputs.values()
     return [
@@ -629,16 +694,17 @@ def _remainder_providers(ctx, graph, execution_version, packed, metadata, assets
             executables = packed.executables,
             metadata = metadata,
             assets = assets,
-            classpath = classpath,
+            classpath_descriptor = classpath_descriptor,
             independent_artifacts = independent_artifacts,
             refused_modules = refused_modules,
+            descriptor = descriptor,
+            neutral = neutral,
         ),
         OutputGroupInfo(
-            file_metadata = depset([metadata]),
-            dev_dist_plugin_remainder = depset(files),
-            dev_dist_plugin_assets = depset([assets]),
-            dev_dist_plugin_classpath = depset([classpath]),
-            dev_dist_plugin_independent_artifacts = independent_artifacts,
+            file_metadata = depset([metadata] + ([neutral.metadata] if neutral else [])),
+            dist_plugin_remainder = depset(files),
+            dist_plugin_assets = depset([assets]),
+            dist_plugin_independent_artifacts = independent_artifacts,
         ),
     ]
 
@@ -652,16 +718,18 @@ def _check_asset_destination(label, destination, kind):
         if not (kind == "tree" and destination == ""):
             fail("%s: the %s asset '%s' is no safe destination below the plugin directory" % (label, kind, destination))
 
-def _declare_remainder_outputs(ctx, metadata, refused_modules):
+def _declare_remainder_outputs(ctx, metadata, refused_modules, files = None, trees = True):
     """Declares one output per asset that the packer writes, below `<name>.plugin`.
 
     The packer omits a file asset whose every module the product mode refuses, so the rule omits it too. Bazel declares
     no output below a declared directory. So a tree holds every asset below it, and only the outermost tree is declared.
+    `files` keeps only the file assets that a part of a split remainder packs, and `trees = False` declares no tree.
 
     Returns:
         `struct(root, outputs, executables)`, see `DevPluginRemainderInfo`.
     """
     label = ctx.label
+    declare_trees = trees
     trees = {}
     for destination in ctx.attr.remainder_trees:
         _check_asset_destination(label, destination, "tree")
@@ -682,11 +750,13 @@ def _declare_remainder_outputs(ctx, metadata, refused_modules):
     refused = {module: True for module in refused_modules}
     root_name = label.name + ".plugin"
     outputs = {}
-    for destination in sorted(trees.keys()):
+    for destination in sorted(trees.keys()) if declare_trees else []:
         if destination == "" or not covered(destination):
             outputs[destination] = ctx.actions.declare_directory(root_name + ("/" + destination if destination else ""))
     for destination, modules in ctx.attr.remainder_files.items():
         if modules and all([module in refused for module in modules]):
+            continue
+        if files != None and destination not in files:
             continue
         if not covered(destination):
             outputs[destination] = ctx.actions.declare_file(root_name + "/" + destination)
@@ -702,6 +772,32 @@ _PACKER = attr.label(
     cfg = "exec",
 )
 
+def _remainder_packer_arguments(ctx, projection, catalogue, execution_version, root, metadata, reused_jars):
+    """The arguments that every action of the packer takes except a neutral part, for a chain or its descriptor part."""
+    arguments = ctx.actions.args()
+    arguments.add(projection, format = "--projection=%s")
+    arguments.add(catalogue, format = "--input-catalogue=%s")
+    arguments.add(execution_version, format = "--execution-version=%s")
+    arguments.add(root, format = "--output-dir=%s")
+    arguments.add(metadata, format = "--inventory=%s")
+    arguments.add_all(reused_jars.keys(), format_each = "--independent-module=%s")
+    return arguments
+
+def _pack_whole_remainder(ctx, projection, binding, execution_version, packed, metadata, assets, reused_jars, refused_modules, inputs):
+    """Packs every asset of an unsplit chain in one action, with its rows."""
+    arguments = _remainder_packer_arguments(ctx, projection, binding.catalogue, execution_version, packed.root, metadata, reused_jars)
+    arguments.add(assets, format = "--assets=%s")
+    arguments.add_all(refused_modules, format_each = "--refused-module=%s")
+    ctx.actions.run(
+        mnemonic = "PackDevPluginRemainder",
+        executable = ctx.executable._packer,
+        tools = dist_tool_inputs(ctx.attr._packer),
+        inputs = inputs,
+        outputs = packed.outputs.values() + [metadata, assets],
+        arguments = [arguments],
+        progress_message = "Packing plugin remainder %{label} from its plan file",
+    )
+
 def _dev_plugin_remainder_from_plan_impl(ctx):
     graph = ctx.attr.graph[DevPluginGraphInfo]
     projection = graph.projection
@@ -714,52 +810,70 @@ def _dev_plugin_remainder_from_plan_impl(ctx):
 
     # The content modules the product's mode refuses. The packer omits an asset whose every module is refused, the
     # runtime layout part omits the same assets, and a reused jar of a refused module is not placed.
-    refused_modules = descriptor_target[DevDistPluginDescriptorInfo].mode_refused_content_modules
+    refused_modules = dist_mode_refusals(ctx, descriptor_target[DistPluginDescriptorInfo])
     independent_artifacts = depset([jar for module, jar in reused_jars.items() if module not in refused_modules])
 
     # The raw content of the whole plugin: the catalogue's compiled modules and libraries, plus what each reused content
     # module jar merged.
-    catalogue_content = artifact_catalogue[DevDistContentInfo]
+    catalogue_content = artifact_catalogue[DistContentInfo]
     reused_member_jars = []
     reused_library_jars = []
     for target in ctx.attr.independent_artifacts:
         info = target[ContentModuleJarInfo]
         reused_member_jars.extend(info.member_jars)
         reused_library_jars.extend(info.library_jars)
-    content = DevDistContentInfo(
+    content = DistContentInfo(
         module_jars = depset(reused_member_jars, transitive = [catalogue_content.module_jars]),
         library_jars = depset(reused_library_jars, transitive = [catalogue_content.library_jars]),
     )
-    inputs = depset([projection, binding.catalogue, classpath_descriptor], transitive = [depset(binding.artifacts.values())])
+    inputs = depset([projection, binding.catalogue], transitive = [depset(binding.artifacts.values())])
     for source in inputs.to_list():
         for artifact in independent_artifacts.to_list():
             if _overlapping_artifacts(source, artifact):
                 fail("remainder input %s overlaps independent artifact %s" % (source.path, artifact.path))
 
-    metadata = ctx.actions.declare_file(ctx.label.name + ".file-metadata.json")
-    packed = _declare_remainder_outputs(ctx, metadata, refused_modules)
-    assets = ctx.actions.declare_file(ctx.label.name + ".assets.json")
-    classpath = ctx.actions.declare_file(ctx.label.name + ".plugin-classpath.txt")
-    arguments = ctx.actions.args()
-    arguments.add(projection, format = "--projection=%s")
-    arguments.add(binding.catalogue, format = "--input-catalogue=%s")
-    arguments.add(classpath_descriptor, format = "--classpath-descriptor=%s")
-    arguments.add(ctx.attr.plugin_directory, format = "--plugin-directory=%s")
-    arguments.add(execution_version, format = "--execution-version=%s")
-    arguments.add(packed.root, format = "--output-dir=%s")
-    arguments.add(metadata, format = "--inventory=%s")
-    arguments.add(assets, format = "--assets=%s")
-    arguments.add(classpath, format = "--classpath=%s")
-    arguments.add_all(reused_jars.keys(), format_each = "--independent-module=%s")
-    arguments.add_all(refused_modules, format_each = "--refused-module=%s")
-    ctx.actions.run(
-        mnemonic = "PackDevPluginRemainder",
-        executable = ctx.executable._packer,
-        inputs = inputs,
-        outputs = packed.outputs.values() + [metadata, assets, classpath],
-        arguments = [arguments],
-        progress_message = "Packing plugin remainder %{label} from its plan file",
-    )
+    # A split remainder packs nothing here. The neutral part packed every asset that reads no descriptor, its refused
+    # files too, so the chain names those and places them not. The descriptor part packed the other assets in the class
+    # of the leaf, and wrote the rows of each mode that its class serves.
+    neutral = ctx.attr.neutral_remainder[DevPluginNeutralRemainderInfo] if ctx.attr.neutral_remainder else None
+    if neutral:
+        if not ctx.attr.descriptor_remainder:
+            fail("%s has a neutral part and no descriptor part" % ctx.label, attr = "descriptor_remainder")
+        descriptor_part = ctx.attr.descriptor_remainder[DevPluginDescriptorRemainderInfo]
+
+        # A mode that the leaf does not refuse reads the rows of the default, as `dist_mode_refusals` does.
+        mode = ctx.attr._stamp_class[BuildSettingInfo].value
+        if not descriptor_target[DistPluginDescriptorInfo].mode_refusals.get(mode):
+            mode = ""
+        rows = descriptor_part.rows.get(mode)
+        if rows == None:
+            fail("%s: the descriptor part %s writes no rows of the mode '%s', only of %s" % (
+                ctx.label,
+                ctx.attr.descriptor_remainder.label,
+                mode,
+                sorted(descriptor_part.rows.keys()),
+            ), attr = "descriptor_remainder")
+        omitted = sorted([
+            destination
+            for destination, modules in ctx.attr.remainder_files.items()
+            if destination in neutral.outputs and modules and all([module in refused_modules for module in modules])
+        ])
+        outputs = {destination: file for destination, file in neutral.outputs.items() if destination not in omitted}
+        outputs.update(descriptor_part.outputs)
+        placed = struct(
+            root = descriptor_part.root,
+            outputs = outputs,
+            executables = [destination for destination in ctx.attr.remainder_executables if destination in outputs],
+        )
+        neutral_part = struct(root = neutral.root, metadata = neutral.metadata, omitted = omitted)
+        metadata = descriptor_part.metadata
+        assets = rows.assets
+    else:
+        metadata = ctx.actions.declare_file(ctx.label.name + ".file-metadata.json")
+        placed = _declare_remainder_outputs(ctx, metadata, refused_modules)
+        neutral_part = None
+        assets = ctx.actions.declare_file(ctx.label.name + ".assets.json")
+        _pack_whole_remainder(ctx, projection, binding, execution_version, placed, metadata, assets, reused_jars, refused_modules, inputs)
 
     # The layout part of the plugin, derived from the same plan file. Built only when a runtime module repository asks for
     # it, and apart from the packing action, so that it reads no packed byte.
@@ -774,39 +888,40 @@ def _dev_plugin_remainder_from_plan_impl(ctx):
     if reused_library_jars:
         independent_libraries = ctx.actions.declare_file(ctx.label.name + ".independent-libraries.json")
         ctx.actions.write(independent_libraries, json.encode({
-            "version": 1,
             "libraries": [{"library": entry.label, "jars": [jar.path for jar in entry.jars]} for entry in reused_library_jars],
         }) + "\n")
         layout_arguments.add(independent_libraries, format = "--independent-libraries=%s")
         layout_inputs.append(independent_libraries)
-    layout_arguments.add(descriptor_target[DevDistPluginDescriptorInfo].plugin_main_module, format = "--descriptor-module=%s")
+    layout_arguments.add(descriptor_target[DistPluginDescriptorInfo].plugin_main_module, format = "--descriptor-module=%s")
     layout_arguments.add_all(refused_modules, format_each = "--refused-module=%s")
     layout_arguments.add(ctx.attr.plugin_directory, format = "--plugin-directory=%s")
     layout_arguments.add(classpath_descriptor.path, format = "--descriptor=%s")
     layout_arguments.add(runtime_layout, format = "--output=%s")
     ctx.actions.run(
-        mnemonic = "DevDistRuntimeLayoutPart",
+        mnemonic = "DistRuntimeLayoutPart",
         executable = ctx.executable._runtime_layout,
+        tools = dist_tool_inputs(ctx.attr._runtime_layout),
         inputs = layout_inputs,
         outputs = [runtime_layout],
         arguments = [layout_arguments],
         progress_message = "Deriving the runtime layout part of %{label} from its plan file",
     )
-    return _remainder_providers(ctx, ctx.attr.graph, execution_version, packed, metadata, assets, classpath, independent_artifacts, content, refused_modules) + [
-        DevDistRuntimeLayoutInfo(
+    return _remainder_providers(ctx, ctx.attr.graph, execution_version, placed, metadata, assets, classpath_descriptor, independent_artifacts, content, refused_modules, descriptor_target[DistPluginDescriptorInfo], neutral_part) + [
+        DistRuntimeLayoutInfo(
             part = runtime_layout,
             descriptor = classpath_descriptor,
-            descriptor_module = descriptor_target[DevDistPluginDescriptorInfo].plugin_main_module,
+            descriptor_module = descriptor_target[DistPluginDescriptorInfo].plugin_main_module,
         ),
     ]
 
 dev_plugin_remainder_from_plan = rule(
     implementation = _dev_plugin_remainder_from_plan_impl,
-    doc = """Packs the remainder of one complex plugin in one action.
+    doc = """Packs the remainder of one complex plugin in one action, or binds the two parts of a split remainder.
 
 The packer reads the plan file and the input catalogue in its `--projection` mode. It derives the recipe, runs the
-operations, packs the remainder, and writes the asset table and the plugin classpath record. No recipe and no
-prepared directory exist as a file.
+operations, packs the remainder, and writes the asset table. The collector of the component writes the plugin
+classpath record from the asset table and the classpath descriptor. No recipe and no prepared directory exist as a
+file.
 
 The generator states the destination of each asset that the packer writes. So the rule declares one output per file
 asset and one directory per outermost tree asset, and a home links each output at analysis.""",
@@ -814,8 +929,8 @@ asset and one directory per outermost tree asset, and a home links each output a
         "graph": attr.label(mandatory = True, providers = [DevPluginGraphInfo]),
         "descriptor": attr.label(
             mandatory = True,
-            providers = [DevDistPluginDescriptorInfo],
-            doc = """The produced descriptor target. The action reads its classpath descriptor. The primary descriptor reaches the action
+            providers = [DistPluginDescriptorInfo],
+            doc = """The produced descriptor target. The component reads its classpath descriptor. The primary descriptor reaches the action
 as a catalogue artifact. The product reaches it through the configuration the consumer of the component sets.""",
         ),
         "plugin_directory": attr.string(mandatory = True),
@@ -842,6 +957,16 @@ is the module list of the asset. The rule omits a file whose every module the pr
 Reset to the neutral product configuration like every compiled input: without the reset, the product configuration
 reaches each jar's module and compiles it a second time. No input of the action may overlap a reused jar.""",
         ),
+        "neutral_remainder": attr.label(
+            providers = [DevPluginNeutralRemainderInfo],
+            doc = """The neutral part of a split remainder, or None. Then the chain packs nothing, and `descriptor_remainder`
+packs the file assets that read the descriptor.""",
+        ),
+        "descriptor_remainder": attr.label(
+            providers = [DevPluginDescriptorRemainderInfo],
+            doc = """The descriptor part of a split remainder, in the class of the leaf. The chain takes the asset rows of its
+own mode from it.""",
+        ),
         "_packer": _PACKER,
         "_runtime_layout": attr.label(
             default = "//platform/build-scripts/bazel-rules:runtime_layout",
@@ -849,7 +974,190 @@ reaches each jar's module and compiles it a second time. No input of the action 
             cfg = "exec",
         ),
         "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
+    } | DIST_STAMP_CLASS_FLAG_ATTR,
+)
+
+def _dev_plugin_neutral_remainder_impl(ctx):
+    graph = ctx.attr.graph[DevPluginGraphInfo]
+    reused_jars = _reused_jars(ctx)
+    binding = _catalogue_binding(ctx, ctx.attr.artifact_catalogue, reused_jars)
+    inputs = depset([graph.projection, binding.catalogue], transitive = [depset(binding.artifacts.values())])
+    for source in inputs.to_list():
+        for artifact in reused_jars.values():
+            if _overlapping_artifacts(source, artifact):
+                fail("remainder input %s overlaps independent artifact %s" % (source.path, artifact.path))
+    metadata = ctx.actions.declare_file(ctx.label.name + ".file-metadata.json")
+    descriptor_files = ctx.attr.descriptor_files
+    packed = _declare_remainder_outputs(
+        ctx,
+        metadata,
+        [],
+        files = [destination for destination in ctx.attr.remainder_files if destination not in descriptor_files],
+    )
+    arguments = ctx.actions.args()
+    arguments.add("--part=neutral")
+    arguments.add(graph.projection, format = "--projection=%s")
+    arguments.add(binding.catalogue, format = "--input-catalogue=%s")
+    arguments.add(graph.execution_version, format = "--execution-version=%s")
+    arguments.add(packed.root, format = "--output-dir=%s")
+    arguments.add(metadata, format = "--inventory=%s")
+    arguments.add_all(reused_jars.keys(), format_each = "--independent-module=%s")
+    arguments.add_all(descriptor_files, format_each = "--descriptor-asset=%s")
+    ctx.actions.run(
+        mnemonic = "PackDevPluginRemainder",
+        executable = ctx.executable._packer,
+        tools = dist_tool_inputs(ctx.attr._packer),
+        inputs = inputs,
+        outputs = packed.outputs.values() + [metadata],
+        arguments = [arguments],
+        progress_message = "Packing the neutral plugin remainder %{label} from its plan file",
+    )
+    return [
+        DefaultInfo(files = depset(packed.outputs.values())),
+        DevPluginNeutralRemainderInfo(
+            root = packed.root,
+            outputs = packed.outputs,
+            metadata = metadata,
+            descriptor_files = descriptor_files,
+        ),
+    ]
+
+dev_plugin_neutral_remainder = rule(
+    implementation = _dev_plugin_neutral_remainder_impl,
+    doc = """Packs every asset of one complex plugin that reads no descriptor, in the default configuration.
+
+Only the jar of the main module reads the descriptor, so the other assets have equal bytes in every stamp class. This
+rule packs them once. `dev_plugin_remainder_from_plan` packs the descriptor assets in the stamp class of the chain and
+writes the asset rows. The packer refuses `descriptor_files` that differ from the plan file.
+The part packs a file that a mode refuses too, and the chain places it not.""",
+    cfg = dist_neutral_product_transition,
+    attrs = {
+        "graph": attr.label(mandatory = True, providers = [DevPluginGraphInfo]),
+        "artifact_catalogue": attr.label(
+            mandatory = True,
+            providers = [DevPluginArtifactCatalogueInfo],
+            doc = "The catalogue without the descriptor. The action reads every artifact of it.",
+        ),
+        "descriptor_files": attr.string_list(mandatory = True, doc = "The file assets that read the descriptor."),
+        "remainder_files": attr.string_list_dict(doc = "As `dev_plugin_remainder_from_plan.remainder_files`."),
+        "remainder_trees": attr.string_list(doc = "As `dev_plugin_remainder_from_plan.remainder_trees`."),
+        "remainder_executables": attr.string_list(doc = "As `dev_plugin_remainder_from_plan.remainder_executables`."),
+        "independent_artifacts": attr.label_list(
+            providers = [ContentModuleJarInfo],
+            doc = "As `dev_plugin_remainder_from_plan.independent_artifacts`. The rule is in the default configuration already.",
+        ),
+        "_packer": _PACKER,
+        "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
     },
+)
+
+def _descriptor_part_modes(ctx, descriptor):
+    """The refusals of each mode whose chain reaches this configuration, keyed by the mode.
+
+    In the configuration of a mode, that is the mode alone. A leaf that embeds every content module drops the mode, so
+    the configuration without a mode serves the default and every refusing mode of the leaf. Otherwise it serves the
+    default alone, because a refusing mode reaches its own configuration.
+    """
+    mode = ctx.attr._stamp_class[BuildSettingInfo].value
+    if mode:
+        return {mode: dist_mode_refusals(ctx, descriptor)}
+    modes = {"": []}
+    if ctx.attr.embed_content_modules:
+        for refusing_mode, modules in descriptor.mode_refusals.items():
+            if modules:
+                modes[refusing_mode] = list(modules)
+    return modes
+
+def _dev_plugin_descriptor_remainder_impl(ctx):
+    descriptor_target = ctx.attr.descriptor
+    descriptor = descriptor_target[DistPluginDescriptorInfo]
+    dist_check_stamp_class(ctx, descriptor)
+    if ctx.attr.embed_content_modules != descriptor.embeds_content_modules:
+        fail("%s states embed_content_modules = %s, and its descriptor states %s" % (
+            ctx.label,
+            ctx.attr.embed_content_modules,
+            descriptor.embeds_content_modules,
+        ), attr = "embed_content_modules")
+    modes = _descriptor_part_modes(ctx, descriptor)
+
+    # The collector places every descriptor asset, so no mode may omit one.
+    for destination in ctx.attr.descriptor_files:
+        modules = ctx.attr.remainder_files.get(destination, [])
+        for mode, refused in modes.items():
+            if modules and all([module in refused for module in modules]):
+                fail("%s: the mode '%s' refuses every module of the descriptor asset '%s'" % (ctx.label, mode, destination))
+    graph = ctx.attr.graph[DevPluginGraphInfo]
+    reused_jars = _reused_jars(ctx)
+    binding = _catalogue_binding(ctx, ctx.attr.artifact_catalogue, reused_jars)
+    inputs = depset([graph.projection, binding.catalogue], transitive = [depset(binding.artifacts.values())])
+    for source in inputs.to_list():
+        for artifact in reused_jars.values():
+            if _overlapping_artifacts(source, artifact):
+                fail("remainder input %s overlaps independent artifact %s" % (source.path, artifact.path))
+    metadata = ctx.actions.declare_file(ctx.label.name + ".file-metadata.json")
+    packed = _declare_remainder_outputs(ctx, metadata, [], files = ctx.attr.descriptor_files, trees = False)
+    arguments = _remainder_packer_arguments(ctx, graph.projection, binding.catalogue, graph.execution_version, packed.root, metadata, reused_jars)
+    arguments.add("--part=descriptor")
+    arguments.add_all(ctx.attr.descriptor_files, format_each = "--descriptor-asset=%s")
+    rows = {}
+    for mode in sorted(modes.keys()):
+        stem = ctx.label.name + ("." + mode if mode else "")
+        assets = ctx.actions.declare_file(stem + ".assets.json")
+        rows[mode] = struct(assets = assets)
+        arguments.add("--rows=%s:%s" % (mode, assets.path))
+        arguments.add_all(modes[mode], format_each = "--mode-refused-module=" + mode + ":%s")
+    ctx.actions.run(
+        mnemonic = "PackDevPluginRemainder",
+        executable = ctx.executable._packer,
+        tools = dist_tool_inputs(ctx.attr._packer),
+        inputs = inputs,
+        outputs = packed.outputs.values() + [metadata] + [row.assets for row in rows.values()],
+        arguments = [arguments],
+        progress_message = "Packing the descriptor part of the plugin remainder %{label} from its plan file",
+    )
+    return [
+        DefaultInfo(files = depset(packed.outputs.values())),
+        DevPluginDescriptorRemainderInfo(
+            root = packed.root,
+            outputs = packed.outputs,
+            executables = packed.executables,
+            metadata = metadata,
+            rows = rows,
+        ),
+    ]
+
+dev_plugin_descriptor_remainder = rule(
+    implementation = _dev_plugin_descriptor_remainder_impl,
+    doc = """Packs the assets of one complex plugin that read the descriptor, in the stamp class of the descriptor leaf.
+
+The incoming transition keeps the mode only when the leaf reads it. A leaf that embeds every content module reads no
+mode, so the main jar packs once for a monolith and a frontend product. The action writes the asset rows of each mode
+whose chain reaches this configuration, and the chain takes the rows of its own mode.
+`_dev_plugin_descriptor_jars` of `dev_plugin.bzl` is the same rule for a simple plugin.""",
+    cfg = dist_stamp_class_transition,
+    attrs = {
+        "graph": attr.label(mandatory = True, providers = [DevPluginGraphInfo]),
+        "descriptor": attr.label(mandatory = True, providers = [DistPluginDescriptorInfo]),
+        "artifact_catalogue": attr.label(
+            mandatory = True,
+            providers = [DevPluginArtifactCatalogueInfo],
+            doc = "The catalogue of the chain. The action reads every artifact of it.",
+        ),
+        "descriptor_files": attr.string_list(mandatory = True, doc = "The file assets that read the descriptor."),
+        "remainder_files": attr.string_list_dict(doc = "As `dev_plugin_remainder_from_plan.remainder_files`."),
+        "remainder_trees": attr.string_list(doc = "As `dev_plugin_remainder_from_plan.remainder_trees`."),
+        "remainder_executables": attr.string_list(doc = "As `dev_plugin_remainder_from_plan.remainder_executables`."),
+        "independent_artifacts": attr.label_list(
+            providers = [ContentModuleJarInfo],
+            cfg = _module_transition,
+            doc = "As `dev_plugin_remainder_from_plan.independent_artifacts`.",
+        ),
+        "embed_content_modules": attr.bool(
+            default = True,
+            doc = "Whether the descriptor embeds every content module. Then the incoming transition keeps no mode.",
+        ),
+        "_packer": _PACKER,
+    } | DIST_STAMP_CLASS_ATTRS | DIST_STAMP_CLASS_FLAG_ATTR,
 )
 
 # The key of a native tree in `independent_destinations`. The plan file names the input of the tree the same way.
@@ -860,7 +1168,7 @@ def _place_reused(reused, destination, file):
         fail("'%s' is the destination of both %s and %s" % (destination, reused[destination].path, file.path))
     reused[destination] = file
 
-def _component_placement(files, trees, reused, executables):
+def _component_placement(ctx, files, trees, reused, executables):
     """The placement of a complex plugin: the remainder outputs, then each reused jar and native tree.
 
     A runfiles tree cannot write below a linked directory. So a reused jar or native tree below a remainder tree has no
@@ -876,16 +1184,11 @@ def _component_placement(files, trees, reused, executables):
     placed_trees = dict(trees)
     for destination, file in reused.items():
         (placed_trees if file.is_directory else placed_files)[destination] = file
-    return DevDistPlacementInfo(files = placed_files, trees = placed_trees, executables = executables)
+    return DistPlacementInfo(files = placed_files, trees = placed_trees, executables = executables)
 
 def _dev_plugin_component_impl(ctx):
-    product = ctx.attr._product_info[DevDistProductInfo]
-    if not product.platform_prefix:
-        fail("dev_plugin_component requires a product configuration: %s states no platform prefix, so no product asked for %s" % (
-            ctx.attr._product_info.label,
-            ctx.label,
-        ))
     remainder = ctx.attr.remainder[DevPluginRemainderInfo]
+    dist_check_stamp_class(ctx, remainder.descriptor)
     execution_version = _execution_version(remainder, "DevPluginRemainderInfo")
     plugin_directory = ctx.attr.plugin_directory
 
@@ -900,7 +1203,7 @@ def _dev_plugin_component_impl(ctx):
     reused = {}
     independent = []
     payload = list(remainder.outputs.values())
-    inputs = [remainder.metadata, remainder.assets, remainder.classpath]
+    inputs = [remainder.metadata, remainder.assets, remainder.classpath_descriptor] + ([remainder.neutral.metadata] if remainder.neutral else [])
     for key in ctx.attr.independent_destinations:
         _check_asset_destination(ctx.label, ctx.attr.independent_destinations[key], "independent")
     identifiers = {}
@@ -964,11 +1267,19 @@ def _dev_plugin_component_impl(ctx):
         "pluginDirectory": ctx.attr.plugin_directory,
         "remainder": {"directory": remainder.root, "metadata": remainder.metadata.path},
         "assets": remainder.assets.path,
-        "classpath": remainder.classpath.path,
+        "descriptor": remainder.classpath_descriptor.path,
         "independent": independent,
     }
+    if remainder.neutral:
+        neutral = {"directory": remainder.neutral.root, "metadata": remainder.neutral.metadata.path}
+        if remainder.neutral.omitted:
+            neutral["omitted"] = remainder.neutral.omitted
+        collection["remainder"] = neutral
+        collection["descriptorRemainder"] = {"directory": remainder.root, "metadata": remainder.metadata.path}
     if remainder.refused_modules:
         collection["refusedModules"] = remainder.refused_modules
+    if ctx.attr.executables:
+        collection["executables"] = ctx.attr.executables
     spec = ctx.actions.declare_file(ctx.label.name + ".collection.json")
     ctx.actions.write(spec, json.encode(collection) + "\n")
     manifest = ctx.actions.declare_file(ctx.label.name + ".component.json")
@@ -979,7 +1290,6 @@ def _dev_plugin_component_impl(ctx):
     arguments.add(manifest, format = "--component-manifest=%s")
     arguments.add(classpath, format = "--plugin-classpath-part=%s")
     arguments.add(ctx.attr.component_name, format = "--kind=%s")
-    arguments.add(product.platform_prefix, format = "--platform-prefix=%s")
     if ctx.attr.target_platform:
         platform = platform_parts(ctx.attr.target_platform)
         arguments.add("macos" if platform.os == "darwin" else platform.os, format = "--os=%s")
@@ -1003,14 +1313,17 @@ def _dev_plugin_component_impl(ctx):
         progress_message = "Collecting plugin component metadata %{label}",
     )
 
-    placement = _component_placement(placed_files, placed_trees, reused, [destination(relative) for relative in remainder.executables])
+    executables = {destination(relative): True for relative in remainder.executables}
+    for path in executable_destinations(ctx.attr.executables, "%s: executables" % ctx.label, plugin_directory, placed_files.keys() + reused.keys()):
+        executables[path] = True
+    placement = _component_placement(ctx, placed_files, placed_trees, reused, sorted(executables.keys()))
     payload = depset(payload)
     return [
         DefaultInfo(files = depset([manifest, classpath]), runfiles = ctx.runfiles(transitive_files = payload)),
-        # The raw content of the plugin, forwarded from the remainder: `dev_dist_plugin_content` unions it per product.
-        ctx.attr.remainder[DevDistContentInfo],
-        ctx.attr.remainder[DevDistRuntimeLayoutInfo],
-        IntellijDevFragmentInfo(
+        # The raw content of the plugin, forwarded from the remainder: `dist_plugin_content` unions it per product.
+        ctx.attr.remainder[DistContentInfo],
+        ctx.attr.remainder[DistRuntimeLayoutInfo],
+        IntellijDevComponentInfo(
             name = ctx.attr.component_name,
             payload = payload,
             manifest = manifest,
@@ -1018,18 +1331,23 @@ def _dev_plugin_component_impl(ctx):
             plugin_classpath_prefix = None,
         ),
         OutputGroupInfo(
-            dev_dist_plugin_outputs = depset([manifest, classpath], transitive = [payload]),
-            dev_dist_plugin_assets = depset([remainder.assets]),
-            dev_dist_plugin_classpath = depset([classpath]),
-            file_metadata = depset([remainder.metadata] + [file for file in inputs if file not in [remainder.metadata, remainder.assets, remainder.classpath]]),
+            dist_plugin_outputs = depset([manifest, classpath], transitive = [payload]),
+            dist_plugin_assets = depset([remainder.assets]),
+            dist_plugin_classpath = depset([classpath]),
+            file_metadata = depset([remainder.metadata] + [file for file in inputs if file not in [remainder.metadata, remainder.assets, remainder.classpath_descriptor]]),
             trace_spans = depset(spans),
         ),
     ] + ([placement] if placement else [])
 
 dev_plugin_component = rule(
     implementation = _dev_plugin_component_impl,
+    doc = """The component of one complex plugin chain.
+
+The consumer reaches it in the configuration of its product. The incoming `dist_stamp_class_transition` keeps only
+the stamp class that `stamp_class_modes` states, so the whole chain below serves every product of one mode.""",
+    cfg = dist_stamp_class_transition,
     attrs = {
-        "remainder": attr.label(mandatory = True, providers = [DevPluginRemainderInfo, DevDistRuntimeLayoutInfo]),
+        "remainder": attr.label(mandatory = True, providers = [DevPluginRemainderInfo, DistRuntimeLayoutInfo]),
         "independent_artifacts": attr.label_list(
             providers = [ContentModuleJarInfo],
             cfg = _module_transition,
@@ -1044,16 +1362,15 @@ keyed by the module. A native tree states its destination under `native-tree:<mo
 `lib/<native_lib_dir>`.""",
         ),
         "component_name": attr.string(mandatory = True),
-        "target_platform": attr.string(doc = "A `HOST_PLATFORMS` entry, or empty for a component that serves every platform."),
-        "_product_info": attr.label(
-            doc = "The product, read through the flag the consumer's transition sets. The default states no product, and the rule fails on it.",
-            default = Label("//build:dev_dist_product_info"),
-            providers = [DevDistProductInfo],
+        "executables": attr.string_list(
+            doc = """The files the plugin ships with the executable bit on `target_platform`, as `java.nio` globs relative to
+the plugin directory. The collector marks each regular file that a pattern matches, and fails for a pattern that matches
+no file. The placement marks the placed files that a pattern matches.""",
         ),
+        "target_platform": attr.string(doc = "A `HOST_PLATFORMS` entry, or empty for a component that serves every platform."),
         "_trace_spans": attr.label(default = "//platform/build-scripts/bazel-rules:trace_spans", providers = [BuildSettingInfo]),
-        "_collector": attr.label(default = "//platform/build-scripts/bazel-rules:dev_dist_collector", executable = True, cfg = "exec"),
-        "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
-    },
+        "_collector": attr.label(default = "//platform/build-scripts/bazel-rules:dist_collector", executable = True, cfg = "exec"),
+    } | DIST_STAMP_CLASS_ATTRS,
 )
 
 def _for_platform(value, platform):
@@ -1070,6 +1387,26 @@ def _dict_for_platform(values, platform, what):
         fail("two %s entries name the same key on %s: %s" % (what, platform, sorted(values.keys())))
     return result
 
+# The repositories whose jar-file labels the generator records for a library jar, as `isRecordedJarFileLabel` of
+# `distPluginBuildPlan.kt` lists them. The empty name is the checkout, which a label without `//` names too.
+_LIBRARY_JAR_REPOSITORIES = ["", "@community", "@lib", "@ultimate_lib"]
+
+def _is_library_jar_label(label):
+    """Whether a label names a jar file of the checkout or of a `lib` repository. The generator records a library jar
+    under such a label."""
+    repository = label.split("//")[0] if "//" in label else ""
+    return label.endswith(".jar") and repository in _LIBRARY_JAR_REPOSITORIES
+
+def _split_library_jars(resource_inputs):
+    """The resource inputs in two dicts: the library jars the plan names jar by jar, then every other resource.
+
+    A downloaded file is a label of a download repository, and the descriptor is a rule target. The catalogue checks
+    that each archive is one jar file.
+    """
+    archives = {label: identifier for label, identifier in resource_inputs.items() if _is_library_jar_label(label)}
+    resources = {label: identifier for label, identifier in resource_inputs.items() if label not in archives}
+    return archives, resources
+
 def _resolve_slot(main_module, value, values):
     """Resolves a destination that is one `{platform:<name>}` slot from the chain's `platform_values`."""
     if not value.startswith(_TOKEN_PREFIX):
@@ -1084,7 +1421,7 @@ def _resolve_slot(main_module, value, values):
 def platform_values_error(main_module, platforms, platform_values, platform_plans = False):
     """Returns why `platform_values` and `platform_plans` do not fit `platforms`, or None when they do.
 
-    `dev_dist_complex_plugin` fails with the message at load time. `platform_plans` needs `platforms` and excludes
+    `dist_complex_plugin` fails with the message at load time. `platform_plans` needs `platforms` and excludes
     `platform_values`, because a plan file per platform has no slot. A non-empty `platform_values` needs `platforms`.
     Its keys are exactly `platforms`. Every platform states the same slot names. Every value stands as a whole JSON
     string leaf.
@@ -1119,7 +1456,10 @@ def platform_values_error(main_module, platforms, platform_values, platform_plan
                 return "%s on %s: %s" % (main_module, platform, error)
     return None
 
-def dev_dist_complex_plugin(
+# The package of the plan corpus test in the main repository. It reads every plan file that `dist_complex_plugin` reads.
+_PLAN_CORPUS_PACKAGE = "@@//build/dist-tools/plan-corpus:__pkg__"
+
+def dist_complex_plugin(
         main_module,
         descriptor,
         execution_version,
@@ -1141,13 +1481,16 @@ def dev_dist_complex_plugin(
         remainder_trees = [],
         remainder_executables = [],
         independent_destinations = {},
+        executables = [],
+        stamp_class_modes = [],
+        embed_content_modules = True,
         tags = [],
         visibility = ["//visibility:public"]):
     """Declares the execution chains of one complex plugin: one chain per platform it is bundled on, or one for all.
 
     One call serves every product whose rendered call is the same. The call states no product. The consumer of the
-    component sets the product through `dev_dist_product_info_transition`, and the descriptor and the collector read it
-    there.
+    component sets the mode through `dist_stamp_class_consumer_transition`. The component keeps only its
+    stamp class, which `stamp_class_modes` states.
 
     The generator states the facts that vary per plugin. The macro derives everything that follows from them: the chain
     stem `<main module>[.<chain class>][_<platform>]`, the component name, the plan file label
@@ -1156,7 +1499,7 @@ def dev_dist_complex_plugin(
     chain's platform, so a plugin whose platform layouts differ only in that token is one call. A plan file holds the
     same token and `{platform:<name>}` slots as whole string leaves. The graph of each chain resolves them from
     `platform_values`. The `.<platform>` part of the plan file label follows from `platform_plans` alone. Each chain is
-    one `dev_dist_complex_plugin_variant`.
+    one `dist_complex_plugin_variant`.
 
     Args:
         main_module: The plugin's main module. It is the component name and the plan file stem.
@@ -1179,7 +1522,9 @@ def dev_dist_complex_plugin(
             `@community//plugins/kotlin/plugin`. Empty for a plan file in the package of the call.
         directory_name: The layout's explicit directory name, or empty for the one derived from the main module.
         artifact_inputs: Compiled targets mapped to stable artifact IDs.
-        resource_inputs: Resource targets mapped to stable artifact IDs, without the descriptor.
+        resource_inputs: Resource targets mapped to stable artifact IDs, without the descriptor. A label that names a
+            jar file of the checkout or of a `lib` repository is a library jar the plan names jar by jar. The chain
+            reads it in the neutral product configuration.
         libraries: Library container targets mapped to stable library IDs. The catalogue expands each to its member
             jars.
         source_tree_targets: Declared source targets keyed by the artifact ID of each normalized directory.
@@ -1192,6 +1537,12 @@ def dev_dist_complex_plugin(
         remainder_executables: The destinations of `remainder_files` with the executable mode.
         independent_destinations: The destination of a reused jar outside `lib/modules/<module>.jar`, keyed by the
             module, and the destination of each native tree, keyed by `native-tree:<module>`.
+        executables: The `java.nio` globs, relative to the plugin directory, of the files that the plugin ships with
+            the executable bit. A list for a call that serves every platform. A dict from a platform of `platforms`
+            to its list for a call with platforms, without a platform whose list is empty.
+        stamp_class_modes: The modes whose refusal list of the descriptor is not empty, sorted.
+        embed_content_modules: The `embed_content_modules` of the descriptor. False only for a layout that scrambles
+            paths.
         tags: Tags for every target of every chain. `manual` is added.
         visibility: The visibility of every component. Public by default, because the product's dist is in another
             package. The other targets of a chain keep the package default.
@@ -1204,9 +1555,24 @@ def dev_dist_complex_plugin(
     error = platform_values_error(main_module, platforms, platform_values, platform_plans)
     if error:
         fail(error)
+    if executables and platforms and type(executables) != "dict":
+        fail("%s states platforms, so its executables are a dict from a platform to its patterns" % main_module)
+    if executables and not platforms and type(executables) != "list":
+        fail("%s serves every platform, so its executables are a list of patterns" % main_module)
+    for platform in executables if executables and platforms else []:
+        if platform not in platforms or not executables[platform]:
+            fail("%s states executables for '%s', which is no platform of the call or has no pattern" % (main_module, platform))
     descriptor_id = "descriptor:" + main_module
     plan_stem = plan_package + ":" + main_module + ("." + plan_class if plan_class else "")
     chain_stem = main_module + ("." + chain_class if chain_class else "")
+
+    # The plan corpus test of the ultimate root reads every plan file through a filegroup `<plan file>` without `.json`.
+    # Two calls of one package can read one plan file, so the first call declares the filegroup.
+    if not plan_package:
+        for platform in platforms or [None]:
+            plan_file = plan_stem.removeprefix(":") + ("." + platform if platform and platform_plans else "") + ".dev-plan.json"
+            if not native.existing_rule(plan_file.removesuffix(".json")):
+                native.filegroup(name = plan_file.removesuffix(".json"), srcs = [plan_file], visibility = [_PLAN_CORPUS_PACKAGE])
     for platform in platforms or [None]:
         projection = plan_stem + ("." + platform if platform and platform_plans else "") + ".dev-plan.json"
         chain_descriptor = _for_platform(descriptor, platform)
@@ -1215,12 +1581,12 @@ def dev_dist_complex_plugin(
             fail("%s states its descriptor %s in resource_inputs; the macro adds that entry" % (main_module, chain_descriptor))
         chain_resources[chain_descriptor] = descriptor_id
         values = platform_values[platform] if platform_values else {}
-        dev_dist_complex_plugin_variant(
+        dist_complex_plugin_variant(
             name = chain_stem + ("_" + platform if platform else ""),
             projection = projection,
             execution_version = execution_version,
             descriptor = chain_descriptor,
-            plugin_directory = dev_dist_plugin_directory(main_module, directory_name),
+            plugin_directory = dist_plugin_directory(main_module, directory_name),
             component_name = main_module,
             target_platform = platform,
             platform_values = values,
@@ -1235,11 +1601,14 @@ def dev_dist_complex_plugin(
             remainder_trees = [_resolve_slot(main_module, destination, values) for destination in remainder_trees],
             remainder_executables = [_resolve_slot(main_module, destination, values) for destination in remainder_executables],
             independent_destinations = {key: _resolve_slot(main_module, value, values) for key, value in independent_destinations.items()},
+            executables = (executables.get(platform, []) if platform else executables) if executables else [],
+            stamp_class_modes = stamp_class_modes,
+            embed_content_modules = embed_content_modules,
             tags = tags,
             visibility = visibility,
         )
 
-def dev_dist_complex_plugin_variant(
+def dist_complex_plugin_variant(
         name,
         projection,
         execution_version,
@@ -1259,15 +1628,18 @@ def dev_dist_complex_plugin_variant(
         remainder_trees = [],
         remainder_executables = [],
         independent_destinations = {},
+        executables = [],
+        stamp_class_modes = [],
+        embed_content_modules = True,
         tags = [],
         visibility = ["//visibility:public"]):
     """Declares the execution chain of one complex plugin variant, every argument stated.
 
-    `dev_dist_complex_plugin` derives these arguments; this form is for a test that pins one of them. A chain is four
+    `dist_complex_plugin` derives these arguments; this form is for a test that pins one of them. A chain is four
     `manual` targets: `<name>_graph`, `<name>_catalogue`, `<name>_remainder` and `<name>_component`. Only the consumer
-    of the component states the product, so no target of the chain builds on its own. The `<name>_remainder` is a
+    of the component states the product and the mode, and the component keeps its stamp class. The `<name>_remainder` is a
     `dev_plugin_remainder_from_plan`. Its action executes the operations from the plan file.
-    `DEV_DIST_PLUGIN_COMPONENTS` names the component. The macro merges the declarations only. The actions and their
+    `DIST_PLUGIN_COMPONENTS` names the component. The macro merges the declarations only. The actions and their
     cache policies stay separate.
 
     Args:
@@ -1286,7 +1658,8 @@ def dev_dist_complex_plugin_variant(
         source_tree_prefixes: Repository-relative source prefix keyed by the source tree artifact ID.
         optional_source_trees: Source tree IDs that may have no files and then materialize as empty directories.
         artifact_inputs: Compiled targets mapped to stable artifact IDs.
-        resource_inputs: Resource and descriptor targets mapped to stable artifact IDs.
+        resource_inputs: Resource and descriptor targets mapped to stable artifact IDs. A label that names a jar file
+            of the checkout or of a `lib` repository is an archive input of the catalogue.
         libraries: Library container targets mapped to stable library IDs.
         independent_artifacts: The `content_module_jar` targets whose jar the plugin reuses. Both rules read the jar
             and the module name from `ContentModuleJarInfo`; the module name is the artifact ID of the reused jar.
@@ -1295,6 +1668,11 @@ def dev_dist_complex_plugin_variant(
         remainder_executables: The destinations of `remainder_files` with the executable mode.
         independent_destinations: The destination of a reused jar outside `lib/modules/<module>.jar`, keyed by the
             module, and the destination of each native tree, keyed by `native-tree:<module>`.
+        executables: The `java.nio` globs, relative to the plugin directory, of the files that the plugin ships with
+            the executable bit on `target_platform`. The component applies them, see `dev_plugin_component`.
+        stamp_class_modes: The modes whose refusal list of the descriptor is not empty, sorted.
+        embed_content_modules: The `embed_content_modules` of the descriptor. The descriptor part of a split remainder
+            then packs in the class of the leaf, see `dev_plugin_descriptor_remainder`.
         tags: Tags for every target of the chain. `manual` is added.
         visibility: The visibility of `<name>_component`. The graph, the catalogue and the remainder keep the package
             default.
@@ -1314,18 +1692,71 @@ def dev_dist_complex_plugin_variant(
         optional_source_trees = optional_source_trees,
         tags = tags,
     )
+    archives, resources = _split_library_jars(resource_inputs)
     dev_plugin_artifact_catalogue(
         name = catalogue,
         artifact_inputs = artifact_inputs,
-        resource_inputs = resource_inputs,
+        archive_inputs = archives,
+        resource_inputs = resources,
         source_tree_graph = ":" + graph if source_tree_targets else None,
         libraries = libraries,
         tags = tags,
     )
+
+    # The chain splits its remainder when the descriptor is in file assets alone: the jars of the main module. A tree
+    # that covers one of them, the plugin root for example, keeps one action.
+    descriptor_files = sorted([destination for destination, modules in remainder_files.items() if component_name in modules])
+    covered = [
+        destination
+        for destination in descriptor_files
+        for tree in remainder_trees
+        if tree == "" or destination.startswith(tree + "/")
+    ]
+    neutral_remainder = None
+    descriptor_remainder = None
+    if descriptor_files and not covered:
+        neutral_remainder = name + "_neutral_remainder"
+        descriptor_remainder = name + "_descriptor_remainder"
+        dev_plugin_artifact_catalogue(
+            name = name + "_neutral_catalogue",
+            artifact_inputs = artifact_inputs,
+            archive_inputs = archives,
+            resource_inputs = {label: identifier for label, identifier in resources.items() if label != descriptor},
+            source_tree_graph = ":" + graph if source_tree_targets else None,
+            libraries = libraries,
+            tags = tags,
+        )
+        dev_plugin_neutral_remainder(
+            name = neutral_remainder,
+            graph = ":" + graph,
+            artifact_catalogue = ":" + name + "_neutral_catalogue",
+            descriptor_files = descriptor_files,
+            remainder_files = remainder_files,
+            remainder_trees = remainder_trees,
+            remainder_executables = remainder_executables,
+            independent_artifacts = independent_artifacts,
+            tags = tags,
+        )
+        dev_plugin_descriptor_remainder(
+            name = descriptor_remainder,
+            graph = ":" + graph,
+            descriptor = descriptor,
+            artifact_catalogue = ":" + catalogue,
+            descriptor_files = descriptor_files,
+            remainder_files = remainder_files,
+            remainder_trees = remainder_trees,
+            remainder_executables = remainder_executables,
+            independent_artifacts = independent_artifacts,
+            stamp_class_modes = stamp_class_modes,
+            embed_content_modules = embed_content_modules,
+            tags = tags,
+        )
     dev_plugin_remainder_from_plan(
         name = remainder,
         graph = ":" + graph,
         artifact_catalogue = ":" + catalogue,
+        neutral_remainder = ":" + neutral_remainder if neutral_remainder else None,
+        descriptor_remainder = ":" + descriptor_remainder if descriptor_remainder else None,
         descriptor = descriptor,
         plugin_directory = plugin_directory,
         remainder_files = remainder_files,
@@ -1341,7 +1772,9 @@ def dev_dist_complex_plugin_variant(
         independent_destinations = independent_destinations,
         plugin_directory = plugin_directory,
         component_name = component_name,
+        executables = executables,
         target_platform = target_platform,
+        stamp_class_modes = stamp_class_modes,
         tags = tags,
         visibility = visibility,
     )

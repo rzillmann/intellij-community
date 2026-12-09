@@ -1,0 +1,83 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+jps_test(
+    name = "eel_test",
+    tags = ["gradle-integration-tests"],
+    runtime_deps = [":eel_test_lib"],
+)
+### skip generation section `test intellij.gradle.tests.integration.eel`
+
+### auto-generated section `build intellij.gradle.tests.integration.eel` start
+jvm_library(
+    name = "eel_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.gradle.tests.integration.eel",
+    visibility = ["//visibility:public"],
+    exports = ["//platform/external-system-api/testFramework"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/libraries/cglib",
+        "//platform/execution.dashboard",
+        "//platform/todo/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
+    deps = [
+        # do not sort,
+        "//libraries/junit4",
+        "//plugins/gradle",
+        "//plugins/gradle/testFramework",
+        "//platform/backend/workspace",
+        "//platform/core-api:core",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/external-system-impl:externalSystem-impl",
+        "//platform/buildView",
+        "//platform/observable",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/ide-core",
+        "//plugins/gradle/java",
+        "//plugins/gradle/java/plugin",
+        "//java/openapi:java",
+        "//jps/model-api:model",
+        "//platform/lang-core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/testFramework",
+        "//platform/external-system-api/testFramework",
+        "//java/testFramework",
+        "//libraries/assertj-core",
+        "//libraries/groovy/json",
+        "//platform/core-ui",
+        "//platform/core-impl",
+        "//platform/util/jdom",
+        "//plugins/groovy",
+        "//libraries/kotlinx/coroutines/core",
+        "//platform/workspace/jps",
+        "//platform/workspace/storage",
+        "//platform/execution",
+        "//platform/consoleView",
+        "//platform/eel",
+        "//platform/eel-provider",
+        "//libraries/junit5-pioneer",
+        "//plugins/gradle/completion",
+    ],
+)
+### auto-generated section `build intellij.gradle.tests.integration.eel` end
+
+### auto-generated section `iml intellij.gradle.tests.integration.eel` start
+jps_module(
+    name = "intellij.gradle.tests.integration.eel",
+    resources = False,
+    target = "eel_test_lib",
+)
+### auto-generated section `iml intellij.gradle.tests.integration.eel` end

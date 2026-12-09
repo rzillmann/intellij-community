@@ -1,4 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,7 +24,7 @@ content_module_jar(
 ### auto-generated section `dev intellij.relaxng` end
 
 ### auto-generated section `build intellij.relaxng` start
-jvm_library(
+ij_plugin_module(
     name = "relaxng",
     srcs = glob(
         [
@@ -33,12 +35,24 @@ jvm_library(
         allow_empty = True,
     ),
     module_name = "intellij.relaxng",
+    packed_deps = [
+        # do not sort,
+        "//xml/relaxng/lib:relaxng-rngom-20051226-patched",
+        "//xml/relaxng/lib:relaxng-trang-core",
+    ],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/backend",
+        "//libraries/isorelax",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//jps/model-api:model",
+        "//jps/model-impl",
+    ],
     deps = [
         # do not sort,
         "//platform/analysis-api:analysis",
@@ -58,7 +72,6 @@ jvm_library(
         "//platform/lang-impl",
         "//xml/relaxng/lib:relaxng-rngom-20051226-patched",
         "//xml/relaxng/lib:relaxng-trang-core",
-        "//libraries/isorelax",
         "//libraries/jing",
         "//platform/util/nanoxml",
         "//libraries/fastutil",
@@ -70,90 +83,25 @@ jvm_library(
         "//platform/core-impl",
         "//xml/xml-analysis-api:analysis",
         "//platform/execution",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//platform/util/concurrency",
-        "//jps/model-api:model",
-        "//jps/model-impl",
         "//platform/util:util-ui",
-    ],
-)
-
-jvm_library(
-    name = "relaxng_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.relaxng",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":relaxng",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//xml/impl:impl_test_lib",
-        "//xml/dom-openapi:dom_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/platform-impl/error-tree-view:error-tree-view_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//libraries/isorelax:isorelax_test_lib",
-        "//libraries/jing:jing_test_lib",
-        "//platform/util/nanoxml:nanoxml_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/indexing-impl:indexing-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//xml/xml-parser:parser_test_lib",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//xml/xml-analysis-api:analysis_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//jps/model-impl:model-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
     ],
 )
 ### auto-generated section `build intellij.relaxng` end
 
 ### auto-generated section `iml intellij.relaxng` start
-exports_files(
-    [
-        "intellij.relaxng.iml",
-        "resources/intellij.relaxng.xml",
+jps_module(
+    name = "intellij.relaxng",
+    descriptors = ["resources/intellij.relaxng.xml"],
+    libraries = [
+        "//xml/relaxng/lib:rngom-20051226-patched.jar",
+        "//xml/relaxng/lib:trang-core.jar",
     ],
-    visibility = ["//visibility:public"],
+    target = "relaxng",
 )
 ### auto-generated section `iml intellij.relaxng` end
 
 ### auto-generated section `build intellij.relaxng.tests` start
-jvm_library(
-    name = "relaxng-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.relaxng.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "//platform/vcs/plugin",
-        "//platform/backend",
-        "//xml/plugin",
-    ],
-)
-
 jvm_library(
     name = "relaxng-tests_test_lib",
     testonly = True,
@@ -165,95 +113,54 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//xml/relaxng",
-        "//xml/relaxng:relaxng_test_lib",
-    ],
+    module_name = "intellij.relaxng.tests",
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":relaxng-tests",
-        "//platform/vcs/plugin:plugin_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/platform-impl/internal:internal_test_lib",
-        "//xml/plugin:plugin_test_lib",
+        "//platform/vcs/plugin",
+        "//platform/backend",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//xml/plugin",
     ],
     deps = [
         # do not sort,
         "//platform/analysis-api:analysis",
-        "//platform/analysis-api:analysis_test_lib",
         "//platform/code-style-api:codeStyle",
-        "//platform/code-style-api:codeStyle_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/indexing-api:indexing",
-        "//platform/indexing-api:indexing_test_lib",
         "//platform/lang-api:lang",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/lang-core",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/forms_rt:java-guiForms-rt",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
         "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
         "//xml/impl",
-        "//xml/impl:impl_test_lib",
-        "//xml/dom-openapi:dom",
-        "//xml/dom-openapi:dom_test_lib",
         "//xml/dom-impl",
-        "//xml/dom-impl:dom-impl_test_lib",
         "//platform/platform-impl:ide-impl",
         "//platform/platform-impl/internal",
         "//platform/lang-impl",
-        "//platform/lang-impl:lang-impl_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//xml/relaxng/lib:relaxng-tests-rngom-20051226-patched",
         "//xml/relaxng/lib:relaxng-tests-trang-core",
-        "//libraries/isorelax",
-        "//libraries/isorelax:isorelax_test_lib",
         "//libraries/jing",
-        "//libraries/jing:jing_test_lib",
-        "//platform/util/nanoxml",
-        "//platform/util/nanoxml:nanoxml_test_lib",
         "//libraries/fastutil",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/indexing-impl",
-        "//platform/indexing-impl:indexing-impl_test_lib",
-        "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
         "//xml/xml-parser:parser",
-        "//xml/xml-parser:parser_test_lib",
         "//xml/xml-psi-api:psi",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//platform/util/jdom",
-        "//platform/util/jdom:jdom_test_lib",
         "//platform/core-impl",
-        "//platform/core-impl:core-impl_test_lib",
         "//xml/xml-analysis-api:analysis",
-        "//xml/xml-analysis-api:analysis_test_lib",
-        "//platform/execution",
-        "//platform/execution:execution_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//jps/model-api:model",
-        "//jps/model-api:model_test_lib",
-        "//jps/model-impl",
-        "//jps/model-impl:model-impl_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//xml/relaxng",
+        "//platform/testFramework/junit5",
+        "//platform/testFramework/junit5/codeInsight",
+        "//libraries/junit6",
     ],
 )
 ### auto-generated section `build intellij.relaxng.tests` end
 
 ### auto-generated section `iml intellij.relaxng.tests` start
-exports_files(
-    [
-        "intellij.relaxng.tests.iml",
+jps_module(
+    name = "intellij.relaxng.tests",
+    libraries = [
+        "//xml/relaxng/lib:rngom-20051226-patched.jar",
+        "//xml/relaxng/lib:trang-core.jar",
     ],
-    visibility = ["//visibility:public"],
+    resources = False,
+    target = "relaxng-tests_test_lib",
 )
 ### auto-generated section `iml intellij.relaxng.tests` end

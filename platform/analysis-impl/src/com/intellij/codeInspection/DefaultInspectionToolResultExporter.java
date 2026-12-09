@@ -33,7 +33,6 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Comparing;
-import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.UserDataHolder;
 import com.intellij.openapi.util.text.StringUtil;
@@ -224,10 +223,13 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
       problemClassElement.setAttribute(INSPECTION_RESULTS_ID_ATTRIBUTE, toolWrapper.getShortName());
       problemClassElement.addContent(sanitizeIllegalXmlChars(toolWrapper.getDisplayName()));
 
-      HighlightSeverity severity = InspectionToolResultExporter.getSeverity(refEntity, psiElement, this);
+      HighlightDisplayKey delegateKey = toolWrapper == myToolWrapper ? null : toolWrapper.getDisplayKey();
+      HighlightSeverity severity = delegateKey == null
+                                   ? InspectionToolResultExporter.getSeverity(refEntity, psiElement, this)
+                                   : myContext.getCurrentProfile().getErrorLevel(delegateKey, psiElement).getSeverity();
 
       SeverityRegistrar severityRegistrar = myContext.getCurrentProfile().getProfileManager().getSeverityRegistrar();
-      HighlightInfoType type = descriptor instanceof ProblemDescriptor problemDescriptor
+      HighlightInfoType type = descriptor instanceof ProblemDescriptor problemDescriptor && delegateKey == null
                                ? ProblemDescriptorUtil.highlightTypeFromDescriptor(problemDescriptor, severity, severityRegistrar)
                                : ProblemDescriptorUtil.getHighlightInfoType(ProblemHighlightType.GENERIC_ERROR_OR_WARNING, severity, severityRegistrar);
       problemClassElement.setAttribute(INSPECTION_RESULTS_SEVERITY_ATTRIBUTE, type.getSeverity(psiElement).getName());
@@ -339,7 +341,7 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
   public @Nullable HighlightSeverity getSeverity(@NotNull RefElement element) {
     if (ApplicationManager.getApplication().isDispatchThread()) {
       return WriteIntentReadAction
-        .compute((Computable<HighlightSeverity>)() -> doGetSeverity(element));
+        .compute(() -> doGetSeverity(element));
     } else {
       return ReadAction
         .nonBlocking(() -> doGetSeverity(element))
@@ -466,7 +468,7 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
       if (myContents == null) {
         myContents = new HashMap<>(1);
       }
-      Set<RefEntity> content = myContents.computeIfAbsent(packageName, k -> new HashSet<>());
+      Set<RefEntity> content = myContents.computeIfAbsent(packageName, _ -> new HashSet<>());
       content.add(element);
     }
   }
@@ -530,7 +532,7 @@ public class DefaultInspectionToolResultExporter implements InspectionToolResult
         VirtualFile file = base.getContainingFile();
         if (file != null) {
           LOG.assertTrue(ensureNotInjectedFile(file).equals(entityFile),
-                         "descriptor and containing entity files should be the same; descriptor: " + d.getDescriptionTemplate() + 
+                         "descriptor and containing entity files should be the same; descriptor: " + d.getDescriptionTemplate() +
                          ", entityFile: " + entityFile.getName());
         }
       }

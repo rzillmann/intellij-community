@@ -3,7 +3,6 @@
 package com.intellij.python.sdk.backend.evolution
 
 import com.jetbrains.python.getOrNull
-import com.intellij.python.sdk.backend.ref
 import com.intellij.python.sdk.backend.resolveHomeEnvRef
 import com.intellij.python.sdk.common.PyEnvRef
 import com.intellij.python.sdk.backend.resolvePythonHome
@@ -14,6 +13,7 @@ import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.add.v2.FileSystem
 import com.intellij.python.pytools.resolveExecutable
 import com.intellij.python.pytools.backend.PyTool
+import com.intellij.python.pytools.common.FusId
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.intellij.icons.AllIcons
 import com.intellij.ide.ui.icons.rpcId
@@ -27,6 +27,7 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.python.community.common.tools.ToolId
 import com.intellij.python.sdk.backend.PySdkBundle
 import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterKey
 import com.intellij.python.sdk.common.EvoRowAction
 import com.intellij.python.sdk.common.evolution.EvoAddNewDto
 import com.intellij.python.sdk.common.evolution.EvoAddNewOptionDto
@@ -118,8 +119,24 @@ class EvoWorkspace(
 class EvoPyProject(
   /** The project this entry describes. */
   val pyProject: PyProject,
+  /** The interpreter this project uses, see [interpreter]. */
+  interpreter: PythonInterpreter?,
   /**
-   * The interpreter this project uses, as it stood when the snapshot was computed.
+   * The key that the interpreter library entry of this project names, or `null` when it has none, or the legacy flow
+   * names the interpreter by its SDK. With a `null` [interpreter] the project names an interpreter that is unavailable:
+   * its environment is gone.
+   */
+  val entryKey: PythonInterpreterKey? = null,
+) {
+  /**
+   * This project's wire identity. See [keyOf].
+   *
+   * A field, so the key travels with the project it addresses. A caller that holds one never has to derive the other.
+   */
+  val key: String = keyOf(pyProject)
+
+  /**
+   * The interpreter this project uses, as [pyProject] uses it, as it stood when the snapshot was computed.
    *
    * Every module of a workspace holds its own reference to the interpreter, so the module of this project alone
    * answers it.
@@ -130,17 +147,9 @@ class EvoPyProject(
    * `null` while the SDK table is still loading, and a surface then states that a project with an interpreter has none
    * (PY-91871); the snapshot waits instead, once.
    *
-   * A [PythonInterpreter] and not an `Sdk`, so a caller asks the interpreter what it is. A caller that still needs the
-   * `Sdk` API calls [com.intellij.python.sdk.backend.getSdkAPI], whose deprecation marks the work left to do.
+   * A [PythonInterpreter] and not an `Sdk`, so a caller asks the interpreter what it is.
    */
-  val interpreter: PythonInterpreter?,
-) {
-  /**
-   * This project's wire identity. See [keyOf].
-   *
-   * A field, so the key travels with the project it addresses. A caller that holds one never has to derive the other.
-   */
-  val key: String = keyOf(pyProject)
+  val interpreter: PythonInterpreter? = interpreter
 }
 
 /**
@@ -339,12 +348,12 @@ interface PyEvoEnvironmentProvider {
   ): EvoLoadResultDto
 
   /**
-   * The interpreter of the *existing* environment that [ref] names. The default adds it to the project of
-   * [context], see [PythonInterpreterRegistry.addPythonInterpreter]. A tool that also creates a missing
-   * environment, such as hatch, overrides it.
+   * The interpreter of the *existing* environment that [ref] names, for the project of [context]. It is not
+   * registered yet: the caller sets it on the project, see [PythonInterpreterRegistry.build]. A tool
+   * that also creates a missing environment, such as hatch, overrides it.
    */
   suspend fun createInterpreter(context: EvoToolContext, ref: PyInterpreterRef): PyResult<PythonInterpreter> =
-    PythonInterpreterRegistry.getInstance(context.workspace.project).addPythonInterpreter(context.workspace.pyProject, ref)
+    PythonInterpreterRegistry.getInstance(context.workspace.project).build(context.workspace.pyProject, ref)
 
   /**
    * Builds the SDK for an environment that does not exist yet, creating it first via the tool's own "create" logic —
@@ -399,6 +408,10 @@ interface PyEvoEnvironmentProvider {
   companion object {
     @ApiStatus.Internal
     val EP_NAME: ExtensionPointName<PyEvoEnvironmentProvider> = ExtensionPointName.create("Pythonid.evoEnvironmentProvider")
+
+    /** The icon of the tool [manager], see [PyInterpreterRef.manager], or `null` when no provider has the tool. */
+    @ApiStatus.Internal
+    fun iconOf(manager: FusId): Icon? = EP_NAME.extensionList.firstOrNull { it.tool.fusId == manager }?.icon
   }
 }
 
@@ -771,6 +784,7 @@ fun evoActionLeaf(
   description: @Nls String? = title,
   secondaryText: @Nls String? = null,
   icon: Icon,
+  trailingIcon: Icon? = null,
   actionId: String? = null,
 ): EvoLeafDto =
   EvoLeafDto(title = title,
@@ -778,7 +792,8 @@ fun evoActionLeaf(
              secondaryText = secondaryText,
              icon = icon.rpcId(),
              kind = EvoLeafKind.ACTION,
-             actionId = actionId)
+             actionId = actionId,
+             trailingIcon = trailingIcon?.rpcId())
 
 /**
  * Builds a leaf for a Python version that is not on the machine: selecting it installs that version and then creates the

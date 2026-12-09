@@ -18,15 +18,16 @@
       <scope name="Tests" level="WARNING" enabled="true" />
       <scope name="test-framework" level="WARNING" enabled="true" />
     </inspection_tool>
-    <inspection_tool class="2e2cc069-cce3-3853-a656-4ffa3a9609ed" enabled="true" level="WARNING" enabled_by_default="false">
-      <scope name="AppCode" level="WARNING" enabled="true" />
-      <scope name="swift" level="WARNING" enabled="true" />
-      <scope name="swift-lang" level="WARNING" enabled="true" />
-    </inspection_tool>
     <inspection_tool class="4ed1243f-91f1-388d-ba02-4dbef1721d3a" enabled="true" level="WEAK WARNING" enabled_by_default="true" editorAttributes="INFO_ATTRIBUTES">
       <scope name="IDE Testing Framework" level="WARNING" enabled="true" />
     </inspection_tool>
     <inspection_tool class="60116a3f-d0e5-3ea6-bf7a-7856244d8ffc" enabled="true" level="Strong Warning" enabled_by_default="true" editorAttributes="Strong Warning" />
+    <inspection_tool class="36be0558-3c34-4a01-97c1-df4b9f1416c2" enabled="true" level="WARNING" enabled_by_default="false">
+      <scope name="Python" level="WARNING" enabled="true" />
+    </inspection_tool>
+    <inspection_tool class="4eb51d7d-e527-31f8-ab15-76a399786587" enabled="true" level="WARNING" enabled_by_default="false">
+      <scope name="Python" level="WARNING" enabled="true" />
+    </inspection_tool>
     <inspection_tool class="60175927-3d94-3de3-bbe6-54353bd28bc6" enabled="true" level="WARNING" enabled_by_default="true">
       <scope name="Fleet" level="WARNING" enabled="false" />
       <scope name="Rider Build Scripts" level="WARNING" enabled="false" />
@@ -364,6 +365,23 @@
                   <option name="regExp" value="\blocalEel\b" />
                   <option name="_fileType" value="Kotlin" />
                   <option name="searchContext" value="ANY" />
+                  <option name="flags" value="64" />
+                </InspectionPattern>
+              </list>
+            </option>
+          </RegExpInspectionConfiguration>
+          <RegExpInspectionConfiguration>
+            <option name="description" value="Use `java.nio.file.Path` for a path.&#10;If you must keep a path in a `String`, mark the type with `@OsPath` or `@NioPath` from `com.intellij.platform.util.annotations.paths`:&#10;`path: @OsPath String`." />
+            <option name="name" value="Do not represent paths as strings" />
+            <option name="problemDescriptor" value="Use java.nio.file.Path, or mark the String with @OsPath or @NioPath" />
+            <option name="suppressId" value="pathAsString" />
+            <option name="uuid" value="4eb51d7d-e527-31f8-ab15-76a399786587" />
+            <option name="patterns">
+              <list>
+                <InspectionPattern>
+                  <option name="regExp" value="[pP]ath\s*:\s*String\b" />
+                  <option name="_fileType" value="Kotlin" />
+                  <option name="searchContext" value="EXCEPT_COMMENTS_AND_STRING_LITERALS" />
                   <option name="flags" value="64" />
                 </InspectionPattern>
               </list>
@@ -1283,9 +1301,7 @@
             <module name="intellij.platform.lang.core" />
             <module name="intellij.platform.editor.ui" />
             <module name="intellij.platform.codeStyle.impl" />
-            <module name="intellij.platform.codeStyle" />
-            <module name="intellij.platform.kernel.impl" />
-            <module name="intellij.platform.settings.local" />
+            <module name="intellij.platform.codeStyle" />            <module name="intellij.platform.settings.local" />
             <module name="intellij.platform.statistics" />
             <module name="intellij.platform.polySymbols" />
             <module name="intellij.platform.polySymbols.backend" />
@@ -1367,10 +1383,7 @@
             <module name="intellij.cidr.debugger" />
             <module name="intellij.cidr.debugger.dap" />
             <module name="intellij.c" />
-            <module name="intellij.swift" />
             <module name="intellij.cidr.cocoaCommon" />
-            <module name="intellij.cidr.xctest" />
-            <module name="intellij.clion.swift" />
             <module name="intellij.clion.webDeployment" />
             <module name="intellij.cidr.ide" />
           </modules-set>
@@ -1567,9 +1580,7 @@
           <module name="intellij.platform.lang.core" />
           <module name="intellij.platform.editor.ui" />
           <module name="intellij.platform.codeStyle.impl" />
-          <module name="intellij.platform.codeStyle" />
-          <module name="intellij.platform.kernel.impl" />
-          <module name="intellij.platform.settings.local" />
+          <module name="intellij.platform.codeStyle" />          <module name="intellij.platform.settings.local" />
           <module name="intellij.platform.statistics" />
           <module name="intellij.platform.polySymbols" />
           <module name="intellij.platform.polySymbols.backend" />
@@ -1599,10 +1610,7 @@
           <module name="intellij.cidr.debugger" />
           <module name="intellij.cidr.debugger.dap" />
           <module name="intellij.c" />
-          <module name="intellij.swift" />
           <module name="intellij.cidr.cocoaCommon" />
-          <module name="intellij.cidr.xctest" />
-          <module name="intellij.clion.swift" />
           <module name="intellij.clion.webDeployment" />
           <module name="intellij.cidr.ide" />
         </modules-set>
@@ -2169,7 +2177,7 @@
         <constraint name="project" within="" contains="" />
         <constraint name="PsiManager" nameOfExprType="com\.intellij\.psi\.PsiManager" minCount="0" within="" contains="" />
       </replaceConfiguration>
-      <replaceConfiguration name="can use ArrayUtil" uuid="d28d1bfc-45ff-3472-864c-6e13c1d1688d" description="emptyCollection.toArray() creates new array whereas ArrayUtil.toArray() methods don't&#10;similarly, ArrayUtil.EMPTY_*_ARRAY don't allocate  " problemDescriptor="can use ArrayUtil" text="$collection$.toArray(new Object[$collection$.size()])" recursive="false" caseInsensitive="true" type="JAVA" reformatAccordingToStyle="true" shortenFQN="true" replacement="com.intellij.util.ArrayUtil.toObjectArray($collection$)">
+      <replaceConfiguration name="can use ArrayUtil" uuid="d28d1bfc-45ff-3472-864c-6e13c1d1688d" description="emptyCollection.toArray() creates new array whereas ArrayUtil.toArray() methods don't&#10;similarly, ArrayUtil.EMPTY_*_ARRAY don't allocate  " suppressId="ArrayUtilUsage" problemDescriptor="can use ArrayUtil" text="$collection$.toArray(new Object[$collection$.size()])" recursive="false" caseInsensitive="true" type="JAVA" reformatAccordingToStyle="true" shortenFQN="true" replacement="com.intellij.util.ArrayUtil.toObjectArray($collection$)">
         <constraint name="collection" within="" contains="" />
       </replaceConfiguration>
       <replaceConfiguration name="can use ArrayUtil" uuid="d28d1bfc-45ff-3472-864c-6e13c1d1688d" text="$collection$.toArray(new Object[0])" recursive="false" caseInsensitive="true" type="JAVA" pattern_context="default" reformatAccordingToStyle="true" shortenFQN="true" replacement="com.intellij.util.ArrayUtil.toObjectArray($collection$)">
@@ -2291,16 +2299,6 @@
         <constraint name="__context__" within="" contains="" />
         <constraint name="ClassLoader" within="" contains="" />
         <constraint name="String" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="Comparing Swift Types without context" description="Whether two types are equal depends on the context" suppressId="swift.type.equals" problemDescriptor="Use equalsInContext" text="$ref1$.equals($ref2$)" recursive="true" caseInsensitive="true" type="JAVA" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref2" nameOfExprType="com\.jetbrains\.swift\.psi\.types\.SwiftType" exprTypeWithinHierarchy="true" within="" contains="" />
-        <constraint name="ref1" nameOfExprType="com\.jetbrains\.swift\.psi\.types\.SwiftType" exprTypeWithinHierarchy="true" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="Comparing Swift Types without context" text="$ref1$.equals($ref2$)" recursive="true" caseInsensitive="true" type="Kotlin" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref2" nameOfExprType="com\.jetbrains\.swift\.psi\.types\.SwiftType" exprTypeWithinHierarchy="true" within="" contains="" />
-        <constraint name="ref1" nameOfExprType="com\.jetbrains\.swift\.psi\.types\.SwiftType" exprTypeWithinHierarchy="true" within="" contains="" />
       </searchConfiguration>
       <searchConfiguration name="CompletableFuture methods using default executor" description="If executor isn't specified explicitly, ForkJoinPool is used, which doesn't support the propagation of IntelliJ platform's thread context&#10;(e.g. modality state or remote development client id).&#10;Pass some platform executor as an additional method parameter or wrap the passed task in 'captureThreadContext'." suppressId="CompletableFuture.defaultExecutor" problemDescriptor="Platform's thread context (modality state, rem-dev client id, etc) is lost when the default executor (ForkJoinPool) is used. Pass some platform executor as an additional method parameter or wrap the passed task in 'captureThreadContext'." text="$Instance$.$MethodCall$($Parameter$)" recursive="true" caseInsensitive="true" type="JAVA" pattern_context="default">
         <constraint name="__context__" within="" contains="" />
@@ -2683,31 +2681,6 @@
         <constraint name="Argument1" within="" contains="" />
         <constraint name="Argument2" regexp="0" within="" contains="" />
       </searchConfiguration>
-      <searchConfiguration name="Explicit cast to specific SwiftType" uuid="4728e433-2984-33d6-8696-3fd7f55d9252" description="a type can be a type alias or a single-item tuple of a desired type. And you most likely want to support them as well" suppressId="explicit.cast.to.swift.type" problemDescriptor="Please use `SwiftTypeUtil.as&lt;type&gt;` method instead" text="$ref$ instanceof $SwiftType$" recursive="true" caseInsensitive="true" type="JAVA" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-        <constraint name="SwiftType" regexp="Swift(?!Inout)(?!Ellipsis)(?!FileElement).+Type" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="Explicit cast to specific SwiftType" uuid="4728e433-2984-33d6-8696-3fd7f55d9252" text="$ref$ is $SwiftType$" recursive="true" caseInsensitive="true" type="Kotlin" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-        <constraint name="SwiftType" regexp="Swift(?!Inout)(?!Ellipsis)(?!FileElement).+Type" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="Explicit cast to specific SwiftType" uuid="4728e433-2984-33d6-8696-3fd7f55d9252" text="$ref$ !is $SwiftType$" recursive="true" caseInsensitive="true" type="Kotlin" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-        <constraint name="SwiftType" regexp="Swift(?!Inout)(?!Ellipsis)(?!FileElement).+Type" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="Explicit cast to specific SwiftType" uuid="4728e433-2984-33d6-8696-3fd7f55d9252" text="$ref$ as $SwiftType$" recursive="true" caseInsensitive="true" type="Kotlin" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-        <constraint name="SwiftType" regexp="Swift(?!Inout)(?!Ellipsis)(?!FileElement).+Type" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="Explicit cast to specific SwiftType" uuid="4728e433-2984-33d6-8696-3fd7f55d9252" text="$ref$ as? $SwiftType$" recursive="true" caseInsensitive="true" type="Kotlin" pattern_context="default">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-        <constraint name="SwiftType" regexp="Swift(?!Inout)(?!Ellipsis)(?!FileElement).+Type" within="" contains="" />
-      </searchConfiguration>
       <replaceConfiguration name="File.createTempFile()" uuid="dee96c73-c402-36ca-a972-4b6641585bc0" text="java.io.File.createTempFile($prefix$, $suffix$)" recursive="false" caseInsensitive="true" type="JAVA" reformatAccordingToStyle="true" shortenFQN="true" replacement="com.intellij.openapi.util.io.FileUtil.createTempFile($prefix$, $suffix$)">
         <constraint name="prefix" within="" contains="" />
         <constraint name="suffix" within="" contains="" />
@@ -2731,6 +2704,13 @@
         <constraint name="__context__" within="" contains="" />
         <constraint name="File" nameOfExprType="java\.io\.File" minCount="0" within="" contains="" />
       </replaceConfiguration>
+      <searchConfiguration name="FileSystems.getDefault().rootDirectories" uuid="3f7a9c21-5b8e-4d6f-a1c3-8e2b7d4f6a90" description="&lt;code&gt;FileSystems.getDefault().getRootDirectories()&lt;/code&gt; knows only the local machine. On Windows, it also returns network drives: the IDE does not support a project on them, and a disconnected drive can block the call until a timeout.&#10;Use &lt;code&gt;com.intellij.platform.eel.fs.getRoots&lt;/code&gt; on the &lt;code&gt;EelFileSystemApi&lt;/code&gt; of the environment instead. It returns &lt;code&gt;/&lt;/code&gt; on POSIX and only the fixed drives on Windows." suppressId="DefaultFileSystemRoots" problemDescriptor="Do not use 'FileSystems.getDefault().getRootDirectories()'. Use 'EelFileSystemApi.getRoots()' instead." text="java.nio.file.FileSystems.getDefault().getRootDirectories()" recursive="false" caseInsensitive="true" type="JAVA" pattern_context="default" search_injected="false">
+        <constraint name="__context__" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="FileSystems.getDefault().rootDirectories" uuid="3f7a9c21-5b8e-4d6f-a1c3-8e2b7d4f6a90" suppressId="DefaultFileSystemRoots" problemDescriptor="Do not use 'FileSystems.getDefault().rootDirectories'. Use 'EelFileSystemApi.getRoots()' instead." text="$FileSystems$.getDefault().rootDirectories" recursive="false" caseInsensitive="true" type="Kotlin" pattern_context="default" search_injected="false">
+        <constraint name="__context__" within="" contains="" />
+        <constraint name="FileSystems" nameOfExprType="java\.nio\.file\.FileSystems" minCount="0" within="" contains="" />
+      </searchConfiguration>
       <replaceConfiguration name="findAnnotation(name) != null -&gt; hasAnnotation(name)" text="$Instance$.findAnnotation($Parameter$) != null" recursive="false" caseInsensitive="true" type="JAVA" pattern_context="default" reformatAccordingToStyle="false" shortenFQN="false" replacement="$Instance$.hasAnnotation($Parameter$)">
         <constraint name="Instance" nameOfExprType="com\.intellij\.psi\.PsiAnnotationOwner" exprTypeWithinHierarchy="true" minCount="0" within="" contains="" />
         <constraint name="Parameter" within="" contains="" />
@@ -2859,6 +2839,16 @@
         <constraint name="__context__" within="" contains="" />
         <constraint name="Class" within="" contains="" />
         <constraint name="logger" nameOfExprType="Logger|libraries\.klogging\.BaseLogger" exprTypeWithinHierarchy="true" target="true" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="LSP analyzer: convert a path with UriConverter, not a raw VFS call" uuid="739d1420-eea9-45fd-9eac-7e53977cf658" description="The Analyzer file system is case-sensitive. A raw path-to-file or path-to-URI call keeps the Windows drive-letter case and misses the workspace model. Convert the path with UriConverter instead. See LSP-2084." suppressId="LspAnalyzerRawPathConversion" problemDescriptor="Convert the path with UriConverter, do not resolve it with a raw VFS or toUri call. See LSP-2084." text="$receiver$.$method$($args$)" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false">
+        <constraint name="__context__" within="" contains="" />
+        <constraint name="receiver" within="" contains="" />
+        <constraint name="method" regexp="findFileByNioPath|refreshAndFindFileByNioPath|findFileByPath|refreshAndFindFileByPath" target="true" within="" contains="" />
+        <constraint name="args" minCount="0" maxCount="2147483647" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="LSP analyzer: convert a path with UriConverter, not a raw VFS call" uuid="739d1420-eea9-45fd-9eac-7e53977cf658" text="$path$.toUri()" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false">
+        <constraint name="__context__" within="" contains="" />
+        <constraint name="path" nameOfExprType="java\.nio\.file\.Path" exprTypeWithinHierarchy="true" target="true" within="" contains="" />
       </searchConfiguration>
       <replaceConfiguration name="LspServerImpl: call `send*` via requestExecutor explicitly" suppressId="LspServerImplSendViaRequestExecutor" problemDescriptor="On `LspServerImpl`, call `requestExecutor.#ref` explicitly instead of using public `LspServer` API." text="$server$.$method$($args$)" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="false" shortenFQN="false" replacement="requestExecutor.$method$($args$)">
         <constraint name="__context__" within="" contains="" />
@@ -3154,26 +3144,6 @@
         <constraint name="__context__" within="" contains="" />
         <constraint name="foo" within="" contains="" />
       </replaceConfiguration>
-      <replaceConfiguration name="Rethrow ControlFlowException using platform utility function" description="Replaces if (e instanceOf ControlFlowException) throw e with a convenient helper utility call" suppressId="RethrowControlFlowExceptionWithUtil" text="if ($Expr$ instanceof ControlFlowException) {&#10;  throw $Expr$;&#10;}" recursive="false" caseInsensitive="false" type="JAVA" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" useStaticImport="true" replacement="com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException($Expr$);">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="Expr" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Rethrow ControlFlowException using platform utility function" text="if ($Expr$ is ControlFlowException) {&#10;  throw $Expr$&#10;}" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="com.intellij.diagnostic.rethrowControlFlowException($Expr$)">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="Expr" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Rethrow ControlFlowException using platform utility function" text="if (Logger.shouldRethrow($Expr$)) {&#10;  throw $Expr$;&#10;}" recursive="false" caseInsensitive="false" type="JAVA" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" useStaticImport="true" replacement="com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException($Expr$);">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="Expr" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Rethrow ControlFlowException using platform utility function" text="if (Logger.shouldRethrow($Expr$)) {&#10;  throw $Expr$&#10;}" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" useStaticImport="true" replacement="com.intellij.diagnostic.rethrowControlFlowException($Expr$)">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="Expr" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Rethrow ControlFlowException using platform utility function" text="if ($Expr$ is CancellationException) {&#10;  throw $Expr$&#10;}" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="com.intellij.diagnostic.rethrowControlFlowException($Expr$)">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="Expr" within="" contains="" />
-      </replaceConfiguration>
       <searchConfiguration name="Retreiving PsiFile without CodeInsightContext" description="Do not use PsiManager.findFile(VirtualFile) or PsiDocumentManager.getPsiFile(Document). &#10;&#10;Use PsiManager.findFile(VirtualFile, context) or PsiDocumentManager.getPsiFile(Document, context).&#10;&#10;The inspection is useful if multiverse is used" suppressId="PsiFileRetrievingWithoutCodeInsightContext" text="$PsiDocumentManager$.$getPsiFile$($argument$)" recursive="true" caseInsensitive="true" type="Kotlin" pattern_context="default">
         <constraint name="__context__" within="" contains="" />
         <constraint name="argument" within="" contains="" />
@@ -3197,6 +3167,14 @@
         <constraint name="argument" within="" contains="" />
         <constraint name="PsiManager" nameOfExprType="com.intellij.psi.PsiManager!?\??" exprTypeWithinHierarchy="true" within="" contains="" />
         <constraint name="findFile" regexp="findFile" target="true" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="Rider test mute without a ticket" description="Reports a Rider test mute that has no reason or has a reason without a ticket ID, for example &lt;code&gt;RIDER-12345&lt;/code&gt;. A muted test must point to the ticket that tracks the fix." suppressId="RiderMuteWithoutTicket" problemDescriptor="The mute reason has no ticket ID, for example RIDER-12345" text="@Mute($args$)" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false">
+        <constraint name="__context__" script="&quot;import org.jetbrains.kotlin.psi.*&#10;&#10;def call = __context__&#10;if (!(call instanceof KtCallElement)) return false&#10;def callee = call.calleeExpression&#10;def ref = callee instanceof KtConstructorCalleeExpression ? callee.constructorReferenceExpression : callee&#10;if (ref == null) return false&#10;def target = ref.references.collect { it.resolve() }.find { it != null }&#10;if (target instanceof KtConstructor) target = target.getContainingClassOrObject()&#10;if (!(target instanceof KtClass) || target.fqName?.asString() != 'com.jetbrains.rider.test.annotations.Mute') return false&#10;def args = call.valueArguments&#10;def reason = args.find { it.isNamed() &amp;&amp; it.getArgumentName().asName.asString() == 'reason' }&#10;if (reason == null &amp;&amp; !args.isEmpty() &amp;&amp; !args[0].isNamed()) reason = args[0]&#10;if (reason == null) return true&#10;def expr = reason.getArgumentExpression()&#10;if (expr instanceof KtNameReferenceExpression) {&#10;  def property = expr.references.collect { it.resolve() }.find { it != null }&#10;  if (!(property instanceof KtProperty) || property.initializer == null) return false&#10;  expr = property.initializer&#10;}&#10;if (!(expr instanceof KtStringTemplateExpression)) return false&#10;!(expr.text =~ /\b[A-Z][A-Z0-9]+-\d+\b/)&quot;" target="true" within="" contains="" />
+        <constraint name="args" minCount="0" maxCount="2147483647" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="Rider test mute without a ticket" text="Mute($args$)" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false">
+        <constraint name="__context__" script="&quot;import org.jetbrains.kotlin.psi.*&#10;&#10;def call = __context__&#10;if (!(call instanceof KtCallElement)) return false&#10;def callee = call.calleeExpression&#10;def ref = callee instanceof KtConstructorCalleeExpression ? callee.constructorReferenceExpression : callee&#10;if (ref == null) return false&#10;def target = ref.references.collect { it.resolve() }.find { it != null }&#10;if (target instanceof KtConstructor) target = target.getContainingClassOrObject()&#10;if (!(target instanceof KtClass) || target.fqName?.asString() != 'com.jetbrains.rider.test.annotations.Mute') return false&#10;def args = call.valueArguments&#10;def reason = args.find { it.isNamed() &amp;&amp; it.getArgumentName().asName.asString() == 'reason' }&#10;if (reason == null &amp;&amp; !args.isEmpty() &amp;&amp; !args[0].isNamed()) reason = args[0]&#10;if (reason == null) return true&#10;def expr = reason.getArgumentExpression()&#10;if (expr instanceof KtNameReferenceExpression) {&#10;  def property = expr.references.collect { it.resolve() }.find { it != null }&#10;  if (!(property instanceof KtProperty) || property.initializer == null) return false&#10;  expr = property.initializer&#10;}&#10;if (!(expr instanceof KtStringTemplateExpression)) return false&#10;!(expr.text =~ /\b[A-Z][A-Z0-9]+-\d+\b/)&quot;" target="true" within="" contains="" />
+        <constraint name="args" minCount="0" maxCount="2147483647" within="" contains="" />
       </searchConfiguration>
       <searchConfiguration name="Rpc functions must be suspend" text="interface $Class$: RemoteApi&lt;Unit&gt; {&#10;  suspend fun $Method$ ($Parameter$ : $ParameterType$)&#10;&#10;  fun $Method2$($Parameter2$ : $ParameterType2$): $ReturnType$&#10;}" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default">
         <constraint name="__context__" within="" contains="" />
@@ -3612,30 +3590,6 @@
         <constraint name="Param2" regexp="lifetime" nameOfExprType="libraries\.coroutines\.extra\.Lifetime" target="true" within="" contains="" _kotlinAlsoMatchVal="enabled" />
         <constraint name="Cls" script="&quot;import org.jetbrains.kotlin.psi.KtClass;  &#10;def cls = __context__ as KtClass&#10;!(&quot;Lifetimed&quot; in cls.superTypeList?.entries?.text ?: [])&quot;" within="" contains="" />
       </searchConfiguration>
-      <replaceConfiguration name="Use explicit function to cast as SwiftExpression" description="Instances of SwiftExpression might still be a statement.&#10;Please be more explicit in what you are interested in by using either:&#10; - asSwiftExpressionThatMightBeStatement()&#10; - asSwiftExpression()&#10; - asSwiftExpressionThatIsNotUsedAsStatement()" suppressId="swift.explicit.expression.as" problemDescriptor="Use explicit function to cast as SwiftExpression" text="$ref$ as SwiftExpression" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="$ref$.asSwiftExpression()">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Use explicit function to cast as SwiftExpression" text="$ref$ as? SwiftExpression" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="$ref$.asSwiftExpression()">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Use explicit function to cast as SwiftExpression" text="$ref$.asSafely&lt;SwiftExpression&gt;()" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="$ref$.asSwiftExpression()">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Use explicit function to cast as SwiftExpression" text="$ref$?.asSafely&lt;SwiftExpression&gt;()" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="$ref$.asSwiftExpression()">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Use explicit function to cast SwiftExpression" description="Instances of SwiftExpression might still be a statement.&#10;Please be more explicit in what you are interested in by using either:&#10; - isSwiftExpressionThatMightBeStatement()&#10; - isSwiftExpression()&#10; - isSwiftExpressionThatIsNotUsedAsStatement()" suppressId="swift.explicit.expression.is" problemDescriptor="Use explicit function to cast SwiftExpression" text="$ref$ is SwiftExpression" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="$ref$.isSwiftExpression()">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-      </replaceConfiguration>
-      <replaceConfiguration name="Use explicit function to cast SwiftExpression" text="$ref$ instanceof SwiftExpression" recursive="false" caseInsensitive="false" type="JAVA" pattern_context="default" search_injected="false" reformatAccordingToStyle="true" shortenFQN="true" replacement="SwiftBranchStatementKt.isSwiftExpression($ref$, null)">
-        <constraint name="__context__" within="" contains="" />
-        <constraint name="ref" within="" contains="" />
-      </replaceConfiguration>
       <replaceConfiguration name="use explicit toArray() method" text="com.intellij.util.ArrayUtil.toObjectArray($collection$, $class$.class)" recursive="false" caseInsensitive="true" type="JAVA" reformatAccordingToStyle="false" shortenFQN="false" replacement="$collection$.toArray(new $class$[0])">
         <constraint name="__context__" within="" contains="" />
         <constraint name="class" within="" contains="" />
@@ -3980,15 +3934,6 @@
         <constraint name="__context__" within="" contains="" />
         <constraint name="File" nameOfExprType="java\.io\.File" within="" contains="" />
       </searchConfiguration>
-      <searchConfiguration name="use NotificationGroup.toolWindowGroup().createNotification().notify() instead" text="$Instance$.notifyByBalloon($Parameter$)" recursive="false" caseInsensitive="false" type="JAVA">
-        <constraint name="Instance" nameOfExprType="com.intellij.openapi.wm.ToolWindowManager" exprTypeWithinHierarchy="true" minCount="0" within="" contains="" />
-        <constraint name="Parameter" minCount="0" maxCount="2147483647" within="" contains="" />
-      </searchConfiguration>
-      <searchConfiguration name="use NotificationGroup.toolWindowGroup().createNotification().notify() instead" text="$Instance$.notifyByBalloon($Parameter$)" recursive="false" caseInsensitive="false" type="Kotlin" pattern_context="default">
-        <constraint name="Instance" nameOfExprType="com.intellij.openapi.wm.ToolWindowManager" exprTypeWithinHierarchy="true" minCount="0" within="" contains="" />
-        <constraint name="Parameter" minCount="0" maxCount="2147483647" within="" contains="" />
-        <constraint name="__context__" within="" contains="" />
-      </searchConfiguration>
       <searchConfiguration name="Use of Toolkit.getSystemClipboard()" description="IntelliJ platform's CopyPasteManager should be used in most cases.&#10;It supports clipboard history and works in remote development scenarios." suppressId="SystemClipboardAccess" problemDescriptor="Consider using IntelliJ platform's CopyPasteManager instead. It supports clipboard history and works in remote development scenarios." text="$Instance$.getSystemClipboard()" recursive="true" caseInsensitive="true" type="JAVA" pattern_context="default">
         <constraint name="__context__" within="" contains="" />
         <constraint name="Instance" nameOfExprType="java\.awt\.Toolkit" exprTypeWithinHierarchy="true" within="" contains="" />
@@ -4030,7 +3975,17 @@
         <constraint name="Condition" regexp="is Filesystem.Eel" within="" contains="" />
         <constraint name="Expression" within="" contains="" />
       </searchConfiguration>
-      <searchConfiguration name="Use RecursionManager?" text="class $Class$ { &#10;  ThreadLocal&lt;$FieldType$&gt; $FieldName$ = $Init$;&#10;}" recursive="false" caseInsensitive="false" type="JAVA" pattern_context="default">
+      <searchConfiguration name="Use PythonInterpreter instead of Sdk in PyCharm" uuid="36be0558-3c34-4a01-97c1-df4b9f1416c2" description="PyCharm must not use &lt;code&gt;com.intellij.openapi.projectRoots.Sdk&lt;/code&gt;. Use &lt;code&gt;com.intellij.python.sdk.backend.PythonInterpreter&lt;/code&gt; instead. Get it with &lt;code&gt;Sdk.pythonInterpreterResult&lt;/code&gt; at the boundary to platform code that gives an &lt;code&gt;Sdk&lt;/code&gt;. Only the module &lt;code&gt;intellij.python.sdk.backend&lt;/code&gt; can use &lt;code&gt;Sdk&lt;/code&gt;." suppressId="PySdkUsage" problemDescriptor="Do not use Sdk in PyCharm. Use PythonInterpreter instead." text="com.intellij.openapi.projectRoots.Sdk" recursive="true" caseInsensitive="false" type="JAVA" pattern_context="default">
+        <constraint name="__context__" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="Use PythonInterpreter instead of Sdk in PyCharm" uuid="36be0558-3c34-4a01-97c1-df4b9f1416c2" suppressId="PySdkUsage" problemDescriptor="Do not use Sdk in PyCharm. Use PythonInterpreter instead." text="com.intellij.openapi.projectRoots.Sdk" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default">
+        <constraint name="__context__" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="Use PythonInterpreter instead of Sdk in PyCharm" uuid="36be0558-3c34-4a01-97c1-df4b9f1416c2" suppressId="PySdkUsage" problemDescriptor="Do not use Sdk in PyCharm. Use PythonInterpreter instead." text="$SdkExpr$" recursive="true" caseInsensitive="false" type="Kotlin" pattern_context="default">
+        <constraint name="__context__" within="" contains="" />
+        <constraint name="SdkExpr" nameOfExprType="com\.intellij\.openapi\.projectRoots\.Sdk" exprTypeWithinHierarchy="true" within="" contains="" />
+      </searchConfiguration>
+      <searchConfiguration name="Use RecursionManager?" suppressId="RecursionManagerUsage" text="class $Class$ { &#10;  ThreadLocal&lt;$FieldType$&gt; $FieldName$ = $Init$;&#10;}" recursive="false" caseInsensitive="false" type="JAVA" pattern_context="default">
         <constraint name="Class" within="" contains="" />
         <constraint name="FieldType" regexp="Collection" withinHierarchy="true" target="true" within="" contains="" />
         <constraint name="FieldName" maxCount="2147483647" within="" contains="" />
@@ -4325,11 +4280,6 @@
     <inspection_tool class="XsltTemplateInvocation" enabled="false" level="ERROR" enabled_by_default="false" />
     <inspection_tool class="XsltUnusedDeclaration" enabled="false" level="WARNING" enabled_by_default="false" />
     <inspection_tool class="XsltVariableShadowing" enabled="false" level="WARNING" enabled_by_default="false" />
-    <inspection_tool class="a2dc0bf7-5f01-3d14-bd26-889bfc6ceca9" enabled="true" level="WARNING" enabled_by_default="false">
-      <scope name="AppCode" level="WARNING" enabled="true" />
-      <scope name="swift" level="WARNING" enabled="true" />
-      <scope name="swift-lang" level="WARNING" enabled="true" />
-    </inspection_tool>
     <inspection_tool class="a8f5f167-f44f-3964-a6c9-98dee827110c" enabled="true" level="WARNING" enabled_by_default="false">
       <scope name="Python" level="WARNING" enabled="true" />
     </inspection_tool>

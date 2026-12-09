@@ -1,0 +1,60 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `build intellij.platform.editor.testFramework` start
+jvm_library(
+    name = "testFramework",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.platform.editor.testFramework",
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "//platform/core-api:core",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/platform-api:ide",
+        "//platform/platform-impl:ide-impl",
+        "//platform/code-style-api:codeStyle",
+        "//platform/lang-core",
+        "//platform/testFramework",
+        "//platform/testFramework/junit5",
+        "//platform/util",
+        "//platform/util-rt",
+        "//libraries/junit6",
+        "//platform/ide-core",
+        "//platform/core-impl",
+        "//platform/core-ui",
+        "//platform/util:util-ui",
+        "//libraries/junit4",
+        "//platform/projectModel-impl",
+        "//platform/testFramework/junit5/codeInsight",
+        "//platform/projectModel-api:projectModel",
+        "@lib//:jmock",
+        "@lib//:jmock-junit4",
+        "@lib//:jmock-legacy",
+        "//platform/analysis-api:analysis",
+        "//platform/code-style-impl:codeStyle-impl",
+        "//platform/lang-api:lang",
+        "//platform/lang-impl",
+        "//platform/service-container",
+        "//platform/util/jdom",
+        "@lib//:kotlin-stdlib",
+        "//platform/ide-core-impl",
+        "//platform/icons-impl/intellij",
+    ],
+)
+### auto-generated section `build intellij.platform.editor.testFramework` end
+
+### auto-generated section `iml intellij.platform.editor.testFramework` start
+jps_module(
+    name = "intellij.platform.editor.testFramework",
+    resources = False,
+    target = "testFramework",
+)
+### auto-generated section `iml intellij.platform.editor.testFramework` end

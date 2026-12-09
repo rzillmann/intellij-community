@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.eclipse.common` start
+content_module_jar(module = ":common")
+### auto-generated section `dev intellij.eclipse.common` end
 
 ### auto-generated section `build intellij.eclipse.common` start
 jvm_library(
@@ -13,6 +19,10 @@ jvm_library(
     ),
     kotlinc_opts = "@community//:k11",
     module_name = "intellij.eclipse.common",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
     visibility = ["//visibility:public"],
     deps = [
         # do not sort,
@@ -22,33 +32,12 @@ jvm_library(
         "//jps/model-serialization",
     ],
 )
-
-jvm_library(
-    name = "common_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k11",
-    module_name = "intellij.eclipse.common",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":common",
-        "//platform/util:util_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//jps/model-serialization:model-serialization_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.eclipse.common` end
 
 ### auto-generated section `iml intellij.eclipse.common` start
-exports_files(
-    [
-        "intellij.eclipse.common.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.eclipse.common",
+    descriptors = ["resources/intellij.eclipse.common.xml"],
+    target = "common",
 )
 ### auto-generated section `iml intellij.eclipse.common` end

@@ -31,9 +31,13 @@ import com.intellij.platform.searchEverywhere.SeTransferItem
 import com.intellij.platform.searchEverywhere.SeTransferSkippedItem
 import com.intellij.platform.searchEverywhere.SeTypeFilterKeys
 import com.intellij.platform.searchEverywhere.equalityProviders.SeEqualityChecker
+import com.intellij.platform.searchEverywhere.frontend.SeFilterEditor
 import com.intellij.platform.searchEverywhere.frontend.SeFrontendItemDataProvidersFacade
 import com.intellij.platform.searchEverywhere.frontend.SeFrontendOnlyItemsProviderFactory
 import com.intellij.platform.searchEverywhere.frontend.SeFrontendService
+import com.intellij.platform.searchEverywhere.frontend.SeSeparateTabOnlyItemsProviderFactory
+import com.intellij.platform.searchEverywhere.frontend.SeTabsCustomizer
+import com.intellij.platform.searchEverywhere.frontend.tabs.target.SeTargetsFilterEditor
 import com.intellij.platform.searchEverywhere.impl.SeFindToolWindowManager
 import com.intellij.platform.searchEverywhere.impl.SeRemoteApi
 import com.intellij.platform.searchEverywhere.isWildcard
@@ -147,22 +151,44 @@ class SeTabDelegate(
     }
   }
 
+  /**
+   * Whether the tab shows the scope control of the platform. A tab that names its [tabId] also asks the product,
+   * see [SeTabsCustomizer.isScopeFilterEnabled].
+   */
   @ApiStatus.Internal
-  fun shouldHaveScopesFilter(): Boolean =
-    // The welcome-screen project has no source, so a scope filter has no meaning.
-    // An empty list makes every tab drop its scope filter action.
-    project != null && !WelcomeScreenProjectProvider.isWelcomeScreenProject(project) &&
-    // we don't want scopes in ijLight to simplify UI: all the default scopes are equivalent to each other in ijLight
-    !IdeProductMode.isLight
+  fun shouldHaveScopesFilter(tabId: String? = null): Boolean =
+    offersScopes(project) && (tabId == null || SeTabsCustomizer.getInstance().isScopeFilterEnabled(tabId, project))
 
-  suspend fun getSearchScopesInfos(): List<SearchScopesInfo> {
-    if (!shouldHaveScopesFilter()) return emptyList()
+  @ApiStatus.Internal
+  suspend fun getSearchScopesInfos(tabId: String? = null): List<SearchScopesInfo> {
+    if (!shouldHaveScopesFilter(tabId)) return emptyList()
     return providers.getValue().getSearchScopesInfos()
   }
 
+  @ApiStatus.Internal
   suspend fun getTypeVisibilityStates(key: String = SeTypeFilterKeys.DEFAULT): List<SeTypeVisibilityStatePresentation> {
     return providers.getValue().getTypeVisibilityStates(key)
   }
+
+  /**
+   * Creates the standard filter of a tab: the scope chooser, the preview toggle, and the type filter.
+   * The Classes, Files, and Symbols tabs show the same filter.
+   *
+   * @param tabId the id of the tab. The filter keeps the selected scope under this id when [persistScopeIfAvailable] is true.
+   * @param hasPreviewAction whether the filter shows the toggle of the preview.
+   * @param persistScopeIfAvailable whether the filter keeps the selected scope between the popups.
+   */
+  suspend fun createTargetsFilterEditor(
+    tabId: String,
+    hasPreviewAction: Boolean = true,
+    persistScopeIfAvailable: Boolean = false,
+  ): SeFilterEditor =
+    SeTargetsFilterEditor(project,
+                          tabId,
+                          getSearchScopesInfos(tabId).firstOrNull(),
+                          getTypeVisibilityStates(),
+                          hasPreviewAction = hasPreviewAction,
+                          persistScopeIfAvailable = persistScopeIfAvailable)
 
   suspend fun itemSelected(itemData: SeItemData, modifiers: Int, searchText: String): Boolean {
     return providers.getValue().itemSelected(itemData, modifiers, searchText)
@@ -376,6 +402,19 @@ class SeTabDelegate(
   }
 
   companion object {
+    /**
+     * Whether a popup of [project] offers scopes: the scope chooser of a tab, and the switch between the project and
+     * every place. A product that gives a tab its own scope control asks it for the switch, see
+     * `SeTabsCustomizer.customizeFilterEditor`.
+     */
+    @ApiStatus.Internal
+    fun offersScopes(project: Project?): Boolean =
+      // The welcome-screen project has no source, so a scope filter has no meaning.
+      // An empty list makes every tab drop its scope filter action.
+      project != null && !WelcomeScreenProjectProvider.isWelcomeScreenProject(project) &&
+      // we don't want scopes in ijLight to simplify UI: all the default scopes are equivalent to each other in ijLight
+      !IdeProductMode.isLight
+
     suspend fun create(
       project: Project?,
       session: SeSession,
@@ -454,8 +493,9 @@ class SeTabDelegate(
       // This is needed because extensions are available on both sides in the monolith (BE and FE)
       // even if the extension was registered on BE only.
       // It's better to treat FE provider as BE in monolith than treat BE provider as FE in split mode.
+      val allTabFactoryIds = localFactories.filterValues { it !is SeSeparateTabOnlyItemsProviderFactory }.keys
       val localProviderIds =
-        (if (isAllTab) localFactories.keys else providerIds) - remoteProviderIds
+        (if (isAllTab) allTabFactoryIds else providerIds) - remoteProviderIds
 
       val localProviders = localProviderIds.mapNotNull { providerId ->
         localProvidersHolder.get(providerId, isAllTab)?.let {

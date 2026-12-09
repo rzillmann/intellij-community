@@ -3,6 +3,8 @@ package com.intellij.platform.lsp.api
 
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.extensions.ExtensionPointName.Companion.create
+import com.intellij.openapi.extensions.LazyExtension
+import com.intellij.openapi.extensions.TechnologyAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lang.lsWidget.LanguageServiceWidgetItem
@@ -19,6 +21,7 @@ import org.jetbrains.annotations.ApiStatus
  * @see [fileOpened]
  * @see [https://microsoft.github.io/language-server-protocol/](https://microsoft.github.io/language-server-protocol/)
  */
+@TechnologyAware
 interface LspIntegrationProvider {
   /**
    * Instance of [LspClientStarter] is passed to the plugin's implementation of the [LspIntegrationProvider.fileOpened] function.
@@ -100,6 +103,16 @@ interface LspIntegrationProvider {
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspClientStarter)
 
+  /**
+   * Tells whether this integration can start a client for the [project] whose server answers the `workspace/symbol` request.
+   *
+   * A `true` answer keeps Go to Class, Go to Symbol and the Search Everywhere tabs available before the first matching
+   * editor opens and starts a client. The default is `false`: then only a running client makes them available.
+   *
+   * The function may run on the EDT during an action update, so the answer must be fast.
+   */
+  fun isWorkspaceSymbolSearchAvailable(project: Project): Boolean = false
+
   fun createWidgetItems(project: Project, currentFile: VirtualFile?): List<LanguageServiceWidgetItem> =
     LspClientManager.getInstance(project).getClients(javaClass).mapNotNull { createWidgetItem(it, currentFile) }
 
@@ -130,6 +143,10 @@ interface LspIntegrationProvider {
       @Suppress("DEPRECATION")
       yieldAll(LspServerSupportProvider.EP_NAME.extensionList)
     }
+
+    @ApiStatus.Internal
+    fun lazyExtensions(): Sequence<LazyExtension<out LspIntegrationProvider>> =
+      EP_NAME.filterableLazySequence() + LspServerSupportProvider.EP_NAME.filterableLazySequence()
 
     @ApiStatus.Internal
     fun hasAnyExtensions(): Boolean {

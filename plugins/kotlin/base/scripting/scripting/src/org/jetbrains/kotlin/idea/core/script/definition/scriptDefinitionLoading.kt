@@ -19,7 +19,6 @@ import org.jetbrains.kotlin.idea.core.script.scriptingWarnLog
 import org.jetbrains.kotlin.scripting.definitions.ScriptCompilationConfigurationFromLegacyTemplate
 import org.jetbrains.kotlin.scripting.definitions.ScriptDefinition
 import org.jetbrains.kotlin.scripting.definitions.ScriptEvaluationConfigurationFromHostConfiguration
-import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,7 +33,9 @@ import kotlin.script.experimental.jvm.JvmDependency
 import kotlin.script.experimental.jvm.baseClassLoader
 import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
 import kotlin.script.experimental.jvm.jvm
-import kotlin.script.templates.ScriptTemplateDefinition
+
+// legacy templates (e.g. Gradle < 9.1) are still supported, but the deprecated annotation class is not referenced directly
+private const val LEGACY_SCRIPT_TEMPLATE_DEFINITION_FQN = "kotlin.script.templates.ScriptTemplateDefinition"
 
 /**
  * @param additionalResolverClasspath Allows to specify additional jars needed for DependenciesResolver (and not script template).
@@ -72,12 +73,13 @@ fun loadDefinitionsFromTemplates(
                 }
 
             when {
-                template.annotations.firstIsInstanceOrNull<KotlinScript>() != null ->
+                template.annotations.firstNotNullOfOrNull { it as? KotlinScript } != null ->
                     ScriptDefinition.FromTemplate(
                         hostConfiguration, template, ScriptDefinition::class
                     )
 
-                template.annotations.firstIsInstanceOrNull<ScriptTemplateDefinition>() != null ->
+                template.annotations.any { it.annotationClass.qualifiedName == LEGACY_SCRIPT_TEMPLATE_DEFINITION_FQN } ->
+                    @Suppress("DEPRECATION")
                     ScriptDefinition.FromConfigurations(
                         hostConfiguration,
                         ScriptCompilationConfigurationFromLegacyTemplate(

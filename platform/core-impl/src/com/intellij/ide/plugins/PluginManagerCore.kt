@@ -289,7 +289,7 @@ object PluginManagerCore {
   }
 
   @JvmStatic
-  fun isVendorJetBrains(vendorItem: String): Boolean = VENDOR_JETBRAINS == vendorItem || VENDOR_JETBRAINS_SRO == vendorItem
+  fun isVendorJetBrains(vendorItem: String?): Boolean = VENDOR_JETBRAINS == vendorItem || VENDOR_JETBRAINS_SRO == vendorItem
 
   @ApiStatus.Internal
   fun scheduleDescriptorLoading(coroutineScope: CoroutineScope) {
@@ -577,8 +577,7 @@ object PluginManagerCore {
     if (descriptor !is PluginMainDescriptor) {
       return true // TODO does not really make sense ?
     }
-    if (descriptor.isImplementationDetail() ||
-        ApplicationInfo.getInstance().isEssentialPlugin(descriptor.pluginId) ||
+    if (ApplicationInfo.getInstance().isEssentialPlugin(descriptor.pluginId) ||
         isRequiredForEssentialPlugin(descriptor)) {
       return false
     }

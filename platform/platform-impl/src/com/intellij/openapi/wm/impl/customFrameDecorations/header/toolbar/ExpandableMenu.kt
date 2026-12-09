@@ -4,7 +4,6 @@
 package com.intellij.openapi.wm.impl.customFrameDecorations.header.toolbar
 
 import com.intellij.ide.ProjectWindowCustomizerService
-import com.intellij.ide.repaintWhenProjectGradientOffsetChanged
 import com.intellij.openapi.actionSystem.impl.ActionMenu
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.util.SystemInfoRt
@@ -206,7 +205,6 @@ private class HeaderColorfulPanel(component: JComponent, private val isColored: 
       isOpaque = false
       layout = BorderLayout()
       add(component, BorderLayout.CENTER)
-      repaintWhenProjectGradientOffsetChanged(this)
     }
 
   override fun getPreferredSize(): Dimension? {
@@ -241,7 +239,10 @@ private class HeaderColorfulPanel(component: JComponent, private val isColored: 
 
     override fun paint(g: Graphics?) {
       if (g !is Graphics2D) return
-      g.color = background
+      // Read the header color on each paint. A stored color is incorrect after a theme change while the menu is expanded.
+      val color = headerContent.background
+      @Suppress("UseJBColor")
+      g.color = Color(color.red, color.green, color.blue, ALPHA)
       g.fillRect(0, 0, width, height)
     }
   }

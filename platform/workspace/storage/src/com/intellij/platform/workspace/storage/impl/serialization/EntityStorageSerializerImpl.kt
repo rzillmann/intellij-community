@@ -39,6 +39,7 @@ import com.intellij.platform.workspace.storage.impl.serialization.registration.S
 import com.intellij.platform.workspace.storage.impl.serialization.registration.StorageRegistrar
 import com.intellij.platform.workspace.storage.impl.serialization.registration.registerEntitiesClasses
 import com.intellij.platform.workspace.storage.impl.serialization.serializer.StorageSerializerUtil
+import com.intellij.platform.workspace.storage.impl.url.VirtualFileUrlManagerImpl
 import com.intellij.platform.workspace.storage.metadata.diff.ComparisonResult
 import com.intellij.platform.workspace.storage.url.UrlRelativizer
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
@@ -60,7 +61,7 @@ public class EntityStorageSerializerImpl(
   private val ijBuildVersion: String,
 ) : EntityStorageSerializer {
   public companion object {
-    public const val STORAGE_SERIALIZATION_VERSION: String = "version13"
+    public const val STORAGE_SERIALIZATION_VERSION: String = "version14"
 
     private val loadCacheMetadataFromFileTimeMs = MillisecondsMeasurer()
 
@@ -75,6 +76,16 @@ public class EntityStorageSerializerImpl(
 
     init {
       setupOpenTelemetryReporting(TelemetryManager.getMeter(JPS))
+    }
+
+    /**
+     * Creates a Kryo instance with the storage classes registered and drops it,
+     * so the classes that serialization needs are loaded and initialized before the first cache load.
+     * Each serialization still creates its own Kryo instance: an instance keeps the state of one call and is not thread-safe.
+     */
+    public fun warmUp(typesResolver: EntityTypesResolver) {
+      EntityStorageSerializerImpl(typesResolver = typesResolver, virtualFileManager = VirtualFileUrlManagerImpl(), ijBuildVersion = "")
+        .createKryo()
     }
   }
 
@@ -160,8 +171,14 @@ public class EntityStorageSerializerImpl(
     }
   }
 
+  override fun deserializeCache(file: Path): Result<MutableEntityStorage?> = deserializeCache(file, populateChangeLog = true)
+
+  /**
+   * @param populateChangeLog `true` records an add event for each entity in the change log of the builder.
+   * Pass `false` only when the caller does not read the changes of the builder, for example, when it only calls `toSnapshot`.
+   */
   @Suppress("UNCHECKED_CAST")
-  override fun deserializeCache(file: Path): Result<MutableEntityStorage?> {
+  public fun deserializeCache(file: Path, populateChangeLog: Boolean): Result<MutableEntityStorage?> {
     LOG.debug("Start deserializing workspace model cache: ${file}")
     val deserializedCache = createKryoInput(file).use { input ->
       val (kryo, classCache, storageSerializerUtil) = createKryo()
@@ -224,9 +241,11 @@ public class EntityStorageSerializerImpl(
         val storage = ImmutableEntityStorageImpl(entitiesBarrel, refsTable, storageIndexes)
         val builder = MutableEntityStorageImpl(storage)
 
-        builder.entitiesByType.entityFamilies.forEach { family ->
-          family?.entities?.asSequence()?.filterNotNull()?.forEach { entityData ->
-            builder.changeLog.addAddEvent(entityData.createEntityId(), entityData)
+        if (populateChangeLog) { // todo: looks like it can be dropped completely
+          builder.entitiesByType.entityFamilies.forEach { family ->
+            family?.entities?.asSequence()?.filterNotNull()?.forEach { entityData ->
+              builder.changeLog.addAddEvent(entityData.createEntityId(), entityData)
+            }
           }
         }
 

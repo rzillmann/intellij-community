@@ -110,13 +110,13 @@ abstract class FloatingToolbar(
     return hint?.isVisible == true
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun hide() {
     hint?.hide()
     hint = null
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private suspend fun showIfHidden() {
     preventHintFromShowing = true
     val enabled = writeIntentReadAction(::isEnabled)
@@ -127,7 +127,7 @@ abstract class FloatingToolbar(
     if (!canBeShownAtCurrentSelection) {
       return
     }
-    val hint = createHint()
+    val hint = createHint() ?: return
     //maybe readaction
     writeIntentReadAction {
       showHint (hint)
@@ -147,8 +147,11 @@ abstract class FloatingToolbar(
     }
   }
 
-  protected open suspend fun createHint(): LightweightHint {
-    val toolbar = createUpdatedActionToolbar(editor.contentComponent)
+  /**
+   * Returns `null` when [createActionGroup] returns no group. Then the toolbar does not show.
+   */
+  protected open suspend fun createHint(): LightweightHint? {
+    val toolbar = createUpdatedActionToolbar(editor.contentComponent) ?: return null
     val component = BorderLayoutPanel().apply {
       addToCenter(toolbar.component)
     }
@@ -168,7 +171,7 @@ abstract class FloatingToolbar(
     check(hintRequests.tryEmit(HintRequest.Hide))
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun updateLocationIfShown() {
     hint?.let(::showHint)
   }
@@ -178,7 +181,7 @@ abstract class FloatingToolbar(
     hide()
   }
 
-  private suspend fun createUpdatedActionToolbar(targetComponent: JComponent): ActionToolbar {
+  private suspend fun createUpdatedActionToolbar(targetComponent: JComponent): ActionToolbar? {
     return suspendCancellableCoroutine { continuation ->
       WriteIntentReadAction.run {
         createActionToolbar(targetComponent) {
@@ -190,8 +193,12 @@ abstract class FloatingToolbar(
     }
   }
 
-  private fun createActionToolbar(targetComponent: JComponent, onUpdated: (ActionToolbar) -> Unit) {
-    val group = createActionGroup() ?: return
+  private fun createActionToolbar(targetComponent: JComponent, onUpdated: (ActionToolbar?) -> Unit) {
+    val group = createActionGroup()
+    if (group == null) {
+      onUpdated(null)
+      return
+    }
     val place = ActionPlaces.EDITOR_FLOATING_TOOLBAR
     val toolbar = ToolbarUtils.createImmediatelyUpdatedToolbar(
       group,
@@ -221,12 +228,19 @@ abstract class FloatingToolbar(
     onHintShown()
   }
 
+  /**
+   * Whether the toolbar needs the PSI file of its editor. A toolbar whose actions use only the selected text can return
+   * `false`, so it shows also in an editor without a PSI file, such as the editor of a unified diff.
+   */
+  protected open fun requiresPsiFile(): Boolean = true
+
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   fun canBeShownAtCurrentSelection(): Boolean {
     if (!isEnabled()) return false
     val selectionModel = editor.selectionModel
     val project = editor.project ?: return false
-    val file = EditorContextManager.getPsiFileForEditor(editor, project) ?: return false
+    val file = EditorContextManager.getPsiFileForEditor(editor, project)
+               ?: return !requiresPsiFile() && !AppMode.isRemoteDevHost()
     val document = editor.document
     if (!PsiDocumentManager.getInstance(file.project).isCommitted(document)) {
       return false

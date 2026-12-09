@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,14 +23,20 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//libraries/opentelemetry",
+        "//platform/eel-provider",
+        "//platform/diagnostic/telemetry",
+        "//platform/diagnostic/telemetry-impl",
+        "//platform/backend",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/opentelemetry",
         "//libraries/jetbrains/annotations",
-        "//platform/eel-provider",
         "//platform/platform-impl:ide-impl",
+        "//platform/ide-core",
         "//platform/core-api:core",
         "//platform/projectModel-api:projectModel",
         "//platform/projectModel-impl",
@@ -38,48 +45,14 @@ jvm_library(
         "//platform/backend/workspace",
         "//platform/backend/observation",
         "//platform/util",
-        "//platform/diagnostic/telemetry",
-        "//platform/diagnostic/telemetry-impl",
-    ],
-)
-
-jvm_library(
-    name = "workspace.impl_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.backend.workspace.impl",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":workspace.impl",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/eel-provider:eel-provider_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-        "//platform/workspace/jps:jps_test_lib",
-        "//platform/workspace/storage:storage_test_lib",
-        "//platform/backend/workspace:workspace_test_lib",
-        "//platform/backend/observation:observation_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/diagnostic/telemetry:telemetry_test_lib",
-        "//platform/diagnostic/telemetry-impl:telemetry-impl_test_lib",
-        "//platform/backend:backend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.backend.workspace.impl` end
 
 ### auto-generated section `iml intellij.platform.backend.workspace.impl` start
-exports_files(
-    [
-        "intellij.platform.backend.workspace.impl.iml",
-        "resources/intellij.platform.backend.workspace.impl.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.backend.workspace.impl",
+    descriptors = ["resources/intellij.platform.backend.workspace.impl.xml"],
+    target = "workspace.impl",
 )
 ### auto-generated section `iml intellij.platform.backend.workspace.impl` end

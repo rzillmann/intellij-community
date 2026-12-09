@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-blockmap-blockmap"],
     runtime_deps = ["@lib//:libraries-blockmap-blockmap"],
 )
-
-jvm_library(
-    name = "blockmap_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.blockmap",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-blockmap-blockmap"],
-    runtime_deps = [":blockmap"],
-)
 ### auto-generated section `build intellij.libraries.blockmap` end
 
 ### auto-generated section `iml intellij.libraries.blockmap` start
-exports_files(
-    [
-        "intellij.libraries.blockmap.iml",
-        "resources/intellij.libraries.blockmap.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.blockmap",
+    descriptors = ["resources/intellij.libraries.blockmap.xml"],
+    target = "blockmap",
 )
 ### auto-generated section `iml intellij.libraries.blockmap` end

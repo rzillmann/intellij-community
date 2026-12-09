@@ -4,10 +4,12 @@ package com.intellij.restructuredtext.python.run.docutils;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.intellij.ide.BrowserUtil;
 import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.restructuredtext.python.run.RestCommandLineState;
 import com.jetbrains.python.HelperPackage;
 import com.jetbrains.python.PythonHelper;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -29,13 +31,14 @@ public class DocutilsCommandLineState extends RestCommandLineState {
           BrowserUtil.browse(virtualFile);
         }
         else {
-          FileEditorManager.getInstance(myConfiguration.getProject()).openFile(virtualFile, true);
+          FileEditorManager.getInstance(myConfiguration.getProject()).requestOpenFile(virtualFile, FileEditorOpenRequest.withFocus(true));
         }
       }
     };
   }
 
   @Override
+  @ApiStatus.Internal
   protected HelperPackage getRunner() {
     return PythonHelper.REST_RUNNER;
   }

@@ -10,6 +10,8 @@ import com.intellij.platform.core.nio.fs.MultiRoutingFsPath
 import com.intellij.platform.core.nio.fs.RoutingAwareFileSystemProvider
 import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelOsFamily
+import com.intellij.platform.eel.fs.EelCopyMoveImpl
+import com.intellij.platform.eel.isPosix
 import com.intellij.platform.eel.provider.EelDescriptorOwner
 import com.intellij.platform.eel.provider.utils.EelPathTransfer
 import com.intellij.platform.eel.provider.utils.WindowsPathUtils
@@ -17,9 +19,11 @@ import com.intellij.platform.eel.provider.utils.impl.ijentToLocal
 import com.intellij.platform.eel.provider.utils.impl.localToIjent
 import com.intellij.platform.ijent.community.impl.nio.AbsoluteIjentNioPath
 import com.intellij.platform.ijent.community.impl.nio.IjentNioPath
+import com.intellij.platform.util.annotations.VisibleToClasses
 import com.intellij.util.text.nullize
 import org.jetbrains.annotations.ApiStatus
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.nio.channels.AsynchronousFileChannel
 import java.nio.file.CopyOption
@@ -59,6 +63,33 @@ private fun Path.toIjentPath(): IjentNioPath = toIjentPathOrNull() ?: throw Ille
 private fun Path.toOriginalPath(): Path = toIjentPathOrNull() ?: this
 
 /**
+ * A path string with `/` as the separator and no sequence of separators.
+ * For example, `\\wsl$\\Debian\\foo` gives `//wsl$/Debian/foo`, and `/mnt/root//foo` gives `/mnt/root/foo`.
+ *
+ * The normalization is for all operating systems: Windows and POSIX both read a sequence of separators as one separator.
+ * A leading `//` stays: on Windows, it starts a UNC path, and on POSIX, its meaning is implementation-defined.
+ */
+@JvmInline
+private value class NormalizedInvariantPath private constructor(val value: String) {
+  companion object {
+    operator fun invoke(path: String): NormalizedInvariantPath {
+      val invariantPath = toSystemIndependentName(path)
+      // `getPath` calls this function for each path. Most paths have no sequence of separators, so return them without a copy.
+      if (invariantPath.indexOf("//", startIndex = 1) == -1) {
+        return NormalizedInvariantPath(invariantPath)
+      }
+      return NormalizedInvariantPath(buildString(invariantPath.length) {
+        for ([index, char] in invariantPath.withIndex()) {
+          if (char != '/' || index <= 1 || invariantPath[index - 1] != '/') {
+            append(char)
+          }
+        }
+      })
+    }
+  }
+}
+
+/**
  * The `RootAwarePath `class delegates all operations to the original IjentNioPath.
  * The root is used only as an information holder and for computing the `toUri` and `toString`.
  */
@@ -68,7 +99,10 @@ class IjentEphemeralRootAwarePath(
   private val fileSystem: IjentEphemeralRootAwareFileSystem,
   val rootPath: Path,
   val originalPath: IjentNioPath,
-) : Path, BasicFileAttributesHolder2.Impl(originalPath.getCachedFileAttributesAndWrapToDosAttributesAdapterIfNeeded()) {
+) : Path,
+    BasicFileAttributesHolder2.Impl(
+      originalPath.getCachedFileAttributesAndWrapToDosAttributesAdapterIfNeeded(fileSystem.provider().adaptsPosixAttributesToDos)
+    ) {
   override fun getFileSystem(): FileSystem = fileSystem
 
   private class ActualPathInfo(val actualPath: Path, val diverges: Boolean)
@@ -284,6 +318,15 @@ class IjentEphemeralRootAwarePath(
 }
 
 @ApiStatus.Internal
+@VisibleToClasses(
+  "com.intellij.docker.ijent.mrfs.EelDockerMrfsBackend",
+  "com.intellij.platform.eel.tcp.TcpEelMrfsBackend",
+  "com.intellij.platform.ide.impl.wsl.EelWslMrfsBackend",
+  "com.intellij.platform.ijent.community.impl.nio.IjentEphemeralRootAwarePathTest",
+  "com.intellij.platform.ijent.functional.fs.IjentEphemeralRootAwareFsTestUtilKt",
+  "com.intellij.platform.ijent.functional.fs.RootAwareFsContext",
+  "com.intellij.platform.ijent.ssh.impl.SshEelMrfsBackend",
+)
 class IjentEphemeralRootAwareFileSystemProvider(
   val root: Path,
   private val ijentFsProvider: FileSystemProvider,
@@ -306,6 +349,14 @@ class IjentEphemeralRootAwareFileSystemProvider(
     RoutingAwareFileSystemProvider, EelDescriptorOwner {
   private val originalFs = originalFsProvider.getFileSystem(URI("file:/"))
 
+  /**
+   * `true` when the original file system has the `dos` view and the environment is POSIX, as for WSL on a Windows host.
+   * Then [readAttributes], [getFileAttributeView] and the cached attributes of a directory entry adapt POSIX attributes to DOS attributes.
+   */
+  internal val adaptsPosixAttributesToDos: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    "dos" in originalFs.supportedFileAttributeViews() && eelDescriptor.osFamily.isPosix
+  }
+
   private val wrappedFileSystems = ConcurrentHashMap<FileSystem, IjentEphemeralRootAwareFileSystem>()
 
   override fun wrapDelegateFileSystem(delegateFs: FileSystem): IjentEphemeralRootAwareFileSystem {
@@ -324,9 +375,10 @@ class IjentEphemeralRootAwareFileSystemProvider(
     return originalFsProvider.scheme
   }
 
-  override fun <V : FileAttributeView> getFileAttributeView(path: Path, type: Class<V>, vararg options: LinkOption): V {
+  // Nullable as in `FileSystemProvider`: a Windows environment has no POSIX view, and `EelPathTransfer` expects null then.
+  override fun <V : FileAttributeView> getFileAttributeView(path: Path, type: Class<V>, vararg options: LinkOption): V? {
     return when {
-      originalFs.supportedFileAttributeViews().contains("dos") && eelDescriptor.osFamily == EelOsFamily.Posix -> {
+      adaptsPosixAttributesToDos -> {
         ijentFsProvider.getFileAttributeViewUsingDosAttributesAdapter(path.toIjentPath(), type, *options)
       }
       else -> super.getFileAttributeView(path, type, *options)
@@ -347,13 +399,14 @@ class IjentEphemeralRootAwareFileSystemProvider(
 
   override fun <A : BasicFileAttributes> readAttributes(path: Path, type: Class<A>, vararg options: LinkOption): A {
     return when {
-      originalFs.supportedFileAttributeViews().contains("dos") && eelDescriptor.osFamily == EelOsFamily.Posix -> {
+      adaptsPosixAttributesToDos -> {
         ijentFsProvider.readAttributesUsingDosAttributesAdapter(path, path.toIjentPath(), type, *options)
       }
       else -> super.readAttributes(path, type, *options)
     }
   }
 
+  @Throws(IOException::class)
   override fun copy(source: Path, target: Path, vararg options: CopyOption?) {
     // Equal file systems wrap one IJent file system, whatever the notation of their roots, so IJent can do the work natively.
     if (source.fileSystem == target.fileSystem) {
@@ -363,6 +416,9 @@ class IjentEphemeralRootAwareFileSystemProvider(
       LOG.warn("This branch is not supposed to execute. Copying $source => $target through an inappropriate FileSystemProvider")
       originalFsProvider.copy(source.unwrap(), target.unwrap(), *options)
     }
+    else if (EelCopyMoveImpl.hasEelCopyOption(options)) {
+      EelCopyMoveImpl.copy(source.toOriginalPath(), target.toOriginalPath(), *options.filterNotNull().toTypedArray())
+    }
     else {
       EelPathTransfer.walkingTransfer(source.toOriginalPath(),
                                       target.toOriginalPath(),
@@ -371,6 +427,7 @@ class IjentEphemeralRootAwareFileSystemProvider(
     }
   }
 
+  @Throws(IOException::class)
   override fun move(source: Path, target: Path, vararg options: CopyOption?) {
     // Equal file systems wrap one IJent file system, whatever the notation of their roots, so IJent can do the work natively.
     if (source.fileSystem == target.fileSystem) {
@@ -379,6 +436,9 @@ class IjentEphemeralRootAwareFileSystemProvider(
     else if (source.toIjentPathOrNull() == null && target.toIjentPathOrNull() == null) {
       LOG.warn("This branch is not supposed to execute. Moving $source => $target through an inappropriate FileSystemProvider")
       originalFsProvider.move(source.unwrap(), target.unwrap(), *options)
+    }
+    else if (EelCopyMoveImpl.hasEelCopyOption(options)) {
+      EelCopyMoveImpl.move(source.toOriginalPath(), target.toOriginalPath(), *options.filterNotNull().toTypedArray())
     }
     else {
       EelPathTransfer.walkingTransfer(source.toOriginalPath(),
@@ -479,9 +539,10 @@ class IjentEphemeralRootAwareFileSystem(
   }
 
   override fun getPath(first: String, vararg more: String): Path {
-    if (isPathUnderRoot(first)) {
+    val invariantFirst = NormalizedInvariantPath(first)
+    if (isPathUnderRoot(invariantFirst)) {
       val parts = more.flatMap { it.split(root.fileSystem.separator) }.filter(String::isNotEmpty).toTypedArray()
-      val relativized = relativizeToRoot(first, parts, eelDescriptor)
+      val relativized = relativizeToRoot(invariantFirst, parts, eelDescriptor)
       val ijentNioPath =
         ijentFs.getPath(localToIjent(relativized.first()), *relativized.drop(1).map { localToIjent(it) }.toTypedArray()) as IjentNioPath
       return IjentEphemeralRootAwarePath(this, root, ijentNioPath)
@@ -531,8 +592,8 @@ class IjentEphemeralRootAwareFileSystem(
            caseInsensitiveRoot == other.caseInsensitiveRoot
   }
 
-  private fun isPathUnderRoot(path: String): Boolean {
-    val invariantPath = toSystemIndependentName(path)
+  private fun isPathUnderRoot(path: NormalizedInvariantPath): Boolean {
+    val invariantPath = path.value
     if (!invariantPath.startsWith(invariantSeparatorRootPathString, ignoreCase = caseInsensitiveRoot)) {
       return false
     }
@@ -540,9 +601,12 @@ class IjentEphemeralRootAwareFileSystem(
     return invariantPath.length == invariantSeparatorRootPathString.length || invariantPath[invariantSeparatorRootPathString.length] == '/'
   }
 
-  private fun relativizeToRoot(path: String, parts: Array<String>, eelDescriptor: EelDescriptor): Array<String> {
+  /**
+   * @param path a path for which [isPathUnderRoot] returns `true`.
+   */
+  private fun relativizeToRoot(path: NormalizedInvariantPath, parts: Array<String>, eelDescriptor: EelDescriptor): Array<String> {
     // `isPathUnderRoot` has verified the prefix; `substring` also works when the prefix matched case-insensitively.
-    val relativePath = toSystemIndependentName(path).substring(invariantSeparatorRootPathString.length).nullize()
+    val relativePath = path.value.substring(invariantSeparatorRootPathString.length).nullize()
     return when (eelDescriptor.osFamily) {
       EelOsFamily.Posix -> {
         arrayOf(relativePath ?: "/", *parts)

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 
 ### auto-generated section `build intellij.cucumber.testRunner` start
@@ -18,44 +19,25 @@ jvm_library(
     ),
     module_name = "intellij.cucumber.testRunner",
     visibility = ["//visibility:public"],
-    runtime_deps = ["//plugins/cucumber-jvm-formatter:cucumber-jvmFormatter"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "//platform/core-api:core",
         "@lib//:kotlin-stdlib",
+        "//plugins/cucumber-jvm-formatter:cucumber-jvmFormatter",
+    ],
+    deps = [
+        # do not sort,
         "//platform/testFramework",
         "//platform/util-class-loader:util-classLoader",
         ":libraries_cucumber-core1_provided",
     ],
 )
-
-jvm_library(
-    name = "cucumber-testRunner_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.cucumber.testRunner",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":cucumber-testRunner",
-        "//platform/core-api:core_test_lib",
-        "//platform/testFramework:testFramework_test_lib",
-        "//libraries/cucumber-core1",
-        "//libraries/cucumber-core1:cucumber-core1_test_lib",
-        "//plugins/cucumber-jvm-formatter:cucumber-jvmFormatter_test_lib",
-        "//platform/util-class-loader:util-classLoader_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.cucumber.testRunner` end
 
 ### auto-generated section `iml intellij.cucumber.testRunner` start
-exports_files(
-    [
-        "intellij.cucumber.testRunner.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.cucumber.testRunner",
+    resources = False,
+    target = "cucumber-testRunner",
 )
 ### auto-generated section `iml intellij.cucumber.testRunner` end

@@ -1,10 +1,9 @@
-<idea-plugin package="git4idea" visibility="public">
+<idea-plugin visibility="public">
   <resource-bundle>messages.GitBundle</resource-bundle>
 
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <plugin id="com.intellij.modules.vcs"/>
-    <module name="fleet.rhizomedb"/>
     <module name="intellij.libraries.caffeine"/>
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.gson"/>
@@ -22,7 +21,6 @@
     <module name="intellij.libraries.stream"/>
     <module name="intellij.libraries.xz"/>
     <module name="intellij.platform.analysis"/>
-    <module name="intellij.platform.backend"/>
     <module name="intellij.platform.backend.observation"/>
     <module name="intellij.platform.builtInServer"/>
     <module name="intellij.platform.codeStyle"/>
@@ -38,8 +36,6 @@
     <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.eel.impl"/>
     <module name="intellij.platform.eel.provider"/>
-    <module name="intellij.platform.execution"/>
-    <module name="intellij.platform.execution.impl"/>
     <module name="intellij.platform.externalProcessAuthHelper"/>
     <module name="intellij.platform.ide"/>
     <module name="intellij.platform.ide.core"/>
@@ -51,7 +47,6 @@
     <module name="intellij.platform.ide.rpc"/>
     <module name="intellij.platform.ide.ui"/>
     <module name="intellij.platform.ide.util.netty"/>
-    <module name="intellij.platform.kernel.backend"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.lvcs"/>
@@ -59,7 +54,7 @@
     <module name="intellij.platform.project"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.projectModel.impl"/>
-    <module name="intellij.platform.rpc.backend"/>
+    <module name="intellij.platform.rpc.lite"/>
     <module name="intellij.platform.scopes"/>
     <module name="intellij.platform.searchEverywhere"/>
     <module name="intellij.platform.statistics"/>
@@ -79,6 +74,8 @@
     <module name="intellij.platform.vcs.log"/>
     <module name="intellij.platform.vcs.log.graph.impl"/>
     <module name="intellij.platform.vcs.log.impl"/>
+    <module name="intellij.platform.vcs.log.impl.shared"/>
+    <module name="intellij.vcs.git.rt"/>
     <module name="intellij.vcs.git.shared"/>
   </dependencies>
   <!-- endregion -->
@@ -140,7 +137,7 @@
             class="git4idea.ui.branch.dashboard.BranchesDashboardActions$NavigateLogToSelectedBranchAction"/>
     <action id="Git.Log.Hide.Branches" class="git4idea.ui.branch.dashboard.BranchesDashboardActions$HideBranchesAction"
             icon="AllIcons.Actions.ArrowCollapse"/>
-    <group id="Git.Log.Branches.Settings" popup="true" icon="AllIcons.General.GearPlain"
+    <group id="Git.Log.Branches.Settings" popup="true" icon="AllIcons.General.GearPlain" searchable="false"
            class="com.intellij.ide.actions.NonTrivialActionGroup">
       <separator key="group.Git.Log.Branches.Settings.Separator.text"/>
       <action id="Git.Log.Branches.Change.Branch.Filter.On.Selection"
@@ -163,7 +160,12 @@
     <group id="Git.FileActions">
       <reference ref="CheckinFiles"/>
       <action id="Git.Add" class="com.intellij.openapi.vcs.changes.actions.ScheduleForAdditionWithIgnoredFilesConfirmationAction"
-              icon="AllIcons.General.Add" use-shortcut-of="ChangesView.AddUnversioned"/>
+              icon="AllIcons.General.Add" use-shortcut-of="ChangesView.AddUnversioned">
+        <override-text place="GoToAction"/>
+      </action>
+      <action id="Git.RemoveFromVcs" class="git4idea.actions.GitRemoveFromVcsAction">
+        <override-text place="GoToAction"/>
+      </action>
       <separator/>
       <reference ref="Annotate"/>
       <reference ref="Compare.SameVersion"/>
@@ -294,7 +296,8 @@
       <reference ref="Git.Rebase.Skip"/>
     </group>
 
-    <group id="Git.Compare.With.Branch.Popup.Settings" class="com.intellij.vcs.git.branch.popup.GitBranchesTreePopupSettings" icon="AllIcons.Actions.More">
+    <group id="Git.Compare.With.Branch.Popup.Settings" class="com.intellij.vcs.git.branch.popup.GitBranchesTreePopupSettings"
+           icon="AllIcons.Actions.More" searchable="false">
       <reference ref="git.branches.group.by.directory"/>
       <reference ref="git.branches.show.recent"/>
       <reference ref="git.branches.show.tags"/>
@@ -503,7 +506,7 @@
       <reference ref="ChangesView.Refresh"/>
       <reference ref="Git.Stage.Add.Tracked"/>
       <reference ref="Git.Stash.Silently"/>
-      <group id="Git.Stage.Ui.Settings" icon="AllIcons.Actions.GroupBy" popup="true">
+      <group id="Git.Stage.Ui.Settings" searchable="false" icon="AllIcons.Actions.GroupBy" popup="true">
         <reference ref="ChangesView.GroupBy"/>
         <separator key="separator.show"/>
         <reference ref="Git.Stage.ToggleIgnored"/>
@@ -635,7 +638,9 @@
       <mouse-shortcut keymap="$default" keystroke="button1 doubleClick"/>
     </action>
     <action id="Git.WorkingTrees.Refresh" class="git4idea.workingTrees.ui.actions.RefreshWorkingTreesAction"
-            icon="AllIcons.General.Refresh" use-shortcut-of="Synchronize"/>
+            icon="AllIcons.General.Refresh" use-shortcut-of="Synchronize">
+      <override-text place="GoToAction"/>
+    </action>
     <action id="Git.WorkingTrees.Prune" class="git4idea.workingTrees.ui.actions.PruneWorkingTreesAction"
             icon="AllIcons.Actions.ClearCash"/>
     <action id="Git.WorkingTrees.ToggleLock" class="git4idea.workingTrees.ui.actions.GitToggleLockWorkingTreeAction"/>
@@ -673,6 +678,8 @@
     <advancedSetting id="git.recent.projects.show.branch" enumClass="git4idea.repo.RecentProjectsShowBranchMode" default="ALWAYS"
                      bundle="messages.GitBundle" groupKey="advanced.settings.git"/>
 
+    <registryKey key="git.push.divergence.check" defaultValue="true"
+                 description="Check the remote branch before a push. Warn when the remote rejects the push, and offer a fetch or a force push."/>
     <registryKey key="git.blocking.read" defaultValue="true"
                  description="Use blocking mode for git process output reader."/>
     <registryKey key="git.allow.stderr.to.stdout.mixing" defaultValue="false"
@@ -696,6 +703,8 @@
                               Otherwise only the affected files will be refreshed.
                               Affects only a subset of Git operations.
                               The option is needed to debug possible &quot;incomplete VFS refresh&quot; reports, if they appear."/>
+    <registryKey key="git.refresh.on.toolwindow.activation" defaultValue="true"
+                 description="Refresh the .git directories in the VFS when the Commit or Version Control tool window gets focus."/>
     <registryKey key="git.log.use.index.for.find.picked.commits" defaultValue="true"
                  description="Find cherry-picked commits not only looking at patches using 'git cherry'
                               but also by matching commit author, author time and &quot;cherry picked from commit &lt;hash&gt;&quot; suffix."/>
@@ -703,6 +712,8 @@
                  description="Find cherry-picked commits not looking at patches using 'git cherry'
                               but by matching commit author, author time and commit message. This allows to find commits that were cherry-picked with conflicts
                               and without adding &quot;cherry picked from commit &lt;hash&gt;&quot; suffix. Requires &quot;git.log.use.index.for.picked.commits.highlighting&quot; set to true."/>
+    <registryKey key="git.vcs.log.merge.linked.worktrees" defaultValue="true"
+                 description="Show the linked git worktrees of one repository as a single root in the VCS Log."/>
     <registryKey key="git.parallel.fetch.threads" defaultValue="-3"
                  description="Number of threads to call git fetch in parallel.\n
                               Set to 1 to execute sequentially.\n
@@ -730,6 +741,8 @@
                  restartRequired="false"/>
     <registryKey key="git.use.no.optional.locks" defaultValue="true"
                  description="Use 'GIT_OPTIONAL_LOCKS' env variable to avoid taking unnecessary locks in git. Ex: to avoid 'git status' to interfere with 'git rebase' process in terminal."/>
+    <registryKey key="git.stop.fsmonitor.on.project.close" defaultValue="true"
+                 description="Stop Git fsmonitor daemons when a project closes." restartRequired="false"/>
     <registryKey key="git.merge.conflicts.toolwindow" defaultValue="false"
                  description="Show dedicated toolwindow for git merge conflicts"/>
     <registryKey key="git.update.project.info.as.log" defaultValue="true"
@@ -881,6 +894,7 @@
     <editorNotificationProvider implementation="git4idea.conflicts.MergeConflictResolveUtil$NotificationProvider"/>
     <codeInsight.linkHandler prefix="#git_commit/" handlerClass="git4idea.log.GitCommitTooltipLinkHandler"/>
     <searchEverywhere.itemsProviderFactory implementation="git4idea.search.SeGitProviderFactory"/>
+    <searchEverywhere.tabBackendInfoProvider implementation="git4idea.search.SeGitTabBackendInfoProvider"/>
 
     <!-- Git ignore lang -->
     <fileType language="GitIgnore" extensions="gitignore" fieldName="INSTANCE" name="GitIgnore file"
@@ -918,6 +932,10 @@
     <registryKey key="git.commit.completion.fixup.squash" defaultValue="true"
                  description="Provide completion for fixup, squash and amend prefixes in commit message field" restartRequired="false"/>
 
+    <registryKey key="git.commit.recent.commits.limit" defaultValue="20"
+                 description="Maximum number of recent commits shown for Amend and completion of fixup, squash, and amend commit messages"
+                 restartRequired="true"/>
+
     <registryKey key="git.interactive.rebase.collect.entries.using.log" defaultValue="true"
                  description="Use Log to collect Rebase Entries"/>
 
@@ -934,6 +952,9 @@
 
     <registryKey key="git.log.provider.experimental.refs.collection" defaultValue="true"
                  description="Reuse refs from GitRepository instead of relying on log command"
+                 restartRequired="false"/>
+    <registryKey key="git.log.provider.experimental.branch.tips" defaultValue="true"
+                 description="Pass the branch hashes from GitRepository to the log command as start commits, so Git does not read the refs again"
                  restartRequired="false"/>
 
     <vcs.actions.ScheduleForAdditionActionExtension implementation="git4idea.actions.GitAdd"/>
@@ -983,6 +1004,7 @@
       implementation="git4idea.index.actions.GitStageCreatePatchActionProvider$Dialog"/>
     <openapi.vcs.changes.actions.CreatePatchFromChangesAction.Clipboard.ExtensionProvider
       implementation="git4idea.index.actions.GitStageCreatePatchActionProvider$Clipboard"/>
+    <vcs.patchHashCalculator implementation="git4idea.changes.GitPatchHashCalculator"/>
 
     <actionPromoter implementation="git4idea.index.actions.GitIndexActionPromoter"/>
     <actionPromoter implementation="git4idea.ui.branch.dashboard.GitBranchesTreeActionPromoter"/>
@@ -1003,7 +1025,7 @@
                         preloaderClassName="git4idea.workingTrees.ui.GitWorkingTreesContentPreloader"
                         isInCommitToolWindow="false"/>
     <statistics.actionCustomPlaceAllowlist places="GitWorkingTreeToolWindowTabToolbar;GitWorkingTreeToolWindowTabEmptyList"/>
-    <backgroundPostStartupActivity implementation="git4idea.workingTrees.GitWorkingTreeStartupActivity"/>
+    <editorNotificationProvider implementation="git4idea.workingTrees.GitWorktreeIncludeEditorNotificationProvider"/>
 
     <projectService serviceInterface="git4idea.commands.GitCommandOutputPrinter"
                     serviceImplementation="git4idea.commands.GitCommandOutputConsolePrinter"/>
@@ -1013,7 +1035,6 @@
     <console.folding implementation="git4idea.console.GitProgressOutputConsoleFolding"/>
 
     <advancedSetting default="false" id="git.search.everywhere.tab.enabled" groupKey="advanced.settings.git"/>
-    <searchEverywhereContributor implementation="git4idea.search.GitSearchEverywhereContributor$Factory"/>
     <projectOriginInfoProvider implementation="git4idea.repo.GitProjectOriginInfoProvider"/>
 
     <warmupConfigurator implementation="git4idea.log.GitWarmupConfigurator"/>
@@ -1048,13 +1069,17 @@
     <vcs.diffRevisionMetadataProvider implementation="git4idea.diff.GitDiffRevisionMetadataProvider"/>
 
     <troubleInfoCollector implementation="git4idea.troubleshooting.GitTroubleInfoCollector"/>
-
-    <platform.rpc.backend.remoteApiProvider implementation="git4idea.remoteApi.GitApiProvider"
-                                            apiInterfaces="com.intellij.vcs.git.rpc.GitWidgetApi,
-                                                           com.intellij.vcs.git.rpc.GitRepositoryApi,
-                                                           com.intellij.vcs.git.rpc.GitIncomingOutgoingStateApi,
-                                                           com.intellij.vcs.git.rpc.GitUiSettingsApi,
-                                                           com.intellij.vcs.git.rpc.GitOperationsApi"/>
+    <!-- The remote API implementations are application services, so a light IDE reaches them without the rpc backend. -->
+    <applicationService serviceInterface="com.intellij.vcs.git.rpc.GitWidgetApi"
+                        serviceImplementation="git4idea.remoteApi.GitWidgetApiImpl"/>
+    <applicationService serviceInterface="com.intellij.vcs.git.rpc.GitRepositoryApi"
+                        serviceImplementation="git4idea.remoteApi.GitRepositoryApiImpl"/>
+    <applicationService serviceInterface="com.intellij.vcs.git.rpc.GitIncomingOutgoingStateApi"
+                        serviceImplementation="git4idea.remoteApi.GitIncomingOutgoingStateApiImpl"/>
+    <applicationService serviceInterface="com.intellij.vcs.git.rpc.GitUiSettingsApi"
+                        serviceImplementation="git4idea.remoteApi.GitUiSettingsApiImpl"/>
+    <applicationService serviceInterface="com.intellij.vcs.git.rpc.GitOperationsApi"
+                        serviceImplementation="git4idea.remoteApi.GitOperationsApiImpl"/>
 
     <uiDataRule implementation="git4idea.actions.branch.GitBackendBranchesWidgetUiDataRule"/>
 
@@ -1109,9 +1134,20 @@
                     qualifiedName="Git4Idea.worktreeAdditionalConfigCopier" dynamic="true"/>
     <extensionPoint interface="git4idea.workingTrees.dialog.GitWorktreeSettingsPanelProvider"
                     qualifiedName="Git4Idea.worktreeSettingsPanelProvider" dynamic="true"/>
+    <extensionPoint interface="git4idea.commands.GitCommandLineCustomizer"
+                    qualifiedName="Git4Idea.gitCommandLineCustomizer" dynamic="true"/>
   </extensionPoints>
 
+  <applicationListeners>
+    <listener class="git4idea.repo.GitFsMonitorProjectCloseListener"
+              topic="com.intellij.ide.AppLifecycleListener"
+              activeInHeadlessMode="false" activeInTestMode="false"/>
+  </applicationListeners>
+
   <projectListeners>
+    <listener class="git4idea.repo.GitFsMonitorProjectCloseListener"
+              topic="com.intellij.openapi.project.ProjectCloseListener"
+              activeInHeadlessMode="false" activeInTestMode="false"/>
     <listener class="git4idea.conflicts.GitConflictsToolWindowManager$MyStagingAreaListener"
               topic="git4idea.status.GitStagingAreaHolder$StagingAreaListener"
               activeInHeadlessMode="false"/>
@@ -1139,6 +1175,9 @@
               topic="git4idea.config.GitVcsSettings$GitVcsSettingsListener"/>
     <listener os="windows" class="git4idea.config.GitNewVersionCheckerStarter"
               topic="com.intellij.openapi.vcs.VcsMappingListener"/>
+    <listener class="git4idea.repo.GitToolWindowActivationListener"
+              topic="com.intellij.openapi.wm.ex.ToolWindowManagerListener"
+              activeInHeadlessMode="false" activeInTestMode="false"/>
 
   </projectListeners>
 </idea-plugin>

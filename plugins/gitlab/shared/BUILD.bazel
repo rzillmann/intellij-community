@@ -1,4 +1,5 @@
-load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
 ### auto-generated section `dev intellij.vcs.gitlab.shared` start
@@ -6,6 +7,14 @@ content_module_jar(module = ":shared")
 ### auto-generated section `dev intellij.vcs.gitlab.shared` end
 
 ### auto-generated section `build intellij.vcs.gitlab.shared` start
+resourcegroup(
+    name = "shared_resources",
+    srcs = glob(
+        ["gen-resources/**/*"],
+    ),
+    strip_prefix = "gen-resources",
+)
+
 jvm_library(
     name = "shared",
     srcs = glob(
@@ -19,50 +28,63 @@ jvm_library(
         allow_empty = True,
     ),
     module_name = "intellij.vcs.gitlab.shared",
+    resource_jars = [":shared_resources"],
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
+        allow_empty = True,
         exclude = ["resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/kotlinx/serialization/json"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/kotlinx/coroutines/core",
         "//libraries/kotlinx/serialization/core",
-        "//libraries/kotlinx/serialization/json",
         "//platform/core-api:core",
         "//platform/util",
-    ],
-)
-
-jvm_library(
-    name = "shared_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.vcs.gitlab.shared",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":shared",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
+        "//platform/statistics",
+        "//libraries/jackson3/jackson:libraries-jackson3",
+        "//libraries/jackson3/module-kotlin:libraries-jackson3-module-kotlin",
+        "//libraries/jackson3/databind",
+        "//platform/collaboration-tools/shared",
+        "//platform/util/diff",
+        "//platform/util-ex",
+        "//plugins/git4idea/shared",
+        "//libraries/jsoup",
+        "//platform/vfs-impl",
+        "//platform/core-ui",
+        "//platform/util:util-ui",
+        "//platform/platform-impl:ide-impl",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/ide-core",
+        "//libraries/markdown",
+        "//platform/markdown-utils",
+        "//platform/vcs-api/vcs-api-core:vcs-core",
+        "//platform/vcs-api/shared",
+        "//platform/vcs-impl/shared",
+        "//libraries/caffeine",
+        "//platform/util/coroutines",
+        "//platform/platform-api:ide",
+        "//platform/projectModel-api:projectModel",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/progress/shared:ide-progress",
+        "//platform/analysis-api:analysis",
+        "//platform/analysis-impl",
+        "//platform/platform-impl/dnd",
+        "//platform/lang-api:lang",
+        "//platform/diff-api:diff",
+        "//platform/observable",
+        "//platform/diff-impl",
     ],
 )
 ### auto-generated section `build intellij.vcs.gitlab.shared` end
 
 ### auto-generated section `iml intellij.vcs.gitlab.shared` start
-exports_files(
-    [
-        "intellij.vcs.gitlab.shared.iml",
-        "resources/intellij.vcs.gitlab.shared.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.vcs.gitlab.shared",
+    descriptors = ["resources/intellij.vcs.gitlab.shared.xml"],
+    target = "shared",
 )
 ### auto-generated section `iml intellij.vcs.gitlab.shared` end

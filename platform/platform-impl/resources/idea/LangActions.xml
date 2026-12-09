@@ -242,7 +242,7 @@
           <reference ref="CodeCleanup"/>
         </group>
 
-        <group id="AnalyzeActionsPopup" popup="true">
+        <group id="AnalyzeActionsPopup" popup="true" searchable="false">
           <group id="AnalyzeActions">
             <reference ref="SilentCodeCleanup"/>
             <reference ref="RunInspection"/>
@@ -351,7 +351,7 @@
 
     <!-- Refactor -->
     <group id="RefactoringMenu" popup="true">
-    <reference ref="Refactorings.QuickListPopupAction"/>
+      <reference ref="Refactorings.QuickListPopupAction"/>
       <reference ref="RenameElement"/>
       <reference ref="ChangeSignature"/>
       <separator/>
@@ -396,15 +396,6 @@
     <group id="ToolsBasicGroup">
       <add-to-group group-id="ToolsMenu" anchor="first"/>
     </group>
-    <reference ref="NewScratchFile">
-      <add-to-group group-id="ConsoleEditorPopupMenu" anchor="before" relative-to-action="CompareClipboardWithSelection"/>
-    </reference>
-    <reference ref="NewScratchBuffer"/>
-    <reference ref="Scratch.ChangeLanguage">
-      <add-to-group group-id="EditorPopupMenu2"/>
-    </reference>
-    <reference ref="Scratch.ShowFilesPopup"/>
-    <reference ref="Scratch.ExportToScratch"/>
 
     <!-- A place where actions for external tools will be added if intellij.platform.execution module is loaded -->
     <group id="ExternalToolsGroupPlaceholder"/>
@@ -412,7 +403,6 @@
     <group id="NewGroup" popup="true" searchable="false">
       <reference ref="NewFile"/>
       <reference ref="WelcomeNewEmptyFile"/>
-      <reference ref="NewScratchFile"/>
       <reference ref="NewDir"/>
       <group id="FileTemplateSeparatorGroup" searchable="false"/> <!-- kept for backward compatibility -->
       <reference ref="NewWebDevelopment"/>
@@ -456,8 +446,6 @@
     <group id="ProjectViewPopupMenuModifyGroup">
       <reference ref="ReformatCode"/>
       <reference ref="OptimizeImports"/>
-      <reference ref="$Delete"/>
-      <reference ref="Scratch.ChangeLanguage"/>
       <group id="MarkFileAs">
         <reference ref="OverrideFileTypeAction"/>
         <reference ref="ReverteOverrideFileTypeAction"/>
@@ -482,6 +470,7 @@
       <separator/>
       <reference ref="RenameElement"/>
       <reference ref="ProjectViewPopupMenuRefactoringGroup"/>
+      <reference ref="$Delete"/>
       <separator/>
       <reference ref="ProjectViewPopupMenuModifyGroup"/>
       <separator/>
@@ -590,7 +579,6 @@
 
     <group id="EditorTabPopupMenuEx" searchable="false">
       <separator/>
-      <reference ref="Scratch.ChangeLanguage"/>
       <reference ref="AssociateWithFileType"/>
       <reference ref="MarkFileAs"/>
       <separator/>
@@ -700,19 +688,7 @@
       <add-to-group group-id="FileChooserToolbar" anchor="after" relative-to-action="FileChooser.GotoDesktop"/>
     </reference>
 
-    <reference ref="ActivateHierarchyToolWindow">
-      <add-to-group group-id="ActivateToolWindowActions"/>
-    </reference>
-
-    <reference ref="SwitchFileBasedIndexStorageAction"/>
-
     <reference ref="ClickLink"/>
-
-    <reference ref="ForceIndexRescanning"/>
-    <reference ref="ForceIndexRebuild"/>
-
-    <reference ref="ToggleFileBasedIndexes"/>
-    <reference ref="PauseScanningAndIndexing"/>
 
     <reference ref="Internal.Dump">
       <add-to-group group-id="Internal" anchor="last"/>

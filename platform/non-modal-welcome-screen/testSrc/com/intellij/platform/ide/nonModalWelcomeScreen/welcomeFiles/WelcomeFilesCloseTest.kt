@@ -6,17 +6,25 @@ import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.ide.scratch.ScratchFileService
 import com.intellij.ide.vfs.rpcId
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.application.edtWriteAction
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.fileChooser.FileChooserDialog
 import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
 import com.intellij.openapi.fileChooser.FileSaverDialog
-import com.intellij.openapi.fileChooser.PathChooserDialog
 import com.intellij.openapi.fileChooser.impl.FileChooserFactoryImpl
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
+import com.intellij.openapi.fileEditor.impl.EditorWindow
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.tabActions.ALWAYS_SHOW_MODIFIED_MARKER
 import com.intellij.openapi.project.Project
@@ -44,6 +52,7 @@ import com.intellij.testFramework.junit5.fixture.fileEditorManagerFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.replaceService
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,7 +68,8 @@ import javax.swing.SwingConstants
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Checks the Home files of the welcome project: the modified marker on the tab, and the prompts when a tab or the project closes.
+ * Checks the Home files of the welcome project: the modified marker on the tab, the Save File action of the tab menu,
+ * and the prompts when a tab or the project closes.
  * A test save dialog replaces the real one. It selects no target, so the tests check no copy of a file.
  * A test directory chooser replaces the real one for the save of several files on the project close.
  */
@@ -98,7 +108,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `cancel keeps the tab and the file`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val file = createWelcomeFile()
     openAndAwaitMarker(file)
     TestDialogManager.setTestDialog({ Messages.CANCEL }, disposable)
@@ -114,7 +124,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `do not save closes the tab and deletes the file`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val file = createWelcomeFile()
     openAndAwaitMarker(file)
     TestDialogManager.setTestDialog(TestDialog.NO, disposable)
@@ -130,7 +140,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `close all stops the questions at the first cancel`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val discardedFile = createWelcomeFile()
     val cancelledFile = createWelcomeFile()
     val notAskedFile = createWelcomeFile()
@@ -166,7 +176,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `a second close during the save asks nothing`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val file = createWelcomeFile()
     openAndAwaitMarker(file)
     val answers = listOf(Messages.OK, Messages.CANCEL)
@@ -196,7 +206,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `a failed save does not stop the next saves`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val failedFile = createWelcomeFile()
     val nextFile = createWelcomeFile()
     for (file in listOf(failedFile, nextFile)) {
@@ -234,7 +244,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `a split copy closes without a question`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val file = createWelcomeFile()
     openAndAwaitMarker(file)
     var questionCount = 0
@@ -266,18 +276,56 @@ internal class WelcomeFilesCloseTest {
   }
 
   @Test
+  fun `the tab menu shows Save File only for a Home file`(): Unit = timeoutRunBlocking {
+    markAsWelcomeProject(project, disposable)
+    val file = createWelcomeFile()
+    openAndAwaitMarker(file)
+    val regularFile = LightVirtualFile("regular.txt", "text")
+
+    withContext(Dispatchers.UiWithModelAccess) {
+      val homeFileEvent = createTabMenuEvent()
+      saveFileAction.update(homeFileEvent)
+      assertTrue(homeFileEvent.presentation.isEnabledAndVisible)
+
+      manager.openFile(regularFile, true)
+      val regularFileEvent = createTabMenuEvent()
+      saveFileAction.update(regularFileEvent)
+      assertFalse(regularFileEvent.presentation.isEnabledAndVisible)
+    }
+  }
+
+  @Test
+  fun `Save File in the tab menu shows the save dialog`(): Unit = timeoutRunBlocking {
+    markAsWelcomeProject(project, disposable)
+    val file = createWelcomeFile()
+    openAndAwaitMarker(file)
+    val savedFileNames = ArrayList<String>()
+    replaceSaveDialog { savedFileNames += it }
+
+    withContext(Dispatchers.UiWithModelAccess) {
+      saveFileAction.actionPerformed(createTabMenuEvent())
+    }
+
+    waitUntil("The save dialog is not shown", timeout = 5.seconds) { savedFileNames.isNotEmpty() }
+    assertEquals(listOf(file.name), savedFileNames)
+    // The test save dialog selects no target, so the file stays open.
+    assertTrue(withContext(Dispatchers.UiWithModelAccess) { manager.isFileOpen(file) })
+    assertTrue(file.isValid)
+  }
+
+  @Test
   fun `backend finds a Home file only in the welcome project`(): Unit = timeoutRunBlocking {
     val file = createWelcomeFile()
     val api = WelcomeFilesApi.getInstance()
     assertFalse(api.isWelcomeFile(project.projectId(), file.rpcId()))
 
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     assertTrue(api.isWelcomeFile(project.projectId(), file.rpcId()))
   }
 
   @Test
   fun `project close cancel keeps the file`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val file = createWelcomeFile()
     openAndAwaitMarker(file)
     var questionCount = 0
@@ -296,7 +344,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `project close with do not save deletes the files after one question`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val files = listOf(createWelcomeFile(), createWelcomeFile())
     for (file in files) {
       openAndAwaitMarker(file)
@@ -321,7 +369,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `project close with save copies the files to the selected directory`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val files = listOf(createWelcomeFile(), createWelcomeFile())
     for (file in files) {
       openAndAwaitMarker(file)
@@ -345,7 +393,7 @@ internal class WelcomeFilesCloseTest {
 
   @Test
   fun `project close with save of one file uses the save dialog`(): Unit = timeoutRunBlocking {
-    markAsWelcomeProject(project)
+    markAsWelcomeProject(project, disposable)
     val file = createWelcomeFile()
     openAndAwaitMarker(file)
     TestDialogManager.setTestDialog(TestDialog.OK, disposable)
@@ -369,6 +417,21 @@ internal class WelcomeFilesCloseTest {
     }
     createdFiles.add(file)
     return file
+  }
+
+  private val saveFileAction: AnAction
+    get() = checkNotNull(ActionManager.getInstance().getAction("WelcomeSaveFileAction")) { "The Save File action is not registered" }
+
+  /**
+   * Creates the event of the editor tab menu for the selected tab of the current window.
+   */
+  @RequiresEdt
+  private fun createTabMenuEvent(): AnActionEvent {
+    val dataContext = SimpleDataContext.builder()
+      .add(CommonDataKeys.PROJECT, project)
+      .add(EditorWindow.DATA_KEY, manager.currentWindow)
+      .build()
+    return AnActionEvent.createEvent(saveFileAction, dataContext, null, ActionPlaces.EDITOR_TAB_POPUP, ActionUiKind.POPUP, null)
   }
 
   private suspend fun openAndAwaitMarker(file: VirtualFile) {
@@ -407,22 +470,26 @@ internal class WelcomeFilesCloseTest {
    */
   private fun replacePathChooser(targetDir: VirtualFile) {
     val factory = object : FileChooserFactoryImpl() {
-      override fun createPathChooser(descriptor: FileChooserDescriptor, project: Project?, parent: Component?): PathChooserDialog {
-        return PathChooserDialog { _, callback -> callback.consume(listOf(targetDir)) }
+      override fun createFileChooser(descriptor: FileChooserDescriptor, project: Project?, parent: Component?): FileChooserDialog {
+        return FileChooserDialog { _, _ -> arrayOf(targetDir) }
       }
     }
     ApplicationManager.getApplication().replaceService(FileChooserFactory::class.java, factory, disposable)
   }
 
   // A fresh mask replaces the provider list, so the service drops the capabilities it cached for the project.
-  private fun markAsWelcomeProject(welcomeProject: Project) {
-    val provider = object : ProjectFrameCapabilitiesProvider {
-      override fun getCapabilities(project: Project): Set<ProjectFrameCapability> {
-        return if (project === welcomeProject) setOf(ProjectFrameCapability.WELCOME_EXPERIENCE) else emptySet()
-      }
+}
 
-      override fun getUiPolicy(project: Project, capabilities: Set<ProjectFrameCapability>): ProjectFrameUiPolicy? = null
+/**
+ * Makes [welcomeProject] the welcome project until [disposable] is disposed.
+ */
+internal fun markAsWelcomeProject(welcomeProject: Project, disposable: Disposable) {
+  val provider = object : ProjectFrameCapabilitiesProvider {
+    override fun getCapabilities(project: Project): Set<ProjectFrameCapability> {
+      return if (project === welcomeProject) setOf(ProjectFrameCapability.WELCOME_EXPERIENCE) else emptySet()
     }
-    ExtensionTestUtil.maskExtensions(ProjectFrameCapabilitiesService.EP_NAME, listOf(provider), disposable)
+
+    override fun getUiPolicy(project: Project, capabilities: Set<ProjectFrameCapability>): ProjectFrameUiPolicy? = null
   }
+  ExtensionTestUtil.maskExtensions(ProjectFrameCapabilitiesService.EP_NAME, listOf(provider), disposable)
 }

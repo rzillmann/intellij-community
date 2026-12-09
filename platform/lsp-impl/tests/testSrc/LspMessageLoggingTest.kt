@@ -2,7 +2,6 @@ package com.intellij.platform.lsp
 
 import com.intellij.openapi.diagnostic.LogLevel
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.platform.lsp.common.configureServerSession
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.lsp.impl.logging.LanguageServiceLoggerService
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
@@ -21,7 +20,9 @@ import org.eclipse.lsp4j.Range
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
 import kotlin.io.path.exists
+import kotlin.io.path.readLines
 import kotlin.io.path.readText
 
 @TestApplication
@@ -37,7 +38,6 @@ internal class LspMessageLoggingTest {
 
   private val codeInsightFixture by codeInsightFixture(projectFixture, tempDirFixture)
 
-  @Suppress("unused")
   private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture()
 
   private val lspLogger = Logger.getInstance(LanguageServiceLoggerService::class.java)
@@ -52,7 +52,7 @@ internal class LspMessageLoggingTest {
     lspLogger.setLevel(LogLevel.DEBUG)
 
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
     val uri = serverSession.fileUri(virtualFile)
 
     serverSession.sendNotification(serverSession.PUBLISH_DIAGNOSTICS) {
@@ -101,5 +101,33 @@ internal class LspMessageLoggingTest {
       foundOutbound,
       "Active log files should contain 'OUT' entries with the server notification content",
     )
+  }
+
+  @Test
+  fun `the initialize request is the first outbound message in the log`() = timeoutRunBlocking {
+    lspLogger.setLevel(LogLevel.DEBUG)
+
+    val virtualFile = codeInsightFixture.configureByText("test.txt", "hello world").virtualFile
+    fakeLspIntegration.serverSession(virtualFile)
+
+    val logLines = awaitLogLines { lines -> lines.any { " OUT " in it && "\"method\":\"initialized\"" in it } }
+    val firstOutboundLine = logLines.first { " OUT " in it }
+    assertTrue("\"method\":\"initialize\"" in firstOutboundLine,
+               "The first outbound message should be the `initialize` request, but it is: $firstOutboundLine")
+  }
+
+  private suspend fun awaitLogLines(condition: (List<String>) -> Boolean): List<String> {
+    val logPaths = LanguageServiceLoggerService.getInstance().getActiveLogPaths()
+    fun readLogLines(): List<String> = logPaths.filter { it.exists() }.flatMap { it.readLines() }
+
+    val lines = withTimeoutOrNull(5000) {
+      var lines = readLogLines()
+      while (!condition(lines)) {
+        delay(200)
+        lines = readLogLines()
+      }
+      lines
+    }
+    return lines ?: fail("The LSP log did not get the expected lines in time:\n${readLogLines().joinToString("\n")}")
   }
 }

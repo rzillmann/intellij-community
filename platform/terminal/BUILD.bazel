@@ -1,0 +1,63 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.platform.terminal` start
+content_module_jar(module = ":terminal")
+### auto-generated section `dev intellij.platform.terminal` end
+
+### auto-generated section `build intellij.platform.terminal` start
+jvm_library(
+    name = "terminal",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.platform.terminal",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//platform/analysis-api:analysis",
+        "//platform/consoleView",
+        "//platform/consoleView/impl",
+        "//platform/core-api:core",
+        "//platform/core-impl",
+        "//platform/core-ui",
+        "//platform/editor-ui-ex:editor-ex",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/platform-api:ide",
+        "//platform/ide-core",
+        "//platform/ide-core-impl",
+        "//platform/platform-impl:ide-impl",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/lang-api:lang",
+        "//platform/lang-impl",
+        "//platform/projectModel-api:projectModel",
+        "//platform/util",
+        "//platform/util/concurrency",
+        "//platform/util/coroutines",
+        "//platform/util:util-ui",
+        "//libraries/guava",
+        "//libraries/jediterm-core",
+        "//libraries/jediterm-ui",
+        "//libraries/kotlinx/coroutines/core",
+    ],
+)
+### auto-generated section `build intellij.platform.terminal` end
+
+### auto-generated section `iml intellij.platform.terminal` start
+jps_module(
+    name = "intellij.platform.terminal",
+    descriptors = ["resources/intellij.platform.terminal.xml"],
+    target = "terminal",
+)
+### auto-generated section `iml intellij.platform.terminal` end

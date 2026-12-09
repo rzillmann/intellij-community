@@ -5,19 +5,20 @@ import com.intellij.execution.filters.Filter
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.impl.EditorImpl
+import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.Project
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.python.pyproject.model.evolution.findEvoPyProjectIfReady
 import com.intellij.python.pyproject.model.evolution.findMainEvoPyProjectIfReady
 import com.intellij.python.sdk.backend.PythonInterpreter
-import com.intellij.psi.PsiDocumentManager
+import com.intellij.python.sdk.backend.isReadOnly
 import com.intellij.ui.awt.RelativePoint
-import com.jetbrains.python.packaging.management.ui.PythonPackageManagerUI
-import com.jetbrains.python.packaging.management.ui.launchInstallPackageWithBalloonBackground
 import com.jetbrains.python.PyPsiPackageUtil
+import com.jetbrains.python.ast.PyAstFile
 import com.jetbrains.python.packaging.management.PythonPackageManager
 import com.jetbrains.python.packaging.management.isNotInstalledAndCanBeInstalled
-import com.jetbrains.python.psi.PyFile
-import com.jetbrains.python.sdk.isReadOnly
+import com.jetbrains.python.packaging.management.ui.PythonPackageManagerUI
+import com.jetbrains.python.packaging.management.ui.launchInstallPackageWithBalloonBackground
 import org.jetbrains.annotations.ApiStatus
 
 class PythonInstallPackageFilter(val project: Project, var editor: EditorImpl? = null) : Filter {
@@ -43,7 +44,7 @@ class PythonInstallPackageFilter(val project: Project, var editor: EditorImpl? =
       val document = editor?.document ?: return null
       val psiFile = PsiDocumentManager.getInstance(project).getPsiFile(document)
       val viewProvider = psiFile?.viewProvider ?: return null
-      val pyPsiFile = viewProvider.allFiles.firstOrNull { it is PyFile } ?: return null
+      val pyPsiFile = viewProvider.allFiles.firstOrNull { it is PyAstFile } ?: return null
       return pyPsiFile.findEvoPyProjectIfReady(mainForOrphans = false)?.interpreter
     }
 
@@ -58,7 +59,7 @@ class PythonInstallPackageFilter(val project: Project, var editor: EditorImpl? =
      */
     fun launchInstall(project: Project, editor: Editor?, packageName: String, point: RelativePoint) {
       val interpreter = getInterpreter(project, editor) ?: return
-      PythonPackageManagerUI.forPythonInterpreter(project, interpreter).launchInstallPackageWithBalloonBackground(packageName, point)
+      PythonPackageManagerUI.forPythonInterpreter(interpreter).launchInstallPackageWithBalloonBackground(packageName, point)
     }
 
     /**
@@ -73,10 +74,10 @@ class PythonInstallPackageFilter(val project: Project, var editor: EditorImpl? =
       val moduleName = line.removePrefix(prefix).dropLastWhile { it != '\'' }.dropLast(1)
       val interpreter = getInterpreter(project, editor) ?: return null
 
-      val packageManager = PythonPackageManager.forPythonInterpreter(project, interpreter)
+      val packageManager = PythonPackageManager.forPythonInterpreter(interpreter)
 
       val packageName = PyPsiPackageUtil.moduleToPackageName(moduleName)
-      val isCanBeInstalled = !interpreter.isReadOnly && packageManager.isNotInstalledAndCanBeInstalled(packageName)
+      val isCanBeInstalled = !interpreter.isReadOnly && runBlockingCancellable { packageManager.isNotInstalledAndCanBeInstalled(packageName) }
       if (!isCanBeInstalled)
         return null
 

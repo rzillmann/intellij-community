@@ -11,6 +11,11 @@ import com.intellij.testFramework.PsiTestUtil
 import com.intellij.util.PathUtil
 import org.jetbrains.annotations.ApiStatus
 
+/**
+ * @deprecated Use [overrideOnlyApiProjectFixture] and [overrideOnlyApiInspectionFixture] in a JUnit 5 test.
+ */
+@Suppress("DEPRECATION")
+@Deprecated("Use overrideOnlyApiProjectFixture and overrideOnlyApiInspectionFixture in a JUnit 5 test")
 abstract class OverrideOnlyApiInspectionTestBase : JvmInspectionTestBase() {
   override val inspection: OverrideOnlyApiInspection = OverrideOnlyApiInspection()
 
@@ -22,5 +27,5 @@ abstract class OverrideOnlyApiInspectionTestBase : JvmInspectionTestBase() {
     }
   }
 
-  override fun getBasePath(): String = "/jvm/jvm-analysis-kotlin-tests-shared/testData/codeInspection/overrideOnly"
+  override fun getBasePath(): String = "/jvm/jvm-analysis-kotlin-tests/testData/codeInspection/overrideOnly"
 }

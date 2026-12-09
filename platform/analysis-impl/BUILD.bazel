@@ -1,5 +1,15 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+jps_test(
+    name = "analysis-impl-tests_test",
+    tags = ["community-aggregator"],
+    runtime_deps = [":analysis-impl-tests_test_lib"],
+)
+
+### skip generation section `test intellij.platform.analysis.impl.tests`
 
 ### auto-generated section `dev intellij.platform.analysis.impl` start
 content_module_jar(module = ":analysis-impl")
@@ -24,7 +34,19 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    exports = ["//platform/projectModel-impl"],
+    exports = [
+        # do not sort,
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/projectModel-impl",
+    ],
+    runtime_deps = [
+        # do not sort,
+        "//platform/platform-util-io:ide-util-io",
+        "//libraries/opentelemetry-semconv",
+        "//libraries/jackson3/module-kotlin:libraries-jackson3-module-kotlin",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//platform/welcome-screen",
+    ],
     deps = [
         # do not sort,
         "//platform/analysis-api:analysis",
@@ -47,16 +69,13 @@ jvm_library(
         "//libraries/fastutil",
         "//platform/core-ui",
         "//platform/code-style-api:codeStyle",
-        "//platform/platform-util-io:ide-util-io",
         "//platform/util/jdom",
         "//libraries/opentelemetry",
-        "//libraries/opentelemetry-semconv",
         "//platform/diagnostic/telemetry",
         "//platform/util/text-matching",
         "//platform/diagnostic",
         "//libraries/jackson3/databind",
         "//libraries/jackson3/jackson:libraries-jackson3",
-        "//libraries/jackson3/module-kotlin:libraries-jackson3-module-kotlin",
         "//platform/util-class-loader:util-classLoader",
         "//platform/util-ex",
         "//libraries/kotlinx/serialization/core",
@@ -64,79 +83,69 @@ jvm_library(
         "//platform/workspace/jps",
         "//platform/backend/workspace",
         "//platform/workspace/storage",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//libraries/caffeine",
-        "//platform/welcome-screen",
-    ],
-)
-
-jvm_library(
-    name = "analysis-impl_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.analysis.impl",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//platform/projectModel-impl",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":analysis-impl",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//jps/model-serialization:model-serialization_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/extensions:extensions_test_lib",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-        "//platform/editor-ui-ex:editor-ex_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/indexing-impl:indexing-impl_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//libraries/gson:gson_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/opentelemetry-semconv:opentelemetry-semconv_test_lib",
-        "//platform/diagnostic/telemetry:telemetry_test_lib",
-        "//platform/util/text-matching:text-matching_test_lib",
-        "//platform/diagnostic:diagnostic_test_lib",
-        "//libraries/jackson3/databind:databind_test_lib",
-        "//libraries/jackson3/jackson:libraries-jackson3_test_lib",
-        "//libraries/jackson3/module-kotlin:libraries-jackson3-module-kotlin_test_lib",
-        "//platform/util-class-loader:util-classLoader_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//platform/workspace/jps:jps_test_lib",
-        "//platform/backend/workspace:workspace_test_lib",
-        "//platform/workspace/storage:storage_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//libraries/caffeine:caffeine_test_lib",
-        "//platform/welcome-screen:welcome-screen_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.analysis.impl` end
 
 ### auto-generated section `iml intellij.platform.analysis.impl` start
-exports_files(
-    [
-        "intellij.platform.analysis.impl.iml",
-        "resources/META-INF/AnalysisImpl.analyzer.xml",
-        "resources/intellij.platform.analysis.impl.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.analysis.impl",
+    descriptors = ["resources/intellij.platform.analysis.impl.xml"],
+    target = "analysis-impl",
+    exports = ["resources/META-INF/AnalysisImpl.analyzer.xml"],
 )
 ### auto-generated section `iml intellij.platform.analysis.impl` end
+
+### auto-generated section `build intellij.platform.analysis.impl.tests` start
+jvm_library(
+    name = "analysis-impl-tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSources/**/*.kt",
+            "testSources/**/*.java",
+            "testSources/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = ["//platform/analysis-impl"],
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//platform/analysis-api:analysis",
+        "//platform/core-api:core",
+        "//platform/lang-core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/projectModel-impl",
+        "//platform/util",
+        "//jps/model-serialization",
+        "//platform/backend/workspace",
+        "//platform/workspace/jps",
+        "//platform/workspace/storage",
+        "//libraries/fastutil",
+        "//platform/testFramework",
+        "//platform/testFramework/core",
+        "//platform/testFramework/junit5",
+        "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark",
+        "//libraries/junit6",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/editor-ui-ex:editor-ex",
+        "//platform/core-impl",
+    ],
+)
+### auto-generated section `build intellij.platform.analysis.impl.tests` end
+
+### auto-generated section `iml intellij.platform.analysis.impl.tests` start
+jps_module(
+    name = "intellij.platform.analysis.impl.tests",
+    resources = False,
+    target = "analysis-impl-tests_test_lib",
+)
+### auto-generated section `iml intellij.platform.analysis.impl.tests` end

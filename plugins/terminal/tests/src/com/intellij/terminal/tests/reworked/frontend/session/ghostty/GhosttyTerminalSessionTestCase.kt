@@ -3,19 +3,19 @@ package com.intellij.terminal.tests.reworked.frontend.session.ghostty
 
 import com.intellij.openapi.Disposable
 import com.intellij.platform.util.coroutines.childScope
+import com.intellij.terminal.emulator.TerminalGridGeometry
 import com.intellij.terminal.tests.reworked.frontend.session.setDefault
 import com.intellij.terminal.tests.reworked.util.LoopbackTtyConnector
 import com.intellij.terminal.tests.reworked.util.TerminalOutputEventCollector
 import com.intellij.terminal.tests.reworked.util.TerminalSessionTestUtil
-import com.intellij.testFramework.DisposableRule
-import com.intellij.testFramework.ProjectRule
-import com.intellij.testFramework.RuleChain
 import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import org.jetbrains.plugins.terminal.TerminalEmulatorType
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
-import org.junit.Rule
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -27,16 +27,11 @@ import kotlin.time.Duration.Companion.seconds
  * *both* emulators belong in the parent package instead, parameterized over the VT emulator (see
  * `TerminalSessionOutputEventsTest`); everything here is specific to this backend.
  */
+@TestApplication
 internal abstract class GhosttyTerminalSessionTestCase {
-  private val projectRule = ProjectRule()
-  private val disposableRule = DisposableRule()
-
-  @Rule
-  @JvmField
-  val ruleChain: RuleChain = RuleChain(projectRule, disposableRule)
-
   /** Disposed at the end of each test; for registering per-test cleanup. */
-  protected val testDisposable: Disposable get() = disposableRule.disposable
+  @TestDisposable
+  protected lateinit var testDisposable: Disposable
 
   /**
    * Starts a loopback-backed Ghostty session with a persistent output collector, runs [test], and cancels the
@@ -45,7 +40,7 @@ internal abstract class GhosttyTerminalSessionTestCase {
    * The collector subscribes once for the whole test, so [test] can await events without losing earlier ones.
    * The session scope deliberately runs on [Dispatchers.Default] rather than the dispatcher inherited from
    * [timeoutRunBlocking]: a test that parks the test thread (on a latch, say) would otherwise starve the
-   * session's own coroutines, including its synchronized-output watchdog.
+   * session's own coroutines, including its input loop.
    *
    * [isLowLevelSession] is `true` by default because a test using this method asserts the order or content of
    * specific output events, and the low-level session reports them in their natural order (see
@@ -53,21 +48,25 @@ internal abstract class GhosttyTerminalSessionTestCase {
    * when the test's own point is the production, `StateAwareTerminalSession`-wrapped session's behavior.
    *
    * [envVariables] is the environment of the process that the session reports to have started.
+   *
+   * [initialGridGeometry] is the grid geometry the session starts with.
    */
   protected fun runSessionTest(
     isLowLevelSession: Boolean = true,
     envVariables: Map<String, String> = emptyMap(),
+    initialGridGeometry: TerminalGridGeometry = TerminalSessionTestUtil.DEFAULT_GRID_GEOMETRY,
     test: suspend (session: TerminalSession, connector: LoopbackTtyConnector, collector: TerminalOutputEventCollector) -> Unit,
   ) {
-    TerminalEmulatorType.Ghostty.setDefault(disposableRule.disposable)
+    TerminalEmulatorType.Ghostty.setDefault(testDisposable)
     timeoutRunBlocking(30.seconds) {
       val sessionScope = childScope("TerminalSession", Dispatchers.Default)
       try {
         val (session, connector) = TerminalSessionTestUtil.createLoopbackTerminalSession(
-          project = projectRule.project,
+          project = projectFixture.get(),
           coroutineScope = sessionScope,
           isLowLevelSession = isLowLevelSession,
           envVariables = envVariables,
+          initialGridGeometry = initialGridGeometry,
         )
         val collector = TerminalOutputEventCollector(session, sessionScope)
         test(session, connector, collector)
@@ -76,6 +75,11 @@ internal abstract class GhosttyTerminalSessionTestCase {
         sessionScope.cancel()
       }
     }
+  }
+
+  companion object {
+    @JvmStatic
+    protected val projectFixture = projectFixture(openAfterCreation = true)
   }
 }
 

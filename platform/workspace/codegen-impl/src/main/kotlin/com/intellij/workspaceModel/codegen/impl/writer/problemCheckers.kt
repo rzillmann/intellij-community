@@ -25,9 +25,19 @@ internal fun GeneratorContext.checkSuperTypes(objClass: ObjClass<*>) {
 internal fun GeneratorContext.checkSymbolicId(objClass: ObjClass<*>) {
   if (!objClass.isEntityWithSymbolicId) return
   if (objClass.openness == ObjClass.Openness.abstract) return
-  if (objClass.fields.none { it.name == symbolicIdFieldName }) {
+  // not objClass.symbolicIdProperty, because that will find the property from the super
+  val property = objClass.fields.firstOrNull { it.name == symbolicIdPropertyName }
+  if (property == null) {
     reportClassError("Class extends '${WorkspaceEntityWithSymbolicId.simpleName}' but " +
                      "doesn't override 'WorkspaceEntityWithSymbolicId.getSymbolicId' property", objClass)
+    return
+  }
+  val expression = (property.valueKind as? ObjProperty.ValueKind.Computable)?.expression
+  if (expression == null) {
+    reportPropertyError("Could not read symbolicId expression", property)
+  } else if (expression.trimStart().first() == '{') {
+    reportPropertyError("Property symbolicId should be defined via expression body 'get() = YourSymbolicIdImpl(...)' but was: " +
+                        expression, property)
   }
 }
 

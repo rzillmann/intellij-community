@@ -4,7 +4,9 @@ package org.jetbrains.intellij.build
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
 import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.intellij.build.impl.commonExecutableFilePatterns
 import org.jetbrains.intellij.build.impl.support.RepairUtilityBuilder
+import org.jetbrains.intellij.build.impl.copyDeclaredDistFiles
 import org.jetbrains.intellij.build.impl.support.bundleRepairUtility
 import java.nio.file.Path
 import java.util.UUID
@@ -146,6 +148,15 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
    */
   var extraExecutables: PersistentList<String> = persistentListOf()
 
+  /**
+   * The text files of the distribution that templates of the checkout render, see [DistTemplateFile]. A split
+   * distribution renders them too.
+   */
+  var templateFiles: PersistentList<DistTemplateFile> = persistentListOf()
+
+  /** The copies of the native launcher under another name, see [DistLauncherCopy]. A split distribution places them too. */
+  var launcherCopies: PersistentList<DistLauncherCopy> = persistentListOf()
+
   // Method override handlers (stored as lambdas)
   private var copyAdditionalFilesHandler: ((Path, JvmArchitecture, BuildContext) -> Unit)? = null
   private var rootDirectoryNameHandler: ((ApplicationInfoProperties, String) -> String)? = null
@@ -159,6 +170,9 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
    * @return the current handler, or `null` if none is set
    */
   fun getCopyAdditionalFilesHandler(): ((Path, JvmArchitecture, BuildContext) -> Unit)? = copyAdditionalFilesHandler
+
+  /** Returns the handler that [executableFilePatterns] set, so that a wrapper can extend it, or `null`. */
+  fun getExecutableFilePatternsHandler(): ((Sequence<String>, Boolean, JvmArchitecture, BuildContext) -> Sequence<String>)? = executableFilePatternsHandler
 
   /**
    * Gets the current distributionUUID handler for checking if one is set.
@@ -244,6 +258,8 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
       @Suppress("DEPRECATION")
       builder.dmgImagePathForEAP?.let { dmgImagePathForEAP = projectHome.resolve(it) }
       minOSXVersion = builder.minOSXVersion
+      templateFiles = builder.templateFiles
+      launcherCopies = builder.launcherCopies
       dmgImageFormat = builder.dmgImageFormat
       additionalDocTypes = builder.additionalDocTypes
       fileAssociations = builder.fileAssociations
@@ -286,6 +302,18 @@ class MacCustomizerBuilder @PublishedApi internal constructor(private val projec
 }
 
 open class MacDistributionCustomizer {
+  /**
+   * The text files of the distribution that templates of the checkout render, see [DistTemplateFile].
+   * [copyAdditionalFiles] renders them, and a split distribution renders them from the same declarations.
+   */
+  var templateFiles: List<DistTemplateFile> = emptyList()
+
+  /**
+   * The copies of the native launcher under another name, see [DistLauncherCopy]. [copyAdditionalFiles] copies them, and a
+   * split distribution places them from the same declarations.
+   */
+  var launcherCopies: List<DistLauncherCopy> = emptyList()
+
   companion object {
     /**
      * Pass 'true' to this system property to produce additional .dmg and .sit archives for macOS without a runtime.
@@ -429,18 +457,12 @@ open class MacDistributionCustomizer {
    */
   open fun copyAdditionalFiles(context: BuildContext, targetDir: Path, arch: JvmArchitecture) {
     bundleRepairUtility(os = OsFamily.MACOS, arch = arch, distributionDir = targetDir, context = context)
+    copyDeclaredDistFiles(templateFiles, launcherCopies, targetDir, OsFamily.MACOS, arch, context, macCustomizer = this)
   }
 
   open fun generateExecutableFilesPatterns(includeRuntime: Boolean, arch: JvmArchitecture, context: BuildContext): Sequence<String> {
     val basePatterns = if (context.isLanguageServer) sequenceOf("bin/${context.productProperties.baseFileName}")
-    else sequenceOf(
-      "bin/*.sh",
-      "plugins/**/*.sh",
-      "bin/fsnotifier",
-      "bin/printenv",
-      "bin/restarter",
-      "MacOS/*"
-    )
+    else commonExecutableFilePatterns(OsFamily.MACOS).asSequence()
 
     val rtPatterns = if (includeRuntime) {
       context.bundledRuntime.executableFilesPatterns(OsFamily.MACOS, context.productProperties.runtimeDistribution)
@@ -450,7 +472,7 @@ open class MacDistributionCustomizer {
     }
 
     val utilPatters = RepairUtilityBuilder.executableFilesPatterns(context)
-    return basePatterns + rtPatterns + utilPatters + extraExecutables + context.getExtraExecutablePattern(OsFamily.MACOS)
+    return basePatterns + rtPatterns + utilPatters + extraExecutables
   }
 
   /**
@@ -469,3 +491,26 @@ open class MacDistributionCustomizer {
     return UUID.nameUUIDFromBytes("${context.fullBuildNumber}-${context.options.buildDateInSeconds}".toByteArray())
   }
 }
+
+/**
+ * Returns `true` when the macOS bundle of [appInfo] is an EAP bundle.
+ * An EAP bundle gets the `-EAP` suffix in its bundle identifier and in its bundle name.
+ * An RC build and a Beta build get the release bundle identifier.
+ */
+@ApiStatus.Internal
+fun isMacEapBundle(appInfo: ApplicationInfoProperties): Boolean {
+  val minor = appInfo.minorVersion
+  return appInfo.isEAP && !minor.contains("RC") && !minor.contains("Beta")
+}
+
+/**
+ * Returns the `CFBundleIdentifier` value that the build writes to `Info.plist` for [bundleIdentifier] and [appInfo].
+ *
+ * @see isMacEapBundle
+ */
+@ApiStatus.Internal
+fun getMacBundleIdentifier(bundleIdentifier: String, appInfo: ApplicationInfoProperties): String {
+  return bundleIdentifier + getMacBundleSuffix(appInfo)
+}
+
+internal fun getMacBundleSuffix(appInfo: ApplicationInfoProperties): String = if (isMacEapBundle(appInfo)) "-EAP" else ""

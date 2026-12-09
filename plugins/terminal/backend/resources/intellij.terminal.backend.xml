@@ -2,7 +2,6 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <module name="intellij.platform.backend"/>
-    <module name="fleet.rhizomedb"/>
     <module name="intellij.libraries.fastutil"/>
     <module name="intellij.libraries.jediterm.core"/>
     <module name="intellij.libraries.jediterm.ui"/>
@@ -16,11 +15,10 @@
     <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.eel.provider"/>
     <module name="intellij.platform.execution"/>
-    <module name="intellij.platform.execution.impl"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.core.impl"/>
     <module name="intellij.platform.ide.impl"/>
-    <module name="intellij.platform.kernel.backend"/>
+    <module name="intellij.platform.ide.progress"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.project"/>
     <module name="intellij.platform.projectModel"/>
@@ -28,6 +26,7 @@
     <module name="intellij.platform.statistics"/>
     <module name="intellij.platform.util.annotations"/>
     <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.terminal.emulator"/>
   </dependencies>
   <!-- endregion -->
 
@@ -37,7 +36,9 @@
                                                            org.jetbrains.plugins.terminal.settings.impl.TerminalTabsStorageRemoteApi,
                                                            org.jetbrains.plugins.terminal.hyperlinks.rpc.TerminalHyperlinksRemoteApi,
                                                            org.jetbrains.plugins.terminal.hyperlinks.rpc.TerminalHyperlinksSessionRemoteApi,
-                                                           org.jetbrains.plugins.terminal.startup.TerminalExecOptionsCustomizationRemoteApi"/>
+                                                           org.jetbrains.plugins.terminal.startup.TerminalExecOptionsCustomizationRemoteApi,
+                                                           org.jetbrains.plugins.terminal.persistentSessions.TerminalPersistentSessionsManagerApi,
+                                                           org.jetbrains.plugins.terminal.persistentSessions.TerminalPersistentSessionApi"/>
     <applicationService
       serviceInterface="org.jetbrains.plugins.terminal.hyperlinks.menu.BackendHyperlinkInfoService"
       serviceImplementation="com.intellij.terminal.backend.hyperlinks.BackendHyperlinkInfoServiceImpl"/>
@@ -49,4 +50,9 @@
   <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
     <shellsDetector implementation="com.intellij.terminal.backend.WslProjectShellsDetector"/>
   </extensions>
+
+  <applicationListeners>
+    <listener class="com.intellij.terminal.backend.persistentSessions.TerminalPersistentSessionsCloseListener"
+              topic="com.intellij.openapi.project.ProjectCloseListener"/>
+  </applicationListeners>
 </idea-plugin>

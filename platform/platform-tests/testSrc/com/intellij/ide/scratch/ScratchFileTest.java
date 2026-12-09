@@ -5,38 +5,66 @@ import com.intellij.codeInsight.completion.CodeCompletionHandlerBase;
 import com.intellij.codeInsight.completion.CompletionType;
 import com.intellij.lang.xml.XMLLanguage;
 import com.intellij.openapi.application.WriteAction;
-import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
-import com.intellij.openapi.fileEditor.TextEditor;
 import com.intellij.openapi.fileTypes.FileTypeManager;
+import com.intellij.openapi.fileTypes.PlainTextLanguage;
 import com.intellij.openapi.fileTypes.StdFileTypes;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
-import com.intellij.testFramework.LightPlatformCodeInsightTestCase;
+import com.intellij.testFramework.EditorOpenTestUtil;
+import com.intellij.testFramework.EdtTestUtil;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import org.junit.jupiter.api.Test;
 
-public class ScratchFileTest extends LightPlatformCodeInsightTestCase {
+import static com.intellij.platform.testFramework.junit5.codeInsight.fixture.CodeInsightFixtureKt.codeInsightProjectFixture;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-  private PsiFile createXmlScratch() {
+@TestApplication
+public class ScratchFileTest {
+  private final TestFixture<Project> projectFixture = codeInsightProjectFixture();
+
+  private PsiFile createXmlScratch(String text) {
     ScratchFileCreationHelper.Context context = new ScratchFileCreationHelper.Context();
     context.language = XMLLanguage.INSTANCE;
-    return ScratchFileActions.doCreateNewScratch(getProject(), context);
+    context.text = text;
+    context.caretOffset = text.length();
+    return ScratchFileCreator.doCreateNewScratch(projectFixture.get(), context);
   }
 
+  @Test
   public void testXmlCompletion() {
-    WriteAction.run(() -> {
-      PsiFile file = createXmlScratch();
-      Document document = FileDocumentManager.getInstance().getDocument(file.getVirtualFile());
-      document.setText("<");
-      Editor editor = ((TextEditor)FileEditorManager.getInstance(getProject()).openFile(file.getVirtualFile(), true)[0]).getEditor();
-      editor.getCaretModel().moveToOffset(1);
-      new CodeCompletionHandlerBase(CompletionType.BASIC).invokeCompletion(getProject(), editor);
+    EdtTestUtil.runInEdtAndWait(() -> {
+      PsiFile file = createXmlScratch("<");
+      EditorOpenTestUtil.awaitPendingEditorOpen(projectFixture.get());
+      Editor editor = FileEditorManager.getInstance(projectFixture.get()).getSelectedTextEditor();
+      assertNotNull(editor);
+      assertSame(file.getVirtualFile(), FileDocumentManager.getInstance().getFile(editor.getDocument()));
+      assertEquals(1, editor.getCaretModel().getOffset());
+      new CodeCompletionHandlerBase(CompletionType.BASIC).invokeCompletion(projectFixture.get(), editor);
     });
   }
 
+  @Test
   public void testIsFileOfTypeWorks() {
-    WriteAction.run(() -> {
-      assertTrue(FileTypeManager.getInstance().isFileOfType(createXmlScratch().getVirtualFile(), StdFileTypes.XML));
+    EdtTestUtil.runInEdtAndWait(() -> {
+      WriteAction.run(() -> {
+        assertTrue(FileTypeManager.getInstance().isFileOfType(createXmlScratch("").getVirtualFile(), StdFileTypes.XML));
+      });
+      EditorOpenTestUtil.awaitPendingEditorOpen(projectFixture.get());
     });
+  }
+
+  @Test
+  public void testCreateScratchOrTempFileReturnsScratch() {
+    VirtualFile file = ScratchFileCreator.createScratchOrTempFile(projectFixture.get(), "report.txt", PlainTextLanguage.INSTANCE, "text");
+    assertNotNull(file);
+    assertTrue(ScratchUtil.isInScratchesRoot(file));
   }
 }

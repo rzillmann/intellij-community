@@ -2,7 +2,6 @@
 package com.intellij.util;
 
 import com.intellij.openapi.application.ApplicationInfo;
-import com.intellij.openapi.util.NlsSafe;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -35,8 +34,8 @@ public final class PlatformUtils {
   public static final String IDEA_PREFIX = "idea";
   public static final String IDEA_CE_PREFIX = "Idea";
   public static final String IDEA_EDU_PREFIX = "IdeaEdu";
+  public static final String ANDROID_STUDIO_PREFIX = "AndroidStudio";
   public static final String APPCODE_PREFIX = "AppCode";
-  public static final String AQUA_PREFIX = "Aqua";
   public static final String CLION_PREFIX = "CLion";
   public static final String PYCHARM_PREFIX = "Python";
   public static final String PYCHARM_CE_PREFIX = "PyCharmCore";
@@ -50,12 +49,13 @@ public final class PlatformUtils {
   public static final String FLEET_PREFIX = "FleetBackend";
   public static final String RUSTROVER_PREFIX = "RustRover";
   public static final String MPS_PREFIX = "MPS";
+  public static final String LIGHT_PREFIX = "Light";
   public static final String JETBRAINS_CLIENT_PREFIX = "JetBrainsClient";
   public static final String GATEWAY_PREFIX = "Gateway";
 
   @SuppressWarnings("SSBasedInspection") private static final Set<String> COMMERCIAL_EDITIONS = new HashSet<>(Arrays.asList(
     IDEA_PREFIX, APPCODE_PREFIX, CLION_PREFIX, PYCHARM_PREFIX, RUBY_PREFIX, PHP_PREFIX, WEB_PREFIX,
-    DBE_PREFIX, RIDER_PREFIX, GOIDE_PREFIX, RUSTROVER_PREFIX, AQUA_PREFIX));
+    DBE_PREFIX, RIDER_PREFIX, GOIDE_PREFIX, RUSTROVER_PREFIX));
 
   public static @NotNull String getPlatformPrefix() {
     return getPlatformPrefix(IDEA_PREFIX);
@@ -113,10 +113,6 @@ public final class PlatformUtils {
    */
   public static boolean isAppCode() {
     return is(APPCODE_PREFIX);
-  }
-
-  public static boolean isAqua() {
-    return is(AQUA_PREFIX);
   }
 
   /**
@@ -205,10 +201,6 @@ public final class PlatformUtils {
 
   public static boolean isQodana() {
     return SystemProperties.getBooleanProperty("qodana.application", false);
-  }
-
-  public static @NotNull @NlsSafe String freeIdePaidVersionName() {
-    return isPyCharm() ? "Pro" : "Ultimate";
   }
 
   private static boolean is(String idePrefix) {

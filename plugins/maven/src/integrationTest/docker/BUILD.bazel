@@ -1,0 +1,122 @@
+load("@community//build:bazel_targets_json.bzl", "current_bazel_targets_json")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+BAZEL_TARGETS_JSON = current_bazel_targets_json()
+
+jps_test(
+    name = "docker_test",
+    data = [
+        BAZEL_TARGETS_JSON,
+        "//plugins/maven/maven-event-listener:server-eventListener",
+        "//plugins/maven/maven-server-telemetry:server-telemetry",
+        "//plugins/maven/maven3-server-common:server-m3-common",
+        "//plugins/maven/maven3-server-impl:server-m3-impl",
+        "//plugins/maven/maven36-server-impl:server-m36-impl",
+        "//plugins/maven/maven40-server-impl:server-m40",
+        "//plugins/maven/src/test:data",
+    ],
+    env_inherit = select({
+        "@platforms//os:windows": ["PATH"],
+        "//conditions:default": [],
+    }),
+    jvm_flags = [
+        "-Dintellij.build.bazel.targets.json.file=$(rlocationpath %s)" % BAZEL_TARGETS_JSON,
+    ],
+    tags = ["maven-integration-tests"],
+    runtime_deps = [":docker_test_lib"],
+)
+### skip generation section `test intellij.maven.integration.tests.docker`
+
+### auto-generated section `build intellij.maven.integration.tests.docker` start
+jvm_library(
+    name = "docker_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.maven.integration.tests.docker",
+    resource_strip_prefix = "testResources",
+    resources = glob(
+        ["testResources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/properties/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//aether-dependency-resolver/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//platform/testRunner/plugin",
+        "//platform/vcs/plugin",
+        "//xml/plugin",
+    ],
+    deps = [
+        # do not sort,
+        "//plugins/maven",
+        "//plugins/maven/plugin",
+        "//java/plugin",
+        "//plugins/maven/testFramework",
+        "//platform/analysis-api:analysis",
+        "//platform/code-style-api:codeStyle",
+        "//platform/core-api:core",
+        "//platform/core-ui",
+        "//platform/core-impl",
+        "//platform/editor-ui-api:editor-ui",
+        "//xml/xml-analysis-api:analysis",
+        "//platform/execution-impl",
+        "//platform/external-system-impl:externalSystem-impl",
+        "//platform/buildView",
+        "//jps/model-api:model",
+        "//platform/lang-core",
+        "//platform/projectModel-api:projectModel",
+        "//java/java-syntax:syntax",
+        "//platform/structure-view-impl:structureView",
+        "//platform/testFramework",
+        "//platform/testFramework/junit5",
+        "//java/testFramework",
+        "//java/java-psi-api:psi",
+        "//platform/workspace/storage",
+        "//platform/external-system-api/dependency-updater",
+        "//plugins/grazie/src:core",
+        "//plugins/groovy",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/ide-core",
+        "//platform/util/progress",
+        "//plugins/maven/maven3-server-common:server-m3-common",
+        "//platform/util/jdom",
+        "//platform/util-ex",
+        "//libraries/kotlinx/coroutines/core",
+        "//java/java-impl:impl",
+        "//java/debugger/impl",
+        "//platform/statistics/testFramework",
+        "//platform/statistics",
+        "//xml/xml-psi-api:psi",
+        "//platform/eel-provider",
+        "//platform/execution",
+        "//platform/consoleView",
+        "//plugins/maven/completion",
+        "//plugins/maven/delegation/junit",
+        "//plugins/maven/delegation/testng",
+        "//plugins/maven/jps/ide",
+        "//platform/usageView",
+        "//libraries/junit6",
+        "//libraries/junit6-params",
+        "//platform/eel-nioFs",
+    ],
+)
+### auto-generated section `build intellij.maven.integration.tests.docker` end
+
+### auto-generated section `iml intellij.maven.integration.tests.docker` start
+jps_module(
+    name = "intellij.maven.integration.tests.docker",
+    target = "docker_test_lib",
+)
+### auto-generated section `iml intellij.maven.integration.tests.docker` end

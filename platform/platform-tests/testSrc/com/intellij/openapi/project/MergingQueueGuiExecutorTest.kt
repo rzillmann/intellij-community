@@ -11,20 +11,19 @@ import com.intellij.openapi.util.CheckedDisposable
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.platform.ide.progress.suspender.TaskSuspender
-import com.intellij.testFramework.ProjectRule
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.util.SystemProperties
 import com.intellij.util.concurrency.Semaphore
-import junit.framework.TestCase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.time.withTimeoutOrNull
-import org.junit.After
-import org.junit.Before
-import org.junit.ClassRule
-import org.junit.Test
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
-import org.junit.runner.RunWith
-import org.junit.runners.JUnit4
 import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.CountDownLatch
@@ -35,8 +34,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 
 private fun Phaser.arriveAndAwaitAdvanceWithTimeout() {
@@ -52,7 +55,7 @@ private open class ValidatingListener(private val exceptionRef: AtomicReference<
     try {
       beforeCount++
       val wasRunning = isRunning.getAndSet(true)
-      TestCase.assertFalse(wasRunning)
+      assertFalse(wasRunning)
       return true
     }
     catch (t: Throwable) {
@@ -65,10 +68,10 @@ private open class ValidatingListener(private val exceptionRef: AtomicReference<
     try {
       afterCount++
       val wasRunning = isRunning.getAndSet(false)
-      TestCase.assertTrue(wasRunning)
+      assertTrue(wasRunning)
       assertNotNull(latestReceipt)
       lastProcessedReceipt?.let {
-        TestCase.assertTrue("Receipts should not decrease", latestReceipt.isAfter(it) || latestReceipt == it)
+        assertTrue(latestReceipt.isAfter(it) || latestReceipt == it, "Receipts should not decrease")
       }
       lastProcessedReceipt = latestReceipt
     }
@@ -106,7 +109,7 @@ private class PhasedListener(private val exceptionRef: AtomicReference<Throwable
 }
 
 
-@RunWith(JUnit4::class)
+@TestApplication
 class MergingQueueGuiExecutorTest {
   private val ignoreHeadlessKey: String = "intellij.progress.task.ignoreHeadless"
   private var prevIgnoreHeadlessVal: String? = null
@@ -114,28 +117,26 @@ class MergingQueueGuiExecutorTest {
   private lateinit var testDisposable: CheckedDisposable
 
   companion object {
-    @ClassRule
-    @JvmField
-    val p: ProjectRule = ProjectRule(true, false, null)
+    private val projectFixture = projectFixture(openAfterCreation = true)
   }
 
-  private class BareMergingQueueGuiExecutor<T : MergeableQueueTask<T>>(project: Project,
-                                                                       taskQueue: MergingTaskQueue<T>,
-                                                                       listener: ExecutorStateListener,
-                                                                       progressTitle: @NlsContexts.ProgressTitle String,
-                                                                       suspendedText: @NlsContexts.ProgressText String
+  private open class BareMergingQueueGuiExecutor<T : MergeableQueueTask<T>>(project: Project,
+                                                                            taskQueue: MergingTaskQueue<T>,
+                                                                            listener: ExecutorStateListener,
+                                                                            progressTitle: @NlsContexts.ProgressTitle String,
+                                                                            suspendedText: @NlsContexts.ProgressText String
   ) : MergingQueueGuiExecutor<T>(project, taskQueue, listener, progressTitle, suspendedText) {
     fun guiSuspender() = super.guiSuspender
   }
 
-  @Before
+  @BeforeEach
   fun setUp() {
     prevIgnoreHeadlessVal = SystemProperties.setProperty(ignoreHeadlessKey, "true")
-    project = p.project
+    project = projectFixture.get()
     testDisposable = Disposer.newCheckedDisposable()
   }
 
-  @After
+  @AfterEach
   fun tearDown() {
     SystemProperties.setProperty(ignoreHeadlessKey, prevIgnoreHeadlessVal)
     Disposer.dispose(testDisposable)
@@ -155,10 +156,59 @@ class MergingQueueGuiExecutorTest {
     }
 
     Thread.sleep(10) // give it some time just in case (we don't expect that anything will be started)
-    TestCase.assertEquals(0, executor.backgroundTasksSubmittedCount)
-    TestCase.assertEquals(0, listener.beforeCount)
-    TestCase.assertEquals(0, listener.afterCount)
+    assertEquals(0, executor.backgroundTasksSubmittedCount)
+    assertEquals(0, listener.beforeCount)
+    assertEquals(0, listener.afterCount)
 
+    stopExecutor(executor)
+  }
+
+  @Test
+  fun `test onFinish is invoked exactly once when task submission fails`() {
+    val exceptionRef = AtomicReference<Throwable>()
+    val listener = ValidatingListener(exceptionRef)
+    val queue = MergingTaskQueue<LoggingTask>()
+    val executor = object : BareMergingQueueGuiExecutor<LoggingTask>(
+      project, queue, listener, "title", "suspend"
+    ) {
+      override fun getBackgroundScope(): CoroutineScope {
+        throw ProcessCanceledException()
+      }
+    }
+    val finishCount = AtomicInteger()
+    queue.addTask(LoggingTask(1, null, null))
+
+    try {
+      assertFailsWith<ProcessCanceledException> {
+        executor.startBackgroundProcess(onFinish = { finishCount.incrementAndGet() })
+      }
+      assertEquals(1, finishCount.get())
+    }
+    finally {
+      queue.disposePendingTasks()
+      stopExecutor(executor)
+    }
+  }
+
+  @Test
+  fun `test onFinish is invoked exactly once when task completes`() {
+    val exceptionRef = AtomicReference<Throwable>()
+    val listener = ValidatingListener(exceptionRef)
+    val queue = MergingTaskQueue<LoggingTask>()
+    val executor = BareMergingQueueGuiExecutor(
+      project, queue, listener, "title", "suspend"
+    )
+    val finishCount = AtomicInteger()
+    val finished = CountDownLatch(1)
+    queue.addTask(LoggingTask(1, null, null))
+
+    executor.startBackgroundProcess(onFinish = {
+      finishCount.incrementAndGet()
+      finished.countDown()
+    })
+
+    finished.awaitOrThrow(5, "Wait for onFinish")
+    assertEquals(1, finishCount.get())
     stopExecutor(executor)
   }
 
@@ -194,7 +244,7 @@ class MergingQueueGuiExecutorTest {
 
     task.taskLatch.countDown()
     task.taskFinished.awaitOrThrow(5, "Wait for background task to finish")
-    TestCase.assertEquals(1, executor.backgroundTasksSubmittedCount)
+    assertEquals(1, executor.backgroundTasksSubmittedCount)
 
     stopExecutor(executor)
   }
@@ -312,11 +362,11 @@ class MergingQueueGuiExecutorTest {
     repeat(500) {
       val endTask = CountDownLatch(1)
       waitForExecutorToCompleteSubmittedTasks(executor, 1)
-      TestCase.assertFalse(executor.isRunning.value)
+      assertFalse(executor.isRunning.value)
       queue.addTask(object : LoggingTask(id.incrementAndGet(), null, null) {
         override fun perform(indicator: ProgressIndicator) {
           try {
-            TestCase.assertTrue(executor.isRunning.value)
+            assertTrue(executor.isRunning.value)
             endTask.awaitOrThrow(1, "Task is running too long")
             return super.perform(indicator)
           }
@@ -327,9 +377,9 @@ class MergingQueueGuiExecutorTest {
         }
       })
       executor.startBackgroundProcess(onFinish = {})
-      TestCase.assertTrue(executor.isRunning.value)
+      assertTrue(executor.isRunning.value)
       endTask.countDown()
-      TestCase.assertNull(exceptionRef.get())
+      assertNull(exceptionRef.get())
     }
 
     stopExecutor(executor)
@@ -380,11 +430,58 @@ class MergingQueueGuiExecutorTest {
     threadsRunning.awaitOrThrow(20, "Wait for write all threads to finish")
     waitForExecutorToCompleteSubmittedTasks(executor, 10)
 
-    TestCase.assertNull(exceptionRef.get())
-    TestCase.assertTrue("Queue should be empty", queue.isEmpty)
-    TestCase.assertEquals("Not all expected tasks were submitted", repeatCount * writeThreadsCount, id.get())
-    TestCase.assertEquals("Not all submitted tasks were launched", repeatCount * writeThreadsCount, performLog.size)
-    TestCase.assertEquals("Not all submitted tasks were disposed", repeatCount * writeThreadsCount, disposeLog.size)
+    assertNull(exceptionRef.get())
+    assertTrue(queue.isEmpty, "Queue should be empty")
+    assertEquals(repeatCount * writeThreadsCount, id.get(), "Not all expected tasks were submitted")
+    assertEquals(repeatCount * writeThreadsCount, performLog.size, "Not all submitted tasks were launched")
+    assertEquals(repeatCount * writeThreadsCount, disposeLog.size, "Not all submitted tasks were disposed")
+
+    stopExecutor(executor)
+  }
+
+  @Test
+  fun `test queued tasks are recognised as scheduled`() {
+    // DumbServiceGuiExecutor has tasks to run; we need to wait for it to finish for this test case as both it and the test
+    // MergingQueueGuiExecutor share the same coroutine scope
+    assertTrue(DumbService.getInstance(project).waitForSmartMode(10_000))
+
+    val repeatCount = 500
+    val exceptionRef = AtomicReference<Throwable>()
+    val listener = ValidatingListener(exceptionRef)
+    val queue = MergingTaskQueue<LoggingTask>()
+    val executor = BareMergingQueueGuiExecutor(
+      project, queue, listener, "title", "suspend"
+    )
+
+    val id = AtomicInteger()
+    val performLog = ConcurrentLinkedDeque<Int>()
+    val disposeLog = ConcurrentLinkedDeque<Int>()
+
+    assertFalse(executor.hasScheduledTasks(), "Executor should have no scheduled tasks")
+
+    repeat(repeatCount) {
+      queue.addTask(LoggingTask(id.incrementAndGet(), performLog, disposeLog))
+    }
+
+    assertTrue(executor.hasScheduledTasks(), "Executor should have scheduled tasks")
+
+    executor.startBackgroundProcess(onFinish = {})
+
+    waitForExecutorToCompleteSubmittedTasks(executor, 10)
+
+    runBlocking {
+      withTimeoutOrNull(Duration.ofSeconds(3)) {
+        while (executor.hasScheduledTasks()) {
+          delay(10.milliseconds)
+        }
+      } ?: fail("Executor still reports scheduled tasks despite not running")
+    }
+
+    assertNull(exceptionRef.get())
+    assertTrue(queue.isEmpty, "Queue should be empty")
+    assertEquals(repeatCount, id.get(), "Not all expected tasks were submitted")
+    assertEquals(repeatCount, performLog.size, "Not all submitted tasks were launched")
+    assertEquals(repeatCount, disposeLog.size, "Not all submitted tasks were disposed")
 
     stopExecutor(executor)
   }

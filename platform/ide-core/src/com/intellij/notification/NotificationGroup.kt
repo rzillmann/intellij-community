@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.notification
 
 import com.intellij.ide.plugins.PluginUtil
@@ -17,22 +17,21 @@ import javax.swing.Icon
 
 /**
  * Notification groups allow controlling display options in settings.
- * <p>
+ *
  * The class is no longer as important in client code as it used to be: nowadays, notification groups have to be registered in XML,
  * so a group ID is enough to show a [notification][Notification].
  */
-class NotificationGroup private constructor(val displayId: String,
-                                            val displayType: NotificationDisplayType,
-                                            val isLogByDefault: Boolean = true,
-                                            val toolWindowId: String? = null,
-                                            @NotificationTitle private var title: String? = null,
-                                            pluginId: PluginId? = null,
-                                            registerGroup: Boolean = false) {
+class NotificationGroup private constructor(
+  val displayId: String,
+  val displayType: NotificationDisplayType,
+  val isLogByDefault: Boolean = true,
+  val toolWindowId: String? = null,
+  @NotificationTitle title: String? = null,
+  pluginId: PluginId? = null,
+  registerGroup: Boolean = false,
+  titleSupplier: (() -> @NotificationTitle String?)? = null,
+) {
   //<editor-fold desc="Deprecated stuff.">
-  @Deprecated("Not used in the UI. For notifications, please use `Notification#setIcon` instead.")
-  @ApiStatus.ScheduledForRemoval
-  val icon: Icon? = null
-
   @Deprecated("Use `com.intellij.notification.impl.NotificationGroupEP` and `com.intellij.notification.NotificationGroupManager`")
   @ApiStatus.ScheduledForRemoval
   constructor(displayId: String,
@@ -55,13 +54,19 @@ class NotificationGroup private constructor(val displayId: String,
     this(displayId, displayType, isLogByDefault, toolWindowId, registerGroup = true)
   //</editor-fold>
 
+  private val lazyTitle: Lazy<@NotificationTitle String?> = when {
+    titleSupplier != null -> lazy(LazyThreadSafetyMode.PUBLICATION, titleSupplier)
+    title == null && registerGroup -> lazyOf(registeredTitles[displayId])
+    else -> lazyOf(title)
+  }
+
   var parentId: String? = null
     private set
 
   var isHideFromSettings: Boolean = false
 
   val pluginId: PluginId? = pluginId ?: ApplicationManager.getApplication()?.let {
-    Cancellation.forceNonCancellableSectionInClassInitializer {
+    Cancellation.computeInNonCancelableSection<PluginId?, RuntimeException> {
       PluginUtil.getInstance().findPluginId(Throwable())
     }
   }
@@ -72,11 +77,6 @@ class NotificationGroup private constructor(val displayId: String,
         logger<NotificationGroup>().info("Notification group ${displayId} is already registered", Throwable())
       }
       registeredGroups[displayId] = this
-
-      if (title == null) {
-        title = registeredTitles[displayId]
-      }
-
       fireGroupEvent(displayId, true)
     }
   }
@@ -98,15 +98,26 @@ class NotificationGroup private constructor(val displayId: String,
       listeners.forEach { it(id, registered) }
     }
 
+    /**
+     * Creates a group that calls [title] on the first read of the group title.
+     */
     @ApiStatus.Internal
     @JvmStatic
-    fun create(displayId: String,
-               displayType: NotificationDisplayType,
-               isLogByDefault: Boolean,
-               toolWindowId: String?,
-               @NotificationTitle title: String?,
-               pluginId: PluginId?): NotificationGroup =
-      NotificationGroup(displayId, displayType, isLogByDefault, toolWindowId, title, pluginId, false)
+    fun create(
+      displayId: String,
+      displayType: NotificationDisplayType,
+      isLogByDefault: Boolean,
+      toolWindowId: String?,
+      pluginId: PluginId?,
+      title: () -> @NotificationTitle String?,
+    ): NotificationGroup = NotificationGroup(
+      displayId = displayId,
+      displayType = displayType,
+      isLogByDefault = isLogByDefault,
+      toolWindowId = toolWindowId,
+      pluginId = pluginId,
+      titleSupplier = title,
+    )
 
     //<editor-fold desc="Deprecated stuff.">
     @JvmStatic
@@ -171,9 +182,13 @@ class NotificationGroup private constructor(val displayId: String,
         ?.getService(NotificationGroupManager::class.java)
         ?.getNotificationGroup(displayId)
 
+    /**
+     * Returns the title of the group with [displayId].
+     * The first call for a group can load the resource bundle of the plugin that registers the group.
+     */
     @JvmStatic
     fun getGroupTitle(displayId: String): String? =
-      findRegisteredGroup(displayId)?.title ?: registeredTitles[displayId]
+      findRegisteredGroup(displayId)?.lazyTitle?.value ?: registeredTitles[displayId]
 
     val allRegisteredGroups: Iterable<NotificationGroup>
       get() = (NotificationGroupManager.getInstance().registeredNotificationGroups.asSequence() + registeredGroups.values).asIterable()
@@ -189,7 +204,7 @@ class NotificationGroup private constructor(val displayId: String,
     Notification(displayId, title, content, type)
 
   //<editor-fold desc="Deprecated stuff.">
-  @Deprecated("Use `createNotification(String, String, NotificationType)` along with `Notification#addAction(AnAction)`")
+  @Deprecated("Use `createNotification(String, String, NotificationType)` along with `Notification#addAction(AnAction)`", level = DeprecationLevel.ERROR)
   @ApiStatus.ScheduledForRemoval
   @Suppress("DeprecatedCallableAddReplaceWith", "DEPRECATION")
   fun createNotification(@NotificationTitle title: String,
@@ -199,8 +214,11 @@ class NotificationGroup private constructor(val displayId: String,
     createNotification(title, content, type)
       .also { if (listener != null) it.setListener(listener) }
 
-  @Deprecated("Use `createNotification(String, NotificationType)` or `createNotification(String, String, NotificationType)`" +
-              " along with `Notification#setSubtitle` and `Notification#addAction(AnAction)`")
+  @Deprecated(
+    "Use `createNotification(String, NotificationType)` or `createNotification(String, String, NotificationType)`" +
+    " along with `Notification#setSubtitle` and `Notification#addAction(AnAction)`",
+    level = DeprecationLevel.ERROR
+  )
   @ApiStatus.ScheduledForRemoval
   @Suppress("DeprecatedCallableAddReplaceWith", "DEPRECATION")
   @JvmOverloads

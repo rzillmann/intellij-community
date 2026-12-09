@@ -21,6 +21,7 @@ import com.intellij.execution.impl.RunConfigurableNodeKind.FOLDER
 import com.intellij.execution.impl.RunConfigurableNodeKind.TEMPORARY_CONFIGURATION
 import com.intellij.execution.impl.RunConfigurableNodeKind.UNKNOWN
 import com.intellij.execution.impl.statistics.RunConfigurationOptionUsagesCollector
+import com.intellij.execution.ui.FrameRunConfigurations
 import com.intellij.icons.AllIcons
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.dnd.TransferableList
@@ -125,10 +126,28 @@ internal fun getUserObjectName(userObject: Any): String {
   }
 }
 
-internal fun createRunConfigurationConfigurable(project: Project): RunConfigurable {
+/**
+ * The configurable of the "Run/Debug Configurations" dialog for [project].
+ *
+ * A frame with several run projects gets one tree with the configurations of all of them, see [FrameRunConfigurations.runProjectsOf].
+ * [initialSelection] is the configuration to select when the dialog opens. It can belong to another run project of the frame.
+ *
+ * A frame without a run project gets the configurations of [project], which are not for the user.
+ * The caller does not open the dialog for such a frame, see [com.intellij.execution.actions.EditRunConfigurationsAction].
+ */
+@ApiStatus.Internal
+@JvmOverloads
+fun createRunConfigurationConfigurable(project: Project, initialSelection: RunnerAndConfigurationSettings? = null): RunConfigurable {
+  val runProjects = if (project.isDefault) emptyList() else FrameRunConfigurations.runProjectsOf(project)
+  // a frame owner without run configurations of its own shows the configurations of its one frame guest
+  val runProject = runProjects.singleOrNull() ?: project
   return when {
+    runProjects.size > 1 -> FrameRunConfigurable(project, runProjects, initialSelection)
+    initialSelection != null -> object : ProjectRunConfigurationConfigurable(runProject) {
+      override fun getInitialSelectedConfiguration(): RunnerAndConfigurationSettings = initialSelection
+    }
     project.isDefault -> RunConfigurable(project)
-    else -> ProjectRunConfigurationConfigurable(project)
+    else -> ProjectRunConfigurationConfigurable(runProject)
   }
 }
 
@@ -179,7 +198,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
           if (settings.isTemporary) TEMPORARY_CONFIGURATION else CONFIGURATION
         }
         is String -> FOLDER
-        else -> if (userObject is ConfigurationType) CONFIGURATION_TYPE else UNKNOWN
+        else -> if (typeOfTypeNode(node) != null) CONFIGURATION_TYPE else UNKNOWN
       }
     }
 
@@ -248,11 +267,14 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
         else if (userObject is String) {
           return@installOn userObject
         }
+        else if (userObject is RunConfigurableProjectNode) {
+          return@installOn userObject.toString()
+        }
       }
       o.toString()
     }
 
-    tree.cellRenderer = RunConfigurableTreeRenderer(runManager)
+    tree.cellRenderer = RunConfigurableTreeRenderer { runManagerOf(typeParentOf(it)) }
 
     addRunConfigurationsToModel(root)
 
@@ -288,6 +310,18 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
     tree.addTreeSelectionListener(changeRunConfigurationListener)
   }
 
+  /**
+   * Shows the selected node in the right panel now.
+   * The tree does it with a delay after a change of the selection, and [selectedConfiguration] is `null` for a configuration until then.
+   */
+  @ApiStatus.Internal
+  protected fun showSelectedNode() {
+    if (::changeRunConfigurationNodeAlarm.isInitialized) {
+      changeRunConfigurationNodeAlarm.cancel()
+    }
+    selectRunConfiguration()
+  }
+
   private fun selectRunConfiguration() {
     val selectionPath = tree.selectionPath
     if (selectionPath != null) {
@@ -302,6 +336,9 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
         }
         is ConfigurationFactory, is ConfigurationType -> {
           typeOrFactorySelected(userObject)
+        }
+        is RunConfigurableProjectNode -> {
+          drawPressAddButtonMessage(null)
         }
       }
     }
@@ -323,6 +360,48 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
   protected open fun addRunConfigurationsToModel(model: DefaultMutableTreeNode) {
   }
 
+  /**
+   * The nodes whose children are the configuration type nodes, in the order of the tree.
+   * It is the [root] alone, unless the tree shows the configurations of several projects.
+   */
+  @ApiStatus.Internal
+  protected open fun typeParents(): List<DefaultMutableTreeNode> = listOf(root)
+
+  /**
+   * The only configuration type of the tree, or `null` when the tree shows all types.
+   *
+   * With the only type, each type parent is the node of the type, and the tree shows no node with the name of the type.
+   * The configurations of the type look like a list below each type parent, see [ProjectRunConfigurationConfigurable.addConfigurationNodes].
+   * The tree does not show the configurations of the other types, and [apply] keeps them.
+   */
+  @ApiStatus.Internal
+  protected open val onlyType: ConfigurationType? = null
+
+  /** The configuration type nodes below [typeParent]. A type parent with a configuration type is its own type node, see [onlyType]. */
+  private fun typeNodesOf(typeParent: DefaultMutableTreeNode): List<DefaultMutableTreeNode> {
+    if (typeOfTypeNode(typeParent) != null) {
+      return listOf(typeParent)
+    }
+    return (0 until typeParent.childCount)
+      .map { typeParent.getChildAt(it) as DefaultMutableTreeNode }
+      .filter { it.userObject is ConfigurationType }
+  }
+
+  /**
+   * The type parent above [node], or [node] itself when it is a type parent, see [typeParents].
+   * For a node with no type parent above it, such as the [root], it is the type parent that gets a new configuration.
+   */
+  @ApiStatus.Internal
+  protected open fun typeParentOf(node: DefaultMutableTreeNode): DefaultMutableTreeNode = root
+
+  /** The run manager that owns the configurations below [typeParent], see [typeParents]. */
+  @ApiStatus.Internal
+  protected open fun runManagerOf(typeParent: DefaultMutableTreeNode): RunManagerImpl = runManager
+
+  /** The project of the selected node. With no selected node, it is the project that gets a new configuration. */
+  internal val selectedProject: Project
+    get() = runManagerOf(typeParentOf(selectedNode ?: root)).project
+
   fun selectConfigurableOnShow() {
     ApplicationManager.getApplication().invokeLater({
       if (isDisposed) {
@@ -340,6 +419,8 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
         selectedConfigurable = null
       }
       drawPressAddButtonMessage(null)
+      // the tree has no configuration selected, and the dialog shows its buttons for the initial one
+      updateDialog()
     }, ModalityState.stateForComponent(wholePanel!!))
   }
 
@@ -360,15 +441,20 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       else                                  -> null
     }
     var firstNameMatch: DefaultMutableTreeNode? = null
-    val enumeration = root.breadthFirstEnumeration()
-    while (enumeration.hasMoreElements()) {
-      val node = enumeration.nextElement() as DefaultMutableTreeNode
-      val userObject = node.userObject
-      val cfg = userObject.extractConfiguration() ?: continue
-      if (cfg === configuration) return node
-      // Remember a name match as a fallback (old behavior)
-      if (cfg.factory?.type?.id == configuration.factory?.type?.id && cfg.name == configuration.name) {
-        if (firstNameMatch == null) firstNameMatch = node
+    val typeParents = typeParents()
+    for (typeParent in typeParents) {
+      // another project can have a configuration of the same type and name, so a name match counts only in the project of [configuration]
+      val isNameMatchAllowed = typeParents.size == 1 || runManagerOf(typeParent).project === configuration.project
+      val enumeration = typeParent.breadthFirstEnumeration()
+      while (enumeration.hasMoreElements()) {
+        val node = enumeration.nextElement() as DefaultMutableTreeNode
+        val userObject = node.userObject
+        val cfg = userObject.extractConfiguration() ?: continue
+        if (cfg === configuration) return node
+        // Remember a name match as a fallback (old behavior)
+        if (isNameMatchAllowed && cfg.factory?.type?.id == configuration.factory?.type?.id && cfg.name == configuration.name) {
+          if (firstNameMatch == null) firstNameMatch = node
+        }
       }
     }
     // Fall back to name-based match if identity was not found
@@ -428,7 +514,9 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       return
     }
 
-    val configurableComponent = if (!project.isDefault && DumbService.getInstance(project).isDumb && !mayBeEditedInDumbMode(configurable)) {
+    val configurableProject = projectOf(configurable)
+    val isDumb = !configurableProject.isDefault && DumbService.getInstance(configurableProject).isDumb
+    val configurableComponent = if (isDumb && !mayBeEditedInDumbMode(configurable)) {
       JBPanelWithEmptyText().withEmptyText(IdeBundle.message("empty.text.this.view.is.not.available.until.indices.are.built"))
     }
     else {
@@ -443,6 +531,12 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
     setupDialogBounds()
   }
 
+  /** The project of the node that [configurable] edits, or [project] when no node has it. */
+  private fun projectOf(configurable: Configurable): Project {
+    val node = (configurable as? SingleConfigurationConfigurable<*>)?.let { findNode(it.configuration) } ?: return project
+    return runManagerOf(typeParentOf(node)).project
+  }
+
   private fun mayBeEditedInDumbMode(configurable: Configurable): Boolean = when (configurable) {
     is SingleConfigurationConfigurable<*> -> isEditableInDumbMode(configurable.configuration)
     is TemplateConfigurable -> isEditableInDumbMode(configurable.settings)
@@ -451,12 +545,16 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
 
   private fun sortTopLevelBranches() {
     val expandedPaths = TreeUtil.collectExpandedPaths(tree)
-    TreeUtil.sortRecursively(root) { o1, o2 ->
-      val userObject1 = o1.userObject
-      val userObject2 = o2.userObject
-      when {
-        userObject1 is ConfigurationType && userObject2 is ConfigurationType -> (userObject1).displayName.compareTo(userObject2.displayName, true)
-        else -> 0
+    for (typeParent in typeParents()) {
+      TreeUtil.sortRecursively(typeParent) { o1, o2 ->
+        val userObject1 = o1.userObject
+        val userObject2 = o2.userObject
+        when {
+          userObject1 is ConfigurationType && userObject2 is ConfigurationType -> {
+            (userObject1).displayName.compareTo(userObject2.displayName, true)
+          }
+          else -> 0
+        }
       }
     }
     TreeUtil.restoreExpandedPaths(tree, expandedPaths)
@@ -485,7 +583,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
                 val generatedName = snapshot.suggestedName()
                 if (!generatedName.isNullOrEmpty()) {
                   val currentNode = findNode(info.configuration)
-                  val typeNode = currentNode?.let { getConfigurationTypeNode(getType(it)!!) }
+                  val typeNode = currentNode?.let { getConfigurationTypeNode(typeParentOf(it), getType(it)!!) }
                   info.nameText = if (currentNode != null && typeNode != null) {
                     createUniqueName(
                       typeNode = typeNode,
@@ -547,16 +645,13 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
   }
 
   protected val selectedConfigurationType: ConfigurationType?
-    get() {
-      val configurationTypeNode = selectedConfigurationTypeNode
-      return if (configurationTypeNode != null) configurationTypeNode.userObject as ConfigurationType else null
-    }
+    get() = typeOfTypeNode(selectedConfigurationTypeNode)
 
   override fun createComponent(): JComponent? {
     wholePanel = object : JPanel(BorderLayout()), UiDataProvider {
       override fun uiDataSnapshot(sink: DataSink) {
         sink[RunConfigurationSelector.KEY] = RunConfigurationSelector { selectConfiguration(it) }
-        sink[CommonDataKeys.PROJECT] = project
+        sink[CommonDataKeys.PROJECT] = selectedProject
         sink[RunConfigurationCreator.KEY] = this@RunConfigurable
       }
     }
@@ -590,28 +685,38 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
 
   @Throws(ConfigurationException::class)
   override fun apply() {
-    val manager = runManager
-    manager.fireBeginUpdate()
-    try {
-      val settingsToOrder = Object2IntOpenHashMap<RunnerAndConfigurationSettings>()
-      var order = 0
-      val toDeleteSettings = HashSet(manager.allSettings)
-      val selectedSettings = selectedSettings
-      for (i in 0 until root.childCount) {
-        val node = root.getChildAt(i) as DefaultMutableTreeNode
-        val userObject = node.userObject
-        if (userObject is ConfigurationType) {
-          for (bean in applyByType(node, userObject, selectedSettings)) {
+    val selectedSettings = selectedSettings
+    val selectedTypeParent = selectedNode?.let { typeParentOf(it) }
+    for (typeParent in typeParents()) {
+      val manager = runManagerOf(typeParent)
+      manager.fireBeginUpdate()
+      try {
+        val settingsToOrder = Object2IntOpenHashMap<RunnerAndConfigurationSettings>()
+        var order = 0
+        val toDeleteSettings = HashSet<RunnerAndConfigurationSettings>()
+        for (settings in manager.allSettings) {
+          // the tree does not show the configurations of the other types, so they stay, see [onlyType]
+          if (onlyType == null || settings.type === onlyType) {
+            toDeleteSettings.add(settings)
+          }
+          else {
+            settingsToOrder[settings] = order++
+          }
+        }
+        // the selected configuration takes part in the order of its own type parent only
+        val selectedSettingsOfParent = if (typeParent === selectedTypeParent) selectedSettings else null
+        for (node in typeNodesOf(typeParent)) {
+          for (bean in applyByType(node, typeOfTypeNode(node)!!, selectedSettingsOfParent)) {
             settingsToOrder[bean.settings] = order++
             toDeleteSettings.remove(bean.settings)
           }
         }
+        manager.removeConfigurations(toDeleteSettings)
+        manager.setOrder(Comparator.comparingInt(ToIntFunction { settingsToOrder.getInt(it) }), isApplyAdditionalSortByTypeAndGroup = false)
       }
-      manager.removeConfigurations(toDeleteSettings)
-      manager.setOrder(Comparator.comparingInt(ToIntFunction { settingsToOrder.getInt(it) }), isApplyAdditionalSortByTypeAndGroup = false)
-    }
-    finally {
-      manager.fireEndUpdate()
+      finally {
+        manager.fireEndUpdate()
+      }
     }
     updateActiveConfigurationFromSelected()
     isModified = false
@@ -629,7 +734,8 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
   open fun updateActiveConfigurationFromSelected() {
     val selectedConfigurable = selectedConfigurable
     if (selectedConfigurable is SingleConfigurationConfigurable<*>) {
-      runManager.selectedConfiguration = selectedConfigurable.settings
+      val typeParent = typeParentOf(findNode(selectedConfigurable.configuration) ?: root)
+      runManagerOf(typeParent).selectedConfiguration = selectedConfigurable.settings
     }
   }
 
@@ -703,14 +809,8 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
     return configurationBeans
   }
 
-  private fun getConfigurationTypeNode(type: ConfigurationType): DefaultMutableTreeNode? {
-    for (i in 0 until root.childCount) {
-      val node = root.getChildAt(i) as DefaultMutableTreeNode
-      if (node.userObject === type) {
-        return node
-      }
-    }
-    return null
+  private fun getConfigurationTypeNode(typeParent: DefaultMutableTreeNode, type: ConfigurationType): DefaultMutableTreeNode? {
+    return typeNodesOf(typeParent).firstOrNull { typeOfTypeNode(it) === type }
   }
 
   @Throws(ConfigurationException::class)
@@ -737,12 +837,20 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       return true
     }
 
-    val runManager = runManager
-    val allSettings = runManager.allSettings
+    for (typeParent in typeParents()) {
+      if (isModified(typeParent)) {
+        return true
+      }
+    }
+    return isConfigurableModified()
+  }
+
+  /** Tells if the nodes below [typeParent] differ from the configurations of its run manager. */
+  private fun isModified(typeParent: DefaultMutableTreeNode): Boolean {
+    val allSettings = runManagerOf(typeParent).allSettings.filter { onlyType == null || it.type === onlyType }
     var currentSettingCount = 0
-    for (i in 0 until root.childCount) {
-      val typeNode = root.getChildAt(i) as DefaultMutableTreeNode
-      val configurationType = typeNode.userObject as? ConfigurationType ?: continue
+    for (typeNode in typeNodesOf(typeParent)) {
+      val configurationType = typeOfTypeNode(typeNode)!!
 
       val configurationNodes = ArrayList<DefaultMutableTreeNode>()
       collectNodesRecursively(typeNode, configurationNodes, CONFIGURATION, TEMPORARY_CONFIGURATION)
@@ -779,7 +887,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       }
     }
 
-    return allSettings.size != currentSettingCount || isConfigurableModified()
+    return allSettings.size != currentSettingCount
   }
 
   protected fun isConfigurableModified() = storedComponents.values.any { it.isModified }
@@ -837,8 +945,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       val selectionPath = tree.selectionPath
       var node: DefaultMutableTreeNode? = if (selectionPath != null) selectionPath.lastPathComponent as DefaultMutableTreeNode else null
       while (node != null) {
-        val userObject = node.userObject
-        if (userObject is ConfigurationType) {
+        if (typeOfTypeNode(node) != null) {
           return node
         }
         node = node.parent as? DefaultMutableTreeNode
@@ -913,15 +1020,17 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
   }
 
   override fun createNewConfiguration(factory: ConfigurationFactory): SingleConfigurationConfigurable<RunConfiguration> {
-    var typeNode = getConfigurationTypeNode(factory.type)
+    val selectedNode = tree.selectionPath?.lastPathComponent as? DefaultMutableTreeNode
+    val typeParent = typeParentOf(selectedNode ?: root)
+    var typeNode = getConfigurationTypeNode(typeParent, factory.type)
     if (typeNode == null) {
       typeNode = DefaultMutableTreeNode(factory.type)
-      root.add(typeNode)
+      typeParent.add(typeNode)
       sortTopLevelBranches()
-      (tree.model as DefaultTreeModel).reload()
+      // a reload of the type parent alone keeps the nodes of the other type parents expanded
+      treeModel.reload(typeParent)
     }
 
-    val selectedNode = tree.selectionPath?.lastPathComponent as? DefaultMutableTreeNode
     var node = typeNode
     if (selectedNode != null && typeNode.isNodeDescendant(selectedNode)) {
       node = selectedNode
@@ -930,7 +1039,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       }
     }
 
-    val settings = runManager.createConfiguration("", factory)
+    val settings = runManagerOf(typeParent).createConfiguration("", factory)
     val configuration = settings.configuration
     configuration.name = createUniqueName(typeNode, suggestName(configuration), CONFIGURATION, TEMPORARY_CONFIGURATION)
     (configuration as? LocatableConfigurationBase<*>)?.setNameChangedByUser(false)
@@ -966,14 +1075,24 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
     }
 
     fun showAddPopup(showApplicableTypesOnly: Boolean, clickEvent: MouseEvent?) {
-      val allTypes = ConfigurationType.CONFIGURATION_TYPE_EP.extensionList
-      val configurationTypes: MutableList<ConfigurationType?> = configurationTypeSorted(project, showApplicableTypesOnly, allTypes, true).toMutableList()
+      // the tree of the only type gets a configuration of the type
+      val onlyFactory = onlyType?.configurationFactories?.singleOrNull()
+      if (onlyFactory != null) {
+        createNewConfiguration(onlyFactory)
+        return
+      }
+      @Suppress("SplitModeApiUsage") // The Run/Debug Configurations dialog runs on the backend in Split Mode.
+      val allTypes = if (onlyType == null) ConfigurationType.CONFIGURATION_TYPE_EP.extensionList else listOf(onlyType)
+      // the project that gets the new configuration decides which types the popup shows
+      val targetProject = selectedProject
+      val configurationTypes: MutableList<ConfigurationType?> =
+        configurationTypeSorted(targetProject, showApplicableTypesOnly, allTypes, true).toMutableList()
       val hiddenCount = allTypes.size - configurationTypes.size
       if (hiddenCount > 0) {
         configurationTypes.add(NewRunConfigurationPopup.HIDDEN_ITEMS_STUB)
       }
 
-      val popup = NewRunConfigurationPopup.createAddPopup(project, configurationTypes,
+      val popup = NewRunConfigurationPopup.createAddPopup(targetProject, configurationTypes,
                                                           ExecutionBundle.message("show.irrelevant.configurations.action.name",
                                                                                   hiddenCount),
                                                           { factory -> createNewConfiguration(factory) }, selectedConfigurationType,
@@ -1010,7 +1129,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       var parentToSelect: DefaultMutableTreeNode? = null
 
       val changedParents = HashSet<DefaultMutableTreeNode>()
-      var wasRootChanged = false
+      val changedTypeParents = LinkedHashSet<DefaultMutableTreeNode>()
 
       for (each in selections!!) {
         val node = each.lastPathComponent as DefaultMutableTreeNode
@@ -1065,25 +1184,27 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
           }
         }
 
-        if (parent.childCount == 0 && parent.userObject is ConfigurationType) {
+        // a type parent can be a type node too, and it stays in the tree without configurations, see [onlyType]
+        if (parent.childCount == 0 && parent.userObject is ConfigurationType && parent !== typeParentOf(parent)) {
           changedParents.remove(parent)
-          wasRootChanged = true
+          val typeParent = typeParentOf(parent)
+          changedTypeParents.add(typeParent)
 
-          nodeIndexToSelect = root.getIndex(parent)
+          nodeIndexToSelect = typeParent.getIndex(parent)
           nodeIndexToSelect = max(0, nodeIndexToSelect - 1)
-          parentToSelect = root
+          parentToSelect = typeParent
           parent.removeFromParent()
         }
       }
 
-      if (wasRootChanged) {
-        (tree.model as DefaultTreeModel).reload()
+      // a reload of a type parent covers the changed nodes below it, and keeps the nodes of the other type parents expanded
+      for (typeParent in changedTypeParents) {
+        treeModel.reload(typeParent)
       }
-      else {
-        for (each in changedParents) {
-          treeModel.reload(each)
-          tree.expandPath(TreePath(each))
-        }
+      for (each in changedParents) {
+        if (typeParentOf(each) in changedTypeParents) continue
+        treeModel.reload(each)
+        tree.expandPath(TreePath(each))
       }
 
       selectedConfigurable = null
@@ -1099,6 +1220,10 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
             parentToSelect.getChildAt(nodeIndexToSelect - 1)
           }
           TreeUtil.selectInTree(nodeToSelect as DefaultMutableTreeNode, true, tree)
+        }
+        else if (parentToSelect !== root && parentToSelect in typeParents()) {
+          // the selection stays in the type parent that lost its last node, so a new configuration goes there
+          TreeUtil.selectInTree(parentToSelect, true, tree)
         }
       }
     }
@@ -1179,7 +1304,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       val originalConfiguration = configurationConfigurable!!.settings
       if (originalConfiguration.isTemporary) {
         //todo Don't make 'stable' real configurations here but keep the set 'they want to be stable' until global 'Apply' action
-        runManager.makeStable(originalConfiguration)
+        runManagerOf(typeParentOf(selectedNode ?: root)).makeStable(originalConfiguration)
         adjustOrder()
       }
       tree.repaint()
@@ -1232,12 +1357,14 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
                                                                AllIcons.Actions.NewFolder) {
 
     override fun actionPerformed(e: AnActionEvent) {
-      val type = selectedConfigurationType ?: return
       val selectedNodes = selectedNodes
-      val typeNode = getConfigurationTypeNode(type) ?: return
+      // without a selected node, the folder goes to the type parent that gets a new configuration
+      val typeParent = typeParentOf(selectedNode ?: root)
+      val type = getType(selectedNode ?: typeParent) ?: return
+      val typeNode = getConfigurationTypeNode(typeParent, type) ?: return
       val folderName = createUniqueName(typeNode, ExecutionBundle.message("new.folder"), FOLDER)
       val folders = ArrayList<DefaultMutableTreeNode>()
-      collectNodesRecursively(getConfigurationTypeNode(type)!!, folders, FOLDER)
+      collectNodesRecursively(typeNode, folders, FOLDER)
       val folderNode = DefaultMutableTreeNode(folderName)
       treeModel.insertNodeInto(folderNode, typeNode, folders.size)
       isFolderCreating = true
@@ -1261,8 +1388,16 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       var toMove = false
       val selectedNodes = selectedNodes
       var selectedType: ConfigurationType? = null
+      var selectedTypeParent: DefaultMutableTreeNode? = null
       for (node in selectedNodes) {
         val type = getType(node)
+        val typeParent = typeParentOf(node)
+        // a folder holds the configurations of one type parent
+        if (selectedTypeParent != null && typeParent !== selectedTypeParent) {
+          isEnabled = false
+          break
+        }
+        selectedTypeParent = typeParent
         if (selectedType == null) {
           selectedType = type
         }
@@ -1273,12 +1408,16 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
           }
         }
         val kind = getKind(node)
-        if (kind.isConfiguration || kind == CONFIGURATION_TYPE && node.parent === root || kind == FOLDER) {
+        if (kind.isConfiguration || kind == CONFIGURATION_TYPE && (node === typeParent || node.parent === typeParent) || kind == FOLDER) {
           isEnabled = true
         }
         if (kind.isConfiguration) {
           toMove = true
         }
+      }
+      if (selectedNodes.isEmpty()) {
+        // the list of the only type can have no node to select, and its type parent is a type node
+        isEnabled = getKind(typeParentOf(root)) == CONFIGURATION_TYPE
       }
       e.presentation.text = if (toMove) ExecutionBundle.message("run.configuration.create.folder.description.move")
                             else ExecutionBundle.message("run.configuration.create.folder.text")
@@ -1308,15 +1447,8 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
     }
 
     override fun actionPerformed(e: AnActionEvent) {
-      val selectedNodes = selectedNodes
-      val foldersToSort = ArrayList<DefaultMutableTreeNode>()
-      for (node in selectedNodes) {
-        val kind = getKind(node)
-        if (kind == CONFIGURATION_TYPE || kind == FOLDER) {
-          foldersToSort.add(node)
-        }
-      }
-      for (folderNode in foldersToSort) {
+      val selectedPaths = tree.selectionPaths
+      for (folderNode in getFoldersToSort()) {
         val children = ArrayList<DefaultMutableTreeNode>()
         for (i in 0 until folderNode.childCount) {
           children.add(folderNode.getChildAt(i) as DefaultMutableTreeNode)
@@ -1327,18 +1459,31 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
         }
         treeModel.nodeStructureChanged(folderNode)
       }
+      tree.selectionPaths = selectedPaths
     }
 
     override fun update(e: AnActionEvent) {
+      e.presentation.isEnabled = getFoldersToSort().isNotEmpty()
+    }
+
+    /**
+     * The selected type nodes and folders.
+     * The list of the only type has no type node to select, see [onlyType]. So a selected configuration gives its parent.
+     * Without a selected node, the list of the only type sorts each type parent, because each type parent is a type node.
+     */
+    private fun getFoldersToSort(): List<DefaultMutableTreeNode> {
       val selectedNodes = selectedNodes
-      for (node in selectedNodes) {
-        val kind = getKind(node)
-        if (kind == CONFIGURATION_TYPE || kind == FOLDER) {
-          e.presentation.isEnabled = true
-          return
-        }
+      if (selectedNodes.isEmpty()) {
+        return typeParents().filter { getKind(it) == CONFIGURATION_TYPE && it.childCount > 0 }
       }
-      e.presentation.isEnabled = false
+      return selectedNodes.mapNotNull { node ->
+        val kind = getKind(node)
+        when {
+          kind == CONFIGURATION_TYPE || kind == FOLDER -> node
+          kind.isConfiguration && onlyType != null -> node.parent as? DefaultMutableTreeNode
+          else -> null
+        }
+      }.distinct()
     }
 
     override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -1390,6 +1535,10 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       val newKind = getKind(newNode)
       val oldType = getType(oldNode)
       val newType = getType(newNode)
+      val typeParent = typeParentOf(oldNode)
+      if (typeParent !== typeParentOf(newNode)) {
+        return false
+      }
       if (oldParent === newParent) {
         if (oldNode.previousSibling === newNode && position == BELOW) {
           return false
@@ -1402,7 +1551,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       when {
         oldType == null -> return false
         oldType !== newType -> {
-          val typeNode = getConfigurationTypeNode(oldType)
+          val typeNode = getConfigurationTypeNode(typeParent, oldType)
           if (getKind(oldParent) == FOLDER && typeNode != null && typeNode.nextSibling === newNode && position == ABOVE) {
             return true
           }
@@ -1452,6 +1601,8 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       val newKind = getKind(newNode)
       for (oldPath in oldPaths) {
         val oldNode = oldPath.lastPathComponent as DefaultMutableTreeNode
+        val typeParent = typeParentOf(oldNode)
+        if (typeParent !== typeParentOf(newNode)) continue
         var newParent = newNode.parent as DefaultMutableTreeNode
         val oldKind = getKind(oldNode)
         val wasExpanded = tree.isExpanded(TreePath(oldNode.path))
@@ -1488,7 +1639,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
           removeNodeFromParent(oldNode)
           var index: Int
           if (type !== getType(newParent)) {
-            newParent = getConfigurationTypeNode(type)!!
+            newParent = getConfigurationTypeNode(typeParent, type)!!
             index = newParent.childCount
           }
           else {
@@ -1539,8 +1690,7 @@ open class RunConfigurable constructor(protected val project: Project) : Configu
       return when (userObject) {
         is SingleConfigurationConfigurable<*> -> userObject.configuration.type
         is RunnerAndConfigurationSettings -> userObject.type
-        is ConfigurationType -> userObject
-        else -> if (treeNode.parent is DefaultMutableTreeNode) getType(treeNode.parent as DefaultMutableTreeNode) else null
+        else -> typeOfTypeNode(treeNode) ?: getType(treeNode.parent as? DefaultMutableTreeNode)
       }
     }
   }
@@ -1578,12 +1728,25 @@ private fun createUniqueName(
 private fun getType(_node: DefaultMutableTreeNode?): ConfigurationType? {
   var node = _node
   while (node != null) {
-    (node.userObject as? ConfigurationType)?.let {
+    typeOfTypeNode(node)?.let {
       return it
     }
     node = node.parent as? DefaultMutableTreeNode
   }
   return null
+}
+
+/**
+ * The configuration type of [node] when it is a type node, or `null` for another node.
+ * The directory of a run project is a type node with [RunConfigurable.onlyType], see [RunConfigurableProjectNode.type].
+ */
+@Suppress("SplitModeApiUsage") // The Run/Debug Configurations dialog runs on the backend in Split Mode.
+private fun typeOfTypeNode(node: DefaultMutableTreeNode?): ConfigurationType? {
+  return when (val userObject = node?.userObject) {
+    is ConfigurationType -> userObject
+    is RunConfigurableProjectNode -> userObject.type
+    else -> null
+  }
 }
 
 private fun getSettings(treeNode: DefaultMutableTreeNode?): RunnerAndConfigurationSettings? {

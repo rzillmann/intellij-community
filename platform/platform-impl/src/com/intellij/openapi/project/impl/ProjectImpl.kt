@@ -21,6 +21,7 @@ import com.intellij.openapi.components.impl.stores.IProjectStore
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.debug
+import com.intellij.openapi.diagnostic.getOrLogException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectNameListener
@@ -33,7 +34,13 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
+import com.intellij.openapi.wm.ex.ProjectFrameCapability
+import com.intellij.openapi.wm.impl.IdeFrameGuests
 import com.intellij.openapi.wm.impl.FrameTitleBuilder
+import com.intellij.openapi.wm.impl.ProjectFrameHelper
+import com.intellij.openapi.workspace.WorkspaceManager
+import com.intellij.openapi.workspace.impl.ProjectWorkspaceManagerImpl
 import com.intellij.platform.project.registerNewProjectId
 import com.intellij.platform.project.unregisterProjectId
 import com.intellij.platform.util.coroutines.childScope
@@ -214,9 +221,18 @@ open class ProjectImpl(parent: ComponentManagerImpl, private val isLightTestProj
     messageBus.syncPublisher(ProjectNameListener.TOPIC).nameChanged(name)
     StartupManager.getInstance(this).runAfterOpened {
       getCoroutineScope().launch(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) {
-        (app as? ComponentManagerEx)?.getServiceAsyncIfDefined(WindowManager::class.java)?.getFrame(this@ProjectImpl)?.let { frame ->
+        val windowManager = (app as? ComponentManagerEx)?.getServiceAsyncIfDefined(WindowManager::class.java) ?: return@launch
+        val frameOwner = IdeFrameGuests.frameOwnerOf(this@ProjectImpl)
+        if (frameOwner !== this@ProjectImpl) {
+          // the frame belongs to the frame owner, and its title names this guest while it shows a file of the guest
+          windowManager.getFrame(frameOwner)?.let(ProjectFrameHelper::getFrameHelper)?.updateTitle(frameOwner)
+          return@launch
+        }
+        windowManager.getFrame(this@ProjectImpl)?.let { frame ->
           (app as? ComponentManagerEx)?.getServiceAsyncIfDefined(FrameTitleBuilder::class.java)?.getProjectTitle(this@ProjectImpl)?.let { title ->
-            frame.title = title
+            // the frame helper keeps the project part of the title, and builds the title from it at each change of the file
+            val frameHelper = ProjectFrameHelper.getFrameHelper(frame)
+            if (frameHelper == null) frame.title = title else frameHelper.updateTitle(title, this@ProjectImpl)
           }
         }
       }
@@ -341,6 +357,10 @@ open class ProjectImpl(parent: ComponentManagerImpl, private val isLightTestProj
 
     super.dispose()
 
+    runCatching {
+      (app.serviceIfCreated<WorkspaceManager>() as? ProjectWorkspaceManagerImpl)?.releaseProject(this)
+    }.getOrLogException(LOG)
+
     componentStoreValue.valueIfInitialized?.release()
 
     if (!app.isDisposed) {
@@ -435,5 +455,10 @@ open class ProjectImpl(parent: ComponentManagerImpl, private val isLightTestProj
 
     asyncPreloadServiceScope.cancel()
     activityScope.cancel()
+  }
+
+  override fun isWelcomeProject(): Boolean {
+    @Suppress("DEPRECATION")
+    return ProjectFrameCapabilitiesService.getInstanceSync().has(this, ProjectFrameCapability.WELCOME_EXPERIENCE)
   }
 }

@@ -51,6 +51,7 @@ import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.openapi.vfs.InvalidVirtualFileAccessException;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.limits.FileSizeLimit;
 import com.intellij.pom.core.impl.PomModelImpl;
@@ -104,6 +105,7 @@ import java.util.function.Supplier;
 public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implements DocumentListener, Disposable {
   private static final Logger LOG = Logger.getInstance(PsiDocumentManagerBase.class);
   private static final Key<Document> HARD_REF_TO_DOCUMENT = Key.create("HARD_REFERENCE_TO_DOCUMENT");
+  private static final Key<String> LAST_COMMIT_REASON = Key.create("LAST_COMMIT_REASON");
 
   private boolean isInsideCommitHandler; //accessed from EDT only
 
@@ -127,7 +129,7 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
    * version counter advances in each write action, while this state must span every write action until the document is
    * published. See {@link DocumentUncommittedStateManager}.
    */
-  private final DocumentUncommittedStateManager myUncommittedState = new DocumentUncommittedStateManager();
+  private final DocumentUncommittedStateManager myUncommittedState;
 
   private boolean myPerformBackgroundCommit = true;
 
@@ -142,6 +144,7 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
 
   protected PsiDocumentManagerBase(@NotNull Project project) {
     myProject = project;
+    myUncommittedState = new DocumentUncommittedStateManager(project);
     myPsiManager = PsiManager.getInstance(project);
     myDocumentCommitProcessor = ApplicationManager.getApplication().getService(DocumentCommitProcessor.class);
     mySynchronizer = new PsiToDocumentSynchronizer(this, project.getMessageBus());
@@ -258,7 +261,12 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
   }
 
   private @Nullable PsiFile getCachedPsiFile(@NotNull VirtualFile virtualFile, @NotNull CodeInsightContext context) {
-    return getFileManager().getCachedPsiFile(virtualFile, context);
+    try {
+      return getFileManager().getCachedPsiFile(virtualFile, context);
+    }
+    catch (InvalidVirtualFileAccessException ignored) {
+      return null;
+    }
   }
 
   private @NotNull FileManagerEx getFileManager() {
@@ -527,7 +535,14 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
   @ApiStatus.Internal
   @Override
   public boolean isEventSystemEnabled(@NotNull Document document) {
-    return ReadAction.computeBlocking(() -> isEventSystemEnabled0(document));
+    // read action here is needed because `getCachedViewProviders` attempts to reanimate.
+    // Hopefully with eager revalidation we can remove the branching logic
+    if (InternalPsiVersioning.isInsideVersioningButNotLocks()) {
+      return isEventSystemEnabled0(document);
+    }
+    else {
+      return ReadAction.computeBlocking(() -> isEventSystemEnabled0(document));
+    }
   }
 
   private boolean isEventSystemEnabled0(@NotNull Document document) {
@@ -583,11 +598,14 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
     assert !(document instanceof DocumentWindow);
 
     VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
+
+    // Capture the providers before fastenBelts(), because fastenBelts() can create a provider,
+    // and the commit does not reparse a provider that it did not see at the start.
+    List<FileViewProvider> viewProviders = getCachedViewProviders(document);
+
     if (virtualFile != null && !commitKind.isLightweight()) {
       SmartPointerManagerEx.getInstanceEx(myProject).fastenBelts(virtualFile);
     }
-
-    List<FileViewProvider> viewProviders = getCachedViewProviders(document);
 
     AtomicBoolean success = new AtomicBoolean(true);
     executeInsideCommit(() -> {
@@ -599,7 +617,7 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
             }
             return true;
           }
-          return commitToExistingPsi(document, finishProcessors, reparseInjectedProcessors, commitKind, virtualFile);
+          return commitToExistingPsi(document, finishProcessors, reparseInjectedProcessors, commitKind, virtualFile, viewProviders);
         }));
       }
       catch (Throwable e) {
@@ -631,11 +649,17 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
     return success.get();
   }
 
+  /**
+   * Runs the finish processors, publishes the commit, and synchronizes every cached view provider.
+   *
+   * @param committedViewProviders the view providers whose PSI the finish processors reparse
+   */
   private boolean commitToExistingPsi(@NotNull Document document,
                                       @NotNull @Unmodifiable List<? extends BooleanRunnable> finishProcessors,
                                       @NotNull @Unmodifiable List<? extends BooleanRunnable> reparseInjectedProcessors,
                                       @NotNull DocumentCommitKind commitKind,
-                                      @Nullable VirtualFile virtualFile) {
+                                      @Nullable VirtualFile virtualFile,
+                                      @NotNull @Unmodifiable List<? extends FileViewProvider> committedViewProviders) {
     boolean synchronously = !commitKind.isAsynchronous();
     for (BooleanRunnable finishRunnable : finishProcessors) {
       boolean success = finishRunnable.run();
@@ -655,14 +679,23 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
       myUncommittedState.recordForkedCommit(document, lightweight.getFrozen(), lightweight.getEventWatermark());
     }
     else {
-      publishCommit(document);
+      publishCommit(document, "reparse");
       if (virtualFile != null) {
         SmartPointerManagerEx.getInstanceEx(myProject).updatePointerTargetsAfterReparse(virtualFile);
       }
     }
+    // The current providers can differ from committedViewProviders only by a provider that appeared during the commit.
+    // For example, findFile() in fastenBelts() or in a PSI listener can create one.
+    // Such a provider holds the PSI of the previous committed text, and no finish processor reparses it.
     List<FileViewProvider> viewProviders = getCachedViewProviders(document);
     for (FileViewProvider viewProvider : viewProviders) {
-      viewProvider.contentsSynchronized();
+      if (committedViewProviders.contains(viewProvider) || !(viewProvider instanceof AbstractFileViewProvider)) {
+        viewProvider.contentsSynchronized();
+      }
+      else {
+        // reload the provider from the committed text, in the same way as handleCommitWithoutPsi()
+        ExternalChangeActionUtil.externalChangeAction(((AbstractFileViewProvider)viewProvider)::onContentReload).run();
+      }
     }
     for (BooleanRunnable runnable : reparseInjectedProcessors) {
       if (!runnable.run()) return false;
@@ -709,6 +742,7 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
 
     PsiFile psiFile = getPsiFile(document);
     if (psiFile == null) {
+      document.putUserData(LAST_COMMIT_REASON, "no PSI file");
       myUncommittedDocuments.remove(document);
       if (LOG.isTraceEnabled()) {
         LOG.trace("doCommit: " + document + " became committed since psiFile==null");
@@ -1135,39 +1169,49 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
     }
 
     Document document = event.getDocument();
-    VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
-    boolean isRelevant = virtualFile != null && isRelevant(virtualFile);
 
     if (document instanceof DocumentImpl) {
       myUncommittedState.startBaselineIfAbsent((DocumentImpl)document);
     }
 
+    notifyViewProvidersAboutIncomingChanges(document);
+  }
+
+  private void notifyViewProvidersAboutIncomingChanges(@NotNull Document document) {
+    VirtualFile virtualFile = FileDocumentManager.getInstance().getFile(document);
+    boolean isRelevant = virtualFile != null && isRelevant(virtualFile);
+    if (!isRelevant) {
+      return;
+    }
+
     List<FileViewProvider> viewProviders = getCachedViewProviders(document);
     for (FileViewProvider viewProvider : viewProviders) {
       boolean inMyProject = viewProvider.getManager() == myPsiManager;
-      if (!isRelevant || !inMyProject) {
+      if (!inMyProject) {
         return;
       }
 
-      List<PsiFile> files = viewProvider.getAllFiles();
-      PsiFile psiCause = null;
-      for (PsiFile file : files) {
-        if (file == null) {
-          throw new AssertionError("View provider " + viewProvider +
-                                   " (" + viewProvider.getClass() + ") returned null in its files array: " +
-                                   files + " for file " +
-                                   viewProvider.getVirtualFile());
-        }
-
-        if (PsiToDocumentSynchronizer.isInsideAtomicChange(file)) {
-          psiCause = file;
-        }
-      }
-
-      if (psiCause == null) {
+      if (!isAnyPsiFileInAtomicChange(viewProvider)) {
         beforeDocumentChangeOnUnlockedDocument(viewProvider);
       }
     }
+  }
+
+  private static boolean isAnyPsiFileInAtomicChange(@NotNull FileViewProvider viewProvider) {
+    List<PsiFile> files = viewProvider.getAllFiles();
+    for (PsiFile file : files) {
+      if (file == null) {
+        throw new AssertionError("View provider " + viewProvider +
+                                 " (" + viewProvider.getClass() + ") returned null in its files array: " +
+                                 files + " for file " +
+                                 viewProvider.getVirtualFile());
+      }
+
+      if (PsiToDocumentSynchronizer.isInsideAtomicChange(file)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   protected void beforeDocumentChangeOnUnlockedDocument(@NotNull FileViewProvider viewProvider) {
@@ -1186,29 +1230,25 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
 
     List<FileViewProvider> viewProviders = getCachedViewProviders(document);
     if (viewProviders.isEmpty()) {
-      handleCommitWithoutPsi(document);
+      commitChangeWithoutPsi(document);
       return;
     }
 
     if (!isRelevant) {
-      publishCommit(document);
+      publishCommit(document, "irrelevant file");
       return;
     }
 
 
     List<PsiFile> files = ContainerUtil.flatMap(viewProviders, p -> p.getAllFiles());
     if (files.isEmpty()) {
-      handleCommitWithoutPsi(document);
+      commitChangeWithoutPsi(document);
       return;
     }
 
-    boolean commitNecessary =
-      ContainerUtil.all(files, psiFile -> !PsiToDocumentSynchronizer.isInsideAtomicChange(psiFile) && psiFile instanceof PsiFileImpl);
-
-    Application application = ApplicationManager.getApplication();
-    boolean forceCommit = ExternalChangeActionUtil.isExternalChangeInProgress() &&
-                          (SystemProperties.getBooleanProperty("idea.force.commit.on.external.change", false) ||
-                           application.isHeadlessEnvironment() && !application.isUnitTestMode());
+    boolean insideAtomicChange = ContainerUtil.exists(files, psiFile -> PsiToDocumentSynchronizer.isInsideAtomicChange(psiFile));
+    boolean allPsiFileImpl = ContainerUtil.all(files, psiFile -> psiFile instanceof PsiFileImpl);
+    boolean commitNecessary = !insideAtomicChange && allPsiFileImpl;
 
     // Consider that it's worth to perform complete re-parse instead of merge if the whole document text is replaced and
     // current document lines number is roughly above 5000. This makes sense in situations when external change is performed
@@ -1218,48 +1258,60 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
     }
 
     if (commitNecessary) {
-      assert document instanceof DocumentImpl : document;
-      myUncommittedDocuments.add(document);
-      if (LOG.isTraceEnabled()) {
-        LOG.trace("documentChanged: " + event + " -> " + document + " became uncommitted");
-      }
-      if (Registry.is("ide.activity.tracking.enable.debug")) {
-        myUncommittedDocumentTraces.put(document, new Throwable());
-      }
-      if (forceCommit) {
-        commitDocument(document);
-      }
-      else if (!document.isInBulkUpdate() && myPerformBackgroundCommit) {
-        commitAsync(document, event, ModalityState.defaultModalityState());
-      }
+      scheduleOrPerformCommit(document, event);
     }
     else {
-      publishCommit(document);
+      publishCommit(document, insideAtomicChange ? "atomic PSI change" : "not PsiFileImpl");
     }
 
     // optimisation: avoid documents piling up during batch processing
     if (myUnitTestMode && isUncommited(document) && areTooManyDocumentsInTheQueue(myUncommittedDocuments)) {
-      try {
-        Logger.getInstance(getClass()).error(
-          "Too many uncommitted documents (" + myUncommittedDocuments.size() + "):\n"
-          + StringUtil.join(myUncommittedDocuments, "\n") + myProject);
-        // must not commit during document save
-        if (PomModelImpl.isAllowPsiModification()
-            // it can happen that document(forUseInNonAWTThread=true) outside write action caused this
-            && ApplicationManager.getApplication().isWriteAccessAllowed()) {
-          // commit one document to avoid OOME
-          for (Document uncommitted : myUncommittedDocuments) {
-            if (uncommitted != document) {
-              commitDocument(uncommitted);
-              break;
-            }
+      tryCommitDocumentsRightHereIfTooMany(document);
+    }
+  }
+
+  private void scheduleOrPerformCommit(Document document, @NotNull DocumentEvent event) {
+    assert document instanceof DocumentImpl : document;
+    myUncommittedDocuments.add(document);
+    if (LOG.isTraceEnabled()) {
+      LOG.trace("documentChanged: " + event + " -> " + document + " became uncommitted");
+    }
+    if (Registry.is("ide.activity.tracking.enable.debug")) {
+      myUncommittedDocumentTraces.put(document, new Throwable());
+    }
+    Application application = ApplicationManager.getApplication();
+    boolean forceCommit = ExternalChangeActionUtil.isExternalChangeInProgress() &&
+                          (SystemProperties.getBooleanProperty("idea.force.commit.on.external.change", false) ||
+                           application.isHeadlessEnvironment() && !application.isUnitTestMode());
+    if (forceCommit) {
+      commitDocument(document);
+    }
+    else if (!document.isInBulkUpdate() && myPerformBackgroundCommit) {
+      commitAsync(document, event, ModalityState.defaultModalityState());
+    }
+  }
+
+  private void tryCommitDocumentsRightHereIfTooMany(Document document) {
+    try {
+      Logger.getInstance(getClass()).error(
+        "Too many uncommitted documents (" + myUncommittedDocuments.size() + "):\n"
+        + StringUtil.join(myUncommittedDocuments, "\n") + myProject);
+      // must not commit during document save
+      if (PomModelImpl.isAllowPsiModification()
+          // it can happen that document(forUseInNonAWTThread=true) outside write action caused this
+          && ApplicationManager.getApplication().isWriteAccessAllowed()) {
+        // commit one document to avoid OOME
+        for (Document uncommitted : myUncommittedDocuments) {
+          if (uncommitted != document) {
+            commitDocument(uncommitted);
+            break;
           }
         }
       }
-      finally {
-        //noinspection TestOnlyProblems
-        clearUncommittedDocuments();
-      }
+    }
+    finally {
+      //noinspection TestOnlyProblems
+      clearUncommittedDocuments();
     }
   }
 
@@ -1310,10 +1362,27 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
     }
   }
 
+  private void commitChangeWithoutPsi(@NotNull Document document) {
+    if (document instanceof DocumentImpl && ((DocumentImpl)document).isWriteThreadOnly()) {
+      handleCommitWithoutPsi(document);
+      return;
+    }
+    if (InternalPsiVersioning.isInForkedTimeline()) {
+      return;
+    }
+    if (publishCommit(document, "no psi")) {
+      myUncommittedDocuments.remove(document);
+      myUncommittedDocumentTraces.remove(document);
+      if (LOG.isTraceEnabled()) {
+        LOG.trace("commitChangeWithoutPsi: " + document + " became committed");
+      }
+    }
+  }
+
   @ApiStatus.Internal
   @Override
   public void handleCommitWithoutPsi(@NotNull Document document) {
-    if (!publishCommit(document)) {
+    if (!publishCommit(document, "no view providers")) {
       return;
     }
 
@@ -1359,9 +1428,10 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
    * Ends the pending state of {@code document}, because the commit is now published, and moves the smart pointers of the
    * main timeline onto the new text.
    *
+   * @param reason the way the document became committed, for {@link #getLastCommitReason}
    * @return whether the document had a pending state
    */
-  private boolean publishCommit(@NotNull Document document) {
+  private boolean publishCommit(@NotNull Document document, @NotNull @NonNls String reason) {
     if (InternalPsiVersioning.isInForkedTimeline()) {
       LOG.error("A forked timeline must not publish a commit: " + document);
       return false;
@@ -1370,8 +1440,18 @@ public abstract class PsiDocumentManagerBase extends PsiDocumentManagerEx implem
     if (baseline == null) {
       return false;
     }
+    document.putUserData(LAST_COMMIT_REASON, reason);
     SmartPointerManagerEx.getInstanceEx(myProject).updatePointers(document, baseline.getFrozen(), baseline.getEventsSince());
     return true;
+  }
+
+  /**
+   * Returns the way the document last became committed in the main timeline, for diagnostics only.
+   * Returns {@code null} when the document did not get a commit yet.
+   */
+  @ApiStatus.Internal
+  public static @Nullable @NonNls String getLastCommitReason(@NotNull Document document) {
+    return getTopLevelDocument(document).getUserData(LAST_COMMIT_REASON);
   }
 
   @ApiStatus.Internal

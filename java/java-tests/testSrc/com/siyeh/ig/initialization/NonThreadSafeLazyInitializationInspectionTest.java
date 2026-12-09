@@ -1,61 +1,65 @@
 // Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.siyeh.ig.initialization;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import com.siyeh.InspectionGadgetsBundle;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class NonThreadSafeLazyInitializationInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class NonThreadSafeLazyInitializationInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_9);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new NonThreadSafeLazyInitializationInspection());
 
+  @Test
   public void testNonThreadSafeLazyInitialization() {
-    doTest();
-    checkQuickFixAll();
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFixAll();
   }
 
+  @Test
   public void testNestedAssignment() {
-    doTest();
-    assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testLocalVariableReferenced() {
-    doTest();
-    assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testInstanceVariableReferenced() {
-    doTest();
-    assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testQualifiedInstanceMethod() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testStaticVariableReferenced() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testNormal() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
-  }
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new NonThreadSafeLazyInitializationInspection();
-  }
-
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_9;
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 }

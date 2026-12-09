@@ -21,6 +21,7 @@ import com.intellij.psi.impl.DebugUtil;
 import com.intellij.psi.impl.PsiManagerEx;
 import com.intellij.psi.impl.source.PsiFileWithStubSupport;
 import com.intellij.util.Function;
+import com.intellij.util.indexing.IndexUpToDateCheckIn;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -63,6 +64,8 @@ public abstract class StubTreeLoader {
    * Creates exception with full description.
    * Should be used when requesting indexes is safe, in particular, counting indexes for changed files won't need some already taken lock.
    * <p/>
+   * Requests the stub recovery when the application provides {@link StubRecoveryService}. The caller does not request it again.
+   * <p/>
    * From under lock, which may be needed to compute indexes for changed files,
    * use {@link StubTreeLoader#createCoarseExceptionStubTreeAndIndexDoNotMatch(ObjectStubTree, PsiFileWithStubSupport, Throwable,
    * StubInconsistencyReporter.StubTreeAndIndexDoNotMatchSource)}
@@ -81,6 +84,8 @@ public abstract class StubTreeLoader {
   }
 
   /**
+   * Requests the stub recovery when the application provides {@link StubRecoveryService}. The caller does not request it again.
+   *
    * @see StubTreeLoader#stubTreeAndIndexDoNotMatch(ObjectStubTree, PsiFileWithStubSupport, Throwable,
    * StubInconsistencyReporter.StubTreeAndIndexDoNotMatchSource)
    */
@@ -104,6 +109,10 @@ public abstract class StubTreeLoader {
   ) {
     return ProgressManager.getInstance().computeInNonCancelableSection(() -> {
       VirtualFile file = psiFile.getViewProvider().getVirtualFile();
+      StubRecoveryService recovery = StubRecoveryService.getInstanceOrNull();
+      if (recovery != null) {
+        recovery.scheduleReindexing(psiFile.getProject(), file, recoverySteps(source));
+      }
       boolean compiled = psiFile instanceof PsiCompiledElement;
       Document document = compiled ? null : FileDocumentManager.getInstance().getDocument(file);
       IndexingStampInfo indexingStampInfo = getIndexingStampInfo(file);
@@ -160,6 +169,19 @@ public abstract class StubTreeLoader {
     });
   }
 
+  private static StubRecoveryExtraStep @NotNull [] recoverySteps(@NotNull StubInconsistencyReporter.StubTreeAndIndexDoNotMatchSource source) {
+    switch (source) {
+      case FileTreesPsiReconciliation:
+        return StubRecoveryExtraStep.getEntries().toArray(new StubRecoveryExtraStep[0]);
+      case WrongPsiFileClassInNonPsiStub:
+      case ZeroStubIdList:
+      case StubPsiCheck:
+        return new StubRecoveryExtraStep[]{StubRecoveryExtraStep.DROP_PSI_CACHES};
+      default:
+        throw new IllegalArgumentException("Unknown source: " + source);
+    }
+  }
+
   /**
    * @see StubTreeLoader#stubTreeAndIndexDoNotMatch(ObjectStubTree, PsiFileWithStubSupport, Throwable,
    * StubInconsistencyReporter.StubTreeAndIndexDoNotMatchSource)
@@ -202,30 +224,32 @@ public abstract class StubTreeLoader {
     }
 
     private @NotNull RuntimeException doCreateCompleteException() {
-      StubTreeLoader instance = getInstance();
-      StubTree stubTreeFromIndex = (StubTree)instance.readFromVFile(project, file);
+      return IndexUpToDateCheckIn.disableUpToDateCheckIn(() -> {
+        StubTreeLoader instance = getInstance();
+        StubTree stubTreeFromIndex = (StubTree)instance.readFromVFile(project, file);
 
-      String msg = coarseMessage;
-      msg += "\nlatestIndexedStub=" + stubTreeFromIndex;
-      if (stubTreeFromIndex != null) {
-        if (stubTreePlainListSize != -1) {
-          msg += "\n   same size=" + (stubTreePlainListSize == stubTreeFromIndex.getPlainList().size());
+        String msg = coarseMessage;
+        msg += "\nlatestIndexedStub=" + stubTreeFromIndex;
+        if (stubTreeFromIndex != null) {
+          if (stubTreePlainListSize != -1) {
+            msg += "\n   same size=" + (stubTreePlainListSize == stubTreeFromIndex.getPlainList().size());
+          }
+          msg += "\n   debugInfo=" + stubTreeFromIndex.getDebugInfo();
         }
-        msg += "\n   debugInfo=" + stubTreeFromIndex.getDebugInfo();
-      }
 
-      List<@NotNull PsiFile> files = PsiManagerEx.getInstanceEx(project).getFileManagerEx().getCachedPsiFiles(file);
-      msg += "\n   number of cached psi files=" + files.size();
+        List<@NotNull PsiFile> files = PsiManagerEx.getInstanceEx(project).getFileManagerEx().getCachedPsiFiles(file);
+        msg += "\n   number of cached psi files=" + files.size();
 
-      if (stubTreeFromIndex != null) {
-        coarseAttachments.add(new Attachment("stubTreeFromIndex.txt", ((PsiFileStubImpl<?>)stubTreeFromIndex.getRoot()).printTree()));
-      }
-      Attachment[] attachments = coarseAttachments.toArray(Attachment.EMPTY_ARRAY);
+        if (stubTreeFromIndex != null) {
+          coarseAttachments.add(new Attachment("stubTreeFromIndex.txt", ((PsiFileStubImpl<?>)stubTreeFromIndex.getRoot()).printTree()));
+        }
+        Attachment[] attachments = coarseAttachments.toArray(Attachment.EMPTY_ARRAY);
 
-      // separate methods and separate exception classes for EA to treat these situations differently
-      return instance.hasPsiInManyProjects(file) ? handleManyProjectsMismatch(msg, attachments, cause) :
-             upToDate ? handleUpToDateMismatch(msg, attachments, cause) :
-             new RuntimeExceptionWithAttachments(msg, cause, attachments);
+        // separate methods and separate exception classes for EA to treat these situations differently
+        return instance.hasPsiInManyProjects(file) ? handleManyProjectsMismatch(msg, attachments, cause) :
+               upToDate ? handleUpToDateMismatch(msg, attachments, cause) :
+               new RuntimeExceptionWithAttachments(msg, cause, attachments);
+      });
     }
   }
 

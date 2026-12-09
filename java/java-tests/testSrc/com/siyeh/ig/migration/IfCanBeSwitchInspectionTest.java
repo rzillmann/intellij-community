@@ -4,55 +4,73 @@ package com.siyeh.ig.migration;
 import com.intellij.codeInspection.InspectionProfileEntry;
 import com.intellij.pom.java.JavaFeature;
 import com.intellij.testFramework.IdeaTestUtil;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaCodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.intellij.util.ArrayUtilRt;
+import com.siyeh.ig.LightJavaInspectionFixture;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
 
-public class IfCanBeSwitchInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static com.siyeh.ig.LightJavaInspectionFixture.INSPECTION_GADGETS_TEST_DATA_PATH;
+import static com.siyeh.ig.LightJavaInspectionFixtureKt.lightJavaInspectionFixture;
 
+@TestApplication
+public class IfCanBeSwitchInspectionTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture(JavaLightProjectDescriptors.JAVA_21);
+  private final TestFixture<LightJavaInspectionFixture> inspectionFixture =
+    lightJavaInspectionFixture(projectFixture, () -> getInspection(), ArrayUtilRt.EMPTY_STRING_ARRAY,
+      INSPECTION_GADGETS_TEST_DATA_PATH + "com/siyeh/igtest/migration/if_switch");
+
+  @Test
   public void testIfCanBeSwitch() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testPatternIfCanBeSwitch() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testSeveralIfStatements() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testNullUnsafe(){ doUnsafeNullTest(); }
 
+  @Test
   public void testSeveralUnconditionalCases() {
-    IdeaTestUtil.withLevel(getModule(), JavaFeature.PRIMITIVE_TYPES_IN_PATTERNS.getMinimumLevel(), () -> {
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), JavaFeature.PRIMITIVE_TYPES_IN_PATTERNS.getMinimumLevel(), () -> {
       doAllTest();
     });
   }
 
+  @Test
   public void testSeveralUnconditionalCasesWithPrimitives() {
-    IdeaTestUtil.withLevel(getModule(), JavaFeature.PRIMITIVE_TYPES_IN_PATTERNS.getMinimumLevel(), () -> {
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    IdeaTestUtil.withLevel(myFixture.getModule(), JavaFeature.PRIMITIVE_TYPES_IN_PATTERNS.getMinimumLevel(), () -> {
       doAllTest();
     });
   }
 
   private void doAllTest() {
-    String name = getTestName(false);
+    JavaCodeInsightTestFixture myFixture = inspectionFixture.get().getFixture();
+    String name = inspectionFixture.get().getTestName(false);
     myFixture.configureByFile(name + ".java");
     myFixture.testHighlighting(true, true, true);
   }
 
   @NotNull IfCanBeSwitchInspection myInspection = new IfCanBeSwitchInspection();
 
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_21;
-  }
-
   @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
+  private InspectionProfileEntry getInspection() {
     myInspection.suggestIntSwitches = true;
     myInspection.suggestEnumSwitches = true;
     myInspection.minimumBranches = 2;
@@ -64,14 +82,9 @@ public class IfCanBeSwitchInspectionTest extends LightJavaInspectionTestCase {
     boolean suggestOnlyNullSafe = myInspection.suggestEnumSwitches;
     try {
       myInspection.setOnlySuggestNullSafe(false);
-      doTest();
+      inspectionFixture.get().doTest();
     } finally {
       myInspection.setOnlySuggestNullSafe(suggestOnlyNullSafe);
     }
-  }
-
-  @Override
-  protected String getBasePath() {
-    return "/java/java-tests/testData/ig/com/siyeh/igtest/migration/if_switch";
   }
 }

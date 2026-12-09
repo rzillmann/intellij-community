@@ -7,18 +7,6 @@
             "module": "intellij.python.community.common"
         },
         {
-            "module": "intellij.python.parser"
-        },
-        {
-            "module": "intellij.python.ast"
-        },
-        {
-            "module": "intellij.python.syntax.core"
-        },
-        {
-            "module": "intellij.python.syntax"
-        },
-        {
             "module": "intellij.python.processOutput.common"
         },
         {
@@ -32,6 +20,9 @@
         },
         {
             "module": "intellij.python.pytools.backend"
+        },
+        {
+            "module": "intellij.python.pytools.backend.runtime"
         },
         {
             "module": "intellij.python.pytools.frontend"
@@ -103,12 +94,6 @@
             "module": "intellij.python.ty.frontend"
         },
         {
-            "module": "intellij.python.zuban.common"
-        },
-        {
-            "module": "intellij.python.zuban.frontend"
-        },
-        {
             "module": "intellij.python.psi"
         },
         {
@@ -148,30 +133,36 @@
             "module": "intellij.python.community.impl.conda"
         },
         {
-            "module": "intellij.python.community.core.impl"
-        },
-        {
             "module": "intellij.python.community.helpersLocator"
         },
         {
             "module": "intellij.python.community"
         },
         {
-            "destination": "lib/modules/intellij.python.community.impl.jar",
+            "module": "intellij.python.community.impl"
+        },
+        {
+            "module": "intellij.python.community.impl.classic"
+        },
+        {
+            "module": "intellij.python.refactoring"
+        },
+        {
+            "destination": "lib/modules/intellij.python.codeInsight.jar",
             "recipe": {
                 "sources": [
                     {
-                        "input": "intellij.python.community.impl",
+                        "input": "intellij.python.codeInsight",
                         "kind": "module",
                         "filter": "module-v1"
                     },
                     {
-                        "input": "@lib//:python-community-impl-ml-completion-prev-exprs-models",
+                        "input": "@lib//:python-code_insight-ml-completion-prev-exprs-models",
                         "kind": "library",
                         "filter": "library-v1"
                     },
                     {
-                        "input": "@lib//:python-community-impl-completion-ranking-python-with-full-line",
+                        "input": "@lib//:python-code_insight-completion-ranking-python-with-full-line",
                         "kind": "library",
                         "filter": "library-v1"
                     }
@@ -180,6 +171,21 @@
                     "mergeEntities": true
                 }
             }
+        },
+        {
+            "module": "intellij.python.sourceRoots"
+        },
+        {
+            "module": "intellij.python.navigation"
+        },
+        {
+            "module": "intellij.python.spellchecker"
+        },
+        {
+            "module": "intellij.python.testing.codeInsight"
+        },
+        {
+            "module": "intellij.python.console"
         },
         {
             "module": "intellij.python.django.common"
@@ -248,33 +254,7 @@
             "module": "intellij.python.community.communityOnly"
         },
         {
-            "destination": "lib/python-ce.jar",
-            "recipe": {
-                "sources": [
-                    {
-                        "input": "descriptor:intellij.python.community.plugin",
-                        "kind": "file",
-                        "filter": "none",
-                        "entry": "META-INF/plugin.xml",
-                        "options": [
-                            "patch"
-                        ]
-                    },
-                    {
-                        "input": "intellij.python.community.plugin",
-                        "kind": "module",
-                        "filter": "module-v1"
-                    },
-                    {
-                        "input": "intellij.commandInterface",
-                        "kind": "module",
-                        "filter": "module-v1"
-                    }
-                ],
-                "writer": {
-                    "mergeEntities": true
-                }
-            }
+            "module": "intellij.commandInterface"
         },
         {
             "module": "intellij.python.community.plugin.impl"
@@ -293,6 +273,12 @@
         },
         {
             "module": "intellij.python.langInjection"
+        },
+        {
+            "module": "intellij.python.testAssertions"
+        },
+        {
+            "module": "intellij.python.devkit"
         },
         {
             "module": "intellij.python.markdown"
@@ -342,15 +328,6 @@
             "module": "intellij.python.lsp.impl.frontend"
         },
         {
-            "module": "intellij.python.typeEngine"
-        },
-        {
-            "module": "intellij.python.typeEngine.common"
-        },
-        {
-            "module": "intellij.python.typeEngine.frontend"
-        },
-        {
             "module": "intellij.python.ty"
         },
         {
@@ -361,9 +338,6 @@
         },
         {
             "module": "intellij.python.pyright"
-        },
-        {
-            "module": "intellij.python.zuban"
         },
         {
             "destination": "lib/modules/intellij.libraries.jsr305.jar",
@@ -451,6 +425,30 @@
             }
         },
         {
+            "destination": "lib/python-ce.jar",
+            "recipe": {
+                "sources": [
+                    {
+                        "input": "descriptor:intellij.python.community.plugin",
+                        "kind": "file",
+                        "filter": "none",
+                        "entry": "META-INF/plugin.xml",
+                        "options": [
+                            "patch"
+                        ]
+                    },
+                    {
+                        "input": "intellij.python.community.plugin",
+                        "kind": "module",
+                        "filter": "module-v1"
+                    }
+                ],
+                "writer": {
+                    "mergeEntities": true
+                }
+            }
+        },
+        {
             "destination": "helpers",
             "inputs": [
                 "module-resource:resource-generator:0:0:source"
@@ -459,9 +457,17 @@
             "classPath": false
         },
         {
+            "destination": "bundledPyiStubs",
+            "inputs": [
+                "module-resource:resource-generator:1:0:source"
+            ],
+            "kind": "tree",
+            "classPath": false
+        },
+        {
             "destination": "pyrefly/license",
             "inputs": [
-                "layout-source:resource-generator:1:0"
+                "layout-source:resource-generator:2:0"
             ],
             "kind": "tree",
             "classPath": false

@@ -11,14 +11,14 @@ import com.intellij.python.sdk.backend.detectPythonEnvironment
 import com.intellij.python.sdk.backend.PySdkBundle.message
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil.isPythonSdk
 import com.jetbrains.python.sdk.legacy.PythonSdkUtil.isRemote
-import com.intellij.python.sdk.backend.pythonInterpreter
+import com.intellij.python.sdk.backend.pythonInterpreterResult
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
 private val PYTHON_ENVIRONMENT_RESULT_KEY = Key.create<PyResult<PythonEnvironment>>("PYTHON_ENVIRONMENT_RESULT")
 
 /**
- * Internal cache primitive backing [PythonInterpreter]; call [pythonInterpreter] from outside this file.
+ * Internal cache primitive backing [PythonInterpreter]; call [pythonInterpreterResult] from outside this file.
  *
  * Detects the [PythonEnvironment] from the file system layout around this SDK's home path and
  * stores the result in the SDK's [UserData][com.intellij.openapi.util.UserDataHolder]. Performs
@@ -53,4 +53,19 @@ internal fun Sdk.enrichLocalPythonSdkWithHomeInfo(forceRefresh: Boolean = false)
   return result.also {
     putUserData(PYTHON_ENVIRONMENT_RESULT_KEY, it)
   }
+}
+
+/**
+ * The last result that [enrichLocalPythonSdkWithHomeInfo] stored for this SDK, or `null` when it stored none.
+ *
+ * Reads no file, so any thread can call it.
+ */
+internal fun Sdk.cachedPythonEnvironmentResult(): PyResult<PythonEnvironment>? = getUserData(PYTHON_ENVIRONMENT_RESULT_KEY)
+
+/**
+ * Stores [result] as the detection of this SDK, see [enrichLocalPythonSdkWithHomeInfo], for an SDK whose environment its
+ * creator has just detected. The interpreter of the SDK then reads it and does not detect again.
+ */
+internal fun Sdk.cachePythonEnvironmentResult(result: PyResult<PythonEnvironment>) {
+  putUserData(PYTHON_ENVIRONMENT_RESULT_KEY, result)
 }

@@ -1,0 +1,61 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//build:tests-options.bzl", "jps_test")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+jps_test(
+    name = "tests_test",
+    tags = ["gradle-integration-tests"],
+    runtime_deps = [":tests_test_lib"],
+)
+### skip generation section `test intellij.gradle.java.coverage.tests`
+
+### auto-generated section `build intellij.gradle.java.coverage.tests` start
+jvm_library(
+    name = "tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "test/**/*.kt",
+            "test/**/*.java",
+            "test/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = ["//plugins/gradle/java/coverage"],
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/gradle/java/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+    ],
+    deps = [
+        # do not sort,
+        "//plugins/gradle/java",
+        "//plugins/gradle/testFramework",
+        "//plugins/coverage",
+        "//plugins/coverage-common:coverage",
+        "//platform/execution",
+        "//platform/external-system-impl:externalSystem-impl",
+        "//platform/ide-core",
+        "//platform/smRunner",
+        "//platform/testRunner",
+        "//platform/core-api:core",
+        "//platform/util",
+        "//platform/testFramework",
+        "//libraries/assertj-core",
+        "//libraries/junit6",
+        "@lib//:kotlin-stdlib",
+        "//plugins/gradle/java/testFramework",
+        "//libraries/junit6-params",
+    ],
+)
+### auto-generated section `build intellij.gradle.java.coverage.tests` end
+
+### auto-generated section `iml intellij.gradle.java.coverage.tests` start
+jps_module(
+    name = "intellij.gradle.java.coverage.tests",
+    resources = False,
+    target = "tests_test_lib",
+)
+### auto-generated section `iml intellij.gradle.java.coverage.tests` end

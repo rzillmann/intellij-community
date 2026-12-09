@@ -17,9 +17,11 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import org.jetbrains.jewel.e2e.PopupScenarios
+import org.jetbrains.jewel.e2e.ScrollbarScenarios
 import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.foundation.JewelFlags
 import org.jetbrains.jewel.intui.standalone.awaitWindow
+import org.jetbrains.jewel.intui.standalone.stopApplicationWindow
 import org.jetbrains.jewel.intui.standalone.styling.default
 import org.jetbrains.jewel.intui.standalone.styling.macOs
 import org.jetbrains.jewel.intui.standalone.theme.IntUiTheme
@@ -49,6 +51,7 @@ class StandaloneShowcaseE2ETest {
             val automator =
                 SpectreShowcaseAutomator(ComposeAutomator.inProcess(RobotDriver.synthetic(app.awaitWindow())))
             PopupScenarios.runAll(automator, failures)
+            ScrollbarScenarios.runAll(automator, failures)
         } finally {
             app.stop()
         }
@@ -61,21 +64,24 @@ class StandaloneShowcaseE2ETest {
 private class ShowcaseApplication {
     private val exitApplication = AtomicReference<(() -> Unit)?>(null)
     private val window = AtomicReference<ComposeWindow?>(null)
+    private val appThread = AtomicReference<Thread?>(null)
 
     fun start() {
-        thread(name = "spectre-showcase-window", isDaemon = true) {
-            application(exitProcessOnExit = false) {
-                exitApplication.set(::exitApplication)
-                JewelWindow(onCloseRequest = ::exitApplication, title = "Jewel showcase") {
-                    this@ShowcaseApplication.window.compareAndSet(null, window)
-                    IntUiTheme { Showcase() }
+        val startedThread =
+            thread(name = "spectre-showcase-window", isDaemon = true) {
+                application(exitProcessOnExit = false) {
+                    exitApplication.set(::exitApplication)
+                    JewelWindow(onCloseRequest = ::exitApplication, title = "Jewel showcase") {
+                        this@ShowcaseApplication.window.compareAndSet(null, window)
+                        IntUiTheme { Showcase() }
+                    }
                 }
             }
-        }
+        appThread.set(startedThread)
     }
 
     fun stop() {
-        exitApplication.get()?.invoke()
+        stopApplicationWindow(exitApplication, window, appThread)
     }
 
     suspend fun awaitWindow(): ComposeWindow = window.awaitWindow()
@@ -92,9 +98,9 @@ private fun Showcase() {
         viewModel = viewModel,
         toolbarButtonMetrics =
             IconButtonMetrics(
-                minSize = DpSize(24.dp, 24.dp),
-                cornerSize = CornerSize(4.dp),
-                padding = PaddingValues(2.dp),
+                minSize = DpSize(40.dp, 40.dp),
+                cornerSize = CornerSize(6.dp),
+                padding = PaddingValues(5.dp),
                 borderWidth = 0.dp,
             ),
     )

@@ -26,6 +26,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.Weighted
 import com.intellij.openapi.wm.IdeFocusManager
+import com.intellij.openapi.wm.IdeGlassPane
 import com.intellij.openapi.wm.IdeGlassPaneUtil
 import com.intellij.platform.diagnostic.telemetry.impl.span
 import com.intellij.platform.ide.bootstrap.hasSplash
@@ -34,7 +35,9 @@ import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjec
 import com.intellij.ui.ClientProperty
 import com.intellij.ui.ComponentUtil
 import com.intellij.util.AwaitCancellationAndInvoke
+import com.intellij.util.StartupUiGate
 import com.intellij.util.awaitCancellationAndInvoke
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.AnimatedIcon
 import com.intellij.util.ui.AsyncProcessIcon
 import com.intellij.util.ui.EdtInvocationManager
@@ -75,6 +78,7 @@ import javax.swing.JSeparator
 import javax.swing.JWindow
 import javax.swing.SwingUtilities
 import javax.swing.text.html.HTMLEditorKit
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
 class IdeGlassPaneImpl : JComponent, IdeGlassPaneEx, IdeEventQueue.NonLockedEventDispatcher {
@@ -90,6 +94,7 @@ class IdeGlassPaneImpl : JComponent, IdeGlassPaneEx, IdeEventQueue.NonLockedEven
   private val namedPainters = HashMap<String, PainterHelper>()
   private var isPreprocessorActive = false
   private val listenerToCursor = LinkedHashMap<Any, Cursor>()
+  private val cursorOverride = GlassPaneCursorOverride(this, ::applyActivationState)
   private var lastCursorComponent: Component? = null
   private var lastOriginalCursor: Cursor? = null
   private var prevPressEvent: MouseEvent? = null
@@ -131,26 +136,42 @@ class IdeGlassPaneImpl : JComponent, IdeGlassPaneEx, IdeEventQueue.NonLockedEven
       FUSProjectHotStartUpMeasurer.reportFrameBecameInteractive()
     }
     else {
+      if (!StartupUiGate.isReady) {
+        (pane as? IdeRootPane)?.holdStartupPaint()
+      }
       trackFrameInteractiveWaiting(loadingState, coroutineScope)
+      val startUpContextElementToPass = FUSProjectHotStartUpMeasurer.getStartUpContextElementToPass() ?: EmptyCoroutineContext
+      reportFrameInteractiveOnLoadingDone(loadingState, coroutineScope, startUpContextElementToPass)
       if (hasSplash()) {
         loadingState.done.invokeOnCompletion {
-          FUSProjectHotStartUpMeasurer.reportFrameBecameInteractive()
-          val startUpContextElementToPass = FUSProjectHotStartUpMeasurer.getStartUpContextElementToPass() ?: EmptyCoroutineContext
           coroutineScope.launch(RawSwingDispatcher + startUpContextElementToPass + CoroutineName("hide splash")) {
             span("hide splash") {
               hideSplash()
             }
+            (pane as? IdeRootPane)?.releaseStartupPaint()
           }
         }
       }
       else {
         hideSplash()
         loadingIndicator = IdePaneLoadingLayer(pane = this, loadingState, coroutineScope = coroutineScope) {
-          FUSProjectHotStartUpMeasurer.reportFrameBecameInteractive()
           loadingIndicator = null
+          (pane as? IdeRootPane)?.releaseStartupPaint()
           applyActivationState()
         }
         applyActivationState()
+      }
+    }
+  }
+
+  /**
+   * Reports the frame as interactive as soon as [loadingState] ends: the glass pane passes the input from that moment,
+   * before the EDT removes the loading layer or the splash.
+   */
+  private fun reportFrameInteractiveOnLoadingDone(loadingState: FrameLoadingState, coroutineScope: CoroutineScope, startUpContextElement: CoroutineContext) {
+    loadingState.done.invokeOnCompletion {
+      coroutineScope.launch(Dispatchers.IO + startUpContextElement + CoroutineName("frame interactive reporting")) {
+        FUSProjectHotStartUpMeasurer.reportFrameBecameInteractive()
       }
     }
   }
@@ -274,7 +295,7 @@ class IdeGlassPaneImpl : JComponent, IdeGlassPaneEx, IdeEventQueue.NonLockedEven
         dispatched = target is DnDAware && dispatchForDnDAware(event, point, target)
       }
     }
-    if (isVisible && componentCount == 0) {
+    if (isVisible && componentCount == 0 && !cursorOverride.isActive) {
       var cursorSet = false
       if (meComponent != null) {
         val parent = pane.contentPane.parent
@@ -462,6 +483,17 @@ class IdeGlassPaneImpl : JComponent, IdeGlassPaneEx, IdeEventQueue.NonLockedEven
     }
   }
 
+  /**
+   * While an override is active, the pane is visible and enabled, so the AWT cursor lookup stops at the pane.
+   * The override also sets the cursor of the window of the pane.
+   * A cursor lookup that finds no component at the pointer uses the cursor of the window.
+   */
+  @ApiStatus.Internal
+  @RequiresEdt
+  override fun setCursorOverride(cursor: Cursor?, requestor: Any) {
+    cursorOverride.set(cursor, requestor)
+  }
+
   override fun addMousePreprocessor(listener: MouseListener, parent: Disposable) {
     doAddListener(listener, parent)
   }
@@ -512,7 +544,7 @@ class IdeGlassPaneImpl : JComponent, IdeGlassPaneEx, IdeEventQueue.NonLockedEven
 
   private fun applyActivationState() {
     val wasVisible = isVisible
-    val hasWork = loadingIndicator != null || painters.hasPainters() || componentCount > 0
+    val hasWork = loadingIndicator != null || painters.hasPainters() || componentCount > 0 || cursorOverride.isActive
     if (wasVisible != hasWork) {
       isVisible = hasWork
     }
@@ -648,8 +680,114 @@ private class IdePaneLoadingLayer(
   }
 }
 
+/**
+ * The cursor override of a glass pane, see [IdeGlassPane.setCursorOverride].
+ *
+ * Debug logging shows each change of a request and each cursor change.
+ * Trace logging adds the stack trace of the call to each message.
+ *
+ * @param updateVisibility shows or hides the pane; the pane must be visible while [isActive] is `true`
+ */
+private class GlassPaneCursorOverride(private val glassPane: JComponent, private val updateVisibility: () -> Unit) {
+  private val requests = LinkedHashMap<Any, Cursor>()
+  private var paneCursorBefore: Cursor? = null
+  private var paneEnabledBefore = false
+  private var window: Window? = null
+  private var windowCursorBefore: Cursor? = null
+
+  val isActive: Boolean
+    get() = requests.isNotEmpty()
+
+  fun set(cursor: Cursor?, requestor: Any) {
+    val wasActive = isActive
+    val previousCursor = requests.remove(requestor)
+    if (cursor != null) {
+      requests.put(requestor, cursor)
+    }
+    log {
+      when {
+        previousCursor == null && cursor == null -> "No request of $requestor to remove"
+        previousCursor == null -> "Added the request of $requestor: ${cursorName(cursor)}, ${requests.size} request(s) now"
+        cursor == null -> "Removed the request of $requestor: ${cursorName(previousCursor)}, ${requests.size} request(s) left"
+        else -> "Replaced the request of $requestor: ${cursorName(previousCursor)} -> ${cursorName(cursor)}"
+      }
+    }
+    val activeCursor = requests.values.lastOrNull()
+    if (activeCursor != null) {
+      if (!wasActive) {
+        start()
+      }
+      log { "Setting the cursor ${cursorName(activeCursor)} on the pane and on ${describe(window)}" }
+      UIUtil.setCursor(glassPane, activeCursor)
+      window?.let { UIUtil.setCursor(it, activeCursor) }
+      updateVisibility()
+    }
+    else if (wasActive) {
+      updateVisibility()
+      stop()
+    }
+  }
+
+  private fun start() {
+    paneCursorBefore = ownCursor(glassPane)
+    paneEnabledBefore = glassPane.isEnabled
+    glassPane.isEnabled = true
+    val window = SwingUtilities.getWindowAncestor(glassPane)
+    this.window = window
+    windowCursorBefore = window?.let { ownCursor(it) }
+    log {
+      "Started the override: the pane cursor was ${cursorName(paneCursorBefore)}, the pane was enabled: $paneEnabledBefore, " +
+      "the cursor of ${describe(window)} was ${cursorName(windowCursorBefore)}"
+    }
+  }
+
+  private fun stop() {
+    log {
+      "Stopping the override: restoring the pane cursor ${cursorName(paneCursorBefore)}, the pane enabled state $paneEnabledBefore, " +
+      "the cursor ${cursorName(windowCursorBefore)} of ${describe(window)}"
+    }
+    glassPane.isEnabled = paneEnabledBefore
+    UIUtil.setCursor(glassPane, paneCursorBefore)
+    window?.let { UIUtil.setCursor(it, windowCursorBefore) }
+    paneCursorBefore = null
+    window = null
+    windowCursorBefore = null
+  }
+
+  private fun ownCursor(component: Component): Cursor? = if (component.isCursorSet) component.cursor else null
+
+  private inline fun log(message: () -> String) {
+    if (LOG.isTraceEnabled) {
+      LOG.trace(Throwable("$this: ${message()}"))
+    }
+    else if (LOG.isDebugEnabled) {
+      LOG.debug("$this: ${message()}")
+    }
+  }
+
+  override fun toString(): String =
+    "The cursor override of the glass pane @${System.identityHashCode(glassPane)} in ${describe(SwingUtilities.getWindowAncestor(glassPane))}"
+
+  private companion object {
+    val LOG = logger<GlassPaneCursorOverride>()
+
+    fun cursorName(cursor: Cursor?): String = cursor?.name ?: "inherited"
+
+    fun describe(component: Component?): String =
+      if (component == null) "no window" else "${component.javaClass.name}@${System.identityHashCode(component)}"
+  }
+}
+
 internal interface FrameLoadingState {
   val done: Job
+
+  /**
+   * Completes when the first fill of the main menu may run.
+   * The fill of a welcome-experience frame waits until the frame content paints: its EDT part takes the write-intent lock,
+   * and the lock waits for the background write actions of the project pre-init while it holds the EDT.
+   * The toolbar of a custom frame header waits for the same permit, see `MainToolbar.initInHeader`.
+   */
+  val mainMenuFillPermit: Job
 }
 
 @OptIn(AwaitCancellationAndInvoke::class)

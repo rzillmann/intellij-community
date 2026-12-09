@@ -53,8 +53,6 @@ import com.intellij.openapi.vfs.newvfs.persistent.PersistentFSImpl
 import com.intellij.platform.ide.bootstrap.callAppInitialized
 import com.intellij.platform.ide.bootstrap.getAppInitializedListeners
 import com.intellij.platform.ide.bootstrap.initConfigurationStore
-import com.intellij.platform.ide.bootstrap.kernel.startClientKernel
-import com.intellij.platform.ide.bootstrap.kernel.startServerKernel
 import com.intellij.platform.ide.bootstrap.preloadCriticalServices
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
@@ -62,20 +60,19 @@ import com.intellij.psi.impl.DocumentCommitProcessor
 import com.intellij.psi.impl.DocumentCommitThread
 import com.intellij.psi.impl.PsiManagerEx
 import com.intellij.psi.stubs.StubIndex
-import com.intellij.psi.stubs.StubIndexImpl
+import com.intellij.psi.stubs.StubIndexEx
 import com.intellij.testFramework.LeakHunter
 import com.intellij.testFramework.UITestUtil
 import com.intellij.testFramework.dispatchAllEventsInIdeEventQueue
 import com.intellij.testFramework.runInEdtAndWait
 import com.intellij.ui.UiInterceptors
-import com.intellij.util.PlatformUtils
 import com.intellij.util.SystemProperties
 import com.intellij.util.WalkingState
 import com.intellij.util.concurrency.AppScheduledExecutorService
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.indexing.FileBasedIndex
-import com.intellij.util.indexing.FileBasedIndexImpl
+import com.intellij.util.indexing.FileBasedIndexEx
 import com.intellij.util.ref.IgnoredTraverseEntry
 import com.intellij.util.ui.EDT
 import com.intellij.util.ui.EdtInvocationManager
@@ -95,6 +92,7 @@ import org.jetbrains.annotations.TestOnly
 import sun.awt.AWTAutoShutdown
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.jvm.internal.CoroutineDumpState
 
 private var appInitResult: Result<Unit>? = null
@@ -102,6 +100,23 @@ const val LEAKED_PROJECTS: String = "leakedProjects"
 
 val isApplicationInitialized: Boolean
   get() = appInitResult?.isSuccess == true
+
+/**
+ * The system property that `FailedTestRerun` of `intellij.tools.testsBootstrap` sets to `true` while a later test plan of
+ * this JVM runs the failed tests again. See [isTestRerunPending].
+ */
+@TestOnly
+@Internal
+const val TEST_RERUN_PENDING_PROPERTY: String = "intellij.build.test.rerunPending"
+
+/**
+ * Whether a later test plan of this JVM runs the failed tests again. Then the end of the current test plan keeps the test
+ * application and skips the checks of the suite end, and the end of the rerun runs them. The JVM starts the test
+ * application only once, so the rerun needs the application of the first plan.
+ */
+@TestOnly
+@Internal
+fun isTestRerunPending(): Boolean = System.getProperty(TEST_RERUN_PENDING_PROPERTY).toBoolean()
 
 @TestOnly
 @Internal
@@ -155,7 +170,6 @@ ${dumpCoroutines(stripDump = false)}
   loadAppInUnitTestMode(isHeadless)
 }
 
-@OptIn(DelicateCoroutinesApi::class)
 @TestOnly
 private fun loadAppInUnitTestMode(isHeadless: Boolean) {
   val loadedModuleFuture = PluginManagerCore.initPluginFuture
@@ -167,15 +181,6 @@ private fun loadAppInUnitTestMode(isHeadless: Boolean) {
     AWTAutoShutdown.getInstance().notifyThreadBusy(awtBusyThread)
   }
 
-  val kernelStarted = runBlocking {
-    if (PlatformUtils.isJetBrainsClient()) {
-      startClientKernel(GlobalScope)
-    }
-    else {
-      startServerKernel(GlobalScope)
-    }
-  }
-
   val alreadyPreExistingApplication = ApplicationManager.getApplication() as? ApplicationImpl
   if (alreadyPreExistingApplication != null) {
     assert(alreadyPreExistingApplication.isUnitTestMode) {
@@ -183,7 +188,7 @@ private fun loadAppInUnitTestMode(isHeadless: Boolean) {
     }
   }
 
-  val app = alreadyPreExistingApplication ?: ApplicationImpl(kernelStarted.coroutineContext, isHeadless)
+  val app = alreadyPreExistingApplication ?: ApplicationImpl(EmptyCoroutineContext, isHeadless)
   Disposer.register(app) {
     AWTAutoShutdown.getInstance().notifyThreadFree(awtBusyThread)
   }
@@ -204,6 +209,10 @@ private fun loadAppInUnitTestMode(isHeadless: Boolean) {
       // 40 seconds - tests maybe executed on cloud agents where I/O is very slow
       val timeout = System.getProperty("intellij.testFramework.modules.timeout.seconds", "40").toLong()
       val pluginSet = loadedModuleFuture.asCompletableFuture().get(timeout, TimeUnit.SECONDS)
+      checkNotNull(pluginSet.findEnabledPlugin(PluginManagerCore.CORE_ID)) {
+        "The test application found no core plugin descriptor on the classpath. " +
+        "Give the test module `intellij.platform.monolith.main` and `intellij.idea.community.customization` with the RUNTIME scope."
+      }
       app.registerComponents(descriptors = pluginSet.sequenceResolvedSortedDescriptorsForRegistration(), app = app)
 
       val task = suspend {
@@ -391,7 +400,7 @@ fun Application.cleanupApplicationCaches() {
       PsiManagerEx.getInstanceEx(defaultProject).cleanupForNextTest()
     }
   }
-  (serviceIfCreated<FileBasedIndex>() as? FileBasedIndexImpl)?.cleanupForNextTest()
+  (serviceIfCreated<FileBasedIndex>() as? FileBasedIndexEx)?.cleanupForNextTest()
   if (serviceIfCreated<VirtualFileManager>() != null) {
     val localFileSystem = LocalFileSystem.getInstance()
     runInEdtAndWait {
@@ -423,18 +432,18 @@ fun assertNonDefaultProjectsAreNotLeaked(ignoredTraverseEntries : List<IgnoredTr
 }
 
 @TestOnly
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 fun waitForAppLeakingThreads(application: Application, timeout: Long, timeUnit: TimeUnit) {
   require(!application.isDisposed)
   ThreadingAssertions.assertEventDispatchThread()
-  val index = application.serviceIfCreated<FileBasedIndex>() as? FileBasedIndexImpl
-  index?.changedFilesCollector?.waitForVfsEventsExecuted(timeout, timeUnit) {
+  val index = application.serviceIfCreated<FileBasedIndex>() as? FileBasedIndexEx
+  index?.waitForVfsEventsExecuted(timeout, timeUnit) {
     dispatchAllEventsInIdeEventQueue()
   }
 
   waitForAllDocumentsCommitted(timeout, timeUnit)
 
-  val stubIndex = application.serviceIfCreated<StubIndex>() as? StubIndexImpl
+  val stubIndex = application.serviceIfCreated<StubIndex>() as? StubIndexEx
   stubIndex?.waitUntilStubIndexedInitialized()
 
   while (RefreshQueue.getInstance() != null && (RefreshQueueImpl.isRefreshInProgress || RefreshQueueImpl.isEventProcessingInProgress)) {
@@ -444,7 +453,7 @@ fun waitForAppLeakingThreads(application: Application, timeout: Long, timeUnit: 
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 @TestOnly
 fun waitForAllDocumentsCommitted(timeout: Long, timeUnit: TimeUnit) {
   val documentCommitThread = serviceIfCreated<DocumentCommitProcessor>() as? DocumentCommitThread

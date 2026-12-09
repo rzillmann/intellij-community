@@ -4,6 +4,7 @@ package com.intellij.openapi.projectRoots.impl.jdkDownloader
 import com.intellij.execution.wsl.WslPath
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectBundle
 import com.intellij.openapi.projectRoots.ProjectJdkTable
@@ -14,6 +15,7 @@ import com.intellij.openapi.roots.ui.configuration.projectRoot.SdkDownloadTask
 import com.intellij.openapi.roots.ui.configuration.projectRoot.SdkDownloadTracker
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.use
 import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.toEelApi
@@ -25,6 +27,10 @@ import org.jetbrains.annotations.ApiStatus
 import java.io.IOException
 import java.nio.file.Path
 import kotlin.coroutines.resume
+
+private val LOG = logger<JdkDownloadUtil>()
+
+private fun Sdk.describe(): String = "'$name' (home: $homePath, id: ${System.identityHashCode(this)})"
 
 @ApiStatus.Internal
 object JdkDownloadUtil {
@@ -65,18 +71,35 @@ object JdkDownloadUtil {
   }
 
   @ApiStatus.Internal
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun createDownloadSdkInternal(sdkType: SdkType, sdkDownloadTask: SdkDownloadTask): Sdk {
     val sdkTable = ProjectJdkTable.getInstance()
     val sdks = sdkTable.allJdks.asList()
+    val tracker = SdkDownloadTracker.getInstance()
+    val downloadingSdk = sdks.firstOrNull { sdk ->
+      sdk.sdkType == sdkType &&
+      tracker.isDownloading(sdk) &&
+      sdk.homePath?.let { FileUtil.pathsEqual(it, sdkDownloadTask.plannedHomeDir) } == true
+    }
+    if (downloadingSdk != null) return downloadingSdk
+
     val sdk = ProjectSdksModel.createDownloadSdkInternal(sdkType, sdkDownloadTask, sdks)
     sdkTable.addJdk(sdk)
     return sdk
   }
 
-  @Deprecated(message = "Use #downloadSdk(Project?, Sdk) for proper background progress", replaceWith = ReplaceWith("downloadSdk(project, sdk)"))
-  suspend fun downloadSdk(sdk: Sdk): Boolean {
-    return downloadSdk(null, sdk)
+  @ApiStatus.Internal
+  @RequiresWriteLock
+  fun findOrCreateDownloadSdkInternal(sdkType: SdkType, sdkDownloadTask: SdkDownloadTask): Sdk {
+    val installedJavaHome = (sdkDownloadTask as? JdkDownloadTask)?.let {
+      JdkInstaller.getInstance().findInstalledJavaHome(it.jdkItem, it.request.installDir)
+    }
+    val registeredSdk = installedJavaHome?.let { home ->
+      ProjectJdkTable.getInstance().allJdks.firstOrNull { sdk ->
+        sdk.sdkType == sdkType && sdk.homePath?.let { FileUtil.pathsEqual(it, home.toString()) } == true
+      }
+    }
+    return registeredSdk ?: createDownloadSdkInternal(sdkType, sdkDownloadTask)
   }
 
   suspend fun downloadSdk(project: Project?, sdk: Sdk): Boolean {
@@ -89,6 +112,7 @@ object JdkDownloadUtil {
             continuation.resume(it)
           }
           if (!registered) {
+            LOG.info("No pending download to wait for the SDK ${sdk.describe()}")
             continuation.resume(false)
           }
         }

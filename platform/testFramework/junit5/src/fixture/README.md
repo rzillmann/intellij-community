@@ -240,7 +240,7 @@ Use this when the test will set up modules and roots manually after opening the 
 
 Representative usage:
 
-- `community/plugins/devkit/intellij.devkit.workspaceModel/tests/testSrc/AbstractEntityCodeGenTest.kt`
+- `community/plugins/devkit/intellij.devkit.workspaceModel/tests/testFramework/src/com/intellij/devkit/workspaceModel/AbstractEntityCodeGenTest.kt`
 
 ### Run Configurators During Open
 
@@ -352,8 +352,6 @@ Confirmed usages:
 
 - Python default bootstrap:
   `community/python/junit5Tests-framework/src/com/intellij/python/junit5Tests/framework/PyDefaultTestApplication.kt`
-- Python typing conformance tests:
-  `python/junit5Tests/tests/com/intellij/python/junit5Tests/env/tests/PyTypingConformanceTest.kt`
 
 Rule of thumb:
 
@@ -443,9 +441,7 @@ Confirmed patterns:
 Representative usages:
 
 - community-root-relative path:
-  `community/plugins/devkit/intellij.devkit.workspaceModel/tests/testSrc/AbstractEntityCodeGenTest.kt`
-- repository home via test class:
-  `python/junit5Tests/tests/com/intellij/python/junit5Tests/env/tests/PyTypingConformanceTest.kt`
+  `community/plugins/devkit/intellij.devkit.workspaceModel/tests/testFramework/src/com/intellij/devkit/workspaceModel/AbstractEntityCodeGenTest.kt`
 
 Typical examples:
 
@@ -523,7 +519,6 @@ private val pyModule = project.moduleFixture(moduleType = PyNames.PYTHON_MODULE_
 Representative usages:
 
 - `community/python/testSrc/com/intellij/python/junit5Tests/unit/PyInterpreterInspectionTest.kt`
-- `python/junit5Tests/tests/com/intellij/python/junit5Tests/env/tests/PyTypingConformanceTest.kt`
 
 ### `moduleFixture(pathFixture, addPathToSourceRoot, moduleTypeId)`
 
@@ -562,7 +557,6 @@ Representative usages:
 
 - simple root: `community/platform/testFramework/junit5/test/showcase/JUnit5PsiFileFixtureTest.kt`
 - project base dir as source root: `community/python/testSrc/com/intellij/python/junit5Tests/unit/PyInterpreterInspectionTest.kt`
-- large testdata tree copied into project root: `python/junit5Tests/tests/com/intellij/python/junit5Tests/env/tests/PyTypingConformanceTest.kt`
 
 ### `pathInProjectFixture(...)`
 
@@ -756,7 +750,7 @@ For actual compilation, the confirmed test utility is `CompilerTester`.
 Confirmed references:
 
 - implementation: `community/java/testFramework/src/com/intellij/testFramework/CompilerTester.java`
-- compile helper around a project scope: `community/platform/external-system-impl/testSrc/com/intellij/openapi/externalSystem/test/JavaCompileTestUtil.kt`
+- compile helper around a project scope: `../../../../../java/testFramework/src/com/intellij/testFramework/JavaCompileTestUtil.kt`
 - project-level compile preserving existing model/output: `community/plugins/devkit/devkit-java-tests/testSrc/org/jetbrains/idea/devkit/build/RuntimeModuleRepositoryCompilationTest.kt`
 
 Important behavior from `CompilerTester` implementation:
@@ -814,7 +808,7 @@ This exact combination is derived from confirmed pieces:
 
 If you want a ready-made helper for asserting compilation errors over a compile scope, use the pattern from:
 
-- `community/platform/external-system-impl/testSrc/com/intellij/openapi/externalSystem/test/JavaCompileTestUtil.kt`
+- `../../../../../java/testFramework/src/com/intellij/testFramework/JavaCompileTestUtil.kt`
 
 ### Pattern C: Python Venv And SDK Fixtures
 
@@ -829,12 +823,8 @@ Typical pattern:
 
 ```kotlin
 private val tempPath = tempPathFixture()
-private val module = projectFixture().moduleFixture(tempPath, addPathToSourceRoot = true)
-private val venv = pySdkFixture().pyVenvFixture(
-  where = tempPath,
-  addToSdkTable = true,
-  moduleFixture = module,
-)
+private val pyProject = projectFixture().pyModuleFixture(tempPath, addPathToSourceRoot = true).pyProjectFixture()
+private val venv = pyEnvironmentFixture().pyVenvFixture(where = tempPath, pyProjectFixture = pyProject)
 ```
 
 ## `multiverseProjectFixture(...)`
@@ -984,7 +974,7 @@ Reference:
 Python uses the same core fixtures plus:
 
 - `@PyEnvTestCase`
-- `pySdkFixture()`
+- `pyEnvironmentFixture()`, `pyInterpreterFixture()`
 - `pyVenvFixture(...)`
 - local helper extensions for nested file creation and project bootstrap
 
@@ -1029,7 +1019,7 @@ Representative references:
 
 - `community/platform/testFramework/junit5/eel/src/fixture/fixtures.kt`
 - `community/platform/testFramework/junit5/eel/test/showcase/EelProjectShowcase.kt`
-- `community/platform/testFramework/junit5/eel/test/params/api/TestApplicationWithEel.kt`
+- `community/platform/testFramework/junit5/eel/src/params/api/TestApplicationWithEel.kt`
 
 ## How To Choose The Right Setup
 
@@ -1105,7 +1095,6 @@ Cross-language and subsystem examples:
 - Java: `community/java/java-tests/testSrc/com/siyeh/ig/migration/ForCanBeForeachInspectionTest.java`
 - Java with multiverse plus manual JDK: `community/java/java-tests/testSrc/com/intellij/java/psi/resolve/MultiverseSdkResolveTest.kt`
 - Python env: `community/python/testSrc/com/intellij/python/junit5Tests/env/venv/showCase/PyEnvWithVenvShowCaseTest.kt`
-- Python large source-tree bootstrap: `python/junit5Tests/tests/com/intellij/python/junit5Tests/env/tests/PyTypingConformanceTest.kt`
 - JS debugger wrapper: `plugins/JavaScriptDebugger/testSrc/testFramework/junit5/projectFixtures.kt`
 - EEL-backed project: `community/platform/testFramework/junit5/eel/test/showcase/EelProjectShowcase.kt`
 - LSP plus code insight: `platform/lsp-impl/tests/testSrc/LspClientTest.kt`

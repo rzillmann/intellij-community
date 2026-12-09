@@ -29,6 +29,8 @@
     <module name="intellij.platform.projectModel.impl"/>
     <module name="intellij.platform.remote.core"/>
     <module name="intellij.platform.rpc.backend"/>
+    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.util.annotations"/>
     <module name="intellij.platform.util.ex"/>
     <module name="intellij.platform.util.ui"/>
     <module name="intellij.platform.workspace.jps"/>
@@ -39,6 +41,7 @@
     <module name="intellij.python.community.execService.python"/>
     <module name="intellij.python.community.helpersLocator"/>
     <module name="intellij.python.community.services.shared"/>
+    <module name="intellij.python.parser"/>
     <module name="intellij.python.pytools.backend"/>
     <module name="intellij.python.pytools.common"/>
     <module name="intellij.python.requirements.backend"/>
@@ -53,6 +56,9 @@
     <extensionPoint qualifiedName="Pythonid.projectSdkConfigurationExtension"
                     interface="com.jetbrains.python.sdk.configuration.PyProjectSdkConfigurationExtension"
                     dynamic="true"/>
+    <extensionPoint qualifiedName="Pythonid.pythonSdkReadOnlyProvider"
+                    interface="com.jetbrains.python.sdk.readOnly.PythonSdkReadOnlyProvider"
+                    dynamic="true"/>
     <!-- Experimental sdk EP, avoid using it -->
     <extensionPoint qualifiedName="Pythonid.pySdkProvider"
                     interface="com.jetbrains.python.sdk.PySdkProvider"
@@ -63,19 +69,37 @@
     <extensionPoint qualifiedName="Pythonid.evoEnvironmentProvider"
                     interface="com.intellij.python.sdk.backend.evolution.PyEvoEnvironmentProvider"
                     dynamic="true"/>
-    <extensionPoint qualifiedName="Pythonid.interpreterPresentationProvider"
-                    interface="com.intellij.python.sdk.backend.PythonInterpreterPresentationProvider"
-                    dynamic="true"/>
     <!-- The `id` names the kind of environment. It is the only place a kind is named. -->
     <extensionPoint qualifiedName="Pythonid.pythonEnvironmentProvider"
                     interface="com.intellij.python.sdk.backend.PythonEnvironmentProvider"
+                    dynamic="true"/>
+    <!-- The steps of an environment update, in their order: they run once for an environment of several projects. -->
+    <extensionPoint qualifiedName="Pythonid.environmentUpdateStep"
+                    interface="com.intellij.python.sdk.backend.PythonEnvironmentStep"
+                    dynamic="true"/>
+    <extensionPoint qualifiedName="Pythonid.interpreterRootsContributor"
+                    interface="com.intellij.python.sdk.backend.PythonInterpreterRootsContributor"
+                    dynamic="true"/>
+    <!-- The steps of an interpreter update in a project, in their order. -->
+    <extensionPoint qualifiedName="Pythonid.interpreterUpdateStep"
+                    interface="com.intellij.python.sdk.backend.PythonInterpreterUpdateStep"
                     dynamic="true"/>
     <extensionPoint qualifiedName="Pythonid.targetSupportsFilter"
                     interface="com.jetbrains.python.sdk.filter.TargetSupportsFilterExtension"
                     dynamic="true"/>
   </extensionPoints>
 
+  <applicationListeners>
+    <listener class="com.jetbrains.python.sdk.PySdkTransferredRootsListener"
+              topic="com.jetbrains.python.sdk.PythonInterpreterListener"/>
+  </applicationListeners>
+
   <extensions defaultExtensionNs="Pythonid">
+    <environmentUpdateStep id="probe" order="first" implementation="com.intellij.python.sdk.backend.PythonEnvironmentProbeStep"/>
+    <interpreterUpdateStep id="probe" order="after sdkGate" implementation="com.intellij.python.sdk.backend.PythonInterpreterFactsStep"/>
+    <interpreterRootsContributor id="skeletons" order="first" implementation="com.intellij.python.sdk.backend.PythonInterpreterSkeletonRoots"/>
+    <interpreterRootsContributor id="typeshedStdlib" order="after skeletons" implementation="com.intellij.python.sdk.backend.PythonInterpreterTypeshedStdlibRoots"/>
+    <interpreterUpdateStep id="environmentBackground" order="after probe" implementation="com.intellij.python.sdk.backend.PythonInterpreterBackgroundFactsStep"/>
     <pythonSdkFlavor implementation="com.jetbrains.python.sdk.flavors.MacPythonSdkFlavor"/>
     <pythonSdkFlavor implementation="com.jetbrains.python.sdk.flavors.UnixPythonSdkFlavor"/>
     <pythonSdkFlavor implementation="com.jetbrains.python.sdk.flavors.WinPythonSdkFlavor"/>
@@ -85,10 +109,19 @@
   </extensions>
 
   <extensions defaultExtensionNs="com.intellij">
+    <statistics.counterUsagesCollector
+      implementationClass="com.jetbrains.python.sdk.configuration.PySdkConfigurationCollector"/>
+    <workspaceModel.fileIndexContributor implementation="com.intellij.python.sdk.backend.PySitePackagesExcludeWorkspaceFileIndexContributor"/>
+    <workspaceModel.fileIndexContributor implementation="com.intellij.python.sdk.backend.PyTestEnvExcludeProjectRootContributor"/>
+    <workspaceModel.fileIndexContributor implementation="com.intellij.python.sdk.backend.PyTestEnvExcludeContentRootContributor"/>
     <applicationService serviceInterface="com.jetbrains.python.sdk.WinRegistryService"
                         serviceImplementation="com.jetbrains.python.sdk.WinRegistryServiceImpl"/>
     <applicationService serviceImplementation="com.jetbrains.python.sdk.PySdkSettings"/>
     <applicationSettings service="com.jetbrains.python.sdk.PySdkSettings"/>
+    <registryKey key="python.interpreter.library.entries"
+                 defaultValue="true"
+                 restartRequired="true"
+                 description="A module names its Python interpreter by an interpreter library entry, and the IDE reads only that entry. When it is off, a module names its interpreter by its Python SDK, as older builds do."/>
     <registryKey key="python.activate.env.reader.timeout.ms"
                  defaultValue="60000"
                  restartRequired="false"

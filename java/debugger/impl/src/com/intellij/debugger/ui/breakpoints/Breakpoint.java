@@ -418,11 +418,13 @@ public abstract class Breakpoint<P extends JavaBreakpointProperties> implements 
         TextWithImports logMessage = getLogMessage();
         ExpressionEvaluator evaluator = null;
         try {
-          SourcePosition position = ContextUtil.getSourcePosition(context);
-          PsiElement element = ContextUtil.getContextElement(context, position);
-          evaluator = DebuggerInvocationUtil.commitAndRunReadAction(myProject,
-            () -> EvaluatorCache.cacheOrGet("LogMessageEvaluator", event.request(), element, logMessage, () ->
-              createExpressionEvaluator(myProject, element, position, logMessage, this::createLogMessageCodeFragment)));
+          var preparedContext = ContextUtil.prepareContext(context);
+          evaluator = DebuggerInvocationUtil.commitAndRunReadAction(myProject, () -> {
+            PsiElement element = preparedContext.getContextElement();
+            return EvaluatorCache.cacheOrGet("LogMessageEvaluator", event.request(), element, logMessage, () ->
+              createExpressionEvaluator(myProject, element, preparedContext.getSourcePosition(), logMessage,
+                                        this::createLogMessageCodeFragment));
+          });
           Value eval = evaluator.evaluate(context);
           JavaDebuggerEvaluatorStatisticsCollector.logEvaluationResult(myProject, evaluator, true, XEvaluationOrigin.BREAKPOINT_LOG);
           buf.append(eval instanceof VoidValue ? "void" : DebuggerUtils.getValueAsString(context, eval));
@@ -493,7 +495,7 @@ public abstract class Breakpoint<P extends JavaBreakpointProperties> implements 
 
   public boolean evaluateCondition(final EvaluationContextImpl context, LocatableEvent event) throws EvaluateException {
     DebugProcessImpl debugProcess = context.getDebugProcess();
-    if (isCountFilterEnabled() && !isConditionEnabled()) {
+    if (isCountFilterEnabled() && !isCountFilterEmulated()) {
       context.getVirtualMachineProxy().suspend();
       debugProcess.getRequestsManager().deleteRequest(this);
       createRequest(debugProcess);
@@ -585,7 +587,7 @@ public abstract class Breakpoint<P extends JavaBreakpointProperties> implements 
         );
       }
     }
-    if (isCountFilterEnabled() && isConditionEnabled()) {
+    if (isCountFilterEnabled() && isCountFilterEmulated()) {
       long hitCount = ObjectUtils.notNull((Long)event.request().getProperty(HIT_COUNTER), 0L) + 1;
       event.request().putProperty(HIT_COUNTER, hitCount);
       return hitCount % getCountFilter() == 0;

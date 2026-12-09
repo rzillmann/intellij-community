@@ -2,17 +2,14 @@
 package com.intellij.python.test.env.core
 
 import com.intellij.python.sdk.backend.PIP_MANAGER
+import com.intellij.python.sdk.backend.buildTestInterpreter
+import com.intellij.python.sdk.backend.addTestInterpreter
+import com.intellij.openapi.project.Project
 import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.intellij.python.sdk.backend.pathEnvRef
 import com.intellij.python.sdk.common.PyInterpreterRef
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.SdkType
-import com.intellij.openapi.projectRoots.impl.SdkConfigurationUtil
-import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.python.sdk.backend.PythonInterpreterRegistry
-import com.intellij.python.sdk.backend.pythonInterpreterAsync
-import com.jetbrains.python.PyNames
 import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.project.PyProject
@@ -21,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
+import java.util.UUID
 
 /**
  * Represents a configured Python environment with operations for managing libraries and SDK creation.
@@ -42,38 +40,26 @@ interface PyEnvironment : AutoCloseable {
    */
   val envPath: Path
 
-  suspend fun prepareSdk(): PythonInterpreter = withContext(Dispatchers.IO) {
-    val vfsFile = VfsUtil.findFile(pythonPath, true) ?: error("Cannot find Python executable: ${pythonPath}")
-    // The environment belongs to no project, and its working directory is the env dir rather than a module base dir:
+  /**
+   * The interpreter of this environment in [project], for a test without a `PyProject`. [envPath] owns it. It is in
+   * the registry of [project]: remove it with `removeTestInterpreter`.
+   */
+  suspend fun prepareInterpreter(project: Project): PythonInterpreter = withContext(Dispatchers.IO) {
+    // The environment belongs to no module, and its working directory is the env dir rather than a module base dir:
     // drop the association the constructor derives from it. Fixtures that want one call setAssociationToModule.
     val data = PythonSdkAdditionalData(osSpecificSdkFlavorAndData, envPath).apply { associatedModulePath = null }
-    SdkConfigurationUtil.setupSdk(
-      emptyArray(), vfsFile,
-      SdkType.findByName(PyNames.PYTHON_SDK_ID_NAME)!!,
-      data,
-      null
-    ).pythonInterpreterAsync()
+    val registry = PythonInterpreterRegistry.getInstance(project)
+    registry.addTestInterpreter(registry.buildTestInterpreter(envPath, PathHolder.Eel(pythonPath), data).orThrow())
   }
 
   /**
-   * Adds the interpreter of this environment to [pyProject] through [PythonInterpreterRegistry], by its `pip`
-   * ref, and returns it. Remove it with [PythonInterpreterRegistry.removePythonInterpreter].
+   * The interpreter of this environment for [pyProject], by its `pip` ref. It is not registered yet: set it with
+   * `PyProject.setPythonInterpreter`. Remove it with [PythonInterpreterRegistry.remove].
    */
   suspend fun prepareSdk(pyProject: PyProject): PythonInterpreter =
     PythonInterpreterRegistry.getInstance(pyProject.project)
-      .addPythonInterpreter(pyProject, PyInterpreterRef.native(PIP_MANAGER, pathEnvRef(PathHolder.Eel(pythonPath), pyProject.baseDir)))
+      .build(pyProject, PyInterpreterRef.native(PIP_MANAGER, pathEnvRef(PathHolder.Eel(pythonPath), pyProject.baseDir)))
       .orThrow()
-
-  /**
-   * Adds the SDK of this environment to [project] as a shared interpreter, one that belongs to no [PyProject]. Remove it
-   * with [PythonInterpreterRegistry.removePythonInterpreterWithoutPyProject].
-   */
-  suspend fun prepareSharedSdk(project: Project): PythonInterpreter =
-    PythonInterpreterRegistry.getInstance(project)
-      .addPythonInterpreterWithoutPyProject(pythonHomePathInVfs(), PythonSdkAdditionalData(osSpecificSdkFlavorAndData, envPath))
-
-  private suspend fun pythonHomePathInVfs(): String =
-    withContext(Dispatchers.IO) { VfsUtil.findFile(pythonPath, true) }?.path ?: error("Cannot find Python executable: ${pythonPath}")
 
   /**
    * Unwrap this environment to get the concrete implementation type.
@@ -110,15 +96,14 @@ abstract class PyEnvironmentProvider<S : PyEnvironmentSpec<S>>(
    * Prefix for environment directories (e.g., "plain", "uv", "conda")
    */
   private val envPrefix: String,
+  val supportedSpecType: Class<S>,
 ) {
-  private var envCounter = 0
-
   /**
    * Generate next environment directory path within the working directory.
    * Uses provider-specific prefix to avoid conflicts between different provider types.
    */
   protected fun nextEnvPath(workingDir: Path): Path {
-    return workingDir.resolve("${envPrefix}_${++envCounter}")
+    return workingDir.resolve("${envPrefix}_${UUID.randomUUID()}")
   }
 
   /**

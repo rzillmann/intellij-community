@@ -15,29 +15,29 @@
  */
 package com.siyeh.ig.javadoc;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public class UnnecessaryInheritDocInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
+@AnalysisHostTest
+public class UnnecessaryInheritDocInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_9);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new UnnecessaryInheritDocInspection());
+
+  @Test
   public void testUnnecessaryInheritDoc() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testModuleInfo() {
-    doNamedTest("module-info");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new UnnecessaryInheritDocInspection();
-  }
-
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_9;
+    inspectionFixture.get().doNamedTest("module-info");
   }
 }

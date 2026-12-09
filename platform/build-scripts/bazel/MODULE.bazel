@@ -8,9 +8,9 @@ bazel_dep(name = "rules_java", version = "9.6.1")
 bazel_dep(name = "rules_kotlin", version = "2.2.2")
 archive_override(
     module_name = "rules_kotlin",
-    sha256 = "f9e4ad312589048535bf9bdbbc9b0c8df22727d3d2b0bd224f9aba10f3069230",
-    strip_prefix = "rules_kotlin-f67028ddfa868b004432036d712bc8a79c9a1f30",
-    url = "https://github.com/JetBrains/rules_kotlin/archive/f67028ddfa868b004432036d712bc8a79c9a1f30.zip",
+    sha256 = "a7c5292eb40ac4d6b769c3faf4adca81302b7fd306b6fa01b71eaf720e2a0c5d",
+    strip_prefix = "rules_kotlin-24e5c7b9baa6fea1e20a018a601077c39a344562",
+    url = "https://github.com/JetBrains/rules_kotlin/archive/24e5c7b9baa6fea1e20a018a601077c39a344562.zip",
 )
 
 bazel_dep(name = "rules_jvm_external", version = "6.10")
@@ -33,21 +33,12 @@ single_version_override(
     version = "0.7.1",
 )
 
-single_version_override(
-    module_name = "bazel_worker_java",
-    patches = [
-        "worker-java-0.0.9-pin-bazel-worker-maven.patch",
-    ],
-    version = "0.0.10",
-)
-
 bazel_dep(name = "protobuf", version = "33.4")
 single_version_override(
     module_name = "protobuf",
     patch_strip = 1,
     patches = [
         "protobuf-33.4-reuse-win64-for-arm.patch",
-        "protobuf-33.4-fail-on-java-core-source-build.patch",
     ],
     version = "33.4",
 )
@@ -80,14 +71,27 @@ maven.install(
     fetch_sources = True,
     lock_file = "//:maven_install.json",
     repositories = [
-        "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2",
-        "https://cache-redirector.jetbrains.com/intellij-dependencies",
+        "https://cache-redirector.jetbrains.com/maven-central",
+        "https://cache-redirector.jetbrains.com/maven/ultimate-public",
         "https://cache-redirector.jetbrains.com/download.jetbrains.com/teamcity-repository",
         "https://cache-redirector.jetbrains.com/www.jetbrains.com/intellij-repository/releases",
     ],
     use_credentials_from_home_netrc_file = True,
 )
 use_repo(maven, "j2b_maven")
+
+# The Maven install of bazel_worker_java, pinned here (this workspace has no rules_jvm): rules_jvm_external
+# takes the lock_file a module declares for a dependency's install, so the module stays unpatched. An
+# unpinned install does not load on Windows (its generated BUILD file names the jars by absolute path),
+# and this build downloads every Maven artifact from a lock file. Regenerate on Linux or macOS with
+# `bazel run @@rules_jvm_external++maven+unpinned_bazel_worker_maven//:pin`.
+maven.install(
+    name = "bazel_worker_maven",
+    fail_if_repin_required = True,
+    known_contributing_modules = ["bazel_worker_java"],
+    lock_file = "//:bazel_worker_maven_install.json",
+    use_credentials_from_home_netrc_file = True,
+)
 
 bazel_dep(name = "rules_python", version = "1.8.0")
 
@@ -97,7 +101,7 @@ http_file(
     name = "protobuf-java_http",
     downloaded_file_path = "protobuf-java-4.33.4.jar",
     sha256 = "3ca892fd6ea8b37d01bb6917dbc0bf2637548b756753f65a28d4f1d4d982347f",
-    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/google/protobuf/protobuf-java/4.33.4/protobuf-java-4.33.4.jar",
+    url = "https://cache-redirector.jetbrains.com/maven-central/com/google/protobuf/protobuf-java/4.33.4/protobuf-java-4.33.4.jar",
 )
 
 # Use custom remote_java_tools_windows with vc_redist .dll files due to https://github.com/bazelbuild/rules_java/issues/316
@@ -106,7 +110,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 http_archive(
     name = "remote_java_tools_windows_with_vc_redist",
     sha256 = "a9df22ddf20fcd0407ae0782845b58787e4a126eb81aa8d16dfa5be542c443d0",
-    url = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/rules-java/java_tools_windows-v19.0-with-vc_redist-v2.zip",
+    url = "https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies/rules-java/java_tools_windows-v19.0-with-vc_redist-v2.zip",
 )
 
 override_repo(

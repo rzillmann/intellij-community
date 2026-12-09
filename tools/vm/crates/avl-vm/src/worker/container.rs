@@ -1,6 +1,6 @@
 //! The Apple `container` engine: the engine of the Docker backend on a macOS host of macOS 26 or newer, on Apple
-//! silicon, or where `AIR_VM_DOCKER_ENGINE=container` chooses it ([`avl_base::DockerEngine::AppleContainer`], ADR 0222,
-//! ADR 0224).
+//! silicon, that names no other engine ([`avl_base::DockerEngine::AppleContainer`], the decision
+//! decision 2026-11-18-the-docker-backend-runs-on-the-host-engine-or-apple-container).
 //!
 //! Apple `container` runs each container in a VM of its own. Its CLI has the shape of the Docker CLI, so the backend
 //! keeps its lifecycle and renders each command in the dialect of this CLI (`Dialect` in the Docker module). This
@@ -15,6 +15,8 @@
 //!   real path. A server of another install and of another major version is refused `container_engine_foreign`.
 //! - **The nameserver.** The DNS proxy of the engine does not answer on every host. Each build and each container
 //!   gets `--dns` ([`AppleContainer::nameserver`]).
+//! - **The install.** The pinned CLI runs from a copy under the runtime root when the pin is on another volume
+//!   ([`install`]).
 //!
 //! The engine rule chooses this engine only on a macOS host. The module compiles on every host, so its suite runs
 //! over the fake `container` on every Unix host.
@@ -25,21 +27,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use avl_base::config::{CONTAINER_MACOS_MAJOR, DOCKER_ENGINE_VARIABLE};
+use avl_base::config::CONTAINER_MACOS_MAJOR;
 use avl_base::{Config, Exit, GuestArch, Refusal, Reporter};
 use avl_host_sys::lock::{LockGuard, LockManager};
 use avl_host_sys::{Captured, Ctx, ProbeExit, ProbeOutput, ProcError, Runner, SpawnOptions, probe_unanswered};
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
-use crate::worker::docker::{log_options, remove_if_present};
+use crate::worker::docker::{log_options, named_engine_remedy, remove_if_present};
 use crate::worker::hypervisor::unsupported;
 
+pub(crate) mod install;
 #[cfg(test)]
 mod tests;
 
 /// The budget of `system start`. The first start downloads the kernel, about 700 MB from GitHub: 108.8 s on
-/// 2026-10-09. A start with the kernel present took 0.2 s. The budget is the one of the first Lima start.
+/// 2026-10-09. A start with the kernel present took 0.2 s.
 pub(crate) const SYSTEM_START_BUDGET: Duration = Duration::from_mins(15);
 
 /// The timeout of `system status`, of `builder stop` and of `builder delete`. The server answers each at once.
@@ -153,6 +156,12 @@ impl AppleContainer {
         }
     }
 
+    /// The CLI to run for the pinned CLI at the real path `cli`: itself, or the CLI of its copy under the runtime root
+    /// when the pin is on another volume ([`install::runnable_cli`]). A CLI that `CONTAINER_BIN` names is run as it is.
+    pub(crate) async fn runnable_pinned_cli(&self, ctx: &Ctx, cli: &Path) -> Result<PathBuf, Refusal> {
+        install::runnable_cli(ctx, &self.runner, &self.reporter, cli, &self.settings.runtime_root).await
+    }
+
     // --- the server --------------------------------------------------------------------------------------
 
     /// `system status --format json` of the server that `program` reaches.
@@ -206,12 +215,15 @@ impl AppleContainer {
     /// - A host that is not Apple silicon is refused `unsupported_backend_operation`: Apple builds the engine for it
     ///   only.
     /// - A macOS older than [`CONTAINER_MACOS_MAJOR`] is refused `container_macos_too_old`, exit 2: Apple `container`
-    ///   1.5.0 needs macOS 26. The engine rule chooses the Lima engine there, so only `AIR_VM_DOCKER_ENGINE=container`
-    ///   gets here. A Mac whose version file names no version passes.
+    ///   1.5.0 needs macOS 26. A Mac whose version file names no version passes.
+    ///
+    /// The engine rule keeps the host engine on such a host, so only settings that pin the engine or the host facts
+    /// get here. The remedy is [`named_engine_remedy`].
     pub(crate) fn require_supported_host(&self) -> Result<(), Refusal> {
         if self.settings.guest_arch != GuestArch::Arm64 {
             return Err(unsupported(format!(
-                "the Apple container engine runs on Apple silicon only; set {DOCKER_ENGINE_VARIABLE}=lima to use the Lima engine"
+                "the Apple container engine runs on Apple silicon only; {}",
+                named_engine_remedy()
             )));
         }
         match self.settings.macos {
@@ -219,9 +231,9 @@ impl AppleContainer {
                 "container_macos_too_old",
                 Exit::USAGE,
                 format!(
-                    "the Apple container engine needs macOS {CONTAINER_MACOS_MAJOR} or newer, and this host runs macOS {}; \
-                     set {DOCKER_ENGINE_VARIABLE}=lima, or unset it, to use the Lima engine",
-                    macos.major
+                    "the Apple container engine needs macOS {CONTAINER_MACOS_MAJOR} or newer, and this host runs macOS {}; {}",
+                    macos.major,
+                    named_engine_remedy()
                 ),
             )),
             _ => Ok(()),
@@ -275,6 +287,11 @@ impl AppleContainer {
         }
         let own = install_root_of(program);
         if same_root(&own, &status.paths.install_root) {
+            if own.parent() == Some(self.settings.runtime_root.join(install::INSTALL_COPIES).as_path()) {
+                for note in install::prune_other_copies(&own) {
+                    self.reporter.note(note, None);
+                }
+            }
             return Ok(());
         }
         let server = major_version(&status.server.version);
@@ -358,16 +375,24 @@ impl AppleContainer {
 
     // --- the builder -------------------------------------------------------------------------------------
 
-    /// Stops and deletes the builder VM before `pool recycle all`. The next build makes it again. A builder that does
-    /// not exist is no error: `builder stop` then exits 1 with `notFound`, and `builder delete` exits 0.
-    ///
-    /// Never `system stop`: it stops every container of the login session.
-    pub(crate) async fn delete_builder(&self, ctx: &Ctx, program: &Path) -> Result<(), Refusal> {
+    /// Stops the builder VM, after each image build and before a delete. A stopped builder returns its
+    /// [`BUILDER_MEMORY`] to the host and keeps its image, so the next build starts it again without a pull. A builder
+    /// that does not exist is no error: `builder stop` then exits 1 with `notFound`.
+    pub(crate) async fn stop_builder(&self, ctx: &Ctx, program: &Path) -> Result<(), Refusal> {
         let stop = command(program, &["builder", "stop"]);
         let stopped = self.runner.capture(ctx, &stop, &SpawnOptions::within(SYSTEM_QUERY_TIMEOUT)).await?;
         if stopped.exit_code != 0 && !is_not_found(&stopped) {
             return Err(subprocess_failed(&stop, &stopped));
         }
+        Ok(())
+    }
+
+    /// Stops and deletes the builder VM before `pool recycle all`. The next build makes it again. A builder that does
+    /// not exist is no error: `builder stop` then exits 1 with `notFound`, and `builder delete` exits 0.
+    ///
+    /// Never `system stop`: it stops every container of the login session.
+    pub(crate) async fn delete_builder(&self, ctx: &Ctx, program: &Path) -> Result<(), Refusal> {
+        self.stop_builder(ctx, program).await?;
         let delete = command(program, &["builder", "delete"]);
         let deleted = self
             .runner

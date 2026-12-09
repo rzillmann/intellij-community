@@ -8,11 +8,11 @@ import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.util.Predicates;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.application.impl.LaterInvocator;
 import com.intellij.openapi.application.impl.NonBlockingReadActionImpl;
 import com.intellij.openapi.application.impl.TestOnlyThreading;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
@@ -21,7 +21,7 @@ import com.intellij.openapi.project.impl.ProjectImpl;
 import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.ObjectTree;
-import com.intellij.openapi.util.Ref;
+import com.intellij.openapi.util.Predicates;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.platform.diagnostic.telemetry.TelemetryManager;
 import com.intellij.psi.impl.cache.impl.id.IdIndex;
@@ -32,23 +32,25 @@ import com.intellij.testFramework.common.TestApplicationKt;
 import com.intellij.testFramework.common.ThreadLeakTracker;
 import com.intellij.testFramework.common.ThreadUtil;
 import com.intellij.util.PairProcessor;
-import com.intellij.util.ReflectionUtil;
 import com.intellij.util.indexing.FileBasedIndex;
 import com.intellij.util.io.PersistentEnumeratorCache;
 import com.intellij.util.ref.DebugReflectionUtil;
 import com.intellij.util.ref.GCUtil;
 import com.intellij.util.ref.IgnoredTraverseEntry;
-import com.jetbrains.JBR;
 import com.intellij.util.ui.EDT;
 import com.intellij.util.ui.UIUtil;
+import com.jetbrains.JBR;
+import kotlinx.coroutines.TimeoutCancellationException;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
 import javax.swing.SwingUtilities;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Field;
+import java.lang.invoke.MethodHandles;
 import java.lang.ref.SoftReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -194,22 +196,29 @@ public final class LeakHunter {
                                          @NotNull PairProcessor<? super T, Object> processor) throws AssertionError {
     tryClearingNonReachableObjects();
 
-    Computable<Boolean> runnable = () -> {
-      boolean leakDetected;
-      try (AccessToken ignored = ProhibitAWTEvents.start("checking for leaks")) {
-        leakDetected = !runDetectorPass(rootsSupplier, suspectClass, isReallyLeak, leakBackLinkProcessor, shouldExamineField,
-                                        PairProcessor.alwaysFalse());
-      }
-      if (!leakDetected) {
-        return true;
-      }
-      runAdditionalCleanup();
+    boolean noLeak = runDetectorPassInReadAction(rootsSupplier, suspectClass, isReallyLeak, leakBackLinkProcessor, shouldExamineField,
+                                                 PairProcessor.alwaysFalse());
+    if (noLeak) {
+      return true;
+    }
+    // The cleanup waits for the smart mode. A background thread cannot wait for it in a read action.
+    runAdditionalCleanup();
+    return runDetectorPassInReadAction(rootsSupplier, suspectClass, isReallyLeak, leakBackLinkProcessor, shouldExamineField, processor);
+  }
+
+  private static <T> boolean runDetectorPassInReadAction(@NotNull Supplier<? extends Map<Object, String>> rootsSupplier,
+                                                         @NotNull Class<T> suspectClass,
+                                                         @Nullable Predicate<? super T> isReallyLeak,
+                                                         @Nullable Predicate<? super DebugReflectionUtil.BackLink<?>> leakBackLinkProcessor,
+                                                         @NotNull Predicate<Field> shouldExamineField,
+                                                         @NotNull PairProcessor<? super T, Object> processor) {
+    Computable<Boolean> pass = () -> {
       try (AccessToken ignored = ProhibitAWTEvents.start("checking for leaks")) {
         return runDetectorPass(rootsSupplier, suspectClass, isReallyLeak, leakBackLinkProcessor, shouldExamineField, processor);
       }
     };
     Application application = ApplicationManager.getApplication();
-    return application == null ? runnable.compute() : application.runReadAction(runnable);
+    return application == null ? pass.compute() : application.runReadAction(pass);
   }
 
   private static <T> boolean runDetectorPass(@NotNull Supplier<? extends Map<Object, String>> rootsSupplier,
@@ -256,15 +265,24 @@ public final class LeakHunter {
             UIUtil.dispatchAllInvocationEvents();
           });
         }
+        ensureIndicesUpToDate(project);
       }
       else {
         DumbService.getInstance(project).waitForSmartMode();
         UIUtil.pump();
+        // The dumb mode can start again after the wait, so the read action waits for the smart mode too.
+        ReadAction.nonBlocking(() -> {
+          ensureIndicesUpToDate(project);
+          return null;
+        }).inSmartMode(project).executeSynchronously();
       }
-      FileBasedIndex.getInstance().ensureUpToDate(StubUpdatingIndex.INDEX_ID, project, GlobalSearchScope.allScope(project));
-      FileBasedIndex.getInstance().ensureUpToDate(IdIndex.NAME, project, GlobalSearchScope.allScope(project));
-      FileBasedIndex.getInstance().ensureUpToDate(TrigramIndex.INDEX_ID, project, GlobalSearchScope.allScope(project));
     }
+  }
+
+  private static void ensureIndicesUpToDate(@NotNull Project project) {
+    FileBasedIndex.getInstance().ensureUpToDate(StubUpdatingIndex.INDEX_ID, project, GlobalSearchScope.allScope(project));
+    FileBasedIndex.getInstance().ensureUpToDate(IdIndex.NAME, project, GlobalSearchScope.allScope(project));
+    FileBasedIndex.getInstance().ensureUpToDate(TrigramIndex.INDEX_ID, project, GlobalSearchScope.allScope(project));
   }
 
   /**
@@ -296,9 +314,8 @@ public final class LeakHunter {
       result.put(IdeEventQueue.getInstance(), "IdeEventQueue.getInstance()");
       result.put(LaterInvocator.getLaterInvocatorEdtQueue(), "LaterInvocator.getLaterInvocatorEdtQueue()");
       result.put(ThreadLeakTracker.getThreads().values(), "all live threads");
-      ClassLoader classLoader = LeakHunter.class.getClassLoader();
       // inspect static fields of all loaded classes
-      Collection<?> allLoadedClasses = ReflectionUtil.getField(classLoader.getClass(), classLoader, Vector.class, "classes");
+      Collection<?> allLoadedClasses = getLoadedClasses(LeakHunter.class.getClassLoader());
       if (allLoadedClasses != null) {
         result.put(allLoadedClasses, "all loaded classes statics");
       }
@@ -306,10 +323,23 @@ public final class LeakHunter {
     };
   }
 
+  private static @Nullable Collection<?> getLoadedClasses(@NotNull ClassLoader classLoader) {
+    for (Class<?> type : List.of(Vector.class, ArrayList.class)) {
+      try {
+        var lookup = MethodHandles.privateLookupIn(ClassLoader.class, MethodHandles.lookup());
+        return (Collection<?>)lookup.findVarHandle(ClassLoader.class, "classes", type).get(classLoader);
+      }
+      catch (NoSuchFieldException | IllegalAccessException ignored) {
+      }
+    }
+    LOG.warn("Cannot read the loaded classes of " + classLoader + ". The leak check does not examine static fields.");
+    return null;
+  }
+
   // perform as many magic tricks as possible to clear the memory of stale objects:
   // index update queues, caches, references to dangling threads/coroutines/invokeLaters, etc
   @TestOnly
-  private static void tryClearingNonReachableObjects() {
+  public static void tryClearingNonReachableObjects() {
     // avoid walking heap during indexes rebuilding because they allocate huge queues with a lot of short-lived transient UpdateOp objects during the process,
     // which then are stored in the leak-hunter own queue even though they are no longer reachable
     waitForIndicesToUpdate();
@@ -436,8 +466,15 @@ public final class LeakHunter {
   // The traces are processed in batches, so we cannot predict when they get cleared,
   // although we know that they be cleared after a certain finite period of time.
   // Here we forcibly flush the batch and avoid a leak of component managers.
+  // A flush that times out is no leak: a machine under load can need more time. A trace that still holds a component
+  // manager then shows in the path of the leak report.
   private static void flushTelemetry() {
-    TelemetryManager.getInstance().forceFlushMetricsBlocking();
+    try {
+      TelemetryManager.getInstance().forceFlushMetricsBlocking();
+    }
+    catch (TimeoutCancellationException e) {
+      LOG.warn("OpenTelemetry was not flushed before the leak check: " + e.getMessage());
+    }
   }
 
   public static void registerProjectCleanup(@NotNull Runnable cleanup) {

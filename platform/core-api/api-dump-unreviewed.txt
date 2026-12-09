@@ -1982,9 +1982,7 @@ a:com.intellij.psi.search.SearchScope
 c:com.intellij.psi.search.searches.ExtensibleQueryFactory
 - p:<init>():V
 - p:getExecutors():java.util.List
-- registerExecutor(com.intellij.util.QueryExecutor):V
 - registerExecutor(com.intellij.util.QueryExecutor,com.intellij.openapi.Disposable):V
-- unregisterExecutor(com.intellij.util.QueryExecutor):V
 c:com.intellij.psi.stubs.BinaryFileStubBuilders
 - com.intellij.openapi.fileTypes.FileTypeExtension
 - sf:INSTANCE:com.intellij.psi.stubs.BinaryFileStubBuilders
@@ -2177,6 +2175,7 @@ Fc:com.intellij.psi.util.PsiTreeUtil
 - s:findFirstParent(com.intellij.psi.PsiElement,com.intellij.openapi.util.Condition):com.intellij.psi.PsiElement
 - s:findFirstParent(com.intellij.psi.PsiElement,Z,com.intellij.openapi.util.Condition):com.intellij.psi.PsiElement
 - s:findPrevParent(com.intellij.psi.PsiElement,com.intellij.psi.PsiElement):com.intellij.psi.PsiElement
+- s:findSameElementInCopy(com.intellij.psi.PsiElement,com.intellij.psi.PsiElement,com.intellij.psi.PsiElement):com.intellij.psi.PsiElement
 - s:findSameElementInCopy(com.intellij.psi.PsiElement,com.intellij.psi.PsiFile):com.intellij.psi.PsiElement
 - s:findSiblingBackward(com.intellij.psi.PsiElement,com.intellij.psi.tree.IElementType,com.intellij.util.Consumer):com.intellij.psi.PsiElement
 - s:findSiblingBackward(com.intellij.psi.PsiElement,com.intellij.psi.tree.IElementType,Z,com.intellij.util.Consumer):com.intellij.psi.PsiElement

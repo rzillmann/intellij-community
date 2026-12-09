@@ -255,6 +255,16 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                     runTest("../testData/evaluation/singleBreakpoint/coroutines/runToCursor/runToCursorFromSuspendToNonSuspend.kt");
                 }
 
+                @TestMetadata("runToCursorIntoCoroutineScopeAndAsync.kt")
+                public void testRunToCursorIntoCoroutineScopeAndAsync() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/runToCursor/runToCursorIntoCoroutineScopeAndAsync.kt");
+                }
+
+                @TestMetadata("runToCursorIntoWithContext.kt")
+                public void testRunToCursorIntoWithContext() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/runToCursor/runToCursorIntoWithContext.kt");
+                }
+
                 @TestMetadata("runToCursorSeveralUndispatchedCoroutines.kt")
                 public void testRunToCursorSeveralUndispatchedCoroutines() throws Exception {
                     runTest("../testData/evaluation/singleBreakpoint/coroutines/runToCursor/runToCursorSeveralUndispatchedCoroutines.kt");
@@ -549,6 +559,31 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                     runTest("../testData/evaluation/singleBreakpoint/coroutines/anyUpdateVariable.kt");
                 }
 
+                @TestMetadata("atomicfuIsCheck.kt")
+                public void testAtomicfuIsCheck() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/atomicfuIsCheck.kt");
+                }
+
+                @TestMetadata("atomicfuPrimitiveField.kt")
+                public void testAtomicfuPrimitiveField() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/atomicfuPrimitiveField.kt");
+                }
+
+                @TestMetadata("atomicfuPrimitiveValueChain.kt")
+                public void testAtomicfuPrimitiveValueChain() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/atomicfuPrimitiveValueChain.kt");
+                }
+
+                @TestMetadata("atomicfuValueChain.kt")
+                public void testAtomicfuValueChain() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/atomicfuValueChain.kt");
+                }
+
+                @TestMetadata("atomicfuVolatileField.kt")
+                public void testAtomicfuVolatileField() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/atomicfuVolatileField.kt");
+                }
+
                 @TestMetadata("capturedReceiverName.kt")
                 public void testCapturedReceiverName() throws Exception {
                     runTest("../testData/evaluation/singleBreakpoint/coroutines/capturedReceiverName.kt");
@@ -562,6 +597,36 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 @TestMetadata("coroutineScopeReceiver.kt")
                 public void testCoroutineScopeReceiver() throws Exception {
                     runTest("../testData/evaluation/singleBreakpoint/coroutines/coroutineScopeReceiver.kt");
+                }
+
+                @TestMetadata("functionBreakpointPassCountAndConditionInSuspendFun.kt")
+                public void testFunctionBreakpointPassCountAndConditionInSuspendFun() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/functionBreakpointPassCountAndConditionInSuspendFun.kt");
+                }
+
+                @TestMetadata("functionBreakpointPassCountInNonSuspendingSuspendFun.kt")
+                public void testFunctionBreakpointPassCountInNonSuspendingSuspendFun() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/functionBreakpointPassCountInNonSuspendingSuspendFun.kt");
+                }
+
+                @TestMetadata("functionBreakpointPassCountInSuspendFun.kt")
+                public void testFunctionBreakpointPassCountInSuspendFun() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/functionBreakpointPassCountInSuspendFun.kt");
+                }
+
+                @TestMetadata("functionBreakpointPassCountInSuspendFunDefaultArg.kt")
+                public void testFunctionBreakpointPassCountInSuspendFunDefaultArg() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/functionBreakpointPassCountInSuspendFunDefaultArg.kt");
+                }
+
+                @TestMetadata("functionBreakpointPassCountInSuspendFunNotEmulated.kt")
+                public void testFunctionBreakpointPassCountInSuspendFunNotEmulated() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/functionBreakpointPassCountInSuspendFunNotEmulated.kt");
+                }
+
+                @TestMetadata("functionBreakpointPassCountInSuspendOverride.kt")
+                public void testFunctionBreakpointPassCountInSuspendOverride() throws Exception {
+                    runTest("../testData/evaluation/singleBreakpoint/coroutines/functionBreakpointPassCountInSuspendOverride.kt");
                 }
 
                 @TestMetadata("functionCallWithSuspendFunctionInside.kt")
@@ -744,6 +809,11 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
                 runTest("../testData/evaluation/singleBreakpoint/frame/annotationsAreNotShown.kt");
             }
 
+            @TestMetadata("capturedShadowedByLocal.kt")
+            public void testCapturedShadowedByLocal() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/frame/capturedShadowedByLocal.kt");
+            }
+
             @TestMetadata("capturedValues1.kt")
             public void testCapturedValues1() throws Exception {
                 runTest("../testData/evaluation/singleBreakpoint/frame/capturedValues1.kt");
@@ -762,6 +832,11 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @TestMetadata("companionObjectGettersAreNotShown.kt")
             public void testCompanionObjectGettersAreNotShown() throws Exception {
                 runTest("../testData/evaluation/singleBreakpoint/frame/companionObjectGettersAreNotShown.kt");
+            }
+
+            @TestMetadata("continuationClassThis.kt")
+            public void testContinuationClassThis() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/frame/continuationClassThis.kt");
             }
 
             @TestMetadata("coroutineContextFun.kt")
@@ -842,6 +917,11 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @TestMetadata("frameInlineArgumentInsideInlineFun.kt")
             public void testFrameInlineArgumentInsideInlineFun() throws Exception {
                 runTest("../testData/evaluation/singleBreakpoint/frame/frameInlineArgumentInsideInlineFun.kt");
+            }
+
+            @TestMetadata("frameInlineClassSetValueModalProgress.kt")
+            public void testFrameInlineClassSetValueModalProgress() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/frame/frameInlineClassSetValueModalProgress.kt");
             }
 
             @TestMetadata("frameInlineFun.kt")
@@ -1408,6 +1488,92 @@ public abstract class InlineScopesAndK2IdeK2CodeEvaluateExpressionTestGenerated 
             @TestMetadata("toStringRenderer.kt")
             public void testToStringRenderer() throws Exception {
                 runTest("../testData/evaluation/singleBreakpoint/renderer/toStringRenderer.kt");
+            }
+        }
+
+        @RunWith(JUnit3RunnerWithInners.class)
+        @TestMetadata("../testData/evaluation/singleBreakpoint/runtimeStaticMember")
+        public static class RuntimeStaticMember extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
+            private void runTest(String testDataFilePath) throws Exception {
+                KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
+            }
+
+            @TestMetadata("companionMember.kt")
+            public void testCompanionMember() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeStaticMember/companionMember.kt");
+            }
+
+            @TestMetadata("enumSynthetic.kt")
+            public void testEnumSynthetic() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeStaticMember/enumSynthetic.kt");
+            }
+
+            @TestMetadata("javaStatic.kt")
+            public void testJavaStatic() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeStaticMember/javaStatic.kt");
+            }
+
+            @TestMetadata("missingMember.kt")
+            public void testMissingMember() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeStaticMember/missingMember.kt");
+            }
+        }
+
+        @RunWith(JUnit3RunnerWithInners.class)
+        @TestMetadata("../testData/evaluation/singleBreakpoint/runtimeTypeCast")
+        public static class RuntimeTypeCast extends AbstractInlineScopesAndK2IdeK2CodeEvaluateExpressionTest {
+            private void runTest(String testDataFilePath) throws Exception {
+                KotlinTestUtils.runTest(this::doSingleBreakpointTest, this, TargetBackend.JVM, testDataFilePath);
+            }
+
+            @TestMetadata("genericClass.kt")
+            public void testGenericClass() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/genericClass.kt");
+            }
+
+            @TestMetadata("localClass.kt")
+            public void testLocalClass() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/localClass.kt");
+            }
+
+            @TestMetadata("methodCall.kt")
+            public void testMethodCall() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/methodCall.kt");
+            }
+
+            @TestMetadata("missingMember.kt")
+            public void testMissingMember() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/missingMember.kt");
+            }
+
+            @TestMetadata("objectMember.kt")
+            public void testObjectMember() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/objectMember.kt");
+            }
+
+            @TestMetadata("ordinaryClass.kt")
+            public void testOrdinaryClass() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/ordinaryClass.kt");
+            }
+
+            @TestMetadata("privateJdkClass.kt")
+            public void testPrivateJdkClass() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/privateJdkClass.kt");
+            }
+
+            @TestMetadata("sequenceLambda.kt")
+            public void testSequenceLambda() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/sequenceLambda.kt");
+            }
+
+            @TestMetadata("thisReceiver.kt")
+            public void testThisReceiver() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/thisReceiver.kt");
+            }
+
+            @TestMetadata("valueClass.kt")
+            public void testValueClass() throws Exception {
+                runTest("../testData/evaluation/singleBreakpoint/runtimeTypeCast/valueClass.kt");
             }
         }
 

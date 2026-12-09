@@ -1,5 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", compiler_plugin_jvm_library = "jvm_library")
-load("@rules_kotlin//kotlin:kotlin.bzl", "kt_compiler_plugin")
+load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
 compiler_plugin_jvm_library(
@@ -15,6 +16,8 @@ compiler_plugin_jvm_library(
 kt_compiler_plugin(
     name = "expects-plugin",
     id = "jetbrains.fleet.expects-compiler-plugin",
+    # The plugin jar is the embeddable dialect.
+    target_embedded_compiler = True,
     visibility = ["//visibility:public"],
     deps = [":expects-compiler-plugin"],
 )
@@ -49,30 +52,11 @@ jvm_library(
         "@lib//:kotlin-compiler-embeddable-provided",
     ],
 )
-
-jvm_library(
-    name = "expects_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_expects",
-    module_name = "fleet.compiler.plugins.expects",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":expects",
-        "@lib//:kotlin-compiler-embeddable-provided",
-    ],
-)
 ### auto-generated section `build fleet.compiler.plugins.expects` end
 
 ### auto-generated section `iml fleet.compiler.plugins.expects` start
-exports_files(
-    [
-        "fleet.compiler.plugins.expects.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.compiler.plugins.expects",
+    target = "expects",
 )
 ### auto-generated section `iml fleet.compiler.plugins.expects` end

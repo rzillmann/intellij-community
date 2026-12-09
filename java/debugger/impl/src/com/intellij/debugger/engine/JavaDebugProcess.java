@@ -490,10 +490,13 @@ public class JavaDebugProcess extends XDebugProcess {
                                         @NotNull DefaultActionGroup topToolbar,
                                         @NotNull DefaultActionGroup settings) {
     if (!UIExperiment.isNewDebuggerUIEnabled()) {
-      Constraints beforeRunner = new Constraints(Anchor.BEFORE, "Runner.Layout");
-      leftToolbar.add(Separator.getInstance(), beforeRunner);
-      leftToolbar.add(ActionManager.getInstance().getAction("DumpThreads"), beforeRunner);
-      leftToolbar.add(Separator.getInstance(), beforeRunner);
+      var dumpThreads = ActionManager.getInstance().getAction("DumpThreads");
+      if (!leftToolbar.containsAction(dumpThreads)) {
+        Constraints beforeRunner = new Constraints(Anchor.BEFORE, "Runner.Layout");
+        leftToolbar.add(Separator.getInstance(), beforeRunner);
+        leftToolbar.add(dumpThreads, beforeRunner);
+        leftToolbar.add(Separator.getInstance(), beforeRunner);
+      }
     }
 
     Constraints beforeSort = new Constraints(Anchor.BEFORE, "XDebugger.ToggleSortValues");
@@ -559,16 +562,13 @@ public class JavaDebugProcess extends XDebugProcess {
 
     @Override
     public boolean isSelected(@NotNull AnActionEvent e) {
-      return DebuggerSettings.getInstance().WATCH_RETURN_VALUES;
+      DebugProcessImpl process = getCurrentDebugProcess(e);
+      return (process == null || process.canGetMethodReturnValue()) && DebuggerSettings.getInstance().WATCH_RETURN_VALUES;
     }
 
     @Override
     public void setSelected(@NotNull AnActionEvent e, boolean watch) {
       DebuggerSettings.getInstance().WATCH_RETURN_VALUES = watch;
-      DebugProcessImpl process = getCurrentDebugProcess(e);
-      if (process != null) {
-        process.setWatchMethodReturnValuesEnabled(watch);
-      }
     }
   }
 

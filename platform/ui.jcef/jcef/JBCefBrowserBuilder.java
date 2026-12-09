@@ -2,8 +2,12 @@
 package com.intellij.ui.jcef;
 
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.util.SystemInfoRt;
 import com.intellij.openapi.util.registry.RegistryManager;
+import com.intellij.util.ui.StartupUiUtil;
+import com.intellij.util.ui.UnixDesktopEnv;
 import org.cef.browser.CefBrowser;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -17,6 +21,8 @@ public class JBCefBrowserBuilder {
   @Nullable JBCefClient myClient;
   @Nullable String myUrl;
   @Nullable CefBrowser myCefBrowser;
+  @Nullable JBCefRequestContext myRequestContext;
+  @Nullable Boolean myUseClipboardBridge;
   @Nullable JBCefOSRHandlerFactory myOSRHandlerFactory;
   boolean myIsOffScreenRendering = RegistryManager.getInstance().is("ide.browser.jcef.osr.enabled") || JBCefApp.getInstance()
     .isRemoteEnabled();
@@ -25,6 +31,40 @@ public class JBCefBrowserBuilder {
   boolean myMouseWheelEventEnable = true;
   boolean myUseCertManager = RegistryManager.getInstance().is("ide.browser.jcef.cert.manager.enabled");
   int myWindowlessFrameRate = RegistryManager.getInstance().intValue("ide.browser.jcef.osr.framerate", 120);
+
+  @ApiStatus.Internal
+  boolean isClipboardBridgeUsed() {
+    return myUseClipboardBridge != null ? myUseClipboardBridge : isClipboardBridgeUsedByDefault(myIsOffScreenRendering);
+  }
+
+  /**
+   * Returns whether a browser uses the clipboard bridge when its builder does not call {@link #setUseClipboardBridge(boolean)}.
+   * <p>
+   * An off-screen browser on Linux uses it with the Wayland Ozone platform, and with the X11 Ozone platform in a KDE
+   * session on Wayland. The system property {@code ide.browser.jcef.linux.clipboard.bridge} overrides this.
+   * An embedder that turns the bridge off and handles the clipboard of its browsers itself can use it for the same
+   * decision.
+   *
+   * @param isOffScreenRendering whether the browser is rendered off-screen
+   */
+  @ApiStatus.Internal
+  public static boolean isClipboardBridgeUsedByDefault(boolean isOffScreenRendering) {
+    return isOffScreenRendering && isClipboardBridgeEnabledByDefault();
+  }
+
+  private static boolean isClipboardBridgeEnabledByDefault() {
+    if (!SystemInfoRt.isLinux) return false;
+
+    String setting = System.getProperty("ide.browser.jcef.linux.clipboard.bridge");
+    if ("true".equals(setting)) return true;
+    if ("false".equals(setting)) return false;
+
+    return switch (SettingsHelper.getOzonePlatform()) {
+      case HEADLESS -> false;
+      case WAYLAND -> true;
+      case X11 -> StartupUiUtil.isWayland() && UnixDesktopEnv.CURRENT == UnixDesktopEnv.KDE;
+    };
+  }
 
   /**
    * Sets whether the browser is rendered off-screen.
@@ -78,11 +118,18 @@ public class JBCefBrowserBuilder {
    * When not set, the default browser is created.
    * <p>
    * Use this option to set a browser like DevTools.
-   *
-   * @see CefBrowser#getDevTools
    */
   public @NotNull JBCefBrowserBuilder setCefBrowser(@Nullable CefBrowser browser) {
     myCefBrowser = browser;
+    return this;
+  }
+
+  /**
+   * Sets the browser profile. The profile is ignored when this builder wraps an existing CEF browser.
+   */
+  @ApiStatus.Experimental
+  public @NotNull JBCefBrowserBuilder setRequestContext(@Nullable JBCefRequestContext requestContext) {
+    myRequestContext = requestContext;
     return this;
   }
 
@@ -154,7 +201,7 @@ public class JBCefBrowserBuilder {
    * will be called for a windowless browser.
    * The actual fps may be lower if the browser cannot generate frames at the requested rate.
    *
-   * @param frameRate the maximum frame rate
+   * @param framerate the maximum frame rate
    * @throws UnsupportedOperationException if not supported
    */
   public @NotNull JBCefBrowserBuilder setWindowlessFramerate(int framerate) {
@@ -169,6 +216,16 @@ public class JBCefBrowserBuilder {
    */
   public @NotNull JBCefBrowserBuilder setUseCertificateManager(boolean useCertManager) {
     myUseCertManager = useCertManager;
+    return this;
+  }
+
+  /**
+   * Sets whether to use the clipboard bridge.
+   */
+  @ApiStatus.Experimental
+  @ApiStatus.Internal
+  public @NotNull JBCefBrowserBuilder setUseClipboardBridge(boolean useClipboardBridge) {
+    myUseClipboardBridge = useClipboardBridge;
     return this;
   }
 }

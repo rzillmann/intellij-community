@@ -45,11 +45,6 @@ def is_test_mode():
     return ENV_TEST_MODE_FLAG in os.environ
 
 
-@cached
-def is_pregeneration_mode():
-    return ENV_PREGENERATION_MODE_FLAG in os.environ
-
-
 # find_binaries functionality
 def cut_binary_lib_suffix(path, f):
     # type: (str, str) -> Optional[str]
@@ -113,10 +108,54 @@ def is_debugpy_module(qname):
 
 def is_skipped_module(path, f, qname):
     return (is_mac_skipped_module(path, f) or
-            is_posix_skipped_module(path, f[:f.rindex('.')]) or
+            is_posix_skipped_module(path, f.split('.')[0]) or
             'pynestkernel' in f or
             is_tensorflow_contrib_ops_module(qname) or
             is_debugpy_module(qname))
+
+
+def has_own_stub(roots, dir_path, short_mod_name, qname):
+    # type: (List[str], str, str, str) -> bool
+    """
+    Checks if a binary module already has type information from a ".pyi" file next to it
+    or from a stub-only "<package>-stubs" distribution (PEP 561).
+    """
+    if os.path.exists(os.path.join(dir_path, short_mod_name + '.pyi')):
+        return True
+    top_level_name, _, rest = qname.partition('.')
+    for root in roots:
+        stub_pkg_dir = os.path.join(root, top_level_name + '-stubs')
+        if not os.path.isdir(stub_pkg_dir):
+            continue
+        stub_path = os.path.join(stub_pkg_dir, *rest.split('.')) if rest else stub_pkg_dir
+        if os.path.exists(stub_path + '.pyi') or os.path.exists(os.path.join(stub_path, '__init__.pyi')):
+            return True
+    return False
+
+
+@cached
+def stdlib_dirs():
+    # type: () -> List[str]
+    import sysconfig
+    # A virtualenv before version 20 gives the base interpreter only in "sys.real_prefix"
+    base_prefix = getattr(sys, 'real_prefix', None) or getattr(sys, 'base_prefix', sys.prefix)
+    base_exec_prefix = getattr(sys, 'real_prefix', None) or getattr(sys, 'base_exec_prefix', sys.exec_prefix)
+    # In a virtual environment, the default paths of sysconfig point into the environment
+    paths = sysconfig.get_paths(vars={'base': base_prefix, 'installed_base': base_prefix,
+                                      'platbase': base_exec_prefix, 'installed_platbase': base_exec_prefix})
+    dirs = [os.path.dirname(os.__file__), paths.get('stdlib'), paths.get('platstdlib'),
+            # Binary modules of the standard library on Windows
+            os.path.join(base_exec_prefix, 'DLLs')]
+    return sorted(set(os.path.normcase(os.path.realpath(d)) for d in dirs if d))
+
+
+def is_stdlib_binary(path):
+    # type: (str) -> bool
+    path = os.path.normcase(os.path.realpath(path))
+    parts = path.split(os.sep)
+    if 'site-packages' in parts or 'dist-packages' in parts:
+        return False
+    return any(path.startswith(d + os.sep) for d in stdlib_dirs())
 
 
 def is_module(d, root):
@@ -178,7 +217,6 @@ def version_to_tuple(version):
 class OriginType(object):
     FILE = 'FILE'
     BUILTIN = '(built-in)'
-    PREGENERATED = '(pre-generated)'
 
 
 class SkeletonStatus(object):
@@ -236,7 +274,7 @@ def skeleton_status(base_dir, mod_qname, mod_path, sdk_skeleton_state=None):
         return SkeletonStatus.OUTDATED
 
     if skeleton_meta.get('status') == GenerationStatus.FAILED:
-        return SkeletonStatus.OUTDATED if used_version < gen_version else SkeletonStatus.FAILING
+        return SkeletonStatus.OUTDATED if not used_version or used_version < gen_version else SkeletonStatus.FAILING
 
     required_version = read_required_version(mod_qname)
     if required_version and used_version:
@@ -324,6 +362,7 @@ def read_required_version(mod_qname):
     return versions.get(mod_id, versions.get('(default)'))
 
 
+@cached
 def read_required_gen_version_file():
     # type: () -> Dict[str, GeneratorVersion]
     result = {}
@@ -364,11 +403,6 @@ class GenerationStatus(object):
 def get_module_origin(mod_path, mod_qname):
     if mod_qname in sys.builtin_module_names:
         return OriginType.BUILTIN
-
-    # Unless it's a builtin module all bundled skeletons should have
-    # file system independent "(pre-generated)" marker in their header
-    if is_pregeneration_mode():
-        return OriginType.PREGENERATED
 
     if not mod_path:
         return None
@@ -432,6 +466,7 @@ class SkeletonGenerator(object):
         self.roots = roots
         self.in_state_json = state_json
         self.out_state_json = {'sdk_skeletons': {}}
+        self.modules_with_own_stubs = []  # type: List[BinaryModule]
         self.write_state_json = write_state_json
         if use_worker_process_pool and sys.version_info >= (3, 7):
             self.executor = PooledWorkerProcessExecutor(
@@ -450,7 +485,11 @@ class SkeletonGenerator(object):
     def shutdown(self):
         self.executor.shutdown()
 
-    def discover_and_process_all_modules(self, name_pattern=None, builtins_only=False):
+    def discover_and_process_all_modules(self,
+                                         name_pattern=None,
+                                         builtins_only=False,
+                                         stdlib_stubs=None):
+        # type: (Optional[str], bool, Optional[Set[str]]) -> None
         if name_pattern is None:
             name_pattern = '*'
 
@@ -460,7 +499,20 @@ class SkeletonGenerator(object):
             progress("Discovering binary modules...")
             all_modules.extend(sorted(self.discover_binary_modules(), key=(lambda b: b.qname)))
 
+        def has_stdlib_stub(mod):
+            # type: (BinaryModule) -> bool
+            return mod.qname in stdlib_stubs and (mod.path is None or is_stdlib_binary(mod.path))
+
+        modules_with_stubs = list(self.modules_with_own_stubs)
+        if stdlib_stubs:
+            modules_with_stubs.extend(m for m in all_modules if has_stdlib_stub(m))
+            all_modules = [m for m in all_modules if not has_stdlib_stub(m)]
+
         matching_modules = [m for m in all_modules if fnmatch.fnmatchcase(m.qname, name_pattern)]
+
+        for mod in modules_with_stubs:
+            if fnmatch.fnmatchcase(mod.qname, name_pattern):
+                self.delete_skeleton(mod.qname)
 
         progress("Updating skeletons...")
         for i, mod in enumerate(matching_modules):
@@ -529,6 +581,10 @@ class SkeletonGenerator(object):
                         if is_skipped_module(dir_path, file_name, full_mod_name):
                             trace('skipping module %s', full_mod_name)
                             continue
+                        if has_own_stub(self.roots, dir_path, short_mod_name, full_mod_name):
+                            trace('skipping module %s because it has its own stubs', full_mod_name)
+                            self.modules_with_own_stubs.append(BinaryModule(full_mod_name, os.path.join(dir_path, file_name)))
+                            continue
                         trace("cutout: %s", short_mod_name)
                         if preprefix:
                             trace("prefixes: %s %s", prefix, preprefix)
@@ -541,6 +597,14 @@ class SkeletonGenerator(object):
                         res[full_mod_name.upper()] = BinaryModule(full_mod_name, file_path)
         return list(res.values())
 
+    def delete_skeleton(self, mod_qname):
+        # type: (str) -> None
+        base_path = os.path.join(self.output_dir, *mod_qname.split('.'))
+        for path in (base_path + '.py', base_path):
+            if os.path.exists(path):
+                logging.info('Deleting the skeleton of %s at %r', mod_qname, path)
+                delete(path)
+
     def process_module(self, mod_name, mod_path=None):
         # type: (str, str) -> GenerationStatusId
         if self.in_state_json:
@@ -552,7 +616,7 @@ class SkeletonGenerator(object):
         status = self.reuse_or_generate_skeleton(mod_name, mod_path, sdk_skeleton_state)
         control_message('generation_result', {
             'module_name': mod_name,
-            'module_origin': get_module_origin(mod_path, mod_name).replace('%', '%%'),
+            'module_origin': get_module_origin(mod_path, mod_name) or '',
             'generation_status': status
         })
         if mod_path:
@@ -658,7 +722,7 @@ def generate_skeleton(name, mod_file_name, mod_cache_dir, output_dir):
         mkdir(output_dir)
 
     action("importing")
-    old_modules = list(sys.modules.keys())
+    old_modules = worker_baseline_modules() or frozenset(sys.modules)
     with imported_names_collected() as imported_module_names:
         __import__(name)  # sys.modules will fill up with what we want
 
@@ -672,7 +736,7 @@ def generate_skeleton(name, mod_file_name, mod_cache_dir, output_dir):
     if redo_imports:
         initial_module_set = set(sys.modules)
         for m in list(sys.modules):
-            if not m.startswith(name):
+            if not m.startswith(name + '.'):
                 continue
             # Python 2 puts dummy None entries in sys.modules for imports of
             # top-level modules made from inside packages unless absolute

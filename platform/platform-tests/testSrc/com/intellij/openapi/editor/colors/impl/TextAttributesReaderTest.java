@@ -2,20 +2,26 @@
 package com.intellij.openapi.editor.colors.impl;
 
 import com.intellij.openapi.editor.markup.EffectType;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.util.JDOMUtil;
-import com.intellij.testFramework.LightPlatformTestCase;
+import com.intellij.testFramework.junit5.TestApplication;
 import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.api.Test;
 
 import java.awt.Color;
 import java.awt.Font;
 
 import static com.intellij.ui.ColorUtil.toHex;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
-public final class TextAttributesReaderTest extends LightPlatformTestCase {
+@TestApplication
+public final class TextAttributesReaderTest {
   private final TextAttributesReader myReader = new TextAttributesReader();
 
+  @Test
   public void testBackgroundColor() throws Exception {
     assertNull(readBackgroundColor(null));
     assertNull(readBackgroundColor(""));
@@ -30,6 +36,7 @@ public final class TextAttributesReaderTest extends LightPlatformTestCase {
     return read(value("BACKGROUND", value)).getBackgroundColor();
   }
 
+  @Test
   public void testForegroundColor() throws Exception {
     assertNull(readForegroundColor(null));
     assertNull(readForegroundColor(""));
@@ -44,6 +51,7 @@ public final class TextAttributesReaderTest extends LightPlatformTestCase {
     return read(value("FOREGROUND", value)).getForegroundColor();
   }
 
+  @Test
   public void testErrorStripeColor() throws Exception {
     assertNull(readErrorStripeColor(null));
     assertNull(readErrorStripeColor(""));
@@ -58,6 +66,7 @@ public final class TextAttributesReaderTest extends LightPlatformTestCase {
     return read(value("ERROR_STRIPE_COLOR", value)).getErrorStripeColor();
   }
 
+  @Test
   public void testEffectColor() throws Exception {
     assertNull(readEffectColor(null));
     assertNull(readEffectColor(""));
@@ -72,6 +81,7 @@ public final class TextAttributesReaderTest extends LightPlatformTestCase {
     return read(value("EFFECT_COLOR", value)).getEffectColor();
   }
 
+  @Test
   public void testEffectType() throws Exception {
     assertEquals(EffectType.BOXED, readEffectType(null));
     assertEquals(EffectType.BOXED, readEffectType(""));
@@ -97,6 +107,7 @@ public final class TextAttributesReaderTest extends LightPlatformTestCase {
     return read(value("EFFECT_TYPE", value)).getEffectType();
   }
 
+  @Test
   public void testFontType() throws Exception {
     assertEquals(Font.PLAIN, readFontType(null));
     assertEquals(Font.PLAIN, readFontType(""));
@@ -120,6 +131,21 @@ public final class TextAttributesReaderTest extends LightPlatformTestCase {
     return read(value("FONT_TYPE", value)).getFontType();
   }
 
+  @Test
+  public void testFontFamilies() throws Exception {
+    assertNull(readFontFamilies(null));
+    assertNull(readFontFamilies(""));
+    assertNull(readFontFamilies("JetBrains Mono,,Noto Serif"));
+    assertEquals(FontFamilies.of("JetBrains Mono"), readFontFamilies("JetBrains Mono"));
+    assertEquals(FontFamilies.of("JetBrains Mono", "Noto Serif"), readFontFamilies("JetBrains Mono, Noto Serif"));
+    compare(value("FONT_FAMILIES", "JetBrains Mono,Noto Serif"));
+  }
+
+  private FontFamilies readFontFamilies(Object value) throws Exception {
+    return read(value("FONT_FAMILIES", value)).getFontFamilies();
+  }
+
+  @Test
   public void testTextAttributesCompatibility() throws Exception {
     TextAttributes actual = read((Element)null);
     assertEquals(new TextAttributes(), actual);

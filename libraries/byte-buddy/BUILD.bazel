@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.byte.buddy` start
@@ -16,28 +17,12 @@ jvm_library(
     exports = ["@lib//:libraries-byte-buddy-byte-buddy"],
     runtime_deps = ["@lib//:libraries-byte-buddy-byte-buddy"],
 )
-
-jvm_library(
-    name = "byte-buddy_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.byte.buddy",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-byte-buddy-byte-buddy"],
-    runtime_deps = [":byte-buddy"],
-)
 ### auto-generated section `build intellij.libraries.byte.buddy` end
 
 ### auto-generated section `iml intellij.libraries.byte.buddy` start
-exports_files(
-    [
-        "intellij.libraries.byte.buddy.iml",
-        "resources/intellij.libraries.byte.buddy.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.byte.buddy",
+    descriptors = ["resources/intellij.libraries.byte.buddy.xml"],
+    target = "byte-buddy",
 )
 ### auto-generated section `iml intellij.libraries.byte.buddy` end

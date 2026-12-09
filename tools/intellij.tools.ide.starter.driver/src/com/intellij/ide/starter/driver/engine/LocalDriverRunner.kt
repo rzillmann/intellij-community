@@ -2,13 +2,12 @@ package com.intellij.ide.starter.driver.engine
 
 import com.intellij.driver.client.impl.DriverImpl
 import com.intellij.driver.client.impl.JmxHost
-import com.intellij.driver.sdk.ManualWaitForIndicators
-import com.intellij.driver.sdk.getOpenProjects
 import com.intellij.driver.sdk.isPauseOnIndicatorsSuppressed
-import com.intellij.driver.sdk.waitForIndicators
+import com.intellij.driver.sdk.waitForIndicatorsBeforeCall
 import com.intellij.ide.starter.coroutine.CommonScope.scopeForProcesses
 import com.intellij.ide.starter.ide.IDETestContext
 import com.intellij.ide.starter.ide.isRemDevContext
+import com.intellij.ide.starter.runner.CurrentTestMethod
 import com.intellij.ide.starter.runner.IDECommandLine
 import com.intellij.ide.starter.runner.IDEHandle
 import com.intellij.ide.starter.runner.IDERunContext
@@ -39,14 +38,13 @@ class LocalDriverRunner : DriverRunner {
     configure: IDERunContext.() -> Unit,
   ): BackgroundRun {
     val driverOptions = DriverOptions()
+    val initialFocus = InitialFocusRequest().takeUnless { CurrentTestMethod.get()?.isPerformanceTest == true }
     val driver = DriverWithDetailedLogging(
       driver = DriverImpl(JmxHost(address = driverOptions.address), isRemDevMode = false) {
+        if (!context.isRemDevContext() || isRemDevMode) initialFocus?.requestIfNeeded(this)
         pauseOnIndicators?.let { timeout ->
           if (isConnected && !isPauseOnIndicatorsSuppressed()) {
-            getOpenProjects().forEach {
-              @OptIn(ManualWaitForIndicators::class)
-              waitForIndicators(it, timeout, false)
-            }
+            waitForIndicatorsBeforeCall(timeout)
           }
         }
       },
@@ -61,22 +59,30 @@ class LocalDriverRunner : DriverRunner {
     val runResult = scopeForProcesses.async {
       Allure.getLifecycle().setCurrentTestCase(currentStep.orElse(UUID.randomUUID().toString()))
       try {
-        context.runIdeSuspending(
-          commandLine = commandLine,
-          commands = commands,
-          runTimeout = runTimeout,
-          useStartupScript = useStartupScript,
-          launchName = launchName,
-          expectedKill = expectedKill,
-          expectedExitCode = expectedExitCode,
-          collectNativeThreads = collectNativeThreads,
-        ) {
-          provideDriverProperties(driverOptions)
-          // in split mode RemDevDriverRunner already enabled it for the frontend and the backend together
-          if (!context.isRemDevContext()) {
-            addVMOptionsPatch { enableFocusRequestsLog() }
+        withWaylandDisplayIfNecessary(context.paths.testHome.resolve(launchName).resolve("log")) { waylandEnvironment ->
+          context.runIdeSuspending(
+            commandLine = commandLine,
+            commands = commands,
+            runTimeout = runTimeout,
+            useStartupScript = useStartupScript,
+            launchName = launchName,
+            expectedKill = expectedKill,
+            expectedExitCode = expectedExitCode,
+            collectNativeThreads = collectNativeThreads,
+          ) {
+            if (waylandEnvironment != null) {
+              addVMOptionsPatch {
+                waylandEnvironment.forEach { entry -> withEnv(entry.key, entry.value) }
+                excludeEnv("DISPLAY")
+              }
+            }
+            provideDriverProperties(driverOptions)
+            // in split mode RemDevDriverRunner already enabled it for the frontend and the backend together
+            if (!context.isRemDevContext()) {
+              addVMOptionsPatch { enableFocusRequestsLog() }
+            }
+            configure()
           }
-          configure()
         }
       }
       catch (e: Throwable) {

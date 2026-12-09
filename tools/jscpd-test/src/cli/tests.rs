@@ -1,0 +1,73 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+
+use super::{Gate, Request, parse, tools_dir};
+use std::fs;
+
+fn args(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+fn request(gate: Gate) -> Request {
+    Request {
+        system: "plugins/air".to_owned(),
+        gate,
+    }
+}
+
+#[test]
+fn the_system_and_the_flag_are_read_in_either_order() {
+    assert_eq!(parse(&args(&["plugins/air/", "--unused"])), Ok(request(Gate::Unused)));
+    assert_eq!(parse(&args(&["--unused", "plugins/air"])), Ok(request(Gate::Unused)));
+    assert_eq!(parse(&args(&["plugins/air", "--check"])), Ok(request(Gate::Check)));
+    assert_eq!(parse(&args(&["--check", "plugins/air/"])), Ok(request(Gate::Check)));
+    assert_eq!(parse(&args(&["plugins/air", "--index"])), Ok(request(Gate::Index)));
+    assert_eq!(parse(&args(&["--index", "plugins/air"])), Ok(request(Gate::Index)));
+    assert_eq!(parse(&args(&["plugins/air"])), Ok(request(Gate::CopyPaste)));
+}
+
+#[test]
+fn the_check_of_a_change_takes_an_optional_base() {
+    assert_eq!(
+        parse(&args(&["--changed", "plugins/air"])),
+        Ok(request(Gate::CopyPasteOfChange { base: None }))
+    );
+    assert_eq!(
+        parse(&args(&["plugins/air", "--base", "abc123", "--changed"])),
+        Ok(request(Gate::CopyPasteOfChange {
+            base: Some("abc123".to_owned())
+        }))
+    );
+}
+
+#[test]
+fn a_wrong_command_line_answers_the_usage() {
+    let wrong_lines: [&[&str]; 14] = [
+        &[],
+        &["--unused"],
+        &["a", "b"],
+        &["--fast", "a"],
+        &["/"],
+        &["a", "--unused", "--check"],
+        &["--check", "a", "--check"],
+        &["a", "--changed", "--unused"],
+        &["a", "--base", "abc"],
+        &["a", "--changed", "--base"],
+        &["a", "--changed", "--base", "--check"],
+        &["a", "--changed", "--base", "x", "--base", "y"],
+        &["a", "--index", "--check"],
+        &["--index"],
+    ];
+    for wrong in wrong_lines {
+        let error = parse(&args(wrong)).expect_err("a wrong command line");
+        assert!(error.contains("usage: code-gates.cmd"), "{wrong:?}: {error}");
+    }
+}
+
+#[test]
+fn the_wrappers_are_in_community_tools_of_an_ultimate_checkout() {
+    let ultimate = tempfile::tempdir().expect("a directory");
+    fs::create_dir_all(ultimate.path().join("community/tools")).expect("community/tools");
+    assert_eq!(tools_dir(ultimate.path()), ultimate.path().join("community/tools"));
+    let community = tempfile::tempdir().expect("a directory");
+    assert_eq!(tools_dir(community.path()), community.path().join("tools"));
+}

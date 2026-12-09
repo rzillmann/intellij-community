@@ -1,4 +1,4 @@
-// Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
+// Copyright 2000-2026 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package org.jetbrains.plugins.github.pullrequest.ui.timeline
 
 import com.intellij.collaboration.async.mapState
@@ -6,6 +6,7 @@ import com.intellij.collaboration.ui.CollaborationToolsUIUtil
 import com.intellij.collaboration.ui.ComponentListPanelFactory
 import com.intellij.collaboration.ui.EditableComponentFactory
 import com.intellij.collaboration.ui.HorizontalListPanel
+import com.intellij.collaboration.ui.RichTextHtmlPane
 import com.intellij.collaboration.ui.SimpleHtmlPane
 import com.intellij.collaboration.ui.VerticalListPanel
 import com.intellij.collaboration.ui.codereview.CodeReviewChatItemUIUtil
@@ -37,7 +38,6 @@ import com.intellij.openapi.util.text.HtmlChunk
 import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.PopupHandler
-import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.components.panels.ListLayout
 import com.intellij.ui.components.panels.Wrapper
 import com.intellij.util.IconUtil
@@ -151,9 +151,7 @@ internal class GHPRFileEditorComponentFactory(
       }
     }
 
-    val scrollPane = ScrollPaneFactory.createScrollPane(timelinePanel, true).apply {
-      isOpaque = false
-      viewport.isOpaque = false
+    val scrollPane = CodeReviewTimelineUIUtil.createTimelineScrollPane(timelinePanel).apply {
       verticalScrollBar.model.addChangeListener(object : ChangeListener {
         private var firstScroll = true
 
@@ -213,7 +211,7 @@ internal class GHPRFileEditorComponentFactory(
     val author = loadedDetailsState.value.author
     val createdAt = loadedDetailsState.value.createdAt
 
-    val textPane = SimpleHtmlPane(customImageLoader = timelineVm.htmlImageLoader, addBrowserListener = false).apply {
+    val textPane = RichTextHtmlPane(customImageLoader = timelineVm.htmlImageLoader, addBrowserListener = false).apply {
       addGithubHyperlinkListener(projectVm::openPullRequestInfoAndTimeline)
       bindTextIn(cs, loadedDetailsState.mapState { it.descriptionHtml ?: noDescriptionHtmlText })
     }
@@ -257,7 +255,7 @@ internal class GHPRFileEditorComponentFactory(
   private fun createMergedTimelineItem(detailsVm: GHPRDetailsTimelineViewModel): JComponent {
     return CodeReviewChatItemUIUtil.build(
       type = CodeReviewChatItemUIUtil.ComponentType.FULL,
-      iconProvider = { iconSize -> IconUtil.resizeSquared(GithubIcons.PullRequestMerged, iconSize) },
+      iconProvider = { iconSize -> IconUtil.resizeSquared(GithubIcons.PullRequestMergedTimeline, iconSize) },
       content = HorizontalListPanel(gap = 4).apply {
         add(SimpleHtmlPane(addBrowserListener = false).apply {
           addHyperlinkListener { e ->

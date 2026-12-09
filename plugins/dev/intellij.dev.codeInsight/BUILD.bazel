@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.dev.codeInsight` start
+content_module_jar(module = ":codeInsight")
+### auto-generated section `dev intellij.dev.codeInsight` end
 
 ### auto-generated section `build intellij.dev.codeInsight` start
 jvm_library(
@@ -17,43 +23,24 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/backend",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+    ],
     deps = [
         # do not sort,
         "//platform/core-api:core",
         "//platform/util",
         "//platform/analysis-api:analysis",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-    ],
-)
-
-jvm_library(
-    name = "codeInsight_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.dev.codeInsight",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":codeInsight",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
     ],
 )
 ### auto-generated section `build intellij.dev.codeInsight` end
 
 ### auto-generated section `iml intellij.dev.codeInsight` start
-exports_files(
-    [
-        "intellij.dev.codeInsight.iml",
-        "resources/intellij.dev.codeInsight.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.dev.codeInsight",
+    descriptors = ["resources/intellij.dev.codeInsight.xml"],
+    target = "codeInsight",
 )
 ### auto-generated section `iml intellij.dev.codeInsight` end

@@ -7,17 +7,17 @@ import com.intellij.platform.util.coroutines.childScope
 import com.intellij.terminal.tests.reworked.util.LoopbackTtyConnector
 import com.intellij.terminal.tests.reworked.util.TerminalOutputEventCollector
 import com.intellij.terminal.tests.reworked.util.TerminalSessionTestUtil
-import com.intellij.testFramework.DisposableRule
-import com.intellij.testFramework.ProjectRule
-import com.intellij.testFramework.RuleChain
 import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import org.jetbrains.plugins.terminal.TerminalEmulatorType
 import org.jetbrains.plugins.terminal.session.impl.TerminalSession
-import org.junit.Rule
-import org.junit.runner.RunWith
-import org.junit.runners.Parameterized
+import org.jetbrains.plugins.terminal.startup.TerminalProcessType
+import org.junit.jupiter.params.ParameterizedClass
+import org.junit.jupiter.params.provider.MethodSource
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -28,17 +28,13 @@ import kotlin.time.Duration.Companion.seconds
  * `ghostty.GhosttyTerminalSessionTestCase`. A case that genuinely cannot apply to one emulator can opt out with
  * `Assume`, but that is a smell worth a comment.
  */
-@RunWith(Parameterized::class)
+@TestApplication
+@ParameterizedClass(name = "{0}")
+@MethodSource("emulatorTypes")
 internal abstract class TerminalSessionTestCase(protected val emulatorType: TerminalEmulatorType) {
-  private val projectRule: ProjectRule = ProjectRule()
-  private val disposableRule = DisposableRule()
-
-  @Rule
-  @JvmField
-  val ruleChain: RuleChain = RuleChain(projectRule, disposableRule)
-
   /** Disposed at the end of each test; for registering per-test cleanup. */
-  protected val disposable: Disposable get() = disposableRule.disposable
+  @TestDisposable
+  protected lateinit var disposable: Disposable
 
   /**
    * Starts a loopback-backed session for the current [emulatorType] with a persistent output collector, runs [test],
@@ -52,11 +48,14 @@ internal abstract class TerminalSessionTestCase(protected val emulatorType: Term
    * specific output events, and the low-level session reports them in their natural order (see
    * `TerminalSessionTestUtil.createLoopbackTerminalSession`'s parameter of the same name); pass `false` only
    * when the test's own point is the production, `StateAwareTerminalSession`-wrapped session's behavior.
+   *
+   * [processType] is the type of the process that the session reports to have started.
    */
   protected fun runSessionTest(
     isLowLevelSession: Boolean = true,
+    processType: TerminalProcessType = TerminalProcessType.SHELL,
     test: suspend (session: TerminalSession, connector: LoopbackTtyConnector, collector: TerminalOutputEventCollector) -> Unit,
-  ) = runSessionTestWithoutCollector(isLowLevelSession) { session, connector, sessionScope ->
+  ) = runSessionTestWithoutCollector(isLowLevelSession, processType) { session, connector, sessionScope ->
     test(session, connector, TerminalOutputEventCollector(session, sessionScope))
   }
 
@@ -66,16 +65,18 @@ internal abstract class TerminalSessionTestCase(protected val emulatorType: Term
    */
   protected fun runSessionTestWithoutCollector(
     isLowLevelSession: Boolean = true,
+    processType: TerminalProcessType = TerminalProcessType.SHELL,
     test: suspend (session: TerminalSession, connector: LoopbackTtyConnector, sessionScope: CoroutineScope) -> Unit,
   ) {
-    emulatorType.setDefault(disposableRule.disposable)
+    emulatorType.setDefault(disposable)
     timeoutRunBlocking(20.seconds) {
       val sessionScope = childScope("TerminalSession")
       try {
         val (session, connector) = TerminalSessionTestUtil.createLoopbackTerminalSession(
-          project = projectRule.project,
+          project = projectFixture.get(),
           coroutineScope = sessionScope,
-          isLowLevelSession = isLowLevelSession
+          isLowLevelSession = isLowLevelSession,
+          processType = processType,
         )
         test(session, connector, sessionScope)
       }
@@ -86,8 +87,9 @@ internal abstract class TerminalSessionTestCase(protected val emulatorType: Term
   }
 
   companion object {
+    private val projectFixture = projectFixture(openAfterCreation = true)
+
     @JvmStatic
-    @Parameterized.Parameters(name = "{0}")
     fun emulatorTypes(): List<TerminalEmulatorType> =
       listOf(TerminalEmulatorType.JediTerm, TerminalEmulatorType.Ghostty)
   }

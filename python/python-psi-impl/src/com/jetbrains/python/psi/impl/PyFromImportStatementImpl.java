@@ -19,7 +19,6 @@ import com.intellij.psi.util.QualifiedName;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.containers.ContainerUtil;
 import com.jetbrains.python.PyElementTypes;
-import com.jetbrains.python.PyStubElementTypes;
 import com.jetbrains.python.PyTokenTypes;
 import com.jetbrains.python.ast.impl.ValueHolder;
 import com.jetbrains.python.psi.PyElement;
@@ -34,6 +33,7 @@ import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.resolve.RatedResolveResult;
 import com.jetbrains.python.psi.resolve.ResolveImportUtil;
 import com.jetbrains.python.psi.stubs.PyFromImportStatementStub;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -45,6 +45,7 @@ import java.util.List;
 import static com.jetbrains.python.psi.PyUtil.as;
 
 
+@ApiStatus.Internal
 public class PyFromImportStatementImpl extends PyBaseElementImpl<PyFromImportStatementStub>
   implements PyFromImportStatement, PsiListLikeElement {
   private volatile @Nullable ValueHolder<QualifiedName> myImportSourceQName;
@@ -54,11 +55,17 @@ public class PyFromImportStatementImpl extends PyBaseElementImpl<PyFromImportSta
   }
 
   public PyFromImportStatementImpl(PyFromImportStatementStub stub) {
-    this(stub, PyStubElementTypes.FROM_IMPORT_STATEMENT);
+    this(stub, PyElementTypes.FROM_IMPORT_STATEMENT);
   }
 
-  public PyFromImportStatementImpl(PyFromImportStatementStub stub, IStubElementType nodeType) {
+  public PyFromImportStatementImpl(PyFromImportStatementStub stub, IElementType nodeType) {
     super(stub, nodeType);
+  }
+
+  /** @deprecated use {@link #PyFromImportStatementImpl(PyFromImportStatementStub, IElementType)}. */
+  @Deprecated(forRemoval = true)
+  public PyFromImportStatementImpl(PyFromImportStatementStub stub, IStubElementType<?, ?> nodeType) {
+    this(stub, (IElementType)nodeType);
   }
 
   @Override
@@ -218,7 +225,7 @@ public class PyFromImportStatementImpl extends PyBaseElementImpl<PyFromImportSta
 
   @Override
   public @Nullable PyStarImportElement getStarImportElement() {
-    return getStubOrPsiChild(PyStubElementTypes.STAR_IMPORT_ELEMENT);
+    return getStubOrPsiChild(PyElementTypes.STAR_IMPORT_ELEMENT, PyStarImportElement.class);
   }
 
   @Override

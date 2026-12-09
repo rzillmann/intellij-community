@@ -21,6 +21,8 @@ import com.intellij.testFramework.LightVirtualFile;
 import com.intellij.util.FileContentUtilCore;
 import com.intellij.util.containers.CollectionFactory;
 import com.intellij.util.containers.ContainerUtil;
+import com.intellij.util.containers.HashingStrategy;
+import com.intellij.util.containers.Java11Shim;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -29,6 +31,7 @@ import org.jetbrains.annotations.TestOnly;
 import java.nio.charset.Charset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -40,7 +43,7 @@ public abstract class FileDocumentManagerBase extends FileDocumentManager {
   private static final Key<Boolean> BIG_FILE_PREVIEW = Key.create("BIG_FILE_PREVIEW");
   private static final Object lock = new Object();
   private final Map<VirtualFile, DocumentEx> myDocumentCache = CollectionFactory.createConcurrentWeakValueMap();
-  private static final Map<Document, Boolean> nonPhysicalFilesDocumentsCache = CollectionFactory.createConcurrentWeakMap();
+  private static final Map<Document, Boolean> nonPhysicalFilesDocumentsCache = Java11Shim.INSTANCE.createConcurrentWeakMap(HashingStrategy.canonical());
 
   @ApiStatus.Experimental
   public static boolean isTrackable(@NotNull VirtualFile file) {
@@ -119,7 +122,7 @@ public abstract class FileDocumentManagerBase extends FileDocumentManager {
               "To fix this error, ensure that you are not interacting with a document before it is fully loaded.");
   }
 
-  private static void fireFileBindingChanged(Document document, @Nullable VirtualFile oldFile, @Nullable VirtualFile newFile) {
+  private static void fireFileBindingChanged(@NotNull Document document, @Nullable VirtualFile oldFile, @Nullable VirtualFile newFile) {
     ApplicationManager.getApplication().getMessageBus().syncPublisher(FileDocumentBindingListener.TOPIC)
       .fileDocumentBindingChanged(document, oldFile, newFile);
   }
@@ -164,6 +167,11 @@ public abstract class FileDocumentManagerBase extends FileDocumentManager {
       throw new IllegalArgumentException(
         "Hard-coding file<->document association is permitted for non-physical files only (see FileViewProvider.isPhysical())" +
         " to avoid memory leaks. virtualFile=" + virtualFile);
+    }
+     if (Objects.equals(document.getUserData(FILE_KEY), virtualFile) &&
+        virtualFile.getUserData(HARD_REF_TO_DOCUMENT_KEY) == document &&
+        nonPhysicalFilesDocumentsCache.containsKey(document)) {
+      return;
     }
     VirtualFile oldFile;
     synchronized (lock) {

@@ -5,14 +5,15 @@ import com.jetbrains.python.sdk.add.v2.addInterpreterByBinary
 import com.jetbrains.python.sdk.add.v2.toEelFileSystem
 import com.intellij.python.venv.PipPyTool
 import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.module.ModuleTypeManager
 import com.intellij.openapi.project.ProjectBundle
 import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.project.modules
 import com.intellij.openapi.project.rootManager
-import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.eel.EelDescriptor
@@ -23,6 +24,7 @@ import com.intellij.python.sdk.backend.detectPythonEnvironment
 import com.intellij.python.sdk.backend.getPythonInfo
 import com.intellij.python.community.services.systemPython.SystemPython
 import com.intellij.python.community.services.systemPython.SystemPythonService
+import com.intellij.python.community.services.systemPython.getSystemPython
 import com.intellij.python.community.services.systemPython.createVenvFromSystemPython
 import com.intellij.python.community.services.systemPython.findMatchingPython
 import com.intellij.python.sdk.backend.PythonInterpreter
@@ -30,7 +32,6 @@ import com.intellij.python.venv.createVenv
 import com.intellij.python.venv.createVenvAdditionalData
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.PythonBinary
-import com.jetbrains.python.PythonModuleTypeBase
 import com.jetbrains.python.Result
 import com.jetbrains.python.mapResult
 import com.jetbrains.python.errorProcessing.MessageError
@@ -40,7 +41,8 @@ import com.jetbrains.python.packaging.PyVersionSpecifiers
 import com.jetbrains.python.sdk.ModuleOrProject
 import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.intellij.python.pyproject.model.evolution.setPythonInterpreter
-import com.jetbrains.python.project.PyProject.Companion.asPyProject
+import com.jetbrains.python.project.asPyProjectOrCandidate
+import com.jetbrains.python.project.contentRoots
 import com.jetbrains.python.sdk.createSdk
 import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
 import com.jetbrains.python.sdk.moduleIfExists
@@ -53,6 +55,7 @@ private val logger = fileLogger()
 
 /**
  * Create a venv in a [moduleOrProject] (or in [explicitPath]) and SDK out of it (existing venv will be used if valid).
+ * The venv is the `.venv` directory there, or [venvDir] when it is set.
  *
  *  If a project has no module -- one will be created.
  *
@@ -66,22 +69,22 @@ suspend fun createVenvAndSdk(
   moduleOrProject: ModuleOrProject,
   systemPythonRequirements: SystemPythonRequirements = SystemPythonRequirements.ByVersionSpecifier(),
   explicitPath: VirtualFile? = null,
+  venvDir: Path? = null,
 ): PyResult<PythonInterpreter> {
   val project = moduleOrProject.project
   val vfsPath = run {
     explicitPath?.let { return@run explicitPath }
 
     val module = moduleOrProject.moduleIfExists ?: project.modules.firstOrNull()
-    val contentRoot = module?.let {
-      ModuleRootManager.getInstance(it).contentRoots.firstOrNull()
-    }
+    val pyProject = module?.asPyProjectOrCandidate()
+    val contentRoot = pyProject?.let { readAction { it.contentRoots.firstOrNull() } }
 
     contentRoot ?: withContext(Dispatchers.IO) {
       project.guessProjectDir()
     } ?: error("No path provided and can't guess path for $moduleOrProject")
   }
 
-  val venvDirPath = vfsPath.toNioPath().resolve(VirtualEnvReader.DEFAULT_VIRTUALENV_DIRNAME)
+  val venvDirPath = venvDir ?: vfsPath.toNioPath().resolve(VirtualEnvReader.DEFAULT_VIRTUALENV_DIRNAME)
 
   // Find venv in a project
   var venvPython: PythonBinary? = findExistingVenv(venvDirPath)
@@ -113,7 +116,7 @@ suspend fun createVenvAndSdk(
     edtWriteAction {
       val projectPath = vfsPath.toNioPath()
       val file = projectPath.resolve("${projectPath.fileName}.iml")
-      ModuleManager.getInstance(project).newModule(file, PythonModuleTypeBase.getInstance().id)
+      ModuleManager.getInstance(project).newModule(file, ModuleTypeManager.getInstance().defaultModuleType.id)
     }
   }
   val module = moduleOrProject.moduleIfExists ?: project.modules.first()
@@ -123,8 +126,10 @@ suspend fun createVenvAndSdk(
     // generated files should be readable by VFS
     VfsUtil.markDirtyAndRefresh(false, true, true, vfsPath)
   }
-  module.asPyProject()?.setPythonInterpreter(sdk)
-  return Result.success(sdk)
+  // A module of another IDE, such as CLion, is a candidate here, and the interpreter makes it a PyProject.
+  val pyProject = module.asPyProjectOrCandidate() ?: return PyResult.localizedError(PyBundle.message("python.sdk.project.working.directory.not.found"))
+  val interpreter = pyProject.setPythonInterpreter(sdk).getOr { return it } ?: return PyResult.localizedError(PyBundle.message("project.error.cant.venv"))
+  return Result.success(interpreter)
 }
 
 /**
@@ -149,46 +154,6 @@ private suspend fun findExistingVenv(
   }
 }
 
-internal suspend fun getSystemPython(
-  confirmInstallation: suspend () -> Boolean,
-  pythonService: SystemPythonService,
-  versionSpecifiers: PyVersionSpecifiers = PyVersionSpecifiers.ANY_SUPPORTED,
-  eelDescriptor: EelDescriptor,
-): Result<SystemPython, MessageError> {
-  val eel = eelDescriptor.toEelApi()
-  // First, find the latest python according to strategy
-  var systemPythonBinary = pythonService.findSystemPythons(eel, forceRefresh = true).findMatchingPython(versionSpecifiers)
-
-  // No python found?
-  if (systemPythonBinary == null) {
-    // Install it
-    val installer = pythonService.getInstaller(eel)
-                    ?: return PyResult.localizedError(PyBundle.message("project.error.install.not.supported"))
-    if (confirmInstallation()) {
-      // Install
-      when (val r = installer.installLatestPython(versionSpecifiers)) {
-        is Result.Failure -> {
-          val error = r.error
-          logger.warn("Python installation failed $error")
-          return PyResult.localizedError(PyBundle.message("project.error.install.python", error))
-        }
-        is Result.Success -> {
-          // Find the latest python again, after installation
-          systemPythonBinary = pythonService.findSystemPythons(eel, forceRefresh = true).findMatchingPython(versionSpecifiers)
-        }
-      }
-    }
-  }
-
-  return if (systemPythonBinary == null) {
-    PyResult.localizedError(PyBundle.message("project.error.all.pythons.bad"))
-  }
-  else {
-    Result.Success(systemPythonBinary)
-  }
-}
-
-
 private suspend fun ensureModuleHasRoot(module: Module, root: VirtualFile): Unit = edtWriteAction {
   with(module.rootManager.modifiableModel) {
     try {
@@ -207,5 +172,5 @@ private suspend fun getSdk(pythonPath: PythonBinary, module: Module): PyResult<P
       ?.let { return@withProgressText it }
 
     val additionalData = createVenvAdditionalData(module).getOr { return@withProgressText it }
-    return@withProgressText createSdk(module.project, PathHolder.Eel(pythonPath), additionalData)
+    return@withProgressText createSdk(ModuleOrProject.ModuleAndProject(module), PathHolder.Eel(pythonPath), additionalData)
   }

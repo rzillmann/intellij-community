@@ -2,17 +2,34 @@
 package org.jetbrains.kotlin.idea.codeInsight.codevision
 
 import com.intellij.openapi.util.io.FileUtil
-import com.intellij.testFramework.utils.codeVision.CodeVisionTestCase
+import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightModuleFixture
+import com.intellij.testFramework.junit5.fixture.projectFixture
+import com.intellij.testFramework.utils.codeVision.CodeVisionTestUtil
 import org.jetbrains.kotlin.idea.base.test.InTextDirectivesUtils
 import org.jetbrains.kotlin.idea.test.ConfigLibraryUtil
+import org.jetbrains.kotlin.idea.test.KotlinTestUtils
+import org.junit.jupiter.api.BeforeEach
 import java.io.File
 
-abstract class AbstractKotlinCodeVisionProviderTest :
-    CodeVisionTestCase() { // Abstract- prefix is just a convention for GenerateTests
+abstract class AbstractKotlinCodeVisionProviderTest { // Abstract- prefix is just a convention for GenerateTests
+    companion object {
+        private val projectFixture = projectFixture(openAfterCreation = true)
+    }
 
-    override fun setUp() {
-        super.setUp()
-        ConfigLibraryUtil.configureKotlinRuntime(module)
+    private val myFixture by codeInsightModuleFixture(projectFixture)
+
+    @BeforeEach
+    fun setUp() {
+        CodeVisionTestUtil.setUp(myFixture)
+        ConfigLibraryUtil.configureKotlinRuntime(myFixture.module)
+    }
+
+    /**
+     * Runs [doTest] for [testDataFilePath] relative to the `@TestRoot` of the generated class.
+     * The generated `@Test` methods call it.
+     */
+    protected fun runTest(testDataFilePath: String) {
+        KotlinTestUtils.runTest({ doTest(it) }, javaClass, testDataFilePath)
     }
 
     fun doTest(testPath: String) { // named according to the convention imposed by GenerateTests
@@ -30,6 +47,6 @@ abstract class AbstractKotlinCodeVisionProviderTest :
             else -> emptyArray()
         }
 
-        testProviders(fileContents, file.name, *mode)
+        CodeVisionTestUtil.testProviders(myFixture, fileContents, file.name, *mode)
     }
 }

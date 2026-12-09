@@ -2,40 +2,53 @@
 package com.siyeh.ig.controlflow;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Roland Illig
  */
-public class NegatedConditionalInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class NegatedConditionalInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> getInspection());
 
   private final NegatedConditionalInspection myInspection = new NegatedConditionalInspection();
 
+  @Test
   public void testNegatedConditionalNullAndZeroAllowed() {
     myInspection.m_ignoreNegatedNullComparison = true;
     myInspection.m_ignoreNegatedZeroComparison = true;
 
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testNegatedConditionalNullAndZeroDisallowed() {
     myInspection.m_ignoreNegatedNullComparison = false;
     myInspection.m_ignoreNegatedZeroComparison = false;
 
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testNegatedConditionalNullAllowed() {
     myInspection.m_ignoreNegatedNullComparison = true;
     myInspection.m_ignoreNegatedZeroComparison = false;
 
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
   @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
+  private InspectionProfileEntry getInspection() {
     return myInspection;
   }
 }

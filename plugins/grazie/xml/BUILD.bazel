@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.grazie.xml` start
+content_module_jar(module = ":xml")
+### auto-generated section `dev intellij.grazie.xml` end
 
 ### auto-generated section `build intellij.grazie.xml` start
 jvm_library(
@@ -17,62 +23,33 @@ jvm_library(
         ["main/resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
+        "//xml/xml-psi-impl:psi-impl",
+        "//platform/util-ex",
+        "//platform/analysis-api:analysis",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+    ],
+    deps = [
+        # do not sort,
         "//plugins/grazie/src:core",
         "//xml/xml-psi-api:psi",
-        "//xml/xml-psi-impl:psi-impl",
         "//platform/core-api:core",
         "//platform/util",
-        "//platform/util-ex",
         "//platform/code-style-api:codeStyle",
-        "//platform/analysis-api:analysis",
         "//xml/xml-parser:parser",
         "//xml/xml-ui-common:ui-common",
         "//spellchecker",
         "//spellchecker/xml",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-    ],
-)
-
-jvm_library(
-    name = "xml_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.grazie.xml",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":xml",
-        "//plugins/grazie/src:core_test_lib",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//xml/xml-psi-impl:psi-impl_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//xml/xml-parser:parser_test_lib",
-        "//xml/xml-ui-common:ui-common_test_lib",
-        "//spellchecker:spellchecker_test_lib",
-        "//spellchecker/xml:xml_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/backend:backend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.grazie.xml` end
 
 ### auto-generated section `iml intellij.grazie.xml` start
-exports_files(
-    [
-        "intellij.grazie.xml.iml",
-        "main/resources/intellij.grazie.xml.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.grazie.xml",
+    descriptors = ["main/resources/intellij.grazie.xml.xml"],
+    target = "xml",
 )
 ### auto-generated section `iml intellij.grazie.xml` end

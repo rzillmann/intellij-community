@@ -1,13 +1,17 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@intellij_add_opens//:intellij_add_opens.bzl", "INTELLIJ_ADD_OPENS")
-load("@jps_dynamic_deps_community//:targets.bzl", "ALL_COMMUNITY_TARGETS", "BAZEL_TARGETS_JSON_COMMUNITY")
 load("@rules_java//java:defs.bzl", "java_binary")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:bazel_targets_json.bzl", "BAZEL_TARGETS_JSON_COMMUNITY")
 
 java_binary(
     name = "mps_builder",
     add_opens = INTELLIJ_ADD_OPENS,
-    data = ALL_COMMUNITY_TARGETS + [BAZEL_TARGETS_JSON_COMMUNITY],
+    data = [
+        "//build:all_community_targets",
+        BAZEL_TARGETS_JSON_COMMUNITY,
+    ],
     jvm_flags = [
         "-Dintellij.build.bazel.targets.json.file=$(rlocationpath %s)" % BAZEL_TARGETS_JSON_COMMUNITY,
     ],
@@ -32,65 +36,33 @@ jvm_library(
         ["build/manifests/**/*"],
     ),
     visibility = ["//visibility:public"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "@lib//ant/lib:ant",
-        "//build",
         "//java/java-runtime:rt",
         "//jps/standalone-builder:tools-jps-build-standalone",
+        "//libraries/kotlinx/coroutines/core",
+    ],
+    deps = [
+        # do not sort,
+        "//build",
         "@lib//:kotlin-stdlib",
         "//platform/build-scripts/downloader",
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/coroutines/core",
         "//libraries/jetbrains/annotations",
-    ],
-)
-
-jvm_library(
-    name = "build_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.mps.build",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":build",
-        "//build:build_test_lib",
-        "//java/java-runtime:rt_test_lib",
-        "//jps/standalone-builder:tools-jps-build-standalone_test_lib",
-        "//platform/build-scripts/downloader:downloader_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
     ],
 )
 ### auto-generated section `build intellij.mps.build` end
 
 ### auto-generated section `iml intellij.mps.build` start
-exports_files(
-    [
-        "intellij.mps.build.iml",
-        "build/manifests/java-impl.jar/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.mps.build",
+    target = "build",
+    exports = ["build/manifests/java-impl.jar/META-INF/plugin.xml"],
 )
 ### auto-generated section `iml intellij.mps.build` end
 
 ### auto-generated section `build intellij.mps.build.tests` start
-jvm_library(
-    name = "build-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.mps.build.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = ["@lib//:kotlin-stdlib"],
-)
-
 jvm_library(
     name = "build-tests_test_lib",
     testonly = True,
@@ -103,33 +75,29 @@ jvm_library(
         allow_empty = True,
     ),
     module_name = "intellij.mps.build.tests",
+    resource_strip_prefix = "testResources",
+    resources = glob(
+        ["testResources/**/*"],
+    ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":build-tests"],
+    runtime_deps = ["//libraries/byte-buddy"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
         "//platform/build-scripts/testFramework",
-        "//platform/build-scripts/testFramework:testFramework_test_lib",
         "//platform/util",
-        "//platform/util:util_test_lib",
         "//platform/build-scripts",
-        "//platform/build-scripts:build-scripts_test_lib",
         "//mps/build",
-        "//mps/build:build_test_lib",
         "//platform/build-scripts/downloader",
-        "//platform/build-scripts/downloader:downloader_test_lib",
     ],
 )
 ### auto-generated section `build intellij.mps.build.tests` end
 
 ### auto-generated section `iml intellij.mps.build.tests` start
-exports_files(
-    [
-        "intellij.mps.build.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.mps.build.tests",
+    target = "build-tests_test_lib",
 )
 ### auto-generated section `iml intellij.mps.build.tests` end
 

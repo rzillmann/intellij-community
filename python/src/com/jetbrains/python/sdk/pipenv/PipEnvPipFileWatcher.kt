@@ -2,6 +2,9 @@
 package com.jetbrains.python.sdk.pipenv
 
 import com.intellij.notification.NotificationGroupManager
+import com.intellij.python.sdk.backend.sitePackagesDirectory
+import com.intellij.python.pyproject.model.evolution.getInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreter
 import com.intellij.notification.NotificationListener
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
@@ -21,9 +24,7 @@ import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.ide.progress.withBackgroundProgress
-import com.intellij.python.pyproject.model.evolution.getInterpreter
 import com.intellij.python.sdk.backend.associatedModuleDir
-import com.intellij.python.sdk.backend.sitePackagesDirectory
 import com.jetbrains.python.PyBundle
 import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.emit

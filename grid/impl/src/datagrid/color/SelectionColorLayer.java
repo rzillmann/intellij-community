@@ -11,11 +11,9 @@ import com.intellij.util.ObjectUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.JTable;
 import java.awt.Color;
 
 import static com.intellij.database.util.DataGridUIUtil.softHighlightOf;
-import static com.intellij.ui.hover.TableHoverListener.getHoveredRow;
 
 public class SelectionColorLayer implements ColorLayer {
   private final DataGrid myGrid;
@@ -59,8 +57,7 @@ public class SelectionColorLayer implements ColorLayer {
   }
 
   private static boolean isHoveredRow(@NotNull ViewIndex<?> viewRow, @NotNull DataGrid grid) {
-    return grid.getResultView().isHoveredRowBgHighlightingEnabled() && grid.getResultView() instanceof JTable &&
-           getHoveredRow((JTable)grid.getResultView()) == viewRow.asInteger();
+    return grid.getResultView().isHoveredRowBgHighlightingEnabled() && grid.getResultView().getHoveredRow() == viewRow.asInteger();
   }
 
   private static boolean isStripedRow(@NotNull ViewIndex<?> viewRow, @NotNull DataGrid grid) {
@@ -87,18 +84,18 @@ public class SelectionColorLayer implements ColorLayer {
   @Override
   public @NotNull Color getRowHeaderForeground(@NotNull ModelIndex<GridRow> row, @NotNull DataGrid grid, @Nullable Color color) {
     if (grid.getResultView().isTransposed() || !myTransparentRowHeaderBg) {
-      return grid.getResultView().getComponent().getForeground();
+      return grid.getResultView().getForeground();
     }
     Color lineNumbersColor = grid.getColorsScheme().getColor(EditorColors.LINE_NUMBERS_COLOR);
     Color c = grid.getSelectionModel().isSelectedRow(row)
                    ? grid.getColorsScheme().getColor(EditorColors.LINE_NUMBER_ON_CARET_ROW_COLOR)
                    : lineNumbersColor;
-    return ObjectUtils.notNull(ObjectUtils.chooseNotNull(c, lineNumbersColor), grid.getResultView().getComponent().getForeground());
+    return ObjectUtils.notNull(ObjectUtils.chooseNotNull(c, lineNumbersColor), grid.getResultView().getForeground());
   }
 
   @Override
   public @NotNull Color getColumnHeaderForeground(@NotNull ModelIndex<GridColumn> column, @NotNull DataGrid grid, @Nullable Color color) {
-    return grid.getResultView().getComponent().getForeground();
+    return grid.getResultView().getForeground();
   }
 
   @Override
@@ -110,7 +107,7 @@ public class SelectionColorLayer implements ColorLayer {
     return color == null
            ? transparent
              ? null
-             : softHighlightOf(myGrid.getResultView().getComponent().getBackground())
+             : softHighlightOf(myGrid.getResultView().getBackground())
            : color;
   }
 

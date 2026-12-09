@@ -16,6 +16,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileFilter
 import com.intellij.platform.workspace.jps.entities.LibraryEntity
 import com.intellij.platform.workspace.jps.entities.SdkEntity
+import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.tabs.JBTabsBorder
 import com.intellij.ui.tabs.TabInfo
 import com.intellij.ui.tabs.impl.TabListOptions
@@ -23,6 +24,7 @@ import com.intellij.util.ui.JBUI
 import java.awt.Component
 import java.awt.Graphics
 import java.awt.Insets
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -103,7 +105,21 @@ internal fun createTestEditorWindow(project: Project, parentDisposable: Disposab
   @Suppress("SSBasedInspection")
   val coroutineScope = CoroutineScope(SupervisorJob())
   Disposer.register(parentDisposable) { coroutineScope.cancel() }
-  return EditorWindow(FileEditorManagerImpl(project, coroutineScope), coroutineScope)
+  val manager = FileEditorManagerImpl(project, coroutineScope)
+  // The constructor registers a listener under the manager itself. Without a parent the manager
+  // stays under the root disposable and the leak check fails after the test class.
+  Disposer.register(parentDisposable, manager)
+  return EditorWindow(manager, coroutineScope)
+}
+
+/** Resolves the groups at once, or after the [gate] completes. */
+internal class TestGroupResolver(private val project: MockProjectEx) : DirectoryGroupResolver(project) {
+  var gate: CompletableDeferred<Unit>? = null
+
+  override suspend fun resolve(files: List<VirtualFile>): Map<VirtualFile, TabGroup?> {
+    gate?.await()
+    return files.associateWith { EditorTabGroupingProvider.resolveDirectoryGroup(it, project) }
+  }
 }
 
 /**
@@ -111,20 +127,32 @@ internal fun createTestEditorWindow(project: Project, parentDisposable: Disposab
  *
  * It counts the work that the performance fixes remove from a hot path.
  */
-internal class TestGroupingJBEditorTabs(
+internal class TestGroupingJBEditorTabs private constructor(
   project: MockProjectEx,
   parentDisposable: Disposable,
   coroutineScope: CoroutineScope,
   tabListOptions: TabListOptions,
   isIslandsTheme: Boolean,
+  private val testResolver: TestGroupResolver,
 ) : GroupingJBEditorTabs(
   project, parentDisposable, coroutineScope, tabListOptions, createTestEditorWindow(project, parentDisposable),
   isIslandsTheme = { isIslandsTheme },
-  resolver = object : DirectoryGroupResolver(project) {
-    override suspend fun resolve(files: List<VirtualFile>): Map<VirtualFile, TabGroup?> =
-      files.associateWith { EditorTabGroupingProvider.resolveDirectoryGroup(it, project) }
-  },
+  resolver = testResolver,
 ) {
+  constructor(
+    project: MockProjectEx,
+    parentDisposable: Disposable,
+    coroutineScope: CoroutineScope,
+    tabListOptions: TabListOptions,
+    isIslandsTheme: Boolean,
+  ) : this(project, parentDisposable, coroutineScope, tabListOptions, isIslandsTheme, TestGroupResolver(project))
+
+  /** While it is set and not complete, the groups of new tabs stay unresolved, as they do in the IDE for a moment. */
+  var resolutionGate: CompletableDeferred<Unit>?
+    get() = testResolver.gate
+    set(value) {
+      testResolver.gate = value
+    }
 
   var groupNamesBuildCount: Int = 0
     private set
@@ -187,6 +215,11 @@ internal class TestGroupingJBEditorTabs(
     return visibleInfos.getOrNull(index - 1) ?: visibleInfos.getOrNull(index + 1)
   }
 
+  /** The test window has no editor, so a test sets this to stand for the selection that the window makes at startup. */
+  var windowSelection: Boolean = false
+
+  override fun hasWindowSelection(): Boolean = windowSelection
+
   override fun getVisibleInfos(): List<TabInfo> {
     visibleInfosCallCount++
     return super.getVisibleInfos()
@@ -194,4 +227,9 @@ internal class TestGroupingJBEditorTabs(
 
   fun isDropIndexAllowedForTest(dropIndex: Int, draggedInfo: TabInfo): Boolean = isDropIndexAllowed(dropIndex, draggedInfo)
   fun visibleTabTexts(): List<String> = getVisibleInfos().map { it.text }
+
+  /** The text that each visible tab label shows. It differs from the tab text for a group tab. */
+  fun visibleLabelTexts(): List<String> = getVisibleInfos().map { info ->
+    (info.tabLabel?.labelComponent as SimpleColoredComponent).getCharSequence(false).toString()
+  }
 }

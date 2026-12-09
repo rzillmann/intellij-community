@@ -7,6 +7,8 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.project.IntelliJProjectConfiguration.Companion.getLocalMavenRepo
+import com.intellij.testFramework.common.BazelTestUtil
+import com.intellij.testFramework.reportSoftAssertFailure
 import com.intellij.util.PathUtil
 import org.jetbrains.jps.model.JpsProject
 import org.jetbrains.jps.model.jarRepository.JpsRemoteRepositoryDescription
@@ -74,9 +76,6 @@ class IntelliJProjectConfiguration {
     }
 
     @JvmStatic
-    fun getJarFromSingleJarProjectLibrary(projectLibraryName: String): VirtualFile = getVirtualFile(getProjectLibrary(projectLibraryName))
-
-    @JvmStatic
     fun getJarFromSingleJarModuleLibrary(moduleName: String, libraryName: String): VirtualFile =
       getVirtualFile(getModuleLibrary(moduleName, libraryName))
 
@@ -112,6 +111,9 @@ class IntelliJProjectConfiguration {
 }
 
 fun loadIntelliJProject(projectHome: Path): JpsProject {
+  if (BazelTestUtil.isUnderBazelTest) {
+    println("Loading IJ project under bazel might lead to unexpected misses in local maven repo")
+  }
   val project = JpsSerializationManager.getInstance().loadProject(
     /* projectPath = */ projectHome,
     /* externalConfigurationDirectory = */ JpsProjectConfigurationLoading.getExternalConfigurationDirectoryFromSystemProperty(),

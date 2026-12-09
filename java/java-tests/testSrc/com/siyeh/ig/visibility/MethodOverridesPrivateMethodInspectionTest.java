@@ -15,21 +15,25 @@
  */
 package com.siyeh.ig.visibility;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class MethodOverridesPrivateMethodInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class MethodOverridesPrivateMethodInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new MethodOverridesInaccessibleMethodOfSuperInspection(), getEnvironmentClasses());
 
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new MethodOverridesInaccessibleMethodOfSuperInspection();
-  }
-
-  @Override
-  protected String[] getEnvironmentClasses() {
+  private static String[] getEnvironmentClasses() {
     return new String[] {
       "package test;" +
       "public class Super implements java.io.Serializable {" +
@@ -45,29 +49,33 @@ public class MethodOverridesPrivateMethodInspectionTest extends LightJavaInspect
     };
   }
 
+  @Test
   public void testSerializationMethod() {
-    doTest("import test.Super;" +
+    inspectionFixture.get().doTest("import test.Super;" +
            "class A extends Super {" +
            "  private void readObject(java.io.ObjectInputStream s) {}" +
            "}");
   }
 
+  @Test
   public void testSimple() {
-    doTest("import test.Super;" +
+    inspectionFixture.get().doTest("import test.Super;" +
            "class B extends Super {" +
            "  private void /*Method 'other()' overrides a 'private' method of a superclass*/other/**/() {}" +
            "}");
   }
   
+  @Test
   public void testPackageLocal() {
-    doTest("import test.Parent;" +
+    inspectionFixture.get().doTest("import test.Parent;" +
            "class Child extends Parent<String> {" +
            "  void /*Method 'foo()' overrides a package-private method of a superclass located in another package*/foo/**/() {}" +
            "}");
   }
 
+  @Test
   public void testGenericSuperClass() {
-    doTest("import test.Parent;" +
+    inspectionFixture.get().doTest("import test.Parent;" +
            "class Child extends Parent<String> {" +
            "  void /*Method 'bar()' overrides a package-private method of a superclass located in another package*/bar/**/(String s) {}" +
            "}");

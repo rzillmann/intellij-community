@@ -30,9 +30,10 @@ import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme;
 import com.intellij.openapi.editor.colors.impl.DefaultColorsScheme;
 import com.intellij.openapi.editor.colors.impl.EditorColorsManagerImpl;
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl;
-import com.intellij.openapi.editor.markup.AttributesFlyweight;
+import com.intellij.openapi.editor.markup.AttributesFlyweightSerDe;
 import com.intellij.openapi.editor.markup.EffectType;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.openapi.extensions.BaseExtensionPointName;
 import com.intellij.openapi.options.Configurable;
 import com.intellij.openapi.options.ConfigurationException;
@@ -199,13 +200,13 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
 
   private @Nullable MyColorScheme getMyScheme(@NotNull String name) {
     Scheme scheme = myModel.getScheme(name);
-    if (scheme instanceof MyColorScheme) return (MyColorScheme)scheme;
+    if (scheme instanceof MyColorScheme colorScheme) return colorScheme;
     else return null;
   }
 
   private MyColorScheme getMySelectedScheme() {
     Scheme scheme = myModel.getSelectedScheme();
-    if (scheme instanceof MyColorScheme) return (MyColorScheme)scheme;
+    if (scheme instanceof MyColorScheme colorScheme) return colorScheme;
     else return null;
   }
 
@@ -263,7 +264,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
   @Override
   public boolean canResetScheme(@NotNull EditorColorsScheme scheme) {
     AbstractColorsScheme originalScheme =
-      scheme instanceof AbstractColorsScheme ? ((AbstractColorsScheme)scheme).getOriginal() : null;
+      scheme instanceof AbstractColorsScheme colorsScheme ? colorsScheme.getOriginal() : null;
     return
       !isReadOnly(scheme) &&
       scheme.getName().startsWith(Scheme.EDITABLE_COPY_PREFIX) &&
@@ -299,8 +300,8 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
       if (defaultScheme == null) {
         defaultScheme = EditorColorsManager.getInstance().getScheme(displayName);
       }
-      if (defaultScheme != null && scheme instanceof AbstractColorsScheme) {
-        return !((AbstractColorsScheme)scheme)
+      if (defaultScheme != null && scheme instanceof AbstractColorsScheme colorsScheme) {
+        return !colorsScheme
           .settingsEqual(defaultScheme, colorKey -> !colorKey.getExternalName().startsWith(FileStatusFactory.getFilestatusColorKeyPrefix()));
       }
     }
@@ -333,7 +334,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
   }
 
   public static boolean canBeDeleted(final @NotNull EditorColorsScheme scheme) {
-    return scheme instanceof  MyColorScheme && ((MyColorScheme)scheme).canBeDeleted();
+    return scheme instanceof MyColorScheme colorScheme && colorScheme.canBeDeleted();
   }
 
   public @NotNull Groups<EditorColorsScheme> getOrderedSchemes() {
@@ -350,8 +351,8 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     if (editorScheme instanceof MyColorScheme scheme) {
       EditorColorsScheme clone = (EditorColorsScheme)scheme.getParentScheme().clone();
       scheme.apply(clone);
-      if (clone instanceof AbstractColorsScheme) {
-        ((AbstractColorsScheme)clone).setSaveNeeded(true);
+      if (clone instanceof AbstractColorsScheme colorsScheme) {
+        colorsScheme.setSaveNeeded(true);
       }
 
       clone.setName(name);
@@ -371,7 +372,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
   }
 
   public void addImportedScheme(@NotNull EditorColorsScheme imported) {
-    if (imported instanceof AbstractColorsScheme) ((AbstractColorsScheme)imported).setSaveNeeded(true);
+    if (imported instanceof AbstractColorsScheme scheme) scheme.setSaveNeeded(true);
     MyColorScheme newScheme = new MyColorScheme(imported);
     initScheme(newScheme);
 
@@ -802,9 +803,9 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     String className = provider.getClass().getName();
     String group = provider.getDisplayName();
     List<AttributesDescriptor> attributeDescriptors = ColorSettingsUtil.getAllAttributeDescriptors(provider);
-    if (provider instanceof RainbowColorSettingsPage) {
+    if (provider instanceof RainbowColorSettingsPage page) {
       RainbowAttributeDescriptor d = new RainbowAttributeDescriptor(
-        ((RainbowColorSettingsPage)provider).getLanguage(), group,
+        page.getLanguage(), group,
         ApplicationBundle.message("rainbow.option.panel.display.name"),
         scheme, scheme.myRainbowState);
       descriptions.add(d);
@@ -980,7 +981,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     if (myEditorColorSchemeConnection == null) {
       myEditorColorSchemeConnection = ApplicationManager.getApplication().getMessageBus().connect(myDisposable);
       myEditorColorSchemeConnection.subscribe(EditorColorsManager.TOPIC, scheme -> editorColorSchemeChanged(scheme));
-      myEditorColorSchemeConnection.subscribe(LafManagerListener.TOPIC, source -> updateEnabledState());
+      myEditorColorSchemeConnection.subscribe(LafManagerListener.TOPIC, _ -> updateEnabledState());
     }
   }
 
@@ -1090,7 +1091,8 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
       boolean skip = scheme instanceof EditorColorsSchemeImpl && isInherited() && myIsInheritedInitial;
       if (!skip) {
         // IDEA-162844 set only if previously was not inherited (and, so, we must mark it as inherited)
-        scheme.setAttributes(key, isInherited() ? AbstractColorsScheme.INHERITED_ATTRS_MARKER : getTextAttributes());
+        // a copy, because the snapshot of the scheme must not change when the option changes later
+        scheme.setAttributes(key, isInherited() ? AbstractColorsScheme.INHERITED_ATTRS_MARKER : getTextAttributes().clone());
       }
     }
 
@@ -1110,6 +1112,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
       return switch (channel) {
         case BOLD -> BitUtil.isSet(baseline.getFontType(), Font.BOLD) != BitUtil.isSet(current.getFontType(), Font.BOLD);
         case ITALIC -> BitUtil.isSet(baseline.getFontType(), Font.ITALIC) != BitUtil.isSet(current.getFontType(), Font.ITALIC);
+        case FONT_FAMILIES -> !Comparing.equal(baseline.getFontFamilies(), current.getFontFamilies());
         case FOREGROUND -> !Comparing.equal(baseline.getForegroundColor(), current.getForegroundColor());
         case BACKGROUND -> !Comparing.equal(baseline.getBackgroundColor(), current.getBackgroundColor());
         case ERROR_STRIPE -> !Comparing.equal(baseline.getErrorStripeColor(), current.getErrorStripeColor());
@@ -1146,6 +1149,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
           boolean italic = BitUtil.isSet((channel == Channel.ITALIC ? source : getTextAttributes()).getFontType(), Font.ITALIC);
           setFontType((bold ? Font.BOLD : Font.PLAIN) | (italic ? Font.ITALIC : Font.PLAIN));
         }
+        case FONT_FAMILIES -> setExternalFontFamilies(source.getFontFamilies());
         case FOREGROUND -> {
           setForegroundChecked(source.getForegroundColor() != null);
           setForegroundColor(source.getForegroundColor());
@@ -1172,6 +1176,11 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     }
 
     @Override
+    boolean isFontFamiliesEnabled() {
+      return EditorRegistry.current().isFontFamiliesEnabled();
+    }
+
+    @Override
     public @Nullable TextAttributes getBaseAttributes() {
       return myFallbackAttributes;
     }
@@ -1181,7 +1190,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
       return myBaseAttributeDescriptor;
     }
     @Override
-    public boolean isTransparencyEnabled() { return AttributesFlyweight.isTransparencySupported(); }
+    public boolean isTransparencyEnabled() { return AttributesFlyweightSerDe.isTransparencySupported(); }
   }
 
   private static final class EditorSettingColorDescription extends ColorAndFontDescription implements UiInspectorContextProvider {
@@ -1440,13 +1449,11 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
 
       RainbowHighlighter.transferRainbowState(this, parentScheme);
       myRainbowState = new RainbowColorsInSchemeState(this, parentScheme);
-
-      initFonts();
     }
 
     @Override
     public @Nullable AbstractColorsScheme getOriginal() {
-      return parentScheme instanceof AbstractColorsScheme ? ((AbstractColorsScheme)parentScheme).getOriginal() : null;
+      return getParentScheme() instanceof AbstractColorsScheme scheme ? scheme.getOriginal() : null;
     }
 
     @Override
@@ -1476,7 +1483,7 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
 
     @Override
     public boolean isReadOnly() {
-      return parentScheme.isReadOnly();
+      return getParentScheme().isReadOnly();
     }
 
     public boolean isModified() {
@@ -1496,18 +1503,19 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
 
     @Override
     public boolean canBeDeleted() {
-      return (parentScheme instanceof AbstractColorsScheme) && ((AbstractColorsScheme)parentScheme).canBeDeleted();
+      return (getParentScheme() instanceof AbstractColorsScheme scheme) && scheme.canBeDeleted();
     }
 
     private boolean isFontModified() {
-      return !areDelegatingOrEqual(getFontPreferences(), parentScheme.getFontPreferences());
+      return !areDelegatingOrEqual(getFontPreferences(), getParentScheme().getFontPreferences());
     }
 
     private boolean isConsoleFontModified() {
-      return !areDelegatingOrEqual(getConsoleFontPreferences(), parentScheme.getConsoleFontPreferences());
+      return !areDelegatingOrEqual(getConsoleFontPreferences(), getParentScheme().getConsoleFontPreferences());
     }
 
     protected boolean apply() {
+      EditorColorsScheme parentScheme = getParentScheme();
       return !parentScheme.isReadOnly() && apply(parentScheme);
     }
 
@@ -1538,8 +1546,8 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
         }
       }
 
-      if (isModified && scheme instanceof AbstractColorsScheme) {
-        ((AbstractColorsScheme)scheme).setSaveNeeded(true);
+      if (isModified && scheme instanceof AbstractColorsScheme colorsScheme) {
+        colorsScheme.setSaveNeeded(true);
       }
       return isModified;
     }
@@ -1565,8 +1573,8 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     public boolean isInherited(@NotNull TextAttributesKey key) {
       TextAttributesKey fallbackKey = key.getFallbackAttributeKey();
       if (fallbackKey != null) {
-        if (parentScheme instanceof AbstractColorsScheme) {
-          TextAttributes ownAttrs = ((AbstractColorsScheme)parentScheme).getDirectlyDefinedAttributes(key);
+        if (getParentScheme() instanceof AbstractColorsScheme scheme) {
+          TextAttributes ownAttrs = scheme.getDirectlyDefinedAttributes(key);
           if (ownAttrs != null) {
             return ownAttrs == INHERITED_ATTRS_MARKER;
           }
@@ -1583,8 +1591,8 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     public boolean isInherited(ColorKey key) {
       ColorKey fallbackKey = key.getFallbackColorKey();
       if (fallbackKey != null) {
-        if (parentScheme instanceof AbstractColorsScheme) {
-          Color ownAttrs = ((AbstractColorsScheme)parentScheme).getDirectlyDefinedColor(key);
+        if (getParentScheme() instanceof AbstractColorsScheme scheme) {
+          Color ownAttrs = scheme.getDirectlyDefinedColor(key);
           if (ownAttrs != null) {
             return ownAttrs == INHERITED_COLOR_MARKER;
           }
@@ -1599,10 +1607,10 @@ public class ColorAndFontOptions extends SearchableConfigurable.Parent.Abstract
     }
 
     public void resetToOriginal() {
-      if (parentScheme instanceof AbstractColorsScheme) {
-        AbstractColorsScheme originalScheme = ((AbstractColorsScheme)parentScheme).getOriginal();
+      if (getParentScheme() instanceof AbstractColorsScheme scheme) {
+        AbstractColorsScheme originalScheme = scheme.getOriginal();
         if (originalScheme != null) {
-          copyPreservingFileStatusColors(originalScheme, (AbstractColorsScheme)parentScheme);
+          copyPreservingFileStatusColors(originalScheme, scheme);
           copyPreservingFileStatusColors(originalScheme, this);
           initScheme(this);
         }

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
@@ -62,46 +63,12 @@ jvm_library(
         ":platform_jewel_markdown_extensions_front-matter_provided",
     ],
 )
-
-jvm_library(
-    name = "int-ui-standalone-styling_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_int-ui-standalone-styling",
-    module_name = "intellij.platform.jewel.markdown.intUiStandaloneStyling",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":int-ui-standalone-styling",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/jewel/markdown/core:core_test_lib",
-        "//platform/jewel/ui:ui_test_lib",
-        "//platform/jewel/foundation:foundation_test_lib",
-        "//libraries/compose-runtime-desktop:compose-runtime-desktop_test_lib",
-        "//platform/jewel/int-ui/int-ui-standalone:jewel-intUi-standalone_test_lib",
-        "//platform/jewel/markdown/extensions/gfm-alerts",
-        "//platform/jewel/markdown/extensions/gfm-alerts:gfm-alerts_test_lib",
-        "//platform/jewel/markdown/extensions/gfm-tables",
-        "//platform/jewel/markdown/extensions/gfm-tables:gfm-tables_test_lib",
-        "//platform/jewel/markdown/extensions/front-matter",
-        "//platform/jewel/markdown/extensions/front-matter:front-matter_test_lib",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/compose-foundation-desktop-junit",
-        "//libraries/compose-foundation-desktop-junit:compose-foundation-desktop-junit_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.jewel.markdown.intUiStandaloneStyling` end
 
 ### auto-generated section `iml intellij.platform.jewel.markdown.intUiStandaloneStyling` start
-exports_files(
-    [
-        "intellij.platform.jewel.markdown.intUiStandaloneStyling.iml",
-        "src/main/resources/intellij.platform.jewel.markdown.intUiStandaloneStyling.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jewel.markdown.intUiStandaloneStyling",
+    descriptors = ["src/main/resources/intellij.platform.jewel.markdown.intUiStandaloneStyling.xml"],
+    target = "int-ui-standalone-styling",
 )
 ### auto-generated section `iml intellij.platform.jewel.markdown.intUiStandaloneStyling` end

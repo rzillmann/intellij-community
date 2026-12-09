@@ -94,6 +94,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+/**
+ * @deprecated Use {@link DebuggerTestFixtureKt#debuggerTestFixture} in a JUnit 6 test.
+ */
+@Deprecated
 public abstract class DebuggerTestCase extends ExecutionWithDebuggerToolsTestCase {
   protected static final int DEFAULT_ADDRESS = 3456;
   protected static final String TEST_JDK_NAME = "JDK";
@@ -375,6 +379,12 @@ public abstract class DebuggerTestCase extends ExecutionWithDebuggerToolsTestCas
       new RemoteConnectionBuilder(serverMode, transport, null)
         .suspend(true)
         .create(javaParameters);
+
+    if (remoteConnection.isUseSockets() && !serverMode) {
+      // JDWP with address=<port> listens on 127.0.0.1.
+      // Use the same address for the debugger, because Bazel tests can otherwise select ::1.
+      remoteConnection.setDebuggerHostName("127.0.0.1");
+    }
 
     GeneralCommandLine commandLine = javaParameters.toCommandLine();
 

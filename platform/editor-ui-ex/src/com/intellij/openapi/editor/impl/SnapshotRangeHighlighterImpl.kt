@@ -8,11 +8,13 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.ex.RangeHighlighterEx
 import com.intellij.openapi.editor.impl.marker.DefaultMarkerPolicy
+import com.intellij.openapi.editor.impl.marker.MarkerPolicy
 import com.intellij.openapi.editor.impl.marker.MarkerSpec
 import com.intellij.openapi.editor.impl.marker.PersistentHighlighterPolicy
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
 import com.intellij.openapi.editor.markup.CustomHighlighterRenderer
+import com.intellij.openapi.editor.markup.ErrorStripeTooltipObject
+import com.intellij.openapi.editor.markup.FontFamilies
 import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.LineMarkerRenderer
@@ -21,28 +23,27 @@ import com.intellij.openapi.editor.markup.MarkupEditorFilter
 import com.intellij.openapi.editor.markup.SeparatorPlacement
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.util.TextRangeScalarUtil
 import com.intellij.util.Consumer
-import org.jetbrains.annotations.ApiStatus
 import java.awt.Color
 import java.awt.Font
+import java.lang.invoke.MethodHandles
+import java.lang.invoke.VarHandle
 
 internal class SnapshotRangeHighlighterImpl private constructor(
   private val storage: SnapshotHighlighterStorage,
-  private val highlighterId: Long,
   startOffset: Int,
   endOffset: Int,
   private val layer: Int,
   private val targetArea: HighlighterTargetArea,
-  initialSpec: MarkerSpec,
+  initialSpecMask: Byte,
   private val persistent: Boolean,
   private var textAttributesKey: TextAttributesKey?,
 ) : SnapshotRangeMarkerImpl(
   storage.document,
   storage.rootStore,
-  highlighterId,
-  initialSpec,
-  TextRange(startOffset, endOffset),
+  initialSpecMask,
+  TextRangeScalarUtil.toScalarRange(startOffset, endOffset),
 ), RangeHighlighterEx {
   private var forcedTextAttributes: TextAttributes? = null
   private var lineMarkerRenderer: LineMarkerRenderer? = null
@@ -63,6 +64,19 @@ internal class SnapshotRangeHighlighterImpl private constructor(
   private var inBatchChange: Boolean = false
   private var batchChangeStatus: Int = 0
 
+  @Volatile
+  private var registered: Boolean = false
+
+  internal val isRegistered: Boolean
+    get() = registered
+
+  /** Claims the registration before the storage publishes this highlighter. */
+  internal fun register() {
+    check(REGISTERED_HANDLE.compareAndSet(this, false, true)) { "Highlighter $id is already registered" }
+  }
+
+  internal fun unregister(): Boolean = REGISTERED_HANDLE.compareAndSet(this, true, false)
+
   override fun getLayer(): Int = layer
 
   override fun getTargetArea(): HighlighterTargetArea = targetArea
@@ -71,7 +85,9 @@ internal class SnapshotRangeHighlighterImpl private constructor(
 
   override fun getFlavorFlags(): Byte {
     return ((if (getErrorStripeMarkColor(null) != null) RangeHighlighterTree.ERROR_STRIPE_FLAVOR_FLAG.toInt() else 0) or
-      (if (isRenderedInGutter) RangeHighlighterTree.RENDER_IN_GUTTER_FLAVOR_FLAG.toInt() else 0)).toByte()
+      (if (isRenderedInGutter) RangeHighlighterTree.RENDER_IN_GUTTER_FLAVOR_FLAG.toInt() else 0) or
+      (if (hasForcedFontFamilies()) RangeHighlighterTree.FONT_FAMILIES_FLAVOR_FLAG.toInt() else 0) or
+      (if (hasLineSeparator()) RangeHighlighterTree.LINE_SEPARATOR_FLAVOR_FLAG.toInt() else 0)).toByte()
   }
 
   override fun getTextAttributesKey(): TextAttributesKey? = textAttributesKey
@@ -96,7 +112,9 @@ internal class SnapshotRangeHighlighterImpl private constructor(
     val erasedChanged = old === TextAttributes.ERASE_MARKER || textAttributes === TextAttributes.ERASE_MARKER ||
                         old == null && textAttributesKey != null
     if (erasedChanged || old != textAttributes) {
-      val fontStyleChanged = erasedChanged || fontStyle(old) != fontStyle(textAttributes)
+      val fontStyleChanged = erasedChanged ||
+                             fontStyle(old) != fontStyle(textAttributes) ||
+                             fontFamilies(old) != fontFamilies(textAttributes)
       val foregroundColorChanged = erasedChanged || foregroundColor(old) != foregroundColor(textAttributes)
       fireChanged(false, fontStyleChanged, foregroundColorChanged)
     }
@@ -169,7 +187,9 @@ internal class SnapshotRangeHighlighterImpl private constructor(
     storage.assertMayChange()
     val old = errorStripeTooltip
     errorStripeTooltip = tooltipObject
-    if (old != tooltipObject) fireChanged(renderersChanged = false, fontStyleChanged = false, foregroundColorChanged = false)
+    if (old != tooltipObject || old != null && tooltipObject is ErrorStripeTooltipObject && !tooltipObject.hasSameDiagnosticMetadata(old)) {
+      fireChanged(renderersChanged = false, fontStyleChanged = false, foregroundColorChanged = false)
+    }
   }
 
   override fun isThinErrorStripeMark(): Boolean = thinErrorStripeMark
@@ -203,7 +223,8 @@ internal class SnapshotRangeHighlighterImpl private constructor(
   override fun setEditorFilter(filter: MarkupEditorFilter) {
     storage.assertMayChange()
     editorFilter = filter
-    fireChanged(renderersChanged = false, fontStyleChanged = false, foregroundColorChanged = false)
+    val hasTextAttributes = forcedTextAttributes != null || textAttributesKey != null
+    fireChanged(gutterIconRenderer != null || lineMarkerRenderer != null, hasTextAttributes, hasTextAttributes)
   }
 
   override fun getEditorFilter(): MarkupEditorFilter = editorFilter
@@ -242,13 +263,14 @@ internal class SnapshotRangeHighlighterImpl private constructor(
     }
   }
 
+  /** Records the change in the current batch or notifies listeners immediately. Updates the marker's flavor flags in either case. */
   override fun fireChanged(renderersChanged: Boolean, fontStyleChanged: Boolean, foregroundColorChanged: Boolean) {
     storage.assertMayChange()
     if (inBatchChange) {
-      batchChangeStatus = batchChangeStatus or RangeHighlighterImpl.CHANGED_MASK.toInt()
-      if (renderersChanged) batchChangeStatus = batchChangeStatus or RangeHighlighterImpl.RENDERERS_CHANGED_MASK.toInt()
-      if (fontStyleChanged) batchChangeStatus = batchChangeStatus or RangeHighlighterImpl.FONT_STYLE_CHANGED_MASK.toInt()
-      if (foregroundColorChanged) batchChangeStatus = batchChangeStatus or RangeHighlighterImpl.FOREGROUND_COLOR_CHANGED_MASK.toInt()
+      batchChangeStatus = batchChangeStatus or MarkupModelImpl.CHANGED_MASK.toInt()
+      if (renderersChanged) batchChangeStatus = batchChangeStatus or MarkupModelImpl.RENDERERS_CHANGED_MASK.toInt()
+      if (fontStyleChanged) batchChangeStatus = batchChangeStatus or MarkupModelImpl.FONT_STYLE_CHANGED_MASK.toInt()
+      if (foregroundColorChanged) batchChangeStatus = batchChangeStatus or MarkupModelImpl.FOREGROUND_COLOR_CHANGED_MASK.toInt()
     }
     else {
       storage.fireAttributesChanged(this, renderersChanged, fontStyleChanged, foregroundColorChanged)
@@ -274,8 +296,11 @@ internal class SnapshotRangeHighlighterImpl private constructor(
     return minOf(textLength, document.getLineEndOffset(document.getLineNumber(endOffset)) + 1)
   }
 
+  /**
+   * Applies [change] and returns a mask of attribute changes for the caller to report.
+   * Suppresses attribute notifications during the batch while the root's flavor flags still update.
+   */
   @Synchronized
-  @ApiStatus.Internal
   fun changeAttributesNoEvents(change: Consumer<in RangeHighlighterEx>): Byte {
     check(!inBatchChange)
     inBatchChange = true
@@ -309,10 +334,6 @@ internal class SnapshotRangeHighlighterImpl private constructor(
     if (renderer is Disposable) Disposer.dispose(renderer)
   }
 
-  fun idForStorage(): Long = highlighterId
-
-  fun targetAreaForStorage(): HighlighterTargetArea = targetArea
-
   fun updateFlavor() {
     storage.updateFlavor(this)
   }
@@ -327,6 +348,10 @@ internal class SnapshotRangeHighlighterImpl private constructor(
   }
 
   companion object {
+    private val REGISTERED_HANDLE: VarHandle = MethodHandles
+      .privateLookupIn(SnapshotRangeHighlighterImpl::class.java, MethodHandles.lookup())
+      .findVarHandle(SnapshotRangeHighlighterImpl::class.java, "registered", Boolean::class.java)
+
     @Suppress("InspectionUsingGrayColors", "UseJBColor")
     private val NULL_COLOR: Color = Color(0, 0, 0)
 
@@ -341,10 +366,13 @@ internal class SnapshotRangeHighlighterImpl private constructor(
       greedyToLeft: Boolean,
       greedyToRight: Boolean,
     ): SnapshotRangeHighlighterImpl {
-      val spec = MarkerSpec(greedyToLeft, greedyToRight, policy = DefaultMarkerPolicy)
-      return create(storage, startOffset, endOffset, layer, targetArea, textAttributesKey, spec, persistent = false)
+      val specMask = MarkerSpec.create(greedyToLeft, greedyToRight)
+      return create(storage, startOffset, endOffset, layer, targetArea, textAttributesKey, specMask, persistent = false)
     }
 
+    /**
+     * Creates a highlighter from [offset] or its line start. Uses the target area's policy to translate the range through document edits.
+     */
     @JvmStatic
     fun createPersistent(
       storage: SnapshotHighlighterStorage,
@@ -364,8 +392,8 @@ internal class SnapshotRangeHighlighterImpl private constructor(
       else {
         PersistentHighlighterPolicy.EXACT_RANGE
       }
-      val spec = MarkerSpec(isGreedyToLeft = false, isGreedyToRight = false, policy = policy)
-      return create(storage, startOffset, endOffset, layer, targetArea, textAttributesKey, spec, persistent = true)
+      val specMask = MarkerSpec.create(isGreedyToLeft = false, isGreedyToRight = false)
+      return create(storage, startOffset, endOffset, layer, targetArea, textAttributesKey, specMask, persistent = true, policy = policy)
     }
 
     private fun create(
@@ -375,25 +403,27 @@ internal class SnapshotRangeHighlighterImpl private constructor(
       layer: Int,
       targetArea: HighlighterTargetArea,
       textAttributesKey: TextAttributesKey?,
-      spec: MarkerSpec,
+      specMask: Byte,
       persistent: Boolean,
+      policy: MarkerPolicy = DefaultMarkerPolicy,
     ): SnapshotRangeHighlighterImpl {
       val highlighter = SnapshotRangeHighlighterImpl(
         storage,
-        SnapshotMarkerEngineImpl.nextMarkerId(),
         startOffset,
         endOffset,
         layer,
         targetArea,
-        spec,
+        specMask,
         persistent,
         textAttributesKey,
       )
-      storage.add(highlighter, startOffset, endOffset, spec)
+      storage.add(highlighter, startOffset, endOffset, specMask, policy)
       return highlighter
     }
 
     private fun fontStyle(attributes: TextAttributes?): Int = attributes?.fontType ?: Font.PLAIN
+
+    private fun fontFamilies(attributes: TextAttributes?): FontFamilies? = attributes?.fontFamilies
 
     private fun foregroundColor(attributes: TextAttributes?): Color? = attributes?.foregroundColor
   }

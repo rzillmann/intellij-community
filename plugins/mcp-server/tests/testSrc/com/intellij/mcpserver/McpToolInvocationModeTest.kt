@@ -5,7 +5,9 @@ package com.intellij.mcpserver
 
 import com.intellij.internal.statistic.eventLog.validator.rules.EventContext
 import com.intellij.mcpserver.impl.McpServerService
+import com.intellij.mcpserver.impl.McpServerServiceImpl
 import com.intellij.mcpserver.settings.McpToolDisallowListSettings
+import com.intellij.mcpserver.settings.McpToolFilterSettings
 import com.intellij.mcpserver.statistics.McpServerCounterUsagesCollector
 import com.intellij.mcpserver.settings.McpToolDisallowListSettings.ToolState
 import com.intellij.openapi.Disposable
@@ -26,7 +28,7 @@ import kotlin.time.Duration.Companion.seconds
 private const val ROUTER_TOOL = "execute_tool"
 
 /**
- * Tests [McpServerService.getMcpTools] with different [McpToolInvocationMode] values.
+ * Tests [McpServerServiceImpl.getMcpTools] with different [McpToolInvocationMode] values.
  * Uses a mocked tool provider so exact tool counts are deterministic.
  */
 @Testable
@@ -35,10 +37,12 @@ class McpToolInvocationModeTest {
 
   private lateinit var disposable: Disposable
   private val settings = McpToolDisallowListSettings.getInstance()
+  private var routerControls: AutoCloseable? = null
 
   @BeforeEach
   fun setUp() {
     disposable = Disposer.newDisposable()
+    routerControls = setRouterControls(true)
     settings.toolStates = emptyMap()
     application.extensionArea.getExtensionPoint(McpToolsProvider.EP).registerExtension(
       object : McpToolsProvider {
@@ -61,12 +65,13 @@ class McpToolInvocationModeTest {
   @AfterEach
   fun tearDown() {
     settings.toolStates = emptyMap()
+    routerControls?.close()
     Disposer.dispose(disposable)
   }
 
   @Test
   fun `getMcpTools in DIRECT mode returns all fake tools plus router`() {
-    val tools = McpServerService.getInstance().getMcpTools(
+    val tools = McpServerServiceImpl.getInstance().getMcpTools(
       invocationMode = McpToolInvocationMode.DIRECT
     )
 
@@ -76,7 +81,7 @@ class McpToolInvocationModeTest {
 
   @Test
   fun `getMcpTools in DIRECT_WITH_ROUTER_ENABLED mode returns enabled tools and router`() {
-    val tools = McpServerService.getInstance().getMcpTools(
+    val tools = McpServerServiceImpl.getInstance().getMcpTools(
       invocationMode = McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED
     )
 
@@ -88,7 +93,7 @@ class McpToolInvocationModeTest {
 
   @Test
   fun `getMcpTools in VIA_ROUTER mode returns only router only tools and router`() {
-    val tools = McpServerService.getInstance().getMcpTools(
+    val tools = McpServerServiceImpl.getInstance().getMcpTools(
       invocationMode = McpToolInvocationMode.VIA_ROUTER
     )
 
@@ -96,6 +101,68 @@ class McpToolInvocationModeTest {
     assertThat(names)
       .contains("tool_a", "tool_b", ROUTER_TOOL)
       .doesNotContain("tool_c", "tool_direct")
+  }
+
+  @Test
+  fun `DIRECT mode omits the unused router when the session opts in`() {
+    val names = toolNames(McpToolInvocationMode.DIRECT, omittingRouterOptions())
+
+    assertThat(names)
+      .contains("tool_a", "tool_b", "tool_c", "tool_direct")
+      .doesNotContain(ROUTER_TOOL)
+  }
+
+  @Test
+  fun `DIRECT_WITH_ROUTER_ENABLED mode lists the router for a router-only tool when the session opts in`() {
+    val names = toolNames(McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED, omittingRouterOptions())
+
+    assertThat(names)
+      .contains("tool_c", "tool_direct", ROUTER_TOOL)
+      .doesNotContain("tool_a", "tool_b")
+  }
+
+  @Test
+  fun `DIRECT_WITH_ROUTER_ENABLED mode omits the router when the mask leaves no router-only tool`() {
+    val filter = McpToolFilter.AllowList(setOf("tool_c", "tool_direct"))
+
+    assertThat(toolNames(McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED, omittingRouterOptions(), filter))
+      .containsExactlyInAnyOrder("tool_c", "tool_direct")
+    assertThat(toolNames(McpToolInvocationMode.DIRECT_WITH_ROUTER_ENABLED, sessionOptions = null, filter))
+      .describedAs("a session without the opt-in keeps the router")
+      .containsExactlyInAnyOrder("tool_c", "tool_direct", ROUTER_TOOL)
+  }
+
+  @Test
+  fun `VIA_ROUTER mode omits the router when the session opts in`() {
+    val names = toolNames(McpToolInvocationMode.VIA_ROUTER, omittingRouterOptions())
+
+    assertThat(names)
+      .contains("tool_a", "tool_b")
+      .doesNotContain("tool_c", "tool_direct", ROUTER_TOOL)
+  }
+
+  @Test
+  fun `the path without filter providers omits the router when the session opts in`() {
+    val tools = McpServerServiceImpl.getInstance().getMcpTools(
+      filter = McpToolFilter.AllowList(setOf("tool_a")),
+      useFiltersFromEP = false,
+      sessionOptions = omittingRouterOptions(),
+    )
+
+    assertThat(tools.map { it.descriptor.name }).containsExactly("tool_a")
+  }
+
+  private fun omittingRouterOptions(): McpServerService.McpSessionOptions =
+    McpServerService.McpSessionOptions(McpServerService.AskCommandExecutionMode.DONT_ASK).withUnusedRouterToolOmitted()
+
+  private fun toolNames(
+    invocationMode: McpToolInvocationMode,
+    sessionOptions: McpServerService.McpSessionOptions?,
+    filter: McpToolFilter? = null,
+  ): List<String> {
+    return McpServerServiceImpl.getInstance()
+      .getMcpTools(filter = filter, sessionOptions = sessionOptions, invocationMode = invocationMode)
+      .map { it.descriptor.name }
   }
 
   /**

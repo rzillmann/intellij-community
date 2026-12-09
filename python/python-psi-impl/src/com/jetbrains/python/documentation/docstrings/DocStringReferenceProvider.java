@@ -13,10 +13,11 @@ import com.jetbrains.python.psi.PyImportElement;
 import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.StructuredDocString;
-import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser;
+import com.jetbrains.python.psi.types.PyType;
 import com.jetbrains.python.psi.types.PyTypeParser;
 import com.jetbrains.python.toolbox.Substring;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 
 
+@ApiStatus.Internal
 public class DocStringReferenceProvider extends PsiReferenceProvider {
   @Override
   public boolean acceptsTarget(@NotNull PsiElement target) {
@@ -87,6 +89,10 @@ public class DocStringReferenceProvider extends PsiReferenceProvider {
         result.addAll(SphinxReferences.INSTANCE.findReferences(expr));
         return result.toArray(PsiReference.EMPTY_ARRAY);
       }
+    }
+    // The name references above resolve against the documented definition, so a variable docstring gets the Sphinx ones only
+    if (element instanceof PyStringLiteralExpression expr && DocStringUtil.isDocStringExpression(expr)) {
+      return SphinxReferences.INSTANCE.findReferences(expr).toArray(PsiReference.EMPTY_ARRAY);
     }
     return PsiReference.EMPTY_ARRAY;
   }

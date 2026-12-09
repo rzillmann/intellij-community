@@ -9,6 +9,7 @@ import com.intellij.platform.eel.ReadResult.NOT_EOF
 import com.intellij.platform.eel.SafeDeferred
 import com.intellij.platform.eel.channels.EelChannelException
 import com.intellij.platform.eel.channels.sendWholeBuffer
+import com.intellij.platform.eel.impl.unwrapFromCancellationExceptions
 import com.intellij.platform.eel.provider.utils.consumeAsEelChannel
 import com.intellij.platform.eel.provider.utils.sendWholeText
 import com.intellij.platform.ijent.IjentDeploymentFailed
@@ -17,11 +18,12 @@ import com.intellij.platform.ijent.IjentScope
 import com.intellij.platform.ijent.IjentSession
 import com.intellij.platform.ijent.ParentOfIjentScopes
 import com.intellij.platform.ijent.asyncSafe
-import com.intellij.platform.ijent.causeSequence
 import com.intellij.platform.ijent.getIjentGrpcArgv
 import com.intellij.platform.ijent.spi.IjentSessionMediatorUtils.readLineOrThrow
 import com.intellij.platform.ijent.tcp.MutualTlsCertificates
 import com.intellij.platform.ijent.tcp.TcpDeployInfo
+import com.intellij.platform.util.annotations.VisibleToClasses
+import com.intellij.util.causeChain
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -29,13 +31,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import org.jetbrains.annotations.VisibleForTesting
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.ByteChannel
@@ -113,6 +116,26 @@ abstract class IjentDeployingOverShellProcessStrategy(
     }
   }
 
+  /** A [WithShellBootstrap] whose shell is a local [Process], like [JavaProcessBasedStrategy]. */
+  abstract class JavaProcessWithShellBootstrap(
+    scope: ParentOfIjentScopes,
+    currentDispatcher: CoroutineDispatcher,
+    ijentLabel: String,
+  ) : WithShellBootstrap(scope, currentDispatcher, ijentLabel) {
+    /**
+     * Starts a process that runs [script] as the initial command. It must be a raw `java.lang.ProcessImpl` or an
+     * [com.intellij.platform.ijent.IjentChildProcessAdapter].
+     * Once the process is returned, the SPI owns it: the caller never destroys it.
+     */
+    protected abstract suspend fun createShellProcess(ijentProcessScope: IjentScope, script: String): Process
+
+    final override suspend fun createShellProcessFacade(
+      ijentProcessScope: IjentScope,
+      script: String,
+    ): IjentSessionProcessMediator.ProcessFacade =
+      IjentSessionProcessMediator.JavaProcessFacade(ijentProcessScope, createShellProcess(ijentProcessScope, script))
+  }
+
   protected sealed interface ExecutionStrategy {
     data object Default : ExecutionStrategy
 
@@ -132,6 +155,9 @@ abstract class IjentDeployingOverShellProcessStrategy(
   }
 
   protected open val executionStrategy: ExecutionStrategy = ExecutionStrategy.Default
+
+  /** Logs the stderr lines of the shell process that IJent did not write. */
+  protected open val foreignStderrLog: IjentForeignStderrLog get() = IjentForeignStderrLog.Default
 
   final override val noShutdownOnDisconnect: Boolean
     get() = when (val strategy = executionStrategy) {
@@ -180,6 +206,7 @@ abstract class IjentDeployingOverShellProcessStrategy(
         ExecutionStrategy.Default -> true
         is ExecutionStrategy.Tcp -> false
       },
+      foreignStderrLog = foreignStderrLog,
     )
     val shell = ShellProcessWrapper(processFacade, mediator)
     check(createdShellProcess == null) { "The deployment shell process was already created" }
@@ -419,7 +446,7 @@ private class ShellProcessWrapper(
     }
     val processFailure =
       if (processCompleted && !processTerminationWasRequested) {
-        EelUnavailableException.unwrapFromCancellationExceptions(job.getCancellationException())
+        unwrapFromCancellationExceptions(job.getCancellationException())
       }
       else null
     CleanupResult(processFailure, cleanupFailure)
@@ -605,7 +632,7 @@ private suspend fun <T : Any> ShellSession.execCommand(block: suspend ShellSessi
     block()
   }
   catch (initialErrorFromStack: Exception) {
-    val errorFromStack = EelUnavailableException.unwrapFromCancellationExceptions(initialErrorFromStack)
+    val errorFromStack = unwrapFromCancellationExceptions(initialErrorFromStack)
     val deploymentFailure = deploymentFailureOf(errorFromStack ?: initialErrorFromStack, "Deployment shell command failed")
     val cleanup = io.process.destroyForciblyAndGetError(deploymentFailure)
 
@@ -622,7 +649,7 @@ private suspend fun <T : Any> ShellSession.execCommand(block: suspend ShellSessi
 
     for (secondaryError in listOfNotNull(errorFromStack, cleanup.processFailure, cleanup.cleanupFailure)) {
       // The main error can be a copy of the exit reason for this caller. Then the exit reason is its cause, not a suppressed error.
-      if (secondaryError !in mainError.causeSequence() + mainError.suppressed) {
+      if (secondaryError !in mainError.causeChain() + mainError.suppressed) {
         mainError.addSuppressed(secondaryError)
       }
     }
@@ -640,20 +667,29 @@ private suspend fun <T : Any> ShellSession.execCommand(block: suspend ShellSessi
  * Returns the conclusive failure of the deployment for [error], or `null` if [error] needs no wrapper.
  *
  * A failure of the environment ends the deployment for good, so it becomes [IjentDeploymentFailed].
+ * A [TimeoutCancellationException] in an active coroutine comes from an internal timeout, not from a cancelled caller.
  * A [EelUnavailableException.Conclusive] error is already a root cause.
  * A bug keeps its own type, so it reaches the error reporter.
  */
-private fun deploymentFailureOf(error: Throwable, message: String): IjentDeploymentFailed? =
+private suspend fun deploymentFailureOf(error: Throwable, message: String): IjentDeploymentFailed? =
   when (error) {
     is EelUnavailableException -> when (error) {
       is CommunicationFailure -> IjentDeploymentFailed(message, error)
       is EelUnavailableException.Conclusive -> null
     }
     is IOException -> IjentDeploymentFailed(message, error)
+    is TimeoutCancellationException -> {
+      if (currentCoroutineContext().isActive) IjentDeploymentFailed(message, error) else null
+    }
     else -> null
   }
 
-@VisibleForTesting
+@VisibleToClasses(
+  "com.intellij.platform.ijent.spi.IjentBinaryCache",
+  "com.intellij.platform.ijent.spi.IjentDeployingOverShellProcessStrategyKt",
+  "com.intellij.platform.ijent.spi.IjentDeployingOverShellProcessStrategyUnitTest",
+  "com.intellij.platform.ijent.spi.PosixShellSession",
+)
 internal data class DeployingContext(
   val chmod: String,
   val cp: String,
@@ -695,7 +731,9 @@ private suspend fun createDeployingContext(
     shellIo.executeCommand(whichCmd)
   }
 
-@VisibleForTesting
+@VisibleToClasses(
+  "com.intellij.platform.ijent.spi.IjentDeployingOverShellProcessStrategyUnitTest",
+)
 internal suspend fun createDeployingContext(filterAvailableBinariesCmd: suspend (commands: Collection<String>) -> Collection<String>): DeployingContext {
   // This strange at first glance code helps reduce copy-paste errors.
   val requiredCommands: Set<String> = setOf(

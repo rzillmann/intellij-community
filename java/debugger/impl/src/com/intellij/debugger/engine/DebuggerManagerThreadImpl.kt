@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.debugger.engine
 
+import com.intellij.concurrency.currentThreadContext
 import com.intellij.debugger.engine.events.DebuggerCommandImpl
 import com.intellij.debugger.engine.events.SuspendContextCommandImpl
 import com.intellij.debugger.engine.managerThread.DebuggerCommand
@@ -10,6 +11,7 @@ import com.intellij.debugger.impl.DebuggerContextImpl
 import com.intellij.debugger.impl.DebuggerUtilsAsync
 import com.intellij.debugger.impl.InvokeAndWaitThread
 import com.intellij.debugger.impl.PrioritizedTask
+import com.intellij.debugger.impl.checkBlockingDebuggerOperation
 import com.intellij.debugger.jdi.VirtualMachineProxyImpl
 import com.intellij.debugger.statistics.StatisticsStorage
 import com.intellij.execution.process.ProcessIOExecutorService
@@ -55,6 +57,7 @@ import org.jetbrains.annotations.Nls
 import org.jetbrains.annotations.TestOnly
 import java.util.ArrayDeque
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
@@ -137,6 +140,8 @@ class DebuggerManagerThreadImpl @ApiStatus.Internal constructor(
 
   override fun invokeAndWait(managerCommand: DebuggerCommandImpl) {
     LOG.assertTrue(!isManagerThread(), "Should be invoked outside manager thread, use DebuggerManagerThreadImpl.schedule(...)")
+    DebuggerThreadExecutor.checkCanDispatch(this, currentThreadContext())
+    checkBlockingDebuggerOperation()
     super.invokeAndWait(managerCommand)
   }
 
@@ -195,39 +200,37 @@ class DebuggerManagerThreadImpl @ApiStatus.Internal constructor(
     return scheduled
   }
 
-  /**
-   * waits COMMAND_TIMEOUT milliseconds
-   * if worker thread is still processing the same command
-   * calls terminateCommand
-   */
+  /** Interrupts the current event if it still runs when the timeout expires. */
   fun terminateAndInvoke(command: DebuggerCommandImpl, terminateTimeoutMillis: Int) {
-    val currentCommand = myEvents.currentEvent
+    terminateAndInvoke(command, Executor { check ->
+      AppExecutorUtil.getAppScheduledExecutorService().schedule(check, terminateTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+    })
+  }
 
-    schedule(command)
-
-    if (currentCommand != null) {
-      AppExecutorUtil.getAppScheduledExecutorService().schedule(
-        {
-          if (currentCommand === myEvents.currentEvent) {
-            // if current command is still in progress, cancel it
-            val request = currentRequest
-            request.requestStop()
-            try {
-              request.join()
-            }
-            catch (_: InterruptedException) {
-            }
-            catch (e: Exception) {
-              throw RuntimeException(e)
-            }
-            finally {
-              // after close the stopped worker drains the queue itself, and a new worker would outlive the work job
-              if (!myDisposed && !myClosed.get()) {
-                startNewWorkerThread()
-              }
-            }
+  @JvmName("terminateAndInvoke")
+  internal fun terminateAndInvoke(command: DebuggerCommandImpl, timeout: Executor) {
+    val priority = command.priority.ordinal
+    setCommandManagerThread(command)
+    val request: WorkerThreadRequest<*>
+    val token: Any?
+    val accepted: Boolean
+    synchronized(this) {
+      request = currentRequest
+      token = request.trackCurrentEvent()
+      accepted = coroutineScope.isActive && myEvents.putTermination(command, priority)
+    }
+    if (!accepted) command.notifyCancelled()
+    if (token != null) {
+      timeout.execute {
+        synchronized(this) {
+          if (request !== currentRequest || !request.isCurrentEvent(token)) return@execute
+          if (!myEvents.isClosed) {
+            startNewWorkerThread(request, COMMAND_TIMEOUT.toLong())
+            return@execute
           }
-        }, terminateTimeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+        }
+        request.requestStop()
+      }
     }
   }
 
@@ -285,6 +288,7 @@ class DebuggerManagerThreadImpl @ApiStatus.Internal constructor(
       withModalProgress(project, title) {
         coroutineToIndicator { indicator ->
           val command = commandProvider(indicator)
+          command.modalityState = indicator.modalityState
           invokeAndWait(command)
         }
       }
@@ -293,31 +297,36 @@ class DebuggerManagerThreadImpl @ApiStatus.Internal constructor(
 
   fun startLongProcessAndFork(process: Runnable) {
     assertIsManagerThread()
-    startNewWorkerThread()
+    val request = synchronized(this) {
+      val original = currentRequest
+      if (getCurrentThreadRequest() !== original || myEvents.isClosed) throw VMDisconnectedException()
+      startNewWorkerThread()
+      original
+    }
 
     try {
       process.run()
     }
     finally {
-      val request = getCurrentThreadRequest()
-
       LOG.debug { "Switching back to $request" }
 
-      var cancelled = false
       super.invokeAndWait(object : DebuggerCommandImpl() {
+        override var priority = PrioritizedTask.Priority.LOW
+
         override fun action() {
-          switchToRequest(request)
+          if (trySwitchToRequest(request)) return
+          priority = PrioritizedTask.Priority.LOWEST
+          hold()
+          schedule(this)
         }
 
         override fun commandCancelled() {
-          cancelled = true
           LOG.debug { "Event queue was closed, killing request $request" }
           request.requestStop()
         }
       })
 
-      // the queue is already closed - we need to stop asap
-      if (cancelled) {
+      if (request.isStopRequested) {
         throw VMDisconnectedException()
       }
     }
@@ -362,6 +371,7 @@ class DebuggerManagerThreadImpl @ApiStatus.Internal constructor(
   }
 
   @ApiStatus.Internal
+  @Synchronized
   fun restartIfNeeded() {
     if (!myDisposed && myClosed.compareAndSet(true, false)) {
       myEvents.reopen()
@@ -633,6 +643,7 @@ suspend fun <T> withDebugContext(
   priority: PrioritizedTask.Priority? = null,
   block: suspend CoroutineScope.() -> T,
 ): T {
+  DebuggerThreadExecutor.checkCanDispatch(suspendContext.managerThread, currentCoroutineContext())
   val resultPriority = priority ?: priorityInContextOrDefault()
   return runWithContext(
     context = Dispatchers.Debugger(suspendContext.managerThread) + SuspendContextCommandProvider(suspendContext, resultPriority),
@@ -683,6 +694,7 @@ suspend fun <T> withDebugContext(
   priority: PrioritizedTask.Priority? = null,
   block: suspend CoroutineScope.() -> T,
 ): T {
+  DebuggerThreadExecutor.checkCanDispatch(managerThread, currentCoroutineContext())
   val resultPriority = priority ?: priorityInContextOrDefault()
   return runWithContext(
     context = Dispatchers.Debugger(managerThread) + DebuggerCommandProvider(resultPriority),
@@ -736,6 +748,7 @@ suspend fun <T> withDebugContext(
   block: suspend CoroutineScope.() -> T,
 ): T {
   val managerThread = debuggerContext.managerThread!!
+  DebuggerThreadExecutor.checkCanDispatch(managerThread, currentCoroutineContext())
   val resultPriority = priority ?: priorityInContextOrDefault()
   val provider = DebuggerContextCommandProvider(debuggerContext, resultPriority)
   val scope = provider.findScope() ?: throw CancellationException()
@@ -763,7 +776,13 @@ private suspend fun <T> runWithContext(
   // Ensure the job is canceled when the corresponding CoroutineScope is closed.
   // For example, cancellation of the work performed in Dispatchers.Default within the debugger context
   // is ensured by this scope attachment.
-  return parentScope.async(context, block = block).await()
+  val task = parentScope.async(context + DebuggerThreadExecutor.waitingThreadsContext(), block = block)
+  try {
+    return task.await()
+  }
+  finally {
+    task.cancel()
+  }
 }
 
 private fun <T> wrapVMDisconnectedException(block: suspend CoroutineScope.() -> T): suspend CoroutineScope.() -> T {

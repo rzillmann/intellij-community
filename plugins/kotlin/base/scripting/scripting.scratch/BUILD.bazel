@@ -1,7 +1,27 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
+load("@community//plugins/kotlin:kotlin_test_dependencies.bzl", "all_test_dep_targets")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+filegroup(
+    name = "testData",
+    srcs = glob(["testData/**"]),
+    visibility = ["//visibility:public"],
+)
+
+jps_test(
+    name = "kotlin-base-scripting-scratch-tests_test",
+    data = [
+        "@community//plugins/kotlin/base/scripting/scripting.scratch:testData",
+        "@community//plugins/kotlin/idea/tests:testData",
+    ] + all_test_dep_targets,
+    tags = ["kotlin-tests"],
+    runtime_deps = [":kotlin-base-scripting-scratch-tests_test_lib"],
+)
+
+### skip generation section `test intellij.kotlin.base.scripting.scratch.tests`
 
 ### auto-generated section `dev intellij.kotlin.base.scripting.scratch` start
 content_module_jar(module = ":scripting.scratch")
@@ -42,6 +62,16 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//java/java-frontback-psi-api:frontback-psi",
+        "//java/java-frontback-psi-impl:frontback-psi-impl",
+        "//plugins/kotlin/base/code-insight",
+        "//java/java-psi-impl:psi-impl",
+        "//platform/util/jdom",
+        "//platform/code-style-api:codeStyle",
+        "//java/idea-ui:ui",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -64,28 +94,24 @@ jvm_library(
         "//plugins/kotlin/base/psi",
         "//platform/execution",
         "//java/execution/impl",
-        "//java/java-frontback-psi-api:frontback-psi",
         "//platform/vcs-impl",
         "//platform/platform-util-io:ide-util-io",
         "//platform/ide-core",
         "//platform/progress/shared:ide-progress",
         "//plugins/kotlin/base/resources:kotlin-base-resources",
         "//plugins/kotlin/base/project-structure",
-        "//java/java-frontback-psi-impl:frontback-psi-impl",
         "//java/java-psi-api:psi",
-        "//plugins/kotlin/base/code-insight",
-        "//java/java-psi-impl:psi-impl",
         "//plugins/kotlin/base/scripting/scripting",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/analysis-api-platform-interface:libraries-kotlinc-analysis-api-platform-interface",
-        "//platform/util/jdom",
+        "//plugins/kotlin/ide-kotlinc",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-surface:libraries-kotlinc-kotlin-analysis-api-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation:libraries-kotlinc-kotlin-analysis-api-implementation",
         "//platform/statistics",
         "//libraries/kotlinc/kotlin-scripting-compiler-impl:libraries-kotlinc-kotlin-scripting-compiler-impl",
         "//libraries/kotlinc/kotlin-scripting-common:libraries-kotlinc-kotlin-scripting-common",
         "//plugins/kotlin/base/scripting/scripting.scratch.definition",
         "//plugins/kotlin/code-insight/kotlin.code-insight.k2:kotlin-codeInsight",
         "//plugins/kotlin/code-insight/impl-base:kotlin-codeInsight-shared",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api",
         "//libraries/kotlinc/kotlin-scripting-jvm:libraries-kotlinc-kotlin-scripting-jvm",
         "//plugins/kotlin/refactorings/kotlin.refactorings.common:kotlin-refactorings-base",
         "//plugins/kotlin/base/statistics",
@@ -93,113 +119,24 @@ jvm_library(
         "//platform/util",
         "//plugins/kotlin/scripting",
         "//platform/diff-impl",
-        "//platform/code-style-api:codeStyle",
-        "//java/idea-ui:ui",
         "//java/openapi:java",
         "//platform/execution-impl",
         "//platform/consoleView",
         "//platform/consoleView/impl",
-    ],
-)
-
-jvm_library(
-    name = "scripting.scratch_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_scripting.scratch",
-    module_name = "intellij.kotlin.base.scripting.scratch",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":scripting.scratch",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/lang-core:lang-core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/workspace/jps:jps_test_lib",
-        "//platform/workspace/storage:storage_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//plugins/kotlin/base/util:util_test_lib",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
-        "//plugins/kotlin/base/psi:psi_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//java/execution/impl:impl_test_lib",
-        "//java/java-frontback-psi-api:frontback-psi_test_lib",
-        "//platform/vcs-impl:vcs-impl_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/progress/shared:ide-progress_test_lib",
-        "//plugins/kotlin/base/resources:kotlin-base-resources_test_lib",
-        "//plugins/kotlin/base/project-structure:project-structure_test_lib",
-        "//java/java-frontback-psi-impl:frontback-psi-impl_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//plugins/kotlin/base/code-insight:code-insight_test_lib",
-        "//java/java-psi-impl:psi-impl_test_lib",
-        "//plugins/kotlin/base/scripting/scripting:scripting_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/analysis-api-platform-interface:libraries-kotlinc-analysis-api-platform-interface_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//libraries/kotlinc/kotlin-scripting-compiler-impl:libraries-kotlinc-kotlin-scripting-compiler-impl_test_lib",
-        "//libraries/kotlinc/kotlin-scripting-common:libraries-kotlinc-kotlin-scripting-common_test_lib",
-        "//plugins/kotlin/base/scripting/scripting.scratch.definition:scripting.scratch.definition_test_lib",
-        "//plugins/kotlin/code-insight/kotlin.code-insight.k2:kotlin-codeInsight_test_lib",
-        "//plugins/kotlin/code-insight/impl-base:kotlin-codeInsight-shared_test_lib",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api_test_lib",
-        "//libraries/kotlinc/kotlin-scripting-jvm:libraries-kotlinc-kotlin-scripting-jvm_test_lib",
-        "//plugins/kotlin/refactorings/kotlin.refactorings.common:kotlin-refactorings-base_test_lib",
-        "//plugins/kotlin/base/statistics:statistics_test_lib",
-        "//platform/util/progress:progress_test_lib",
-        "//platform/util:util_test_lib",
-        "//plugins/kotlin/scripting:scripting_test_lib",
-        "//platform/diff-impl:diff-impl_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//java/idea-ui:ui_test_lib",
-        "//java/openapi:java_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/consoleView:consoleView_test_lib",
-        "//platform/consoleView/impl:impl_test_lib",
+        "//platform/scratch",
     ],
 )
 ### auto-generated section `build intellij.kotlin.base.scripting.scratch` end
 
 ### auto-generated section `iml intellij.kotlin.base.scripting.scratch` start
-exports_files(
-    [
-        "intellij.kotlin.base.scripting.scratch.iml",
-        "resources/intellij.kotlin.base.scripting.scratch.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.base.scripting.scratch",
+    descriptors = ["resources/intellij.kotlin.base.scripting.scratch.xml"],
+    target = "scripting.scratch",
 )
 ### auto-generated section `iml intellij.kotlin.base.scripting.scratch` end
 
 ### auto-generated section `build intellij.kotlin.base.scripting.scratch.tests` start
-jvm_library(
-    name = "kotlin-base-scripting-scratch-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.kotlin.base.scripting.scratch.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "//plugins/kotlin:kotlin-plugin-community-main",
-        "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-    ],
-)
-
 jvm_library(
     name = "kotlin-base-scripting-scratch-tests_test_lib",
     testonly = True,
@@ -215,77 +152,50 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":kotlin-base-scripting-scratch-tests",
-        "//plugins/kotlin:kotlin-plugin-community-main_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
+        "//plugins/kotlin:kotlin-plugin-community-main",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
     ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "@lib//:kotlinc-kotlin-compiler-tests",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
-        "//plugins/kotlin/intellij.kotlin.base.test:base-test",
         "//plugins/kotlin/intellij.kotlin.base.test:base-test_test_lib",
         "//plugins/kotlin/base/testFramework",
-        "//plugins/kotlin/base/testFramework:testFramework_test_lib",
-        "//plugins/kotlin/tests-common:common-tests",
-        "//plugins/kotlin/tests-common:common-tests_test_lib",
+        "//plugins/kotlin/tests-common:common-testFramework",
         "//plugins/kotlin/highlighting/highlighting-k2:kotlin-highlighting",
-        "//plugins/kotlin/highlighting/highlighting-k2:kotlin-highlighting_test_lib",
         "//plugins/kotlin/test-framework",
-        "//plugins/kotlin/test-framework:test-framework_test_lib",
         "//plugins/kotlin/base/plugin",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//plugins/kotlin/jvm/shared",
-        "//plugins/kotlin/jvm/shared:shared_test_lib",
         "//plugins/kotlin/base/scripting/scripting",
-        "//plugins/kotlin/base/scripting/scripting:scripting_test_lib",
         "//platform/workspace/storage",
-        "//platform/workspace/storage:storage_test_lib",
         "//platform/workspace/jps",
-        "//platform/workspace/jps:jps_test_lib",
         "//plugins/kotlin/base/scripting/scripting.scratch",
-        "//plugins/kotlin/base/scripting/scripting.scratch:scripting.scratch_test_lib",
         "//platform/analysis-api:analysis",
-        "//platform/analysis-api:analysis_test_lib",
         "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
         "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
         "//platform/execution",
-        "//platform/execution:execution_test_lib",
         "//platform/consoleView",
-        "//platform/consoleView:consoleView_test_lib",
         "//platform/consoleView/impl",
-        "//platform/consoleView/impl:impl_test_lib",
         "//platform/ide-core",
         "//platform/util:util-ui",
-        "//platform/util:util-ui_test_lib",
         "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//platform/testFramework/junit5",
+        "//platform/testFramework/junit5/codeInsight",
+        "//libraries/junit6",
+        "//platform/scratch/plugin",
     ],
 )
 ### auto-generated section `build intellij.kotlin.base.scripting.scratch.tests` end
 
 ### auto-generated section `iml intellij.kotlin.base.scripting.scratch.tests` start
-exports_files(
-    [
-        "intellij.kotlin.base.scripting.scratch.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.base.scripting.scratch.tests",
+    resources = False,
+    target = "kotlin-base-scripting-scratch-tests_test_lib",
 )
 ### auto-generated section `iml intellij.kotlin.base.scripting.scratch.tests` end
-
-### auto-generated section `test intellij.kotlin.base.scripting.scratch.tests` start
-jps_test(
-    name = "kotlin-base-scripting-scratch-tests_test",
-    runtime_deps = [":kotlin-base-scripting-scratch-tests_test_lib"],
-)
-### auto-generated section `test intellij.kotlin.base.scripting.scratch.tests` end

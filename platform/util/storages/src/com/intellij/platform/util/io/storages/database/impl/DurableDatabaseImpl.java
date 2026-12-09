@@ -5,6 +5,7 @@ import com.intellij.platform.util.io.storages.DataExternalizerEx;
 import com.intellij.platform.util.io.storages.KeyDescriptorEx;
 import com.intellij.platform.util.io.storages.UnsupportedFormatException;
 import com.intellij.platform.util.io.storages.database.DurableDatabase;
+import com.intellij.platform.util.io.storages.database.DurableMapImplementation;
 import com.intellij.platform.util.io.storages.database.impl.housekeeping.DatabaseHousekeepingCoordinator;
 import com.intellij.platform.util.io.storages.database.impl.housekeeping.DatabaseHousekeepingScheduler;
 import com.intellij.platform.util.io.storages.database.spi.housekeeping.Housekeeper;
@@ -14,41 +15,61 @@ import com.intellij.platform.util.io.storages.database.spi.BlocksDatabase;
 import com.intellij.platform.util.io.storages.database.spi.BlocksStore;
 import com.intellij.platform.util.io.storages.database.spi.StoreMetadata;
 import com.intellij.platform.util.io.storages.database.spi.metrics.DatabaseMetrics;
+import com.intellij.platform.util.io.storages.database.storages.appenablerecords.RecordStorageOverBlocks;
+import com.intellij.platform.util.io.storages.database.storages.durablemap.DurableMapMetadata;
 import com.intellij.platform.util.io.storages.database.storages.durablemap.DurableMapOverBlocks;
+import com.intellij.platform.util.io.storages.database.storages.durablemap.DurableMapWithKeyCatalogOverBlocks;
 import com.intellij.platform.util.io.storages.durablemap.DefaultEntryExternalizer;
 import com.intellij.platform.util.io.storages.durablemap.DurableMap;
 import com.intellij.platform.util.io.storages.durablemap.PatchableDurableMap;
-import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.hash.EqualityPolicy;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 
 /// Provides named durable maps over a block database
 @ApiStatus.Internal
 public final class DurableDatabaseImpl implements DurableDatabase {
   private final @NotNull BlocksDatabase blocksDatabase;
 
-  private final @NotNull DatabaseHousekeepingCoordinator housekeepingCoordinator = new DatabaseHousekeepingCoordinator();
+  private final @NotNull DatabaseHousekeepingCoordinator housekeepingCoordinator;
 
   private final transient Object lock = new Object();
-  /// GuardedBy(lock)
+  /// GuardedBy(lock): the map itself is guarded, an [OpenedMap] could be waited on without the lock
   private final Map<String, OpenedMap> openedMapsByName = new HashMap<>();
 
   /// Set true when [#close] is initiated
   /// GuardedBy(lock)
   private boolean closed;
 
-  /// Creates a facade that owns the specified block database
+  /// Creates a facade that owns the specified block database, without a housekeeping scheduler;
+  /// Without housekeeping scheduler regular housekeeping is not run: option for tests, for read-only DB access, or for
+  /// quick DB opening for some short tasks.
   public DurableDatabaseImpl(@NotNull BlocksDatabase blocksDatabase) {
+    this(blocksDatabase, new DatabaseHousekeepingCoordinator());
+  }
+
+  /// Creates a facade that owns the specified block database and uses the configured housekeeping scheduler
+  public DurableDatabaseImpl(
+    @NotNull BlocksDatabase blocksDatabase,
+    @NotNull Function<? super DatabaseHousekeepingCoordinator, ? extends DatabaseHousekeepingScheduler> schedulerFactory
+  ) {
+    this(blocksDatabase, new DatabaseHousekeepingCoordinator(schedulerFactory));
+  }
+
+  private DurableDatabaseImpl(@NotNull BlocksDatabase blocksDatabase,
+                              @NotNull DatabaseHousekeepingCoordinator housekeepingCoordinator) {
     this.blocksDatabase = blocksDatabase;
+    this.housekeepingCoordinator = housekeepingCoordinator;
     if (blocksDatabase instanceof BlocksDatabaseImpl implementation) {
       housekeepingCoordinator.register(new RetireUnusedChunksHousekeeper(implementation));
     }
@@ -58,59 +79,123 @@ public final class DurableDatabaseImpl implements DurableDatabase {
     return housekeepingCoordinator.register(housekeeper);
   }
 
-  @NotNull DatabaseHousekeepingScheduler startHousekeeping(@NotNull ScheduledExecutorService scheduler,
-                                                           @NotNull Executor executor) {
-    return housekeepingCoordinator.startScheduling(scheduler, executor);
-  }
-
   @Override
   public <K, V> @NotNull DurableMap<K, V> openMap(@NotNull String name,
                                                   int dataVersion,
+                                                  @NotNull DurableMapImplementation implementation,
                                                   @NotNull KeyDescriptorEx<K> keyDescriptor,
                                                   @NotNull DataExternalizerEx<V> valueExternalizer) throws IOException {
+    OpenedMap cachedMap;
+    OpenedMap newOpenedMap = null;
     synchronized (lock) {
       ensureNotClosed();
-      var cachedMap = openedMapsByName.get(name);
-      if (cachedMap != null && !cachedMap.map.isClosed()) {
-        return cachedMap.ifCompatible(name, dataVersion);
+      cachedMap = openedMapsByName.get(name);
+      if (cachedMap == null || cachedMap.isClosed()) {
+        newOpenedMap = new OpenedMap(dataVersion, implementation);
+        openedMapsByName.put(name, newOpenedMap);
       }
+    }
+    if (newOpenedMap == null) {
+      //the map is opened, or is being opened by another thread: wait for it outside the lock
+      return cachedMap.ifCompatible(name, dataVersion, implementation);
+    }
 
-      var blocksStore = new HousekeepingBlocksStore(
-        blocksDatabase.openStore(name, dataVersion),
-        housekeepingCoordinator
-      );
-
-      var entryExternalizer = new DefaultEntryExternalizer<>(keyDescriptor, valueExternalizer);
-      DurableMap<K, V> map;
-      EqualityPolicy<? super V> valueEquality = equalityIfSupported(valueExternalizer);
-      if (valueExternalizer instanceof PatchableDurableMap.PatchableValueExternalizer<V, ?> patchExternalizer) {
-        map = DurableMapOverBlocks.openPatchable(
-          blocksStore, DurableMapOverBlocks.DEFAULT_DATA_BLOCK_CONTENT_LENGTH, keyDescriptor,
-          valueEquality, entryExternalizer, patchExternalizer
-        );
-      }
-      else {
-        map = DurableMapOverBlocks.open(
-          blocksStore, DurableMapOverBlocks.DEFAULT_DATA_BLOCK_CONTENT_LENGTH, keyDescriptor,
-          valueEquality, entryExternalizer
-        );
-      }
-      openedMapsByName.put(name, new OpenedMap(blocksStore.dataVersion(), map));
+    //This thread is the only opener of the map: the (slow) open is done outside the lock, so different maps are
+    // opened in parallel, and other threads that ask for this map wait on the OpenedMap.map
+    try {
+      var map = openNewMap(name, dataVersion, implementation, keyDescriptor, valueExternalizer);
+      newOpenedMap.mapRef.complete(map);
       return map;
+    }
+    catch (Throwable e) {
+      //Throwable: a future that is never completed would hang all other openers of the map, and close()
+      synchronized (lock) {
+        openedMapsByName.remove(name, newOpenedMap);
+      }
+      newOpenedMap.mapRef.completeExceptionally(e);
+      throw e;
     }
   }
 
+  private <K, V> @NotNull DurableMap<K, V> openNewMap(@NotNull String name,
+                                                      int dataVersion,
+                                                      @NotNull DurableMapImplementation implementation,
+                                                      @NotNull KeyDescriptorEx<K> keyDescriptor,
+                                                      @NotNull DataExternalizerEx<V> valueExternalizer) throws IOException {
+    var blocksStore = new HousekeepingBlocksStore(
+      blocksDatabase.openStore(name, dataVersion),
+      housekeepingCoordinator
+    );
+
+    //check implementation is consistent with requested one:
+    var storedImplementation = implementationFromMetadata(blocksStore.storeMetadata(), implementation);
+    if (storedImplementation != implementation) {
+      throw implementationMismatch(name, implementation, storedImplementation);
+    }
+
+    EqualityPolicy<? super V> valueEquality = equalityIfSupported(valueExternalizer);
+    DurableMap<K, V> map = switch (storedImplementation) {
+      case KEY_VALUE_TOGETHER -> {
+        var entryExternalizer = new DefaultEntryExternalizer<>(keyDescriptor, valueExternalizer);
+        if (valueExternalizer instanceof PatchableDurableMap.PatchableValueExternalizer<V, ?> patchExternalizer) {
+          yield DurableMapOverBlocks.openPatchable(
+            blocksStore, RecordStorageOverBlocks.ADAPTIVE_BLOCK_SIZE_POLICY, keyDescriptor,
+            valueEquality, entryExternalizer, patchExternalizer
+          );
+        }
+        else {
+          yield DurableMapOverBlocks.open(
+            blocksStore, RecordStorageOverBlocks.ADAPTIVE_BLOCK_SIZE_POLICY, keyDescriptor,
+            valueEquality, entryExternalizer
+          );
+        }
+      }
+      case KEY_VALUE_SEPARATELY -> {
+        if (valueExternalizer instanceof PatchableDurableMap.PatchableValueExternalizer<V, ?> patchExternalizer) {
+          yield DurableMapWithKeyCatalogOverBlocks.openPatchable(
+            blocksStore, RecordStorageOverBlocks.ADAPTIVE_BLOCK_SIZE_POLICY,
+            keyDescriptor, valueEquality, patchExternalizer
+          );
+        }
+        else {
+          yield DurableMapWithKeyCatalogOverBlocks.open(
+            blocksStore, RecordStorageOverBlocks.ADAPTIVE_BLOCK_SIZE_POLICY,
+            keyDescriptor, valueEquality, valueExternalizer
+          );
+        }
+      }
+    };
+    return map;
+  }
+
   @Override
-  public <K, V, P> @NotNull PatchableDurableMap<K, V, P> openMap(@NotNull String name,
-                                                                 int dataVersion,
-                                                                 @NotNull KeyDescriptorEx<K> keyDescriptor,
-                                                                 @NotNull PatchableDurableMap.PatchableValueExternalizer<V, P> valueExternalizer)
-    throws IOException {
-    var map = openMap(name, dataVersion, keyDescriptor, (DataExternalizerEx<V>)valueExternalizer);
+  public <K, V, P> @NotNull PatchableDurableMap<K, V, P> openMap(
+    @NotNull String name,
+    int dataVersion,
+    @NotNull DurableMapImplementation implementation,
+    @NotNull KeyDescriptorEx<K> keyDescriptor,
+    @NotNull PatchableDurableMap.PatchableValueExternalizer<V, P> valueExternalizer
+  ) throws IOException {
+    var map = openMap(name, dataVersion, implementation, keyDescriptor, (DataExternalizerEx<V>)valueExternalizer);
     if (!(map instanceof PatchableDurableMap<?, ?, ?>)) {
       throw new IllegalStateException("The map is already open without patch support: " + name);
     }
     return (PatchableDurableMap<K, V, P>)map;
+  }
+
+  private static @NotNull DurableMapImplementation implementationFromMetadata(@NotNull StoreMetadata metadata,
+                                                                              @NotNull DurableMapImplementation requested)
+    throws IOException {
+    if (metadata.version() == 0) {
+      return requested;
+    }
+    return DurableMapMetadata.fromStoreMetadata(metadata).mapImplementation();
+  }
+
+  private static @NotNull UnsupportedFormatException implementationMismatch(@NotNull String name,
+                                                                            @NotNull DurableMapImplementation expected,
+                                                                            @NotNull DurableMapImplementation actual) {
+    return new UnsupportedFormatException("map '" + name + "' implementation", expected.name(), actual.name());
   }
 
   @SuppressWarnings("unchecked")
@@ -131,7 +216,7 @@ public final class DurableDatabaseImpl implements DurableDatabase {
     synchronized (lock) {
       ensureNotClosed();
       var cachedMap = openedMapsByName.get(name);
-      if (cachedMap != null && !cachedMap.map.isClosed()) {
+      if (cachedMap != null && !cachedMap.isClosed()) {
         throw new IllegalStateException("The map is still open: " + name);
       }
       openedMapsByName.remove(name, cachedMap);
@@ -154,6 +239,11 @@ public final class DurableDatabaseImpl implements DurableDatabase {
   }
 
   @Override
+  public void fsync() throws IOException {
+    blocksDatabase.fsync();
+  }
+
+  @Override
   public boolean isClosed() {
     synchronized (lock) {
       return closed;
@@ -162,13 +252,13 @@ public final class DurableDatabaseImpl implements DurableDatabase {
 
   @Override
   public void close() throws IOException {
-    List<DurableMap<?, ?>> mapsToClose;
+    List<OpenedMap> mapsToClose;
     synchronized (lock) {
       if (closed) {
         return;
       }
       closed = true;
-      mapsToClose = ContainerUtil.map(openedMapsByName.values(), openedMap -> openedMap.map);
+      mapsToClose = List.copyOf(openedMapsByName.values());
     }
 
     Throwable failure = null;
@@ -179,9 +269,13 @@ public final class DurableDatabaseImpl implements DurableDatabase {
       failure = e;
     }
 
-    for (var map : mapsToClose) {
+    for (var openedMap : mapsToClose) {
       try {
-        map.close();
+        //a map that is still being opened is waited for, a map which failed to open has nothing to close
+        var map = openedMap.mapRef.exceptionally(e -> null).join();
+        if (map != null) {
+          map.close();
+        }
       }
       catch (IOException | RuntimeException | Error e) {
         failure = collectFailure(failure, e);
@@ -228,14 +322,50 @@ public final class DurableDatabaseImpl implements DurableDatabase {
     return (DurableMap<K, V>)map;
   }
 
-  private record OpenedMap(int dataVersion, @NotNull DurableMap<?, ?> map) {
+  /// An entry of the opened maps: the map is open, or is being opened by one thread while others wait for it.
+  private static final class OpenedMap {
+    private final int dataVersion;
+    private final @NotNull DurableMapImplementation implementation;
+    private final @NotNull CompletableFuture<DurableMap<?, ?>> mapRef = new CompletableFuture<>();
 
-    @NotNull<K, V> DurableMap<K, V> ifCompatible(@NotNull String name,
-                                                 int dataVersion) throws UnsupportedFormatException {
+    private OpenedMap(int dataVersion, @NotNull DurableMapImplementation implementation) {
+      this.dataVersion = dataVersion;
+      this.implementation = implementation;
+    }
+
+    /// A map that is still being opened is not closed
+    boolean isClosed() {
+      return mapRef.isDone() && !mapRef.isCompletedExceptionally() && mapRef.join().isClosed();
+    }
+
+    @NotNull <K, V> DurableMap<K, V> ifCompatible(@NotNull String name,
+                                                  int dataVersion,
+                                                  @NotNull DurableMapImplementation implementation) throws IOException {
+      //fail incompatible request early:
       if (this.dataVersion != dataVersion) {
         throw new UnsupportedFormatException("store '" + name + "'", dataVersion, this.dataVersion);
       }
-      return castMap(this.map);
+      if (this.implementation != implementation) {
+        throw implementationMismatch(name, implementation, this.implementation);
+      }
+      return castMap(waitForMapOpening());
+    }
+
+    private @NotNull DurableMap<?, ?> waitForMapOpening() throws IOException {
+      try {
+        return mapRef.get();
+      }
+      catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new InterruptedIOException("Interrupted while waiting for the map to open");
+      }
+      catch (ExecutionException e) {
+        var cause = e.getCause();
+        if (cause instanceof IOException ioe) throw ioe;
+        if (cause instanceof RuntimeException re) throw re;
+        if (cause instanceof Error error) throw error;
+        throw new IOException(cause);
+      }
     }
   }
 

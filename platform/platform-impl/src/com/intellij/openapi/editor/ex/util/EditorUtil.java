@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.ex.util;
 
+import com.intellij.codeWithMe.ClientId;
 import com.intellij.diagnostic.Dumpable;
 import com.intellij.ide.DataManager;
 import com.intellij.ide.actions.DistractionFreeModeController;
@@ -15,6 +16,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.actionSystem.CustomizedDataContext;
 import com.intellij.openapi.actionSystem.DataContext;
+import com.intellij.openapi.actionSystem.DataSink;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.WriteAction;
 import com.intellij.openapi.command.CommandEvent;
@@ -26,6 +28,7 @@ import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.CaretAction;
 import com.intellij.openapi.editor.CaretActionListener;
 import com.intellij.openapi.editor.CaretModel;
+import com.intellij.openapi.editor.ComponentInlayRenderer;
 import com.intellij.openapi.editor.CustomFoldRegion;
 import com.intellij.openapi.editor.CustomWrap;
 import com.intellij.openapi.editor.Document;
@@ -34,6 +37,7 @@ import com.intellij.openapi.editor.EditorBundle;
 import com.intellij.openapi.editor.EditorCoreUtil;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.EditorModificationUtilEx;
+import com.intellij.openapi.editor.EditorProjection;
 import com.intellij.openapi.editor.EditorThreading;
 import com.intellij.openapi.editor.FoldRegion;
 import com.intellij.openapi.editor.FoldingModel;
@@ -49,11 +53,15 @@ import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.colors.EditorFontType;
+import com.intellij.openapi.editor.colors.FontPreferences;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.editor.event.SelectionEvent;
 import com.intellij.openapi.editor.event.SelectionListener;
+import com.intellij.openapi.editor.ex.DocumentText;
+import com.intellij.openapi.editor.ex.DocumentTextUtil;
 import com.intellij.openapi.editor.ex.EditorEx;
+import com.intellij.openapi.editor.impl.BreakpointArea;
 import com.intellij.openapi.editor.impl.ComplementaryFontsRegistry;
 import com.intellij.openapi.editor.impl.EditorImpl;
 import com.intellij.openapi.editor.impl.FontInfo;
@@ -61,11 +69,11 @@ import com.intellij.openapi.editor.impl.InterLineBreakpointConfiguration;
 import com.intellij.openapi.editor.impl.InterLineBreakpointConfigurationProvider;
 import com.intellij.openapi.editor.impl.InterLineBreakpointHitArea;
 import com.intellij.openapi.editor.impl.Interval;
-import com.intellij.openapi.editor.impl.BreakpointArea;
 import com.intellij.openapi.editor.impl.ScrollingModelImpl;
 import com.intellij.openapi.editor.impl.TextRangeInterval;
 import com.intellij.openapi.editor.impl.view.VisualLinesIterator;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.openapi.editor.textarea.TextComponentEditor;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.TextEditor;
@@ -79,7 +87,6 @@ import com.intellij.openapi.util.Ref;
 import com.intellij.openapi.util.ScalableIcon;
 import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.util.TextRange;
-import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil;
 import com.intellij.ui.ExperimentalUI;
@@ -88,9 +95,9 @@ import com.intellij.util.DocumentUtil;
 import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.messages.MessageBusConnection;
+import com.intellij.util.ui.JdkConstants;
 import com.intellij.util.ui.UIUtil;
 import kotlinx.coroutines.CoroutineScope;
-import com.intellij.util.ui.JdkConstants;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -108,6 +115,7 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.awt.font.FontRenderContext;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
@@ -119,6 +127,19 @@ public final class EditorUtil {
   private static final Logger LOG = Logger.getInstance(EditorUtil.class);
 
   private EditorUtil() {
+  }
+
+  /**
+   * Writes the project of {@code editor} as {@link CommonDataKeys#PROJECT}. A component that writes {@code editor} as
+   * {@link CommonDataKeys#EDITOR} calls it, so a data context does not give the editor with the project of another component.
+   * An editor without a project or of the default project writes no project.
+   */
+  @ApiStatus.Internal
+  public static void putEditorProject(@NotNull DataSink sink, @NotNull Editor editor) {
+    Project project = editor.getProject();
+    if (project != null && !project.isDefault()) {
+      sink.set(PROJECT, project);
+    }
   }
 
   /**
@@ -135,17 +156,16 @@ public final class EditorUtil {
 
   public static @Nullable EditorEx getEditorEx(@Nullable FileEditor fileEditor) {
     Editor editor = fileEditor instanceof TextEditor te ? te.getEditor() : null;
-    return editor instanceof EditorEx ? (EditorEx)editor : null;
+    return editor instanceof EditorEx ex ? ex : null;
   }
 
-  public static int getLastVisualLineColumnNumber(@NotNull Editor editor, final int line) {
+  public static int getLastVisualLineColumnNumber(@NotNull Editor editor, int line) {
     if (editor instanceof EditorImpl editorImpl) {
       int lineEndOffset = line >= editorImpl.getVisibleLineCount()
-                          ? editor.getDocument().getTextLength() : new VisualLinesIterator(editorImpl, line).getVisualLineEndOffset();
+                          ? editor.getDocument().getTextLength()
+                          : new VisualLinesIterator(editorImpl, line).getVisualLineEndOffset();
       return editor.offsetToVisualPosition(lineEndOffset, true, true).column;
     }
-
-
     return EditorThreading.compute(() -> {
       Document document = editor.getDocument();
       int lastLine = document.getLineCount() - 1;
@@ -275,6 +295,7 @@ public final class EditorUtil {
       LogicalPosition caretPosition = editor.getCaretModel().getLogicalPosition();
       Point caretLocation = editor.logicalPositionToXY(caretPosition);
       int yPos = caretLocation.y;
+      //noinspection lossy-conversions
       yPos -= viewArea.height * proportion;
       editor.getScrollingModel().scrollVertically(yPos);
     });
@@ -296,13 +317,13 @@ public final class EditorUtil {
   }
 
   public static void fillVirtualSpaceUntilCaret(@NotNull Editor editor) {
-    final LogicalPosition position = editor.getCaretModel().getLogicalPosition();
+    LogicalPosition position = editor.getCaretModel().getLogicalPosition();
     fillVirtualSpaceUntil(editor, position.column, position.line);
   }
 
   public static void fillVirtualSpaceUntil(final @NotNull Editor editor, int columnNumber, int lineNumber) {
-    final int offset = editor.logicalPositionToOffset(new LogicalPosition(lineNumber, columnNumber));
-    final String filler = EditorModificationUtilEx.calcStringToFillVirtualSpace(editor);
+    int offset = editor.logicalPositionToOffset(new LogicalPosition(lineNumber, columnNumber));
+    String filler = EditorModificationUtilEx.calcStringToFillVirtualSpace(editor);
     if (!filler.isEmpty()) {
       WriteAction.run(() -> {
         editor.getDocument().insertString(offset, filler);
@@ -324,9 +345,9 @@ public final class EditorUtil {
 
   public static int calcColumnNumber(@Nullable Editor editor,
                                      @NotNull CharSequence text,
-                                     final int start,
-                                     final int offset,
-                                     final int tabSize) {
+                                     int start,
+                                     int offset,
+                                     int tabSize) {
     if (editor instanceof TextComponentEditor) {
       return offset - start;
     }
@@ -349,20 +370,22 @@ public final class EditorUtil {
         }
       }
     }
-
     if (editor != null && useOptimization) {
       Document document = editor.getDocument();
       if (start < offset - 1 && document.getLineNumber(start) != document.getLineNumber(offset - 1)) {
-        String editorInfo = editor instanceof EditorImpl ? ". Editor info: " + ((EditorImpl)editor).dumpState() : "";
+        String editorInfo = editor instanceof EditorImpl impl ? ". Editor info: " + impl.dumpState() : "";
         String documentInfo;
-        if (text instanceof Dumpable) {
-          documentInfo = ((Dumpable)text).dumpState();
+        if (text instanceof Dumpable dumpable) {
+          documentInfo = dumpable.dumpState();
         }
         else {
           documentInfo = "Text holder class: " + text.getClass();
         }
-        LOG.error("detected incorrect offset -> column number calculation", new Throwable(), AttachmentFactory.createContext(
-          "start: " + start + ", given offset: " + offset + ", given tab size: " + tabSize + ". " + documentInfo + editorInfo));
+        LOG.error(
+          "detected incorrect offset -> column number calculation",
+          new Throwable(),
+          AttachmentFactory.createContext("start: " + start + ", given offset: " + offset + ", given tab size: " + tabSize + ". " + documentInfo + editorInfo)
+        );
       }
     }
 
@@ -376,19 +399,19 @@ public final class EditorUtil {
     return offset - start + shift;
   }
 
-  public static @NotNull FontInfo fontForChar(final char c, @JdkConstants.FontStyle int style, @NotNull Editor editor) {
+  public static @NotNull FontInfo fontForChar(char c, @JdkConstants.FontStyle int style, @NotNull Editor editor) {
     return EditorThreading.compute(() -> {
-      EditorColorsScheme colorsScheme = editor.getColorsScheme();
-      return ComplementaryFontsRegistry.getFontAbleToDisplay(c, style, colorsScheme.getFontPreferences(),
-                                                             FontInfo.getFontRenderContext(editor.getContentComponent()));
+      FontPreferences preferences = editor.getColorsScheme().getFontPreferences();
+      FontRenderContext renderContext = FontInfo.getFontRenderContext(editor.getContentComponent());
+      return ComplementaryFontsRegistry.getFontAbleToDisplay(c, style, preferences, renderContext);
     });
   }
 
   public static Icon scaleIconAccordingEditorFont(Icon icon, Editor editor) {
-    if (Registry.is("editor.scale.gutter.icons") && editor instanceof EditorImpl && icon instanceof ScalableIcon) {
-      float scale = ((EditorImpl)editor).getScale();
+    if (EditorRegistry.current().isGutterIconScaled() && editor instanceof EditorImpl impl && icon instanceof ScalableIcon scalable) {
+      float scale = impl.getScale();
       if (Math.abs(1f - scale) > 0.1f) {
-        return ((ScalableIcon)icon).scale(scale);
+        return scalable.scale(scale);
       }
     }
     return icon;
@@ -420,8 +443,15 @@ public final class EditorUtil {
   }
 
   public static int nextTabStop(int x, @NotNull Editor editor, int tabSize) {
-    int leftInset = EditorThreading.compute(() -> editor.getContentComponent().getInsets().left);
+    int leftInset = getContentLeftInset(editor);
     return nextTabStop(x - leftInset, getSpaceWidth(Font.PLAIN, editor), tabSize) + leftInset;
+  }
+
+  private static int getContentLeftInset(Editor editor) {
+    if (editor instanceof EditorImpl editorImpl) {
+      return editorImpl.getContentInsets().left;
+    }
+    return EditorThreading.compute(() -> editor.getContentComponent().getInsets().left);
   }
 
   public static int nextTabStop(int x, int plainSpaceWidth, int tabSize) {
@@ -429,7 +459,6 @@ public final class EditorUtil {
       return x + plainSpaceWidth;
     }
     tabSize *= plainSpaceWidth;
-
     int nTabs = x / tabSize;
     return (nTabs + 1) * tabSize;
   }
@@ -712,6 +741,22 @@ public final class EditorUtil {
     return offset;
   }
 
+  @ApiStatus.Internal
+  public static int getNotFoldedLineStartOffset(@NotNull DocumentText document, @NotNull FoldingModel foldingModel, int startOffset, boolean stopAtInvisibleFoldRegions) {
+    int offset = startOffset;
+    while (true) {
+      offset = DocumentTextUtil.getLineStartOffsetAt(document, offset);
+      FoldRegion foldRegion = foldingModel.getCollapsedRegionAtOffset(offset - 1);
+      if (foldRegion == null ||
+          stopAtInvisibleFoldRegions && foldRegion.getPlaceholderText().isEmpty() ||
+          foldRegion.getStartOffset() >= offset) {
+        break;
+      }
+      offset = foldRegion.getStartOffset();
+    }
+    return offset;
+  }
+
   /**
    * Finds the end offset of visual line at which given offset is located, not taking soft wraps into account.
    */
@@ -728,6 +773,22 @@ public final class EditorUtil {
     int offset = startOffset;
     while (true) {
       offset = getLineEndOffset(offset, document);
+      FoldRegion foldRegion = foldingModel.getCollapsedRegionAtOffset(offset);
+      if (foldRegion == null ||
+          stopAtInvisibleFoldRegions && foldRegion.getPlaceholderText().isEmpty() ||
+          foldRegion.getEndOffset() <= offset) {
+        break;
+      }
+      offset = foldRegion.getEndOffset();
+    }
+    return offset;
+  }
+
+  @ApiStatus.Internal
+  public static int getNotFoldedLineEndOffset(@NotNull DocumentText document, @NotNull FoldingModel foldingModel, int startOffset, boolean stopAtInvisibleFoldRegions) {
+    int offset = startOffset;
+    while (true) {
+      offset = DocumentTextUtil.getLineEndOffsetAt(document, offset);
       FoldRegion foldRegion = foldingModel.getCollapsedRegionAtOffset(offset);
       if (foldRegion == null ||
           stopAtInvisibleFoldRegions && foldRegion.getPlaceholderText().isEmpty() ||
@@ -761,8 +822,8 @@ public final class EditorUtil {
     if (preferVerticalScroll && document.getLineStartOffset(lastLine) == document.getLineEndOffset(lastLine)) {
       // don't move 'focus' to empty last line
       int scrollOffset;
-      if (editor instanceof EditorEx) {
-        JScrollBar verticalScrollBar = ((EditorEx)editor).getScrollPane().getVerticalScrollBar();
+      if (editor instanceof EditorEx ex) {
+        JScrollBar verticalScrollBar = ex.getScrollPane().getVerticalScrollBar();
         scrollOffset = verticalScrollBar.getMaximum() - verticalScrollBar.getModel().getExtent();
       }
       else {
@@ -802,7 +863,7 @@ public final class EditorUtil {
   public static @NotNull TextRange getSelectionInAnyMode(Editor editor) {
     return EditorThreading.compute(() -> {
       List<Caret> carets = editor.getCaretModel().getAllCarets();
-      return carets.get(0).getSelectionRange().union(carets.get(carets.size() - 1).getSelectionRange());
+      return carets.getFirst().getSelectionRange().union(carets.getLast().getSelectionRange());
     });
   }
 
@@ -843,9 +904,9 @@ public final class EditorUtil {
         int lineStartOffset = document.getLineStartOffset(logicalLine);
         int lineEndOffset = document.getLineEndOffset(logicalLine);
         FoldRegion foldRegion = editor.getFoldingModel().getCollapsedRegionAtOffset(lineStartOffset);
-        if (foldRegion instanceof CustomFoldRegion) {
+        if (foldRegion instanceof CustomFoldRegion customFold) {
           int startY = editor.visualLineToY(editor.offsetToVisualLine(foldRegion.getStartOffset(), false));
-          Interval interval = new TextRangeInterval(startY, startY + ((CustomFoldRegion)foldRegion).getHeightInPixels());
+          Interval interval = new TextRangeInterval(startY, startY + customFold.getHeightInPixels());
           return Pair.create(interval, foldRegion.getStartOffset() == document.getLineStartOffset(logicalLine) &&
                                        foldRegion.getEndOffset() == document.getLineEndOffset(logicalLine) ? interval : null);
         }
@@ -855,11 +916,12 @@ public final class EditorUtil {
         bottomOverlapped = logicalLine + 1 < document.getLineCount() &&
                            editor.getFoldingModel().isOffsetCollapsed(document.getLineStartOffset(logicalLine + 1) - 1);
       }
-      int lineHeight = editor.getLineHeight();
-      int startY = editor.visualLineToY(startVisualLine);
-      int endY = (endVisualLine == startVisualLine ? startY : editor.visualLineToY(endVisualLine)) + lineHeight;
-      int startYEx = topOverlapped ? startY + lineHeight : startY;
-      int endYEx = bottomOverlapped ? endY - lineHeight : endY;
+      int[] startRange = editor.visualLineToYRange(startVisualLine);
+      int[] endRange = endVisualLine == startVisualLine ? startRange : editor.visualLineToYRange(endVisualLine);
+      int startY = startRange[0];
+      int endY = endRange[1];
+      int startYEx = topOverlapped ? startRange[1] : startY;
+      int endYEx = bottomOverlapped ? endRange[0] : endY;
       return Pair.create(new TextRangeInterval(startY, endY), startYEx < endYEx ? new TextRangeInterval(startYEx, endYEx) : null);
     });
   }
@@ -876,8 +938,8 @@ public final class EditorUtil {
   public static @NotNull Interval yToLogicalLineRange(@NotNull Editor editor, int y) {
     return EditorThreading.compute(() -> {
       int visualLine = editor.yToVisualLine(y);
-      if (editor instanceof EditorImpl) {
-        VisualLinesIterator iterator = new VisualLinesIterator((EditorImpl)editor, visualLine);
+      if (editor instanceof EditorImpl impl) {
+        VisualLinesIterator iterator = new VisualLinesIterator(impl, visualLine);
         if (!iterator.atEnd()) {
           return new TextRangeInterval(iterator.getStartLogicalLine(), iterator.getEndLogicalLine());
         }
@@ -910,8 +972,8 @@ public final class EditorUtil {
   public static int yToLogicalLineNoCustomRenderers(@NotNull Editor editor, int y) {
     return EditorThreading.compute(() -> {
       int visualLine = editor.yToVisualLine(y);
-      int visualLineStartY = editor.visualLineToY(visualLine);
-      if (y < visualLineStartY || y >= visualLineStartY + editor.getLineHeight()) return -1;
+      int[] yRange = editor.visualLineToYRange(visualLine);
+      if (y < yRange[0] || y >= yRange[1]) return -1;
       return visualToLogicalLine(editor, visualLine);
     });
   }
@@ -960,7 +1022,8 @@ public final class EditorUtil {
         InterLineBreakpointConfigurationProvider.findConfigurationForLine(editor, configurationLine);
       if (configuration == null) {
         // no interline configuration -- proceed with the standard logic
-        if (y < visualLineStartY || y >= visualLineStartY + lineHeight) {
+        int[] yRange = editor.visualLineToYRange(visualLine);
+        if (y < yRange[0] || y >= yRange[1]) {
           return BreakpointArea.INVALID;
         }
         return new BreakpointArea.OnLine(logicalLine);
@@ -1070,7 +1133,7 @@ public final class EditorUtil {
   }
 
   public static int getDefaultCaretWidth() {
-    return Registry.intValue("editor.caret.width", 2);
+    return EditorRegistry.current().caretWidth();
   }
 
   /**
@@ -1085,13 +1148,20 @@ public final class EditorUtil {
     });
   }
 
+  /**
+   * Whether the attributes can change the font or the foreground color of the text.
+   * The font style and the font families change the font.
+   */
   public static boolean attributesImpactFontStyleOrColor(@Nullable TextAttributes attributes) {
-    return attributes == TextAttributes.ERASE_MARKER ||
-           (attributes != null && (attributes.getFontType() != Font.PLAIN || attributes.getForegroundColor() != null));
+    return attributesImpactFontStyle(attributes) || attributesImpactForegroundColor(attributes);
   }
 
+  /**
+   * Whether the attributes can change the font of the text: its font style or its font families.
+   */
   public static boolean attributesImpactFontStyle(@Nullable TextAttributes attributes) {
-    return attributes == TextAttributes.ERASE_MARKER || (attributes != null && attributes.getFontType() != Font.PLAIN);
+    return attributes == TextAttributes.ERASE_MARKER ||
+           (attributes != null && (attributes.getFontType() != Font.PLAIN || attributes.getFontFamilies() != null));
   }
 
   public static boolean attributesImpactForegroundColor(@Nullable TextAttributes attributes) {
@@ -1111,8 +1181,15 @@ public final class EditorUtil {
       // for injected editors disposal will happen only when host editor is disposed,
       // but this seems to be the best we can do (there are no notifications on disposal of injected editor)
       Editor hostEditor = InjectedLanguageEditorUtil.getTopLevelEditor(editor);
-      if (hostEditor instanceof EditorImpl) {
-        Disposer.register(((EditorImpl)hostEditor).getDisposable(), disposable);
+      // a projection lives as long as the editor that shows its document
+      if (hostEditor instanceof EditorProjection projection) {
+        hostEditor = projection.getHostEditor();
+      }
+      if (hostEditor instanceof EditorImpl editorImpl) {
+        //noinspection deprecation
+        if (!Disposer.tryRegister(editorImpl.getDisposable(), disposable)) {
+          Disposer.dispose(disposable);
+        }
       }
       else {
         LOG.warn("Cannot watch for disposal of " + editor);
@@ -1123,14 +1200,14 @@ public final class EditorUtil {
   public static void runBatchFoldingOperationOutsideOfBulkUpdate(@NotNull Editor editor, @NotNull Runnable operation) {
     if (editor.getDocument().isInBulkUpdate()) {
       Disposable disposable = Disposer.newDisposable();
-      disposeWithEditor(editor, disposable);
       editor.getDocument().addDocumentListener(new DocumentListener() {
         @Override
         public void bulkUpdateFinished(@NotNull Document document) {
-          editor.getFoldingModel().runBatchFoldingOperation(operation);
           Disposer.dispose(disposable);
+          editor.getFoldingModel().runBatchFoldingOperation(operation);
         }
-      });
+      }, disposable);
+      disposeWithEditor(editor, disposable);
     }
     else {
       editor.getFoldingModel().runBatchFoldingOperation(operation);
@@ -1139,11 +1216,11 @@ public final class EditorUtil {
 
   public static void runWithAnimationDisabled(@NotNull Editor editor, @NotNull Runnable taskWithScrolling) {
     ScrollingModel scrollingModel = editor.getScrollingModel();
-    if (!(scrollingModel instanceof ScrollingModelImpl)) {
+    if (!(scrollingModel instanceof ScrollingModelImpl scrollingImpl)) {
       taskWithScrolling.run();
     }
     else {
-      boolean animationWasEnabled = ((ScrollingModelImpl)scrollingModel).isAnimationEnabled();
+      boolean animationWasEnabled = scrollingImpl.isAnimationEnabled();
       scrollingModel.disableAnimation();
       try {
         taskWithScrolling.run();
@@ -1176,12 +1253,12 @@ public final class EditorUtil {
     return EditorThreading.compute(() -> {
       Editor e = editor;
       LogicalPosition logicalPosition = e.offsetToLogicalPosition(offset);
-      if (e instanceof EditorWindow) {
-        logicalPosition = ((EditorWindow)e).injectedToHost(logicalPosition);
-        e = ((EditorWindow)e).getDelegate();
+      if (e instanceof EditorWindow window) {
+        logicalPosition = window.injectedToHost(logicalPosition);
+        e = window.getDelegate();
       }
       VisualPosition pos = e.logicalToVisualPosition(logicalPosition);
-      Inlay inlay;
+      Inlay<?> inlay;
       while ((inlay = e.getInlayModel().getInlineElementAt(pos)) != null) {
         if (inlay.isRelatedToPrecedingText()) break;
         pos = new VisualPosition(pos.line, pos.column + 1);
@@ -1190,9 +1267,9 @@ public final class EditorUtil {
     });
   }
 
-  public static int getTotalInlaysHeight(@NotNull List<? extends Inlay> inlays) {
+  public static int getTotalInlaysHeight(@NotNull List<? extends Inlay<?>> inlays) {
     int sum = 0;
-    for (Inlay inlay : inlays) {
+    for (Inlay<?> inlay : inlays) {
       sum += inlay.getHeightInPixels();
     }
     return sum;
@@ -1210,7 +1287,7 @@ public final class EditorUtil {
   /**
    * Tells whether given inlay element is invisible due to folding of text in editor
    */
-  public static boolean isInlayFolded(@NotNull Inlay inlay) {
+  public static boolean isInlayFolded(@NotNull Inlay<?> inlay) {
     if (showWhenFolded(inlay)) {
       return false;
     }
@@ -1235,11 +1312,12 @@ public final class EditorUtil {
    * Returns top Y coordinate of editor visual line's area. The latter includes visual line itself and block inlays related to it.
    */
   public static int getVisualLineAreaStartY(@NotNull Editor editor, int visualLine) {
-    return EditorThreading.compute(() -> editor.visualLineToY(visualLine) - getInlaysHeight(editor, visualLine, true));
+    return EditorThreading.compute(() -> editor.visualLineToYRange(visualLine)[0] - getInlaysHeight(editor, visualLine, true));
   }
 
   /**
    * Returns bottom Y coordinate of editor visual line's area. The latter includes visual line itself and block inlays related to it.
+   * @noinspection unused
    */
   public static int getVisualLineAreaEndY(@NotNull Editor editor, int visualLine) {
     return EditorThreading.compute(() -> editor.visualLineToYRange(visualLine)[1] + getInlaysHeight(editor, visualLine, false));
@@ -1323,8 +1401,8 @@ public final class EditorUtil {
   public static boolean isPointOverText(@NotNull Editor editor, @NotNull Point point) {
     return EditorThreading.compute(() -> {
       VisualPosition visualPosition = editor.xyToVisualPosition(point);
-      int visualLineStartY = editor.visualLineToY(visualPosition.line);
-      if (point.y < visualLineStartY || point.y >= visualLineStartY + editor.getLineHeight()) return false; // block inlay space
+      int[] yRange = editor.visualLineToYRange(visualPosition.line);
+      if (point.y < yRange[0] || point.y >= yRange[1]) return false; // block inlay space
       if (editor.getSoftWrapModel().isInsideOrBeforeSoftWrap(visualPosition)) return false; // soft wrap
       LogicalPosition logicalPosition = editor.visualToLogicalPosition(visualPosition);
       int offset = editor.logicalPositionToOffset(logicalPosition);
@@ -1485,6 +1563,21 @@ public final class EditorUtil {
     }
 
     return (lineHeight - editor.getAscent()) / 2;
+  }
+
+  @ApiStatus.Internal
+  public static void scrollToInlay(@NotNull Editor editor, @NotNull Inlay<? extends ComponentInlayRenderer<JComponent>> inlay) {
+    Rectangle bounds = inlay.getBounds();
+    if (ClientId.isCurrentlyUnderLocalId() && bounds != null) {
+      ScrollingModel scrollingModel = editor.getScrollingModel();
+      scrollingModel.scrollVertically(bounds.y);
+    }
+    else {
+      ComponentInlayRenderer<JComponent> renderer = inlay.getRenderer();
+      JComponent component = renderer.getComponent();
+      Dimension componentSize = component.getSize();
+      component.scrollRectToVisible(new Rectangle(componentSize));
+    }
   }
 
   private static void runWhenViewportReady(

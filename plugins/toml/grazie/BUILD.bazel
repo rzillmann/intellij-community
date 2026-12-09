@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.toml.grazie` start
+content_module_jar(module = ":grazie")
+### auto-generated section `dev intellij.toml.grazie` end
 
 ### auto-generated section `build intellij.toml.grazie` start
 jvm_library(
@@ -28,35 +34,12 @@ jvm_library(
         "//plugins/grazie/src:core",
     ],
 )
-
-jvm_library(
-    name = "grazie_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.toml.grazie",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":grazie",
-        "//platform/core-api:core_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//plugins/toml/core:core_test_lib",
-        "//plugins/grazie/src:core_test_lib",
-        "//platform/backend:backend_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.toml.grazie` end
 
 ### auto-generated section `iml intellij.toml.grazie` start
-exports_files(
-    [
-        "intellij.toml.grazie.iml",
-        "src/main/resources/intellij.toml.grazie.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.toml.grazie",
+    descriptors = ["src/main/resources/intellij.toml.grazie.xml"],
+    target = "grazie",
 )
 ### auto-generated section `iml intellij.toml.grazie` end

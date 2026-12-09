@@ -31,13 +31,13 @@ interface ToolWindowEditorTabSupport {
    * 1. All items in [contents] belong to the same tool window as this [ToolWindowEditorTabSupport].
    * 2. Every item in [contents] was accepted by [canBeMovedToEditor] when it was moved to the editor.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun filterTabsToClose(project: Project, contents: List<Content>): List<Content> = contents
 
   /**
    * Returns whether the given tool window tab [content] may be moved to the editor area.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun canBeMovedToEditor(content: Content): Boolean
 
   /**
@@ -47,6 +47,30 @@ interface ToolWindowEditorTabSupport {
    * [canBeMovedToEditor] when it was moved to the editor.
    */
   fun getTabPresentationFlow(project: Project, content: Content): Flow<ToolWindowEditorTabPresentation>
+
+  /**
+   * Returns whether [createContentForSplit] can create new content next to [content].
+   *
+   * The default forbids the split: an editor tab cannot show the same content twice.
+   *
+   * **Contract:**
+   * 1. This method is called only for [content] that was accepted by [canBeMovedToEditor] when it was moved to the editor.
+   * 2. The platform calls it on any thread, also on a background thread during an action update.
+   *    Calls can run at the same time as each other and as [createContentForSplit] on the EDT.
+   *    The implementation must be thread-safe and cheap, and must not touch the UI.
+   */
+  fun canCreateContentForSplit(content: Content): Boolean = false
+
+  /**
+   * Creates the content for a new editor tab that an editor split action opens next to the tab of [content].
+   *
+   * For example, the Terminal creates a new session with the working directory of [content].
+   * Returns `null` when the content cannot be created.
+   *
+   * **Contract:** this method is called only for [content] that [canCreateContentForSplit] accepted.
+   */
+  @RequiresEdt
+  fun createContentForSplit(project: Project, content: Content): Content? = null
 }
 
 /**

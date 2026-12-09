@@ -3,6 +3,7 @@ package com.intellij.openapi.options.newEditor;
 
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.IdeBundle;
+import com.intellij.ide.IdeEventQueue;
 import com.intellij.ide.plugins.PluginManagerCore;
 import com.intellij.ide.projectView.PresentationData;
 import com.intellij.ide.ui.UISettings;
@@ -24,14 +25,15 @@ import com.intellij.openapi.options.ConfigurableTreeRenderer;
 import com.intellij.openapi.options.SearchableConfigurable;
 import com.intellij.openapi.options.UnnamedConfigurable;
 import com.intellij.openapi.options.ex.ConfigurableExtensionPointUtil;
-import com.intellij.openapi.options.ex.ConfigurableVisitor;
 import com.intellij.openapi.options.ex.ConfigurableWrapper;
+import com.intellij.openapi.options.ex.FrameProjectConfigurable;
 import com.intellij.openapi.options.ex.SortedConfigurableGroup;
 import com.intellij.openapi.options.ex.Weighted;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.Pair;
 import com.intellij.ui.CellRendererPanel;
+import com.intellij.ui.ClientProperty;
 import com.intellij.ui.ColorUtil;
 import com.intellij.ui.ComponentUtil;
 import com.intellij.ui.IdeUICustomization;
@@ -67,8 +69,9 @@ import com.intellij.util.ui.StartupUiUtil;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.util.ui.tree.TreeUtil;
 import com.intellij.util.ui.tree.WideSelectionTreeUI;
-import com.intellij.util.ui.update.MergingUpdateQueue;
-import com.intellij.util.ui.update.Update;
+import com.intellij.util.ui.update.DebouncedUpdates;
+import com.intellij.util.ui.update.UpdateQueue;
+import kotlin.Unit;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -114,6 +117,7 @@ import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Ellipse2D;
 import java.io.IOException;
@@ -136,21 +140,30 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
   private static final Color WRONG_CONTENT = JBColor.namedColor("Tree.errorForeground", JBColor.RED);
   private static final Color MODIFIED_CONTENT = JBColor.namedColor("Tree.modifiedItemForeground", JBColor.BLUE);
   private static final Icon NEW_BADGE_DOT = new LargeBlueDotIcon();
+  /** The time in milliseconds from the last key move in the tree to the change of the current page. */
+  static final int KEY_SELECTION_DELAY_MS = 300;
 
   private final SimpleTree myTree;
 
   private final SettingsFilter myFilter;
   private final JScrollPane myScroller;
   private final Map<Configurable, MyNode> myConfigurableToNodeMap = new IdentityHashMap<>();
-  private final MergingUpdateQueue myQueue = new MergingUpdateQueue("SettingsTreeView", 150, true, MergingUpdateQueue.ANY_COMPONENT, this)
-    .setRestartTimerOnAdd(true);
+  /**
+   * Shows the page of the selected row {@link #KEY_SELECTION_DELAY_MS} after the last key move in the tree.
+   * A walk with the arrow keys thus builds only the page where the walk stops.
+   */
+  private final UpdateQueue<Unit> myKeySelectionQueue =
+    DebouncedUpdates.<Unit>forComponent(this, "SettingsTreeView.keySelection", KEY_SELECTION_DELAY_MS)
+      .restartTimerOnAdd(true)
+      .runLatest(ignored -> fireSelected(getSelectedConfigurable()))
+      .cancelOnDispose(this);
 
   private final MyRoot myRoot;
   private final FilteringTreeModel myModel;
   private final SettingsNewBadgeState myNewBadgeState = new SettingsNewBadgeState();
 
-  private Configurable myQueuedConfigurable;
   private MyControl myControl;
+  private boolean myRegularGroups;
 
   public SettingsTreeView(@NotNull SettingsFilter filter, @NotNull List<? extends ConfigurableGroup> groups) {
     myFilter = filter;
@@ -217,7 +230,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
           myHeader.setIconTextGap(JBUIScale.scale(ICON_GAP));
           myHeader.setBorder(JBUI.Borders.empty(2, 10 + getLeftMargin(0), 0, 0));
         }
-        myHeader.setFont(myTree.getFont());
+        myHeader.setFont(myRegularGroups ? StartupUiUtil.getLabelFont() : myTree.getFont());
         myHeader.setIcon(getIcon(null, false));
         int height = myHeader.getPreferredSize().height;
         String group = findGroupNameAt(0, height + 3);
@@ -252,7 +265,12 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     });
 
     myTree.getSelectionModel().addTreeSelectionListener(event -> {
-      MyNode node = extractNode(event.getNewLeadSelectionPath());
+      if (IdeEventQueue.getInstance().getTrueCurrentEvent() instanceof KeyEvent) {
+        myKeySelectionQueue.queue(Unit.INSTANCE);
+        return;
+      }
+      myKeySelectionQueue.cancelPending();
+      var node = extractNode(event.getNewLeadSelectionPath());
       fireSelected(node == null ? null : node.myConfigurable);
     });
     myRoot = new MyRoot(groups);
@@ -277,6 +295,19 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
   @ApiStatus.Internal
   public @NotNull SimpleTree getTree() {
     return myTree;
+  }
+
+  /**
+   * Shows the tree in the Settings tool window: with the tool window background, and with the groups in the regular font.
+   */
+  void useToolWindowStyle() {
+    myRegularGroups = true;
+    Color background = JBUI.CurrentTheme.ToolWindow.background();
+    myTree.setBackground(background);
+    myScroller.setBackground(background);
+    myScroller.getViewport().setBackground(background);
+    myScroller.getVerticalScrollBar().setBackground(background);
+    myTree.repaint();
   }
 
   private Icon getIcon(@Nullable DefaultMutableTreeNode node, boolean selected) {
@@ -417,6 +448,10 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
 
   private static @Nullable Project findConfigurableProject(@NotNull MyNode node) {
     Configurable configurable = node.myConfigurable;
+    if (configurable instanceof FrameProjectConfigurable frameProject) {
+      // the project of the node is the frame owner, and the page shows the selected project
+      return frameProject.getProject();
+    }
     Project project = node.getProject();
     // Do not instantiate a not-yet-created configurable here, as its construction may block the EDT
     // (for example, on a persistent state read over IJent/WSL).
@@ -434,6 +469,10 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
   @ApiStatus.Internal
   public static @Nullable Project prepareProject(@Nullable CachingSimpleNode parent,
                                                  @Nullable Configurable configurable) {
+    if (configurable instanceof FrameProjectConfigurable frameProject) {
+      // a node lives longer than a project of the page, and the frame owner lives as long as the tree
+      return frameProject.getFrameOwner();
+    }
     if (configurable instanceof ConfigurableWrapper wrapper) {
       return wrapper.getExtensionPoint().getProject();
     }
@@ -496,40 +535,33 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     myScroller.setBounds(0, 0, getWidth(), getHeight());
   }
 
+  /**
+   * Selects the row of {@code configurable} and makes it the current page.
+   * The promise completes after the tree shows the row.
+   * A page that the filter hides is not selected, and its promise does not complete.
+   */
   @NotNull
   Promise<? super Object> select(@Nullable Configurable configurable) {
     AsyncPromise<? super Object> promise = new AsyncPromise<>();
-    myQueuedConfigurable = configurable;
-    myQueue.queue(new Update(this) {
-      @Override
-      public void run() {
-        if (configurable != myQueuedConfigurable) {
-          return;
-        }
-
-        Runnable handler = () -> {
-          fireSelected(configurable).processed(promise);
-        };
-
-        if (configurable == null) {
-          handler.run();
-          return;
-        }
-
-        MyNode editorNode = findNode(configurable);
-        FilteringTreeStructure.FilteringNode editorUiNode = myModel.getTreeStructure().getVisibleNodeFor(editorNode);
-        if (editorUiNode == null) return;
-
-        myModel.select(editorUiNode, myTree, treePath -> handler.run());
-      }
-
-      @Override
-      public void setRejected() {
-        super.setRejected();
-        promise.cancel();
-      }
-    });
+    if (configurable == null) {
+      fireSelected(null).processed(promise);
+      return promise;
+    }
+    var editorUiNode = myModel.getTreeStructure().getVisibleNodeFor(findNode(configurable));
+    if (editorUiNode != null) {
+      myModel.select(editorUiNode, myTree, treePath -> fireSelected(configurable).processed(promise));
+    }
     return promise;
+  }
+
+  /**
+   * Returns the configurable of the selected row.
+   * After a key move, it can differ from the current page for {@link #KEY_SELECTION_DELAY_MS}.
+   */
+  @Nullable
+  Configurable getSelectedConfigurable() {
+    var node = extractNode(myTree.getSelectionPath());
+    return node == null ? null : node.myConfigurable;
   }
 
   private @NotNull Promise<?> fireSelected(Configurable configurable) {
@@ -545,7 +577,6 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
 
   @Override
   public void dispose() {
-    myQueuedConfigurable = null;
     // help GC and avoid leak on dynamic plugin reload (if some configurable hold language or something plugin-specific)
     myConfigurableToNodeMap.clear();
   }
@@ -609,6 +640,8 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     private final int myLevel;
     private ConfigurableTreeRenderer myRenderer;
     private boolean myPrepareRenderer = true;
+    /** The declaration that gave {@link #myRenderer}. */
+    private Configurable myRendererDeclaration;
     private Boolean myHasNewOptions;
 
     private MyNode(CachingSimpleNode parent, @NotNull Configurable configurable, int level) {
@@ -621,12 +654,16 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
     }
 
     public @Nullable ConfigurableTreeRenderer getRenderer() {
-      if (myPrepareRenderer) {
+      Configurable declared = declarationOf(myConfigurable);
+      // a page of several projects gets another declaration when the project of its declaration closes
+      if (myPrepareRenderer || declared != myRendererDeclaration) {
         myPrepareRenderer = false;
-        if (myConfigurable instanceof ConfigurableTreeRenderer) {
-          myRenderer = (ConfigurableTreeRenderer)myConfigurable;
+        myRendererDeclaration = declared;
+        myRenderer = null;
+        if (declared instanceof ConfigurableTreeRenderer) {
+          myRenderer = (ConfigurableTreeRenderer)declared;
         }
-        else if (myConfigurable instanceof ConfigurableWrapper wrapper) {
+        else if (declared instanceof ConfigurableWrapper wrapper) {
           UnnamedConfigurable configurable = wrapper.getRawConfigurable();
           if (configurable instanceof ConfigurableTreeRenderer) {
             myRenderer = (ConfigurableTreeRenderer)configurable;
@@ -757,10 +794,10 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       setPreferredSize(null);
 
       MyNode node = extractNode(value);
-      boolean isGroup = node != null && node.getParent() instanceof MyRoot;
+      boolean isBoldGroup = !myRegularGroups && node != null && node.getParent() instanceof MyRoot;
       String name = node != null ? node.myDisplayName : String.valueOf(value);
-      myTextLabel.append(name, isGroup ? SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES : SimpleTextAttributes.REGULAR_ATTRIBUTES);
-      myTextLabel.setFont(isGroup ? myTree.getFont() : StartupUiUtil.getLabelFont());
+      myTextLabel.append(name, isBoldGroup ? SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES : SimpleTextAttributes.REGULAR_ATTRIBUTES);
+      myTextLabel.setFont(isBoldGroup ? myTree.getFont() : StartupUiUtil.getLabelFont());
 
       // update font color for modified configurables
       myTextLabel.setForeground(selected ? UIUtil.getTreeSelectionForeground(true) : UIUtil.getTreeForeground());
@@ -860,6 +897,9 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       if (visible) {
         ConfigurableTreeRenderer renderer = node.getRenderer();
         if (renderer != null) {
+          if (configurable instanceof FrameProjectConfigurable frameProject) {
+            configurable = frameProject.getDeclaration();
+          }
           if (configurable instanceof ConfigurableWrapper) {
             configurable = ((ConfigurableWrapper)configurable).getRawConfigurable();
           }
@@ -904,28 +944,51 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
       if (configurable == null) return Collections.emptyList();
 
       List<PropertyBean> result = new ArrayList<>();
-      result.add(new PropertyBean("Configurable class", UiInspectorUtil.getClassPresentation(configurable), true));
+      reportConfigurable(result, configurable, wrapper, "");
 
-      if (wrapper instanceof SearchableConfigurable searchableConfigurable) {
-        String configurableId = searchableConfigurable.getId();
-        result.add(new PropertyBean("Configurable ID", configurableId, true));
-        if (configurableId.startsWith(ConfigurableExtensionPointUtil.CONFIGURABLE_ID_PREFIX)) {
-          String realConfigurableId = configurableId.substring(ConfigurableExtensionPointUtil.CONFIGURABLE_ID_PREFIX.length());
-          result.add(new PropertyBean("Configurable ID (groupId)", realConfigurableId, true));
+      if (configurable instanceof FrameProjectConfigurable frameProject) {
+        Configurable selectedWrapper = frameProject.getSelectedDelegate();
+        if (selectedWrapper != null) {
+          UnnamedConfigurable selectedConfigurable = ConfigurableWrapper.cast(UnnamedConfigurable.class, selectedWrapper);
+          reportConfigurable(result, selectedConfigurable, selectedWrapper, "Delegate ");
         }
-      }
-      if (wrapper.getHelpTopic() != null) {
-        result.add(new PropertyBean("Configurable HelpTopic", wrapper.getHelpTopic(), true));
-      }
-      if (wrapper instanceof Weighted weightedConfigurable && weightedConfigurable.getWeight() != 0) {
-        result.add(new PropertyBean("Configurable Weight", weightedConfigurable.getWeight(), true));
-      }
-      if (wrapper instanceof ConfigurableMarkerProvider markerProvider && markerProvider.getMarkerText() != null) {
-        result.add(new PropertyBean("Configurable Marker", markerProvider.getMarkerText(), true));
       }
 
       return result;
     }
+
+    private static void reportConfigurable(@NotNull List<PropertyBean> result,
+                                           @Nullable UnnamedConfigurable configurable,
+                                           @NotNull Configurable wrapper,
+                                           @NotNull String prefix) {
+      result.add(new PropertyBean(prefix + "Configurable class", UiInspectorUtil.getClassPresentation(configurable), true));
+
+      if (wrapper instanceof SearchableConfigurable searchableConfigurable) {
+        String configurableId = searchableConfigurable.getId();
+        result.add(new PropertyBean(prefix + "Configurable ID", configurableId, true));
+        if (configurableId.startsWith(ConfigurableExtensionPointUtil.CONFIGURABLE_ID_PREFIX)) {
+          String realConfigurableId = configurableId.substring(ConfigurableExtensionPointUtil.CONFIGURABLE_ID_PREFIX.length());
+          result.add(new PropertyBean(prefix + "Configurable ID (groupId)", realConfigurableId, true));
+        }
+      }
+      if (wrapper.getHelpTopic() != null) {
+        result.add(new PropertyBean(prefix + "Configurable HelpTopic", wrapper.getHelpTopic(), true));
+      }
+      if (wrapper instanceof Weighted weightedConfigurable && weightedConfigurable.getWeight() != 0) {
+        result.add(new PropertyBean(prefix + "Configurable Weight", weightedConfigurable.getWeight(), true));
+      }
+      if (wrapper instanceof ConfigurableMarkerProvider markerProvider && markerProvider.getMarkerText() != null) {
+        result.add(new PropertyBean(prefix + "Configurable Marker", markerProvider.getMarkerText(), true));
+      }
+    }
+  }
+
+  /**
+   * The page that holds the declaration of {@code c}: a page of several projects has the declaration of one of its pages.
+   * It has none when no project has that page.
+   */
+  private static @Nullable Configurable declarationOf(@Nullable Configurable c) {
+    return c instanceof FrameProjectConfigurable frameProject ? frameProject.getDeclaration() : c;
   }
 
   /**
@@ -934,6 +997,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
    * A child that a parent page builds itself has no wrapper, so it answers through {@link BetaConfigurable}.
    */
   private static boolean isBeta(@Nullable Configurable c) {
+    c = declarationOf(c);
     if (c instanceof ConfigurableWrapper wrapper) {
       return wrapper.getExtensionPoint().beta;
     }
@@ -946,7 +1010,7 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
    * A configurable component that carries {@code Configurable.Promo} and declares no attribute shows no badge.
    */
   private static @Nullable Icon getPromoIcon(@Nullable Configurable c) {
-    if (!(c instanceof ConfigurableWrapper wrapper)) {
+    if (!(declarationOf(c) instanceof ConfigurableWrapper wrapper)) {
       return null;
     }
     ConfigurableEP<?> ep = wrapper.getExtensionPoint();
@@ -1170,13 +1234,22 @@ public class SettingsTreeView extends JComponent implements Accessible, Disposab
 
   void reloadWithSelection(@Nullable Configurable toSelect) {
     myRoot.cleanUpCache();
-    myQueuedConfigurable = null;
-    myQueue.cancelAllUpdates();
+    myKeySelectionQueue.cancelPending();
     myConfigurableToNodeMap.clear();
 
     //remove expansion and selection (to avoid stuck old elements) before cleanup
-    myTree.getSelectionModel().clearSelection();
-    myTree.collapsePath(new TreePath(myTree.getModel().getRoot()));
+    ClientProperty.put(myTree, RestoreSelectionListener.DISABLED, true);
+    try {
+      myTree.getSelectionModel().clearSelection();
+    }
+    finally {
+      ClientProperty.remove(myTree, RestoreSelectionListener.DISABLED);
+    }
+    // The async tree model has no root before its first load, so nothing is expanded yet.
+    Object root = myTree.getModel().getRoot();
+    if (root != null) {
+      myTree.collapsePath(new TreePath(root));
+    }
 
     myModel.getTreeStructure().rebuild();
     myModel.getTreeStructure().refilter();

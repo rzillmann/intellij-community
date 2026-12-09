@@ -12,16 +12,15 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
-import com.intellij.openapi.fileEditor.impl.EditorWindow.Companion.DRAG_START_INDEX_KEY
-import com.intellij.openapi.fileEditor.impl.EditorWindow.Companion.DRAG_START_LOCATION_HASH_KEY
-import com.intellij.openapi.fileEditor.impl.EditorWindow.Companion.DRAG_START_PINNED_KEY
 import com.intellij.openapi.options.advanced.AdvancedSettings.Companion.getBoolean
 import com.intellij.openapi.ui.AbstractPainter
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.IdeGlassPaneUtil
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.awt.RelativeRectangle
+import com.intellij.ui.createDropAreaShape
 import com.intellij.ui.docking.DockContainer
 import com.intellij.ui.docking.DockContainer.ContentResponse
 import com.intellij.ui.docking.DockableContent
@@ -44,13 +43,13 @@ import org.intellij.lang.annotations.MagicConstant
 import org.jdom.Element
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.TestOnly
+import org.jetbrains.annotations.VisibleForTesting
 import java.awt.Component
 import java.awt.Graphics2D
 import java.awt.Image
 import java.awt.Point
 import java.awt.Shape
 import java.awt.event.MouseEvent
-import java.awt.geom.Rectangle2D
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JComponent
@@ -69,6 +68,12 @@ class DockableEditorTabbedContainer internal constructor(
   private var currentOver: JBTabs? = null
   private var currentOverImg: Image? = null
   private var currentOverInfo: TabInfo? = null
+  private var currentOverContent: DockableEditor? = null
+
+  /** The dragged editor when the drop preview holds its tab. A smooth drag sets the tab on the preview. */
+  private val previewedContent: DockableEditor?
+    get() = if (currentOverInfo?.`object` == null) null else currentOverContent
+
   private var currentPainter: AbstractPainter? = null
   private var glassPaneListenerDisposable: DisposableHandle? = null
   private var wasEverShown = false
@@ -128,11 +133,25 @@ class DockableEditorTabbedContainer internal constructor(
     return if (tabs != null && !tabs.presentation.isHideTabs) ContentResponse.ACCEPT_MOVE else ContentResponse.DENY
   }
 
-  private fun getTabsAt(content: DockableContent<*>, point: RelativePoint): JBTabs? {
-    if (content !is DockableEditor) {
+  /**
+   * Returns the editor window that takes a drop of a tool window tab at [point].
+   *
+   * The window is found by the rule of a dragged editor tab, with one difference: a hidden tab row does not deny the drop.
+   * Only a window for a single editor denies it while its tab row is hidden.
+   */
+  internal fun findDropWindow(point: RelativePoint): EditorWindow? {
+    val tabs = getTabsAt(point)
+    if (tabs == null || tabs.presentation.isHideTabs && splitters.isSingletonEditorInWindow) {
       return null
     }
+    return EditorWindow.DATA_KEY.getData(DataManager.getInstance().getDataContext(tabs.component))
+  }
 
+  private fun getTabsAt(content: DockableContent<*>, point: RelativePoint): JBTabs? {
+    return if (content is DockableEditor) getTabsAt(point) else null
+  }
+
+  private fun getTabsAt(point: RelativePoint): JBTabs? {
     val tabsAt = splitters.getTabsAt(point)
     val nearestTabs = when (UISettings.getInstance().editorTabPlacement) {
       SwingConstants.TOP -> getTabsBelow(point) // the point is slightly above the tabs placed in the header
@@ -169,19 +188,13 @@ class DockableEditorTabbedContainer internal constructor(
     var window: EditorWindow? = null
     val dockableEditor = content as DockableEditor
     val file = dockableEditor.file
-    val dragStartLocation = file.getUserData(DRAG_START_LOCATION_HASH_KEY)
+    val dragStartLocation = dockableEditor.dragSourceTabsHash
     val sameWindow = currentOver != null && dragStartLocation != null && dragStartLocation == System.identityHashCode(currentOver)
     val dropSide = currentDropSide
     if (currentOver != null) {
       window = EditorWindow.DATA_KEY.getData(DataManager.getInstance().getDataContext(currentOver!!.component))
       if (window != null && dropSide != -1 && dropSide != SwingConstants.CENTER) {
-        window.split(
-          orientation = if (dropSide == SwingConstants.BOTTOM || dropSide == SwingConstants.TOP) JSplitPane.VERTICAL_SPLIT else JSplitPane.HORIZONTAL_SPLIT,
-          forceSplit = true,
-          virtualFile = file,
-          focusNew = true,
-          fileIsSecondaryComponent = dropSide != SwingConstants.LEFT && dropSide != SwingConstants.TOP,
-        )
+        splitOnDrop(window, dockableEditor, dropSide)
         recordDragStats(dropSide = dropSide, sameWindow = false)
         return
       }
@@ -194,13 +207,16 @@ class DockableEditorTabbedContainer internal constructor(
     }
     var dropInBetweenPinnedTabs: Boolean? = null
     var dropInPinnedRow = false
-    val index = if (currentOver != null) (currentOver as JBTabsEx).dropInfoIndex else -1
+    val rawIndex = if (currentOver != null) (currentOver as JBTabsEx).dropInfoIndex else -1
+    val dragStartIndex = dockableEditor.dragStartIndex
+    val index = if (sameWindow && Registry.`is`("ide.tabs.smooth.drag", true) && dragStartIndex in 0 until rawIndex) rawIndex - 1 else rawIndex
+    var pinFromDrag: Boolean? = dockableEditor.isPinned
     if (currentOver != null && getBoolean("editor.keep.pinned.tabs.on.left")) {
       if (index >= 0 && index <= currentOver!!.tabCount) {
         val tabInfo = if (index == currentOver!!.tabCount) null else currentOver!!.getTabAt(index)
         val previousInfo = if (index > 0) currentOver!!.getTabAt(index - 1) else null
         val previousIsPinned = previousInfo != null && previousInfo.isPinned
-        dropInBetweenPinnedTabs = if (file.getUserData(DRAG_START_PINNED_KEY) == true) {
+        dropInBetweenPinnedTabs = if (dockableEditor.isPinned) {
           index == 0 || tabInfo != null && tabInfo.isPinned || previousIsPinned
         }
         else {
@@ -217,20 +233,24 @@ class DockableEditorTabbedContainer internal constructor(
         }
       }
 
-      val dragStartIndex = file.getUserData(DRAG_START_INDEX_KEY)
-      val isDroppedToOriginalPlace = dragStartIndex != null && dragStartIndex == index && sameWindow
+      val isDroppedToOriginalPlace = dragStartIndex == index && sameWindow
       if (!isDroppedToOriginalPlace) {
-        file.putUserData(DRAG_START_PINNED_KEY, dropInBetweenPinnedTabs)
+        pinFromDrag = dropInBetweenPinnedTabs
       }
       if (dropInPinnedRow) {
-        file.putUserData(DRAG_START_INDEX_KEY, index + 1)
-        file.putUserData(DRAG_START_PINNED_KEY, true)
+        pinFromDrag = true
         dropInBetweenPinnedTabs = true
       }
     }
     recordDragStats(if (dropIntoNewlyCreatedWindow) -1 else SwingConstants.CENTER, sameWindow)
+    val selectAsCurrent = !sameWindow || !Registry.`is`("ide.tabs.smooth.drag", true) || dockableEditor.isSelected
     coroutineScope.launch {
-      val openOptions = FileEditorOpenOptions(index = index, requestFocus = true, pin = dropInBetweenPinnedTabs ?: dockableEditor.isPinned)
+      val openOptions = FileEditorOpenOptions(
+        index = index,
+        selectAsCurrent = selectAsCurrent,
+        requestFocus = selectAsCurrent,
+        pin = pinFromDrag == true || (dropInBetweenPinnedTabs ?: dockableEditor.isPinned),
+      )
       splitters.manager.checkForbidSplitAndOpenFile(window = window, file = file, options = openOptions)
     }
   }
@@ -269,6 +289,18 @@ class DockableEditorTabbedContainer internal constructor(
   val currentDropSide: Int
     get() = if (currentOver is JBTabsEx) (currentOver as JBTabsEx).dropSide else -1
 
+  internal fun isSameWindowCenterDrop(editorTabs: JBTabs): Boolean {
+    if (currentOver !== editorTabs) return false
+    if (currentDropSide == SwingConstants.CENTER) return true
+    if (currentDropSide == -1 && !TabLayout.showPinnedTabsSeparately()) {
+      val rawIndex = (editorTabs as JBTabsEx).dropInfoIndex
+      val dragStartIndex = previewedContent?.dragStartIndex
+      val index = if (dragStartIndex != null && dragStartIndex in 0 until rawIndex) rawIndex - 1 else rawIndex
+      return rawIndex == -1 || index == dragStartIndex
+    }
+    return false
+  }
+
   override fun processDropOver(content: DockableContent<*>, point: RelativePoint): Image? {
     val current = getTabsAt(content, point)
     if (currentOver != null && currentOver !== current) {
@@ -277,11 +309,15 @@ class DockableEditorTabbedContainer internal constructor(
 
     if (currentOver == null && current != null) {
       currentOver = current
+      currentOverContent = content as? DockableEditor
       val presentation = content.presentation
       val dropInfo = TabInfo(JLabel("")).setText(presentation.text).setIcon(presentation.icon)
+      if (content is DockableEditor && Registry.`is`("ide.tabs.smooth.drag", true)) {
+        dropInfo.setObject(content.tabKey ?: content.file)
+      }
       currentOverInfo = dropInfo
       if (current is EditorTabs && content is DockableEditor) {
-        current.prepareDropPreview(dropInfo = dropInfo, file = content.file, isPinned = content.isPinned)
+        current.prepareDropPreview(dropInfo = dropInfo, file = content.file, isPinned = content.isPinned, tabKey = content.tabKey)
       }
       currentOverImg = current.startDropOver(dropInfo, point)
     }
@@ -312,6 +348,7 @@ class DockableEditorTabbedContainer internal constructor(
       currentOver!!.resetDropOver(currentOverInfo)
       currentOver = null
       currentOverInfo = null
+      currentOverContent = null
       currentOverImg = null
       glassPaneListenerDisposable?.dispose()
       currentPainter = null
@@ -320,9 +357,10 @@ class DockableEditorTabbedContainer internal constructor(
 
   /** Sets the drop target without the glass pane painter that [processDropOver] needs. */
   @TestOnly
-  internal fun setDropTarget(tabs: JBTabs, dropInfo: TabInfo) {
+  internal fun setDropTarget(tabs: JBTabs, dropInfo: TabInfo, content: DockableEditor?) {
     currentOver = tabs
     currentOverInfo = dropInfo
+    currentOverContent = content
   }
 
   override fun getContainerComponent(): JComponent = splitters
@@ -369,18 +407,53 @@ class DockableEditorTabbedContainer internal constructor(
     }
 
     fun processDropOver() {
-      boundingBox = null
       setNeedsRepaint(true)
-      val r = currentOver!!.dropArea
-      val currentDropSide: Int = currentDropSide
-      if (currentDropSide == -1) {
-        return
-      }
-
-      TabsUtil.updateBoundsWithDropSide(r, currentDropSide)
-      boundingBox = Rectangle2D.Double(r.x.toDouble(), r.y.toDouble(), r.width.toDouble(), r.height.toDouble())
+      boundingBox = getDropAreaShape()
     }
   }
 
+  @VisibleForTesting
+  internal fun getDropAreaShape(): Shape? {
+    val tabs = currentOver ?: return null
+    val currentDropSide = currentDropSide
+    if (currentDropSide == -1) {
+      return null
+    }
+    val dragStartLocation = previewedContent?.dragSourceTabsHash
+    if (currentDropSide == SwingConstants.CENTER &&
+        dragStartLocation != null &&
+        dragStartLocation == System.identityHashCode(tabs)) {
+      return null
+    }
+
+    val r = tabs.dropArea
+    TabsUtil.updateBoundsWithDropSide(r, currentDropSide)
+    return createDropAreaShape(r, splitters.getEditorArea(tabs.component), TabsUtil.getDropAreaArc())
+  }
+
   override fun toString(): String = "DockableEditorTabbedContainer windows=${splitters.windows().joinToString()}"
+}
+
+/**
+ * Splits [window] on [dropSide] and opens the file of [content] in the new window.
+ *
+ * The drag closed the source tab before the drop, so the split cannot read the pin from a tab.
+ * The pin of [content] goes to the new tab through [EditorWindow.DRAG_START_PINNED_KEY], as in `SplitAction`.
+ */
+internal fun splitOnDrop(window: EditorWindow, content: DockableEditor, dropSide: Int) {
+  val file = content.file
+  file.putUserData(EditorWindow.DRAG_START_PINNED_KEY, content.isPinned)
+  try {
+    window.split(
+      orientation = if (dropSide == SwingConstants.BOTTOM || dropSide == SwingConstants.TOP) JSplitPane.VERTICAL_SPLIT else JSplitPane.HORIZONTAL_SPLIT,
+      forceSplit = true,
+      virtualFile = file,
+      focusNew = true,
+      fileIsSecondaryComponent = dropSide != SwingConstants.LEFT && dropSide != SwingConstants.TOP,
+    )
+  }
+  finally {
+    // no new tab took the pin
+    file.putUserData(EditorWindow.DRAG_START_PINNED_KEY, null)
+  }
 }

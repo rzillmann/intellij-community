@@ -1,15 +1,17 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dev_dist_complex_plugin")
+load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dist_complex_plugin")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.laf.macos` start
-dev_dist_plugin(
+dist_plugin(
     descriptor = "resources/META-INF/plugin.xml",
     main_module = "intellij.laf.macos",
+    module_labels = {"intellij.laf.macos": "//plugins/laf/macos"},
     variants = ["darwin"],
 )
 
-dev_dist_complex_plugin(
+dist_complex_plugin(
     artifact_inputs = {
         "//plugins/laf/macos:macos.jar": "intellij.laf.macos",
     },
@@ -41,6 +43,7 @@ jvm_library(
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
+        allow_empty = True,
         exclude = ["resources/**/icon-robots.txt"],
     ),
     visibility = ["//visibility:public"],
@@ -56,36 +59,12 @@ jvm_library(
         "//platform/core-ui",
     ],
 )
-
-jvm_library(
-    name = "macos_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.laf.macos",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":macos",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//libraries/java-compatibility:java-compatibility_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.laf.macos` end
 
 ### auto-generated section `iml intellij.laf.macos` start
-exports_files(
-    [
-        "intellij.laf.macos.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.laf.macos",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    target = "macos",
 )
 ### auto-generated section `iml intellij.laf.macos` end

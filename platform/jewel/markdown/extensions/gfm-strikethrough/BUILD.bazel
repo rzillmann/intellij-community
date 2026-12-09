@@ -1,4 +1,5 @@
-load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,7 +23,7 @@ create_kotlinc_options(
     x_explicit_api_mode = "strict",
 )
 
-jvm_library(
+ij_plugin_module(
     name = "gfm-strikethrough",
     srcs = glob(
         [
@@ -34,15 +35,16 @@ jvm_library(
     ),
     kotlinc_opts = ":custom_gfm-strikethrough",
     module_name = "intellij.platform.jewel.markdown.extensions.gfmStrikethrough",
+    packed_deps = ["@lib//:platform-jewel-markdown-extensions-gfm_strikethrough-commonmark-ext-gfm-strikethrough"],
     resource_strip_prefix = "src/main/resources",
     resources = glob(
         ["src/main/resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/kotlinx/coroutines/core"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinx/coroutines/core",
         "//libraries/jetbrains/annotations",
         "//platform/jewel/markdown/core",
         "//platform/jewel/ui",
@@ -51,38 +53,12 @@ jvm_library(
         "@lib//:platform-jewel-markdown-extensions-gfm_strikethrough-commonmark-ext-gfm-strikethrough",
     ],
 )
-
-jvm_library(
-    name = "gfm-strikethrough_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_gfm-strikethrough",
-    module_name = "intellij.platform.jewel.markdown.extensions.gfmStrikethrough",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":gfm-strikethrough",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/jewel/markdown/core:core_test_lib",
-        "//platform/jewel/ui:ui_test_lib",
-        "//platform/jewel/foundation:foundation_test_lib",
-        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
-        "//libraries/compose-foundation-desktop-junit",
-        "//libraries/compose-foundation-desktop-junit:compose-foundation-desktop-junit_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.jewel.markdown.extensions.gfmStrikethrough` end
 
 ### auto-generated section `iml intellij.platform.jewel.markdown.extensions.gfmStrikethrough` start
-exports_files(
-    [
-        "intellij.platform.jewel.markdown.extensions.gfmStrikethrough.iml",
-        "src/main/resources/intellij.platform.jewel.markdown.extensions.gfmStrikethrough.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.jewel.markdown.extensions.gfmStrikethrough",
+    descriptors = ["src/main/resources/intellij.platform.jewel.markdown.extensions.gfmStrikethrough.xml"],
+    target = "gfm-strikethrough",
 )
 ### auto-generated section `iml intellij.platform.jewel.markdown.extensions.gfmStrikethrough` end

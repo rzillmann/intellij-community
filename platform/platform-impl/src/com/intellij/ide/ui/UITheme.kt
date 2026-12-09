@@ -178,6 +178,10 @@ class UITheme internal constructor(
     const val EXPERIMENTAL_DARK_ID: String = "ExperimentalDark"
     @ApiStatus.Internal
     const val ISLANDS_LIGHT_ID: String = "Islands Light"
+    @ApiStatus.Internal
+    const val ISLANDS_DARK_ID: String = "Islands Dark"
+    @ApiStatus.Internal
+    const val ISLANDS_DARCULA_ID: String = "Islands Darcula"
 
     @ApiStatus.Internal
     fun loadTempThemeFromJson(stream: InputStream, themeId: @NonNls String): UITheme {
@@ -239,6 +243,14 @@ class UITheme internal constructor(
       val parentUiTheme =
         (UiThemeProviderListManager.getInstance().findThemeById(parentTheme) as? UIThemeLookAndFeelInfoImpl)?.theme ?: return false
       return isBasedOnTheme(parentUiTheme, baseThemeId)
+    }
+
+    /**
+     * The same as [isBasedOnTheme], but a direct child of [baseThemeId] needs no theme list.
+     * The early look and feel of a window before the application exists has no theme list.
+     */
+    internal fun isDirectChildOrBasedOnTheme(themeId: @NonNls String, theme: UIThemeBean, baseThemeId: @NonNls String): Boolean {
+      return theme.parentTheme == baseThemeId || isBasedOnTheme(themeId, theme, baseThemeId)
     }
 
     @ApiStatus.Internal

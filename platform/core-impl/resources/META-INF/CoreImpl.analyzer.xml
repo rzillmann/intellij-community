@@ -22,6 +22,10 @@
                     interface="com.intellij.psi.impl.PsiTreeChangePreprocessor"
                     area="IDEA_PROJECT"
                     dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.psi.treeChangePreprocessorBackgroundable"
+                    interface="com.intellij.psi.impl.PsiTreeChangePreprocessorBackgroundable"
+                    area="IDEA_PROJECT"
+                    dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.treeCopyHandler"
                     interface="com.intellij.psi.impl.source.tree.TreeCopyHandler"
                     dynamic="true"/>
@@ -70,5 +74,7 @@
     <projectService serviceImplementation="com.intellij.psi.impl.source.resolve.ResolveCache"/>
     <applicationService serviceInterface="com.intellij.psi.meta.MetaDataRegistrar"
                         serviceImplementation="com.intellij.psi.impl.meta.MetaRegistry"/>
+    <applicationService serviceInterface="com.intellij.openapi.vfs.VirtualFileSetFactory"
+                        serviceImplementation="com.intellij.openapi.vfs.CompactVirtualFileSetFactory"/>
   </extensions>
 </idea-plugin>

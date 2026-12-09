@@ -3,7 +3,7 @@
 This directory (`community/.ai`) contains the templates and documentation source used by:
 
 ```bash
-bazel run //.ai:render-guides
+./bazel.cmd run //.ai:render-guides
 ```
 
 The renderer produces guide files (`AGENTS.md`, `community/AGENTS.md`), skill stubs, the OpenCode config, and the harness tool-permission rules.
@@ -11,7 +11,7 @@ The renderer produces guide files (`AGENTS.md`, `community/AGENTS.md`), skill st
 ## Quick run
 
 ```bash
-bazel run //.ai:render-guides
+./bazel.cmd run //.ai:render-guides
 ```
 
 The target runs `render-guides.mjs` on the bun Bazel pins (`//build:bun`) rather than on a machine-provided `node`; `.ai/BUILD.bazel` documents how. It renders into the workspace `bazel run` was invoked from, which must be the monorepo root — the renderer's repo root is the parent of `community/`.
@@ -21,8 +21,8 @@ The target lives in the ultimate `.ai/` package, not beside these sources: a com
 Force edition when needed:
 
 ```bash
-AI_GUIDE_EDITION=COMMUNITY bazel run //.ai:render-guides
-AI_GUIDE_EDITION=ULTIMATE  bazel run //.ai:render-guides
+AI_GUIDE_EDITION=COMMUNITY ./bazel.cmd run //.ai:render-guides
+AI_GUIDE_EDITION=ULTIMATE  ./bazel.cmd run //.ai:render-guides
 ```
 
 ## What is generated
@@ -30,8 +30,9 @@ AI_GUIDE_EDITION=ULTIMATE  bazel run //.ai:render-guides
 - `AGENTS.md`
 - `community/AGENTS.md` (generated in ultimate workspace)
 - `opencode.json` (from `.mcp.json`)
-- Skill stubs in `.agents/skills/*`, `.claude/skills/*`, `community/.claude/skills/*`
+- Skill stubs: copies of the community skills in `.agents/skills/*`
 - Tool-permission rules (ultimate only): the `permissions` arrays of `.claude/settings.json` and all of `.codex/rules/default.rules`, both from `tool-permissions.json`
+- `linguist-generated` lines for the outputs it writes whole, so a review folds them: a marked block at the end of `.gitattributes` and `community/.gitattributes`, and a `.gitattributes` in the skill stub tree `.agents/skills` with a line per stub directory. Git matches each path against every pattern above it, so the stub lines stay in their tree, where they cost nothing for the rest of the monorepo. `.claude/settings.json` gets no line: the renderer rewrites only its permission arrays, and its hand-written keys must stay visible in a review.
 
 ## High-level render pipeline
 
@@ -75,6 +76,8 @@ config, so neither harness needs a permission hook:
 
 Both are ultimate-only outputs, since a community checkout has neither file. Entries are argv
 prefixes, not command strings; see the `$comment` blocks in the source for the matching contract.
+A `denyExact` entry denies the command only with no other argument. Codex has no exact match, so
+its rules make such an entry a `prompt` prefix and leave out the allow rules under it.
 
 ## Skill sources and stub generation
 
@@ -84,6 +87,7 @@ The renderer has two skill sources for all generated skill outputs:
 2. Ultimate-only source skills: manual (non-generated) `.agents/skills/*/SKILL.md`
 
 Codex, OpenCode and Junie read `.agents/skills/` directly, so the renderer writes no skill tree for them.
+`.claude/skills` is a symbolic link to `.agents/skills`, and `community/.claude/skills` is a symbolic link to `community/.agents/skills`, so Claude Code reads the same skill trees.
 Junie reads the root `AGENTS.md` when `.junie/AGENTS.md` does not exist, so the renderer writes no Junie guide.
 
 Generated stubs are recognized by marker:
@@ -103,6 +107,10 @@ Skill descriptions are always loaded into Codex context, so canonical `SKILL.md`
 - All descriptions available in one edition are limited to 6 KiB (`6 * 1024` bytes) combined.
 - Front-load the skill's action and decisive trigger terms; keep detailed guidance in the skill body.
 
+An ultimate-only skill can name the community skills that it replaces in a single-line `replaces:` key, for example `replaces: youtrack-community` in the `youtrack` skill. The ULTIMATE edition then renders no copy of the replaced skill, leaves it out of `.agents/skills/INDEX.md`, and does not count its description. A name that is not a community skill fails the render.
+
+A skill that a developer starts only by name costs no budget. Such a skill sets `disable-model-invocation: true` in its frontmatter for Claude Code, and `policy.allow_implicit_invocation: false` in `agents/openai.yaml` for Codex. The renderer refuses a skill that sets only the first one, because Codex then loads its description. The 160-byte limit and the index row stay.
+
 The renderer validates the canonical sources available to the selected edition before writing or pruning generated files. If rendering fails on this budget, shorten the reported canonical descriptions and rerun the renderer; do not edit generated skill stubs.
 
 Every skill added spends from a fixed budget, so each run reports what is left:
@@ -117,14 +125,7 @@ Once less than 10% of the budget remains, the renderer also warns. Treat that as
 PASS 1 (community source skills)
 --------------------------------
 community/.agents/skills/<name>/SKILL.md
-   |--> .agents/skills/<name>/SKILL.md
-   |--> .claude/skills/<name>/SKILL.md
-   '--> community/.claude/skills/<name>/SKILL.md
-
-PASS 2 (ultimate-only manual skills)
-------------------------------------
-.agents/skills/<name>/SKILL.md   [manual, non-generated]
-    '--> .claude/skills/<name>/SKILL.md   [ULTIMATE only]
+   '--> .agents/skills/<name>/SKILL.md
 
 Cleanup
 -------
@@ -145,10 +146,9 @@ Accepted values: `COMMUNITY`, `ULTIMATE`.
 Edition impact:
 
 - `ULTIMATE`
-  - pass-2 runs (ultimate-only skills can generate `.claude/skills/*` stubs)
+  - `.agents/skills/INDEX.md` and the description budget include the ultimate-only skills
 - `COMMUNITY`
-  - pass-2 is skipped
-  - stale generated ultimate-only stubs are pruned from `.claude/skills/`
+  - `.agents/skills/INDEX.md` and the description budget include only the community skills
 
 ## Template model
 
@@ -185,7 +185,7 @@ internal notes only
 ## Required placeholders
 
 - `{{TOOLS_DIR}}` is filled from the target's resolved edition: `./community/tools` for
-  `ULTIMATE`, `./tools` for `COMMUNITY`. Use it for every `fd.cmd`/`rg.cmd` reference instead
+  `ULTIMATE`, `./tools` for `COMMUNITY`. Use it for every `accio.cmd`/`rg.cmd` reference instead
   of a pair of `IF_EDITION` blocks, so a search rule is written once and cannot drift between
   editions.
 

@@ -1,0 +1,60 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.performanceTesting.todo` start
+content_module_jar(module = ":todo")
+### auto-generated section `dev intellij.performanceTesting.todo` end
+
+### auto-generated section `build intellij.performanceTesting.todo` start
+jvm_library(
+    name = "todo",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.performanceTesting.todo",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-frontend:frontend"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//plugins/performanceTesting/core:performanceTesting",
+        "//platform/todo",
+        "//platform/analysis-api:analysis",
+        "//platform/core-api:core",
+        "//platform/indexing-api:indexing",
+        "//platform/indexing-impl",
+        "//platform/lang-impl",
+        "//platform/lang-api:lang",
+        "//platform/diagnostic/telemetry",
+        "//libraries/opentelemetry",
+        "//platform/core-ui",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/editor-ui-ex:editor-ex",
+        "//platform/platform-api:ide",
+        "//platform/ide-core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/platform-impl:ide-impl",
+        "//platform/platform-impl/playback",
+        "//platform/util:util-ui",
+        "//libraries/kotlinx/coroutines/core",
+    ],
+)
+### auto-generated section `build intellij.performanceTesting.todo` end
+
+### auto-generated section `iml intellij.performanceTesting.todo` start
+jps_module(
+    name = "intellij.performanceTesting.todo",
+    descriptors = ["resources/intellij.performanceTesting.todo.xml"],
+    target = "todo",
+)
+### auto-generated section `iml intellij.performanceTesting.todo` end

@@ -5,6 +5,7 @@
 package com.intellij.idea
 
 import com.intellij.DynamicBundle
+import com.intellij.concurrency.CoroutineDefaultDispatcherSetup
 import com.intellij.concurrency.IdeaForkJoinWorkerThreadFactory
 import com.intellij.diagnostic.CoroutineTracerShim
 import com.intellij.diagnostic.StartUpMeasurer
@@ -83,6 +84,8 @@ internal fun mainImpl(
   try {
     PathManager.loadProperties()
     addBootstrapTiming("properties loading", startupTimings)
+    // after `idea.properties` is loaded and before the first access to `Dispatchers.Default`, because the scheduler reads the pool size once
+    CoroutineDefaultDispatcherSetup.setupMinPoolSize()
     PathManager.customizePaths(args)
     addBootstrapTiming("customizePaths", startupTimings)
 
@@ -292,9 +295,11 @@ private fun preprocessArgs(rawArgs: Array<String>): List<String> {
   // a buggy DE may fail to strip an unused parameter from a .desktop file
   if (rawArgs.size == 1 && rawArgs[0] == "%f") return listOf()
 
-  val (propertyArgs, args) = rawArgs.partition { it.startsWith("-D") && it.contains('=') }
+  val propertyArgs = rawArgs.takeWhile { it.startsWith("-D") && it.contains('=') }
+  val args = rawArgs.drop(propertyArgs.size)
+
   for (arg in propertyArgs) {
-    val (option, value) = arg.removePrefix("-D").split('=', limit = 2)
+    val [option, value] = arg.removePrefix("-D").split('=', limit = 2)
     System.setProperty(option, value)
   }
 
@@ -360,11 +365,11 @@ private fun printCommands() {
       .flatMap { owningModule ->
         owningModule.extensions["com.intellij.appStarter"].orEmpty().map { it to owningModule }
       }
-      .filter { (starter, _) -> isInternal || !starter.element?.attributes?.get("internal").toBoolean() }
+      .filter { [starter, _] -> isInternal || !starter.element?.attributes?.get("internal").toBoolean() }
       .toList()
     if (startersWithOwners.isNotEmpty()) {
       println("=== ${if (plugin.pluginId == PluginManagerCore.CORE_ID) "Built-in" else plugin.name} commands")
-      startersWithOwners.forEach { (starter, owningModule) ->
+      startersWithOwners.forEach { [starter, owningModule] ->
         val message = starterHelp(owningModule, starter).replace("\n", "\n  ")
         println("\n${starter.orderId}\n  ${message}")
       }

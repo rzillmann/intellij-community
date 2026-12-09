@@ -3,7 +3,6 @@ package com.jetbrains.python.psi.resolve;
 
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.roots.ProjectFileIndex;
 import com.intellij.openapi.util.Couple;
 import com.intellij.openapi.util.io.FileUtilRt;
@@ -37,7 +36,6 @@ import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.impl.PyBuiltinCache;
 import com.jetbrains.python.psi.impl.PyPsiUtils;
 import com.jetbrains.python.pyi.PyiFile;
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -106,7 +104,7 @@ public final class QualifiedNameFinder {
   }
 
   public static @Nullable String findShortestImportableName(Module module, @NotNull VirtualFile vfile) {
-    final PythonPathCache cache = PythonModulePathCache.getInstance(module);
+    final PythonPathCache cache = PythonPathCache.getInstance(module);
     List<QualifiedName> names = cache.getNames(vfile);
     if (names == null) {
       final PathChoosingVisitor visitor = new PathChoosingVisitor(vfile);
@@ -230,11 +228,11 @@ public final class QualifiedNameFinder {
   }
 
   private static @NotNull PyFile jumpFromBinarySkeletonsToRealInitPy(@NotNull PyFile initPy) {
-    if (PythonSdkUtil.isElementInSkeletons(initPy)) {
+    if (MainPythonSdkKt.isElementInSkeletons(initPy)) {
       QualifiedName packageName = findShortestImportableQName(initPy);
       if (packageName != null) {
         List<PsiElement> namesakeResults = PyResolveImportUtil.resolveQualifiedName(packageName, PyResolveImportUtil.fromFoothold(initPy));
-        PsiElement nonSkeletonResult = ContainerUtil.find(namesakeResults, e -> !PythonSdkUtil.isElementInSkeletons(e));
+        PsiElement nonSkeletonResult = ContainerUtil.find(namesakeResults, e -> !MainPythonSdkKt.isElementInSkeletons(e));
         PsiDirectory libPackage = as(nonSkeletonResult, PsiDirectory.class);
         if (libPackage != null) {
           PyFile libInitPy = as(PyUtil.turnDirIntoInit(libPackage), PyFile.class);
@@ -313,7 +311,7 @@ public final class QualifiedNameFinder {
     }
 
     @Override
-    public boolean visitRoot(@NotNull VirtualFile root, @Nullable Module module, @Nullable Sdk sdk, boolean isModuleSource) {
+    public boolean visitRoot(@NotNull VirtualFile root, @Nullable Module module, boolean isModuleSource) {
       QualifiedName qName = computeQualifiedNameInRoot(root, myVFile);
       if (qName != null && ContainerUtil.all(qName.getComponents(), PyNames::isIdentifier)) {
         myResults.add(qName);

@@ -10,6 +10,7 @@ import com.intellij.platform.eel.EelArchiveApi
 import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelExecPosixApi
 import com.intellij.platform.eel.EelHttpApi
+import com.intellij.platform.eel.EelMachine
 import com.intellij.platform.eel.EelPlatform
 import com.intellij.platform.eel.EelResult
 import com.intellij.platform.eel.EelTunnelsPosixApi
@@ -28,16 +29,18 @@ import com.intellij.platform.eel.impl.local.tunnels.EelLocalPosixTunnelsApiImpl
 import com.intellij.platform.eel.impl.local.tunnels.EelLocalWindowsTunnelsApiImpl
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.provider.LocalEelDescriptor
+import com.intellij.platform.eel.provider.LocalEelMachine
 import com.intellij.platform.eel.provider.LocalPosixEelApi
 import com.intellij.platform.eel.provider.LocalWindowsEelApi
 import com.intellij.platform.eel.provider.asEelPath
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.utils.toEelArch
+import com.intellij.platform.util.annotations.VisibleToClasses
 import com.intellij.util.system.CpuArch
 import com.intellij.util.system.LowLevelLocalMachineAccess
+import com.intellij.util.system.OS
 import com.intellij.util.text.nullize
 import com.sun.security.auth.module.UnixSystem
-import org.jetbrains.annotations.VisibleForTesting
 import java.io.File
 import java.nio.file.FileSystem
 import java.nio.file.FileSystems
@@ -54,6 +57,7 @@ internal class LocalWindowsEelApiImpl(nioFs: FileSystem = FileSystems.getDefault
 
   override val tunnels: EelTunnelsWindowsApi get() = EelLocalWindowsTunnelsApiImpl
   override val descriptor: EelDescriptor get() = LocalEelDescriptor
+  override val machine: EelMachine get() = LocalEelMachine
   override val exec: EelLocalExecWindowsApi = EelLocalExecWindowsApi()
   override val http: EelHttpApi = CurlEelHttpApi(exec)
   override val userInfo: EelUserWindowsInfo = EelUserWindowsInfoImpl(getLocalUserHome())
@@ -73,27 +77,36 @@ internal class LocalWindowsEelApiImpl(nioFs: FileSystem = FileSystems.getDefault
   }
 }
 
-@VisibleForTesting
-class LocalPosixEelApiImpl(private val nioFs: FileSystem = FileSystems.getDefault()) : LocalPosixEelApi {
+@VisibleToClasses(
+    "com.intellij.platform.eel.impl.provider.LocalEelApiProviderImpl",
+)
+internal class LocalPosixEelApiImpl(private val nioFs: FileSystem = FileSystems.getDefault()) : LocalPosixEelApi {
   init {
     check(SystemInfo.isUnix)
   }
 
   @OptIn(LowLevelLocalMachineAccess::class)
-  override val platform: EelPlatform.Posix = when {
-    SystemInfo.isMac -> EelPlatform.Darwin(CpuArch.CURRENT.toEelArch())
-    SystemInfo.isFreeBSD -> EelPlatform.FreeBSD(CpuArch.CURRENT.toEelArch())
+  override val platform: EelPlatform.Posix = when (OS.CURRENT) {
+    OS.macOS -> EelPlatform.Darwin(CpuArch.CURRENT.toEelArch())
+    OS.FreeBSD -> EelPlatform.FreeBSD(CpuArch.CURRENT.toEelArch())
+    OS.OHOS -> EelPlatform.OHOS(CpuArch.CURRENT.toEelArch())
     else -> EelPlatform.Linux(CpuArch.CURRENT.toEelArch())
   }
 
   override val tunnels: EelTunnelsPosixApi get() = EelLocalPosixTunnelsApiImpl
   override val descriptor: EelDescriptor get() = LocalEelDescriptor
+  override val machine: EelMachine get() = LocalEelMachine
 
   override val archive: EelArchiveApi = LocalEelArchiveApiImpl
 
-  override val userInfo: EelUserPosixInfo = run {
-    val unix = UnixSystem()
-    EelUserPosixInfoImpl(uid = unix.uid.toInt(), gid = unix.gid.toInt(), home = getLocalUserHome())
+  @OptIn(LowLevelLocalMachineAccess::class)
+  override val userInfo: EelUserPosixInfo = when (OS.CURRENT) {
+    OS.OHOS -> EelUserPosixInfoImpl(uid = 0, gid = 0, home = getLocalUserHome())
+    OS.macOS, OS.Linux, OS.FreeBSD, OS.Other -> run {
+      val unix = UnixSystem()
+      EelUserPosixInfoImpl(uid = unix.uid.toInt(), gid = unix.gid.toInt(), home = getLocalUserHome())
+    }
+    OS.Windows -> error("Unexpected LocalPosixEelApi on Windows")
   }
 
   override val exec: EelExecPosixApi = EelLocalExecPosixApi(platform, userInfo)

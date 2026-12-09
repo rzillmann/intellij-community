@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.cucumber.jvmFormatter4` start
@@ -13,6 +14,10 @@ jvm_library(
     ),
     kotlinc_opts = "@community//:k8",
     module_name = "intellij.cucumber.jvmFormatter4",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
     visibility = ["//visibility:public"],
     deps = [
         # do not sort,
@@ -21,32 +26,12 @@ jvm_library(
         "//plugins/cucumber-jvm-formatter3:cucumber-jvmFormatter3",
     ],
 )
-
-jvm_library(
-    name = "cucumber-jvmFormatter4_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.cucumber.jvmFormatter4",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":cucumber-jvmFormatter4",
-        "@lib//:cucumber-jvm_formatter4-cucumber-core-4-0-1-provided",
-        "//plugins/cucumber-jvm-formatter:cucumber-jvmFormatter_test_lib",
-        "//plugins/cucumber-jvm-formatter3:cucumber-jvmFormatter3_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.cucumber.jvmFormatter4` end
 
 ### auto-generated section `iml intellij.cucumber.jvmFormatter4` start
-exports_files(
-    [
-        "intellij.cucumber.jvmFormatter4.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.cucumber.jvmFormatter4",
+    descriptors = ["resources/intellij.cucumber.jvmFormatter4.xml"],
+    target = "cucumber-jvmFormatter4",
 )
 ### auto-generated section `iml intellij.cucumber.jvmFormatter4` end

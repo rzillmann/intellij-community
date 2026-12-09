@@ -10,6 +10,7 @@
     <module name="intellij.kotlin.base.codeInsight"/>
     <module name="intellij.kotlin.base.compilerConfiguration"/>
     <module name="intellij.kotlin.base.facet"/>
+    <module name="intellij.kotlin.base.indices"/>
     <module name="intellij.kotlin.base.platforms"/>
     <module name="intellij.kotlin.base.plugin"/>
     <module name="intellij.kotlin.base.projectStructure"/>
@@ -19,20 +20,24 @@
     <module name="intellij.kotlin.codeInsight.api"/>
     <module name="intellij.kotlin.codeInsight.utils"/>
     <module name="intellij.kotlin.ide"/>
+    <module name="intellij.kotlin.ide.kotlinc"/>
+    <module name="intellij.kotlin.navigation"/>
     <module name="intellij.kotlin.preferences"/>
     <module name="intellij.kotlin.runConfigurations.jvm"/>
     <module name="intellij.libraries.guava"/>
     <module name="intellij.libraries.jetbrains.annotations"/>
-    <module name="intellij.libraries.kotlinc.analysis.api"/>
-    <module name="intellij.libraries.kotlinc.analysis.api.platform.interface"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
-    <module name="intellij.libraries.kotlinc.kotlin.jps.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation.cli.options"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.platform.interface"/>
+    <module name="intellij.kotlin.jps.util.runtime"/>
     <module name="intellij.libraries.kotlinc.kotlin.script.runtime"/>
     <module name="intellij.libraries.kotlinc.kotlin.scripting.common"/>
     <module name="intellij.libraries.kotlinc.kotlin.scripting.compiler.impl"/>
-    <module name="intellij.libraries.kotlinc.scripting.compiler.plugin"/>
     <module name="intellij.libraries.kotlinc.kotlin.scripting.dependencies"/>
     <module name="intellij.libraries.kotlinc.kotlin.scripting.jvm"/>
+    <module name="intellij.libraries.kotlinc.scripting.compiler.plugin"/>
     <module name="intellij.libraries.kotlinx.coroutines.core"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.backend.observation"/>
@@ -116,13 +121,15 @@
 
     <useScopeEnlarger implementation="org.jetbrains.kotlin.idea.core.script.navigation.KotlinScriptUseScopeEnlarger"/>
 
+    <externalSystemTaskNotificationListener implementation="org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionsExternalTaskListener"/>
+
+    <postStartupActivity implementation="org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionsStartupActivity"/>
+
     <resolveScopeProvider implementation="org.jetbrains.kotlin.idea.core.script.dependencies.KotlinScriptResolveScopeProvider"/>
     <resolveScopeProvider implementation="org.jetbrains.kotlin.idea.core.script.dependencies.ScriptDependenciesResolveScopeProvider"/>
 
-    <codeInsight.daemonBoundCodeVisionProvider implementation="org.jetbrains.kotlin.idea.core.script.definitions.KotlinScriptDefinitionCodeVisionProvider"/>
     <codeInsight.lineMarkerProvider language="kotlin"
                                     implementationClass="org.jetbrains.kotlin.idea.core.script.definitions.KotlinScriptDefinitionLineMarkerProvider"/>
-    <config.codeVisionGroupSettingProvider implementation="org.jetbrains.kotlin.idea.core.script.definitions.KotlinScriptingGroupSettingProvider"/>
 
     <projectConfigurable groupId="language"
                          bundle="messages.KotlinBundle"
@@ -132,6 +139,7 @@
                          parentId="preferences.language.Kotlin"/>
 
     <editorNotificationProvider implementation="org.jetbrains.kotlin.idea.core.script.notifications.ScriptingSupportChecker"/>
+    <editorNotificationProvider implementation="org.jetbrains.kotlin.idea.core.script.notifications.ScriptEditorToolbarNotificationProvider"/>
 
     <projectService serviceInterface="org.jetbrains.kotlin.scripting.definitions.ScriptDefinitionProvider"
                     serviceImplementation="org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionProviderImpl"/>
@@ -155,9 +163,6 @@
     <trafficLightRendererContributor
             implementation="org.jetbrains.kotlin.idea.core.script.highlighting.ScriptTrafficLightRendererContributor"/>
 
-    <editorFloatingToolbarProvider
-            implementation="org.jetbrains.kotlin.idea.core.script.ScriptConfigurationFloatingToolbarProvider"
-            id="ScriptConfigurationFloatingToolbarProvider"/>
     <projectSettings service="org.jetbrains.kotlin.idea.core.script.settings.KotlinScriptingSettings"/>
     <registryKey
             key="kotlin.scripting.index.dependencies.sources"
@@ -188,12 +193,6 @@
             dynamic="true"/>
 
     <extensionPoint
-            qualifiedName="org.jetbrains.kotlin.scriptAfterRunCallbackProvider"
-            interface="org.jetbrains.kotlin.idea.core.script.ScriptAfterRunCallbackProvider"
-            area="IDEA_PROJECT"
-            dynamic="true"/>
-
-    <extensionPoint
             qualifiedName="org.jetbrains.kotlin.scripting.definitions.scriptDefinitionProvider"
             interface="org.jetbrains.kotlin.scripting.definitions.ScriptDefinitionProvider"
             area="IDEA_PROJECT"/>
@@ -212,28 +211,34 @@
     <scriptDefinitionsProvider
             implementation="org.jetbrains.kotlin.idea.core.script.definitions.MainKtsScriptDefinitionsProvider"/>
 
-    <scriptAfterRunCallbackProvider
-            implementation="org.jetbrains.kotlin.idea.core.script.MainKtsAfterRunCallbackProvider"/>
-
     <scriptDefinitionsProvider implementation="org.jetbrains.kotlin.idea.core.script.definitions.DefinitionFromDependenciesProvider"/>
     <idea.base.platforms.targetPlatformDetector
             implementation="org.jetbrains.kotlin.idea.core.script.ScriptingTargetPlatformDetector"/>
+    <clsCustomNavigationPolicy implementation="org.jetbrains.kotlin.idea.core.script.navigation.ModuleOutputNavigationPolicy"/>
   </extensions>
 
   <projectListeners>
     <listener class="org.jetbrains.kotlin.idea.core.script.configurations.KotlinScriptService$KotlinScriptWorkspaceModelListener"
               topic="com.intellij.platform.backend.workspace.WorkspaceModelChangeListener"/>
+    <listener class="org.jetbrains.kotlin.idea.core.script.definitions.ScriptDefinitionsBuildListener"
+              topic="com.intellij.task.ProjectTaskListener"/>
   </projectListeners>
 
   <actions resource-bundle="messages.KotlinBaseScriptingBundle">
-    <group id="KotlinScripts.ReloadConfigurationActionGroup"/>
     <action id="ReloadScriptConfiguration"
             class="org.jetbrains.kotlin.idea.core.script.ReloadScriptConfigurationAction"
             icon="org.jetbrains.kotlin.idea.KotlinIcons.LOAD_SCRIPT_CONFIGURATION">
       <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift R"/>
-      <add-to-group group-id="RunContextGroup"/>
-      <add-to-group group-id="KotlinScripts.ReloadConfigurationActionGroup"/>
     </action>
+    <group id="KotlinScripts.EditorToolbar">
+      <action id="KotlinScripts.DefinitionLabel" class="org.jetbrains.kotlin.idea.core.script.notifications.ScriptDefinitionLabelAction"/>
+      <separator/>
+      <action id="KotlinScripts.ShowScriptStructure" class="org.jetbrains.kotlin.idea.core.script.notifications.ShowScriptStructureAction"
+              icon="AllIcons.Toolwindows.ToolWindowStructure"/>
+      <reference ref="ReloadScriptConfiguration"/>
+    </group>
+    <action id="KotlinScripts.OpenScriptingSettings" class="org.jetbrains.kotlin.idea.core.script.notifications.OpenScriptingSettingsAction"
+            icon="AllIcons.General.Settings"/>
   </actions>
   <actions resource-bundle="messages.KotlinBundle">
     <action id="Kotlin.NewScript" class="org.jetbrains.kotlin.idea.core.script.actions.NewKotlinScriptAction"

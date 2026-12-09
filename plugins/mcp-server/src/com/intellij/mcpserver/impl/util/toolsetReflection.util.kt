@@ -5,6 +5,8 @@ import com.intellij.mcpserver.McpToolDescriptor
 import com.intellij.mcpserver.McpToolset
 import com.intellij.mcpserver.annotations.McpDescription
 import com.intellij.mcpserver.annotations.McpTool
+import com.intellij.mcpserver.annotations.McpToolApi
+import com.intellij.mcpserver.annotations.McpToolApiVersion
 import com.intellij.mcpserver.annotations.McpToolHintValue
 import com.intellij.mcpserver.annotations.McpToolHints
 import com.intellij.mcpserver.impl.ReflectionCallableMcpTool
@@ -16,6 +18,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import org.jetbrains.annotations.Nls
+import kotlin.reflect.KCallable
 import kotlin.reflect.KClass
 import kotlin.reflect.KFunction
 import kotlin.reflect.KParameter
@@ -112,6 +115,7 @@ private fun <T : McpToolset> KClass<out T>.toolConversions(json: Json, thisRef: 
   )
   val presentableDescriptionProvider: ((String) -> @Nls String?)? = thisRef?.let { ts -> { toolName -> ts.displayDescription(toolName) } }
   val isUserConfigurable = thisRef?.isUserConfigurable() ?: true
+  val isEnabledByDefault = thisRef?.isEnabledByDefault() ?: true
   val toolsetFqn = this.qualifiedName
   return this.functions.mapNotNull { function ->
     val includeProjectPath = function.getPreferredToolAnnotation()?.includeProjectPath ?: return@mapNotNull null
@@ -123,6 +127,7 @@ private fun <T : McpToolset> KClass<out T>.toolConversions(json: Json, thisRef: 
         fullyQualifiedName = toolsetFqn + "." + function.name,
         presentableDescriptionProvider = presentableDescriptionProvider,
         isUserConfigurable = isUserConfigurable,
+        isEnabledByDefault = isEnabledByDefault,
         additionalImplicitParameters = if (includeProjectPath) arrayOf(projectPathParameter) else emptyArray(),
       )
     }
@@ -204,6 +209,7 @@ fun KFunction<*>.asTool(
     fullyQualifiedName = fullyQualifiedName,
     presentableDescriptionProvider = presentableDescriptionProvider,
     isUserConfigurable = true,
+    isEnabledByDefault = true,
     additionalImplicitParameters = additionalImplicitParameters,
   )
 }
@@ -217,6 +223,7 @@ private fun KFunction<*>.asToolWithUserConfigurability(
   fullyQualifiedName: String?,
   presentableDescriptionProvider: ((toolName: String) -> @Nls String?)?,
   isUserConfigurable: Boolean,
+  isEnabledByDefault: Boolean,
   vararg additionalImplicitParameters: KParameter,
 ): ReflectionCallableMcpTool {
   val toolDescriptor =
@@ -232,6 +239,7 @@ private fun KFunction<*>.asToolWithUserConfigurability(
     descriptor = toolDescriptor,
     callableBridge = callableBridge,
     isUserConfigurable = isUserConfigurable,
+    isEnabledByDefault = isEnabledByDefault,
   )
 }
 
@@ -310,6 +318,17 @@ private fun toolAnnotationCandidates(function: KFunction<*>): Sequence<KFunction
     yield(function)
     yieldAll(getImplementedMethods(function))
   }
+}
+
+/**
+ * The command contract of a reflected tool: the [McpToolApi] on the function or on a method it implements,
+ * then the one on the class of [thisRef], then [McpToolApiVersion.V1].
+ */
+internal fun resolveToolApiVersion(callable: KCallable<*>, thisRef: Any?): McpToolApiVersion {
+  if (callable is KFunction<*>) {
+    toolAnnotationCandidates(callable).firstNotNullOfOrNull { it.findAnnotation<McpToolApi>() }?.let { return it.version }
+  }
+  return thisRef?.let { it::class.findAnnotation<McpToolApi>()?.version } ?: McpToolApiVersion.V1
 }
 
 private fun getToolMethodAndAnnotation(function: KFunction<*>): Pair<KFunction<*>, McpTool>? {

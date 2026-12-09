@@ -1,63 +1,6 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.xml.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.xml.dom",
-        "intellij.xml.dom.impl",
-        "intellij.xml.structureView",
-        "intellij.xml.structureView.impl",
-        "intellij.xml.psi",
-        "intellij.xml.psi.impl",
-        "intellij.xml.psi.impl.regexp",
-        "intellij.xml.analysis",
-        "intellij.xml.emmet",
-        "intellij.xml.emmet.shared",
-        "intellij.xml.emmet.backend",
-        "intellij.xml.emmet.frontend",
-        "intellij.xml.ui.common",
-        "intellij.xml.parser",
-        "intellij.xml.syntax",
-        "intellij.relaxng",
-        "intellij.libraries.isorelax",
-        "intellij.libraries.jing",
-        "intellij.libraries.xerces",
-        "intellij.libraries.xml.resolver",
-        "intellij.xml.impl",
-        "intellij.xml.analysis.impl",
-        "intellij.xml.langInjection",
-        "intellij.xml.vcs",
-    ],
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/modules/intellij.relaxng.jar": [
-            "intellij.relaxng",
-            "//xml/relaxng/lib:relaxng-rngom-20051226-patched",
-            "//xml/relaxng/lib:relaxng-trang-core",
-        ],
-        "lib/xml-plugin.jar": ["intellij.xml.plugin"],
-    },
-    main_module = "intellij.xml.plugin",
-    mode_refused_content_modules = {
-        "frontend": [
-            "intellij.xml.dom",
-            "intellij.xml.dom.impl",
-            "intellij.xml.structureView",
-            "intellij.xml.structureView.impl",
-            "intellij.xml.psi.impl.regexp",
-            "intellij.xml.analysis",
-            "intellij.xml.emmet.backend",
-            "intellij.relaxng",
-            "intellij.xml.impl",
-            "intellij.xml.analysis.impl",
-            "intellij.xml.langInjection",
-            "intellij.xml.vcs",
-        ],
-    },
-)
-### auto-generated section `dev intellij.xml.plugin` end
 
 ### auto-generated section `build intellij.xml.plugin` start
 jvm_library(
@@ -73,26 +16,50 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.xml.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.xml.plugin` end
 
-### auto-generated section `iml intellij.xml.plugin` start
-exports_files(
-    [
-        "intellij.xml.plugin.iml",
-        "resources/META-INF/plugin.xml",
+### auto-generated section `plugin intellij.xml.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//xml/dom-openapi:dom",
+        "//xml/dom-impl",
+        "//xml/xml-structure-view-api:structureView",
+        "//xml/xml-structure-view-impl:structureView-impl",
+        "//xml/xml-psi-api:psi",
+        "//xml/xml-psi-impl:psi-impl",
+        "//xml/xml-psi-impl/regexp",
+        "//xml/xml-analysis-api:analysis",
+        "//xml/emmet",
+        "//xml/emmet/shared",
+        "//xml/emmet/backend",
+        "//xml/emmet/frontend",
+        "//xml/xml-ui-common:ui-common",
+        "//xml/xml-parser:parser",
+        "//xml/xml-syntax:syntax",
+        "//xml/relaxng:relaxng_plugin_module",
+        "//libraries/isorelax:isorelax_plugin_module",
+        "//libraries/jing:jing_plugin_module",
+        "//libraries/xerces:xerces_plugin_module",
+        "//libraries/xml-resolver:xml-resolver_plugin_module",
+        "//xml/impl",
+        "//xml/xml-analysis-impl:analysis-impl",
+        "//xml/langInjection",
+        "//xml/vcs",
+        "//spellchecker/xml",
+        "//spellchecker/xml/backend",
     ],
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.xml.plugin` end
+
+### auto-generated section `iml intellij.xml.plugin` start
+jps_module(
+    name = "intellij.xml.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.xml.plugin` end

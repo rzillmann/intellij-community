@@ -15,7 +15,7 @@ private content. A library whose types cross a plugin boundary belongs to the pl
 every dependent plugin reuses that copy. Only when neither route works does the module join a module set,
 because a set ships the library to every product that includes the set.
 
-Read [ADR 0005](../../../../../build/decisions/0005-a-library-copy-belongs-to-the-plugin-that-owns-its-api.md)
+Read [A library copy belongs to the plugin that owns its API](../../../../../build/openspec/changes/archive/2026-08-26-a-library-copy-belongs-to-the-plugin-that-owns-its-api/design.md)
 for the decision, and [content-module-copy-conflict.md](validators/content-module-copy-conflict.md) for the rule
 that enforces the middle route.
 
@@ -26,7 +26,7 @@ A module set groups platform content and the library wrappers that ship with it.
 the product builder can name. A library plugin is reserved for a fat, plugin-only library that a non-bundling
 product must be able to install. Do not add a module set for a group that one product uses.
 
-Read [ADR 0010](../../../../../build/decisions/0010-a-module-set-is-the-leaf-a-fragment-is-the-feature.md)
+Read [A module set is the leaf, and a fragment is the feature](../../../../../build/openspec/changes/archive/2026-09-14-a-module-set-is-the-leaf-a-fragment-is-the-feature/design.md)
 for the decision and the rejected alternatives.
 
 ## How Module Sets Work
@@ -322,7 +322,7 @@ Read the two decision sections above before you add a set.
 
 3. Regenerate from the repository root. The first generator run writes the new XML. The converter then adds
    it to the `exports_files` list of its `BUILD.bazel`. The second generator run reads that export into the
-   dev-dist descriptor files. The check fails without the second run.
+   distribution descriptor files. The check fails without the second run.
 
    ```bash
    bazel run //platform/buildScripts:plugin-model-tool
@@ -347,7 +347,7 @@ Read the two decision sections above before you add a set.
 
 Do not:
 
-- edit a generated `intellij.moduleSets.*.xml`, a product descriptor, or a `dev_dist_*.bzl` file by hand;
+- edit a generated `intellij.moduleSets.*.xml`, a product descriptor, or a `dist_*.bzl` file by hand;
 - add a `module-content.yaml`, because the generator derives the jar of a content module;
 - add an `xi:include` for a module set by hand, because the generator writes it from `moduleSet()`.
 

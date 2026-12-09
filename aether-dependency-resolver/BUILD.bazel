@@ -1,6 +1,14 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+jps_test(
+    name = "java-aetherDependencyResolver-tests_test",
+    tags = ["maven-integration-tests"],
+    runtime_deps = [":java-aetherDependencyResolver-tests_test_lib"],
+)
+### skip generation section `test intellij.java.aetherDependencyResolver.tests`
 
 ### auto-generated section `dev intellij.java.aetherDependencyResolver` start
 content_module_jar(module = ":aether-dependency-resolver")
@@ -40,55 +48,17 @@ jvm_library(
         "//platform/util/base",
     ],
 )
-
-jvm_library(
-    name = "aether-dependency-resolver_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k11",
-    module_name = "intellij.java.aetherDependencyResolver",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":aether-dependency-resolver",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/http-client:http-client_test_lib",
-        "//libraries/commons/logging:logging_test_lib",
-        "//libraries/maven-resolver-provider:maven-resolver-provider_test_lib",
-        "//libraries/maven-resolver-transport:maven-resolver-transport_test_lib",
-        "//libraries/commons/lang3:lang3_test_lib",
-        "//libraries/plexus-utils:plexus-utils_test_lib",
-        "//libraries/commons/codec:codec_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/base:base_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.aetherDependencyResolver` end
 
 ### auto-generated section `iml intellij.java.aetherDependencyResolver` start
-exports_files(
-    [
-        "intellij.java.aetherDependencyResolver.iml",
-        "resources/intellij.java.aetherDependencyResolver.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.aetherDependencyResolver",
+    descriptors = ["resources/intellij.java.aetherDependencyResolver.xml"],
+    target = "aether-dependency-resolver",
 )
 ### auto-generated section `iml intellij.java.aetherDependencyResolver` end
 
 ### auto-generated section `build intellij.java.aetherDependencyResolver.tests` start
-jvm_library(
-    name = "java-aetherDependencyResolver-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.aetherDependencyResolver.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "java-aetherDependencyResolver-tests_test_lib",
     testonly = True,
@@ -100,58 +70,23 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//aether-dependency-resolver",
-        "//aether-dependency-resolver:aether-dependency-resolver_test_lib",
-    ],
+    module_name = "intellij.java.aetherDependencyResolver.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [":java-aetherDependencyResolver-tests"],
     deps = [
         # do not sort,
-        "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//libraries/http-client",
-        "//libraries/http-client:http-client_test_lib",
-        "//libraries/commons/logging",
-        "//libraries/commons/logging:logging_test_lib",
-        "@lib//:slf4j-api",
-        "@lib//:slf4j-jdk14",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//libraries/maven-resolver-provider",
-        "//libraries/maven-resolver-provider:maven-resolver-provider_test_lib",
-        "//libraries/maven-resolver-transport",
-        "//libraries/maven-resolver-transport:maven-resolver-transport_test_lib",
-        "//libraries/commons/lang3",
-        "//libraries/commons/lang3:lang3_test_lib",
-        "//libraries/plexus-utils",
-        "//libraries/plexus-utils:plexus-utils_test_lib",
-        "//libraries/commons/codec",
-        "//libraries/commons/codec:codec_test_lib",
-        "//platform/util",
-        "//platform/util:util_test_lib",
-        "//platform/util/base",
-        "//platform/util/base:base_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//aether-dependency-resolver",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
+        "//libraries/assertj-core",
     ],
 )
 ### auto-generated section `build intellij.java.aetherDependencyResolver.tests` end
 
 ### auto-generated section `iml intellij.java.aetherDependencyResolver.tests` start
-exports_files(
-    [
-        "intellij.java.aetherDependencyResolver.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.aetherDependencyResolver.tests",
+    resources = False,
+    target = "java-aetherDependencyResolver-tests_test_lib",
 )
 ### auto-generated section `iml intellij.java.aetherDependencyResolver.tests` end
-
-### auto-generated section `test intellij.java.aetherDependencyResolver.tests` start
-jps_test(
-    name = "java-aetherDependencyResolver-tests_test",
-    runtime_deps = [":java-aetherDependencyResolver-tests_test_lib"],
-)
-### auto-generated section `test intellij.java.aetherDependencyResolver.tests` end

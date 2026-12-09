@@ -58,6 +58,12 @@ An API must always be consistent and logical:
 * To implement a union (a function accepts either A or B), use a sealed class.
 * When a caller can provide a project or a module, use `ModuleOrProject`.
 
+## Never use Sdk. Use PythonInterpreter
+
+Always use `com.intellij.python.sdk.backend.PythonInterpreter` to represent a Python interpreter.
+Never use `Sdk`. `Sdk` is a legacy API. For the full rule, see
+[Never use `Sdk`. Use `PythonInterpreter`](.ai/index.md#never-use-sdk-use-pythoninterpreter).
+
 ## Threading rules
 
 * If a function is IO bound or CPU bound, call it on a background thread.

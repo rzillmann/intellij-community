@@ -210,6 +210,12 @@ def _get_unhandled_exception_frame(exc, depth: int) -> Optional[FrameType]:
         tag = exc
 
     try:
+        if _thread_local_info.f_reported_unhandled_exc_tag is tag:
+            return None
+    except AttributeError:
+        pass
+
+    try:
         if _thread_local_info.f_unhandled_exc_tag is tag:
             return _thread_local_info.f_unhandled_frame
         else:
@@ -352,7 +358,7 @@ def _create_thread_info(depth):
         if f_bootstrap_frame.f_code.co_name in ("__bootstrap_inner", "_bootstrap_inner", "is_alive"):
             # Note: be careful not to use threading.current_thread to avoid creating a dummy thread.
             t = f_bootstrap_frame.f_locals.get("self")
-            if not isinstance(t, threading.Thread):
+            if not isinstance(t, threading.Thread) or getattr(t, "ident", None) != thread_ident:
                 t = None
 
         elif f_bootstrap_frame.f_code.co_name in ("_exec", "__call__"):
@@ -822,6 +828,12 @@ def _enable_code_tracing(py_db, additional_info, func_code_info: FuncCodeInfo, c
     is_stepping = step_cmd != -1
     code_tracing_added = False
 
+    if not is_stepping and py_db.show_return_values and _caller_can_stop_on_breakpoint(frame):
+        # JetBrains extension (PY-87501): the caller can pause on a breakpoint of its own, so it records the
+        # return of this call for its Return Values group, as pydevd does. A step enables the return tracing below.
+        _enable_return_tracing(code)
+        code_tracing_added = True
+
     if func_code_info.always_filtered_out:
         # if DEBUG:
         #     print('disable (always filtered out)')
@@ -966,6 +978,9 @@ def _unwind_event(code, instruction, exc):
     break_on_uncaught_exceptions = py_db.break_on_uncaught_exceptions
     if break_on_uncaught_exceptions:
         if frame is _get_unhandled_exception_frame(exc, 1):
+            _thread_local_info.f_reported_unhandled_exc_tag = _thread_local_info.f_unhandled_exc_tag
+            del _thread_local_info.f_unhandled_exc_tag
+            del _thread_local_info.f_unhandled_frame
             stop_on_unhandled_exception(py_db, thread_info.thread, thread_info.additional_info, arg)
             return
 
@@ -1095,6 +1110,26 @@ def _remove_return_values(py_db, frame):
 
 # fmt: off
 # IFDEF CYTHON
+# cdef bint _caller_can_stop_on_breakpoint(frame):
+#     cdef FuncCodeInfo func_code_info
+# ELSE
+def _caller_can_stop_on_breakpoint(frame):
+# ENDIF
+# fmt: on
+    """
+    JetBrains extension (PY-87501): whether the frame that made this call has a breakpoint of its own, so that the
+    user can pause in it and read the return of the call in its Return Values group. pydevd records every return;
+    this tracer recorded a return only during a step, so a value the frame got before the pause was missing
+    until the next step.
+    """
+    f_back = frame.f_back
+    if f_back is None:
+        return False
+    func_code_info = _get_func_code_info(f_back.f_code, f_back)
+    return func_code_info is not None and func_code_info.breakpoint_found
+
+# fmt: off
+# IFDEF CYTHON
 # cdef _return_event(code, instruction, retval):
 #     cdef ThreadInfo thread_info
 #     cdef FuncCodeInfo func_code_info
@@ -1131,6 +1166,10 @@ def _return_event(code, instruction, retval):
 
     step_cmd = info.pydev_step_cmd
     if step_cmd == -1:
+        # JetBrains extension (PY-87501): without a step, the return of a call made from a frame with a breakpoint
+        # still goes to the Return Values group of that frame.
+        if py_db.show_return_values and _caller_can_stop_on_breakpoint(frame):
+            _show_return_values(frame, retval)
         return
 
     if info.suspend_type != PYTHON_SUSPEND:
@@ -1352,6 +1391,7 @@ def _stop_on_breakpoint(
             py_db.writer.add_command(cmd)
 
     if stop:
+        additional_info.hit_breakpoint_ids = [bp.breakpoint_id]
         py_db.set_suspend(
             thread_info.thread,
             stop_reason,
@@ -1364,6 +1404,7 @@ def _stop_on_breakpoint(
     elif stop_on_plugin_breakpoint:
         stop_at_frame = py_db.plugin.suspend(py_db, thread_info.thread, frame, bp_type)
         if stop_at_frame and thread_info.additional_info.pydev_state == STATE_SUSPEND:
+            additional_info.hit_breakpoint_ids = [bp.breakpoint_id]
             _do_wait_suspend(py_db, thread_info, stop_at_frame, "line", None)
         return
 
@@ -1551,7 +1592,10 @@ def _internal_line_event(func_code_info, frame, line):
     # print('line event', info.pydev_state, line, threading.current_thread(), code)
     # If we reached here, it was not filtered out.
 
-    if func_code_info.breakpoint_found:
+    # Skipped while the thread is already suspended, as pydevd_frame does: otherwise a
+    # thread suspended by another thread's stop reports its own breakpoint on waking,
+    # producing a second stopped event for what is a single all-threads stop.
+    if func_code_info.breakpoint_found and info.pydev_state != STATE_SUSPEND:
         bp = None
         stop = False
         stop_on_plugin_breakpoint = False
@@ -1878,6 +1922,51 @@ def stop_monitoring(all_threads=False):
                 return
         # print('stop monitoring, thread=', thread_info.thread)
         thread_info.trace = False
+
+
+# fmt: off
+# IFDEF CYTHON
+# cpdef bint suspend_current_thread_tracing():
+#     cdef ThreadInfo thread_info
+# ELSE
+def suspend_current_thread_tracing():
+# ENDIF
+# fmt: on
+    """
+    Suspends tracing for the current thread and returns the previous state,
+    to be restored with resume_current_thread_tracing().
+    """
+    try:
+        thread_info = _thread_local_info.thread_info
+    except:
+        # Create the ThreadInfo if missing; monitoring events create it with
+        # tracing enabled by default, which would defeat the suspension.
+        thread_info = _get_thread_info(True, 1)
+        if thread_info is None:
+            return False
+    previous_state = thread_info.trace
+    thread_info.trace = False
+    return previous_state
+
+
+# fmt: off
+# IFDEF CYTHON
+# cpdef resume_current_thread_tracing():
+#     cdef ThreadInfo thread_info
+# ELSE
+def resume_current_thread_tracing():
+# ENDIF
+# fmt: on
+    """
+    Resumes tracing for the current thread.
+    """
+    try:
+        thread_info = _thread_local_info.thread_info
+    except:
+        thread_info = _get_thread_info(True, 1)
+        if thread_info is None:
+            return
+    thread_info.trace = True
 
 
 def update_monitor_events(suspend_requested: Optional[bool]=None) -> None:

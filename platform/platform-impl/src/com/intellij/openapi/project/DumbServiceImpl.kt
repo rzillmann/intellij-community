@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.project
 
+import com.intellij.ide.plugins.DynamicPluginListener
+import com.intellij.ide.plugins.cl.PluginAwareClassLoader
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.AccessToken
 import com.intellij.openapi.application.Application
@@ -11,6 +13,7 @@ import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.impl.ApplicationImpl
 import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.ProcessCanceledException
@@ -221,6 +224,15 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
     }
     balloon = DumbServiceBalloon(myProject, this)
     alternativeResolveTracker = DumbServiceAlternativeResolveTracker()
+    myProject.messageBus.connect(this).subscribe(DynamicPluginListener.TOPIC, object : DynamicPluginListener {
+      override fun pluginsUnloaded() {
+        // A content module of the core plugin keeps the plugin id, so the purge goes by the state of the class loader.
+        taskQueue.disposeTasks { task ->
+          val classLoader = task.javaClass.classLoader
+          classLoader is PluginAwareClassLoader && classLoader.state == PluginAwareClassLoader.UNLOAD_IN_PROGRESS
+        }
+      }
+    })
     // any project starts in dumb mode (except a default project which is always smart)
     // we assume that queueStartupActivitiesRequiredForSmartMode will be invoked to advance DUMB > SMART
   }
@@ -315,7 +327,7 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
     return _state.getAndUpdate { it.tryIncrementDumbCounter() }.incrementWillChangeDumbState
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   private fun doIncrementStateCounter(): Boolean {
     val old = _state.getAndUpdate { it.incrementDumbCounter() }
     val isStateChanged = old.isSmart
@@ -333,7 +345,7 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
   // We cannot make this function `suspend`, because we have a contract that if dumb task is queued from EDT, dumb service becomes dumb
   // immediately. DumbService.queue is blocking method at the moment.
   @RequiresBlockingContext
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun incrementDumbCounterBlocking(trace: Throwable) {
     if (tryIncrementStateCounter()) {
       dumbModeStartTrace = trace
@@ -398,13 +410,7 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
       if (LOG.isDebugEnabled) {
         LOG.debug("dumb mode [${project.name}] trace", dumbModeStartTrace)
       }
-      try {
-        publishDumbModeChangedEvent(DumbModeEventListenerState.ENTERED)
-      } catch (t: Throwable) {
-        // in unit tests we may get here because of exception thrown from Log.error from catch block inside runCatchingIgnorePCE
-        decrementDumbCounterBlocking()
-        throw t
-      }
+      publishDumbModeChangedEvent(DumbModeEventListenerState.ENTERED)
     }
   }
 
@@ -412,7 +418,7 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
     return _state.getAndUpdate { it.tryDecrementDumbCounter() }.decrementWillChangeDumbState
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   private fun doDecrementDumbCounter(): Boolean {
     val new = _state.updateAndGet { it.decrementDumbCounter() }
     val isStateChanged = new.isSmart
@@ -429,7 +435,7 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
 
   // this method is not `suspend` for the sake of symmetry: incrementDumbCounter is not `suspend` as of now
   @RequiresBlockingContext
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun decrementDumbCounterBlocking() {
     // If there are other dumb tasks - just decrement the counter. We don't need a write action (to not interrupt NBRA), neither we need EDT.
     // Otherwise, decrement the counter under write action because this will change dumb state
@@ -844,7 +850,9 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
 
   override fun getModificationCount(): Long {
     // todo: drop mod tracker in scanner executor after there is a proper way to track indexes updates IJPL-472
-    return _state.value.modificationCounter + UnindexedFilesScannerExecutor.getInstance(project).modificationTracker.modificationCount
+    // A process without the indexing backend has no scanner executor, so there is no scanning to count.
+    val scanningModificationCount = project.serviceOrNull<UnindexedFilesScannerExecutor>()?.modificationTracker?.modificationCount ?: 0
+    return _state.value.modificationCounter + scanningModificationCount
   }
 
   private data class DumbStateImpl(
@@ -920,7 +928,16 @@ open class DumbServiceImpl @NonInjectable @VisibleForTesting constructor(
       catch (_: ProcessCanceledException) {
       }
       catch (t: Throwable) {
-        LOG.error(t)
+        try {
+          LOG.error(t)
+        }
+        catch (rethrown: Throwable) {
+          // In a test, LOG.error throws. A throw here corrupts the dumb state, so rethrow in a later EDT event.
+          // The modality is `any` because the event only throws, and a modal dialog must not defer it.
+          ApplicationManager.getApplication().invokeLater({
+            throw IllegalStateException("A dumb mode listener failed", rethrown)
+          }, ModalityState.any())
+        }
       }
     }
 

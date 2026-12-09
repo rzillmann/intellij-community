@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
@@ -15,20 +16,9 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
+### auto-generated section `build intellij.example.plugin` end
 
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k21",
-    module_name = "intellij.example.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
-
+### auto-generated section `plugin intellij.example.plugin` start
 ij_plugin(
     name = "plugin_plugin",
     descriptor_module = ":plugin",
@@ -39,14 +29,13 @@ ij_plugin(
     ],
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.example.plugin` end
+### auto-generated section `plugin intellij.example.plugin` end
 
 ### auto-generated section `iml intellij.example.plugin` start
-exports_files(
-    [
-        "intellij.example.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.example.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.example.plugin` end

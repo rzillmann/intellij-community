@@ -54,6 +54,7 @@ import com.intellij.execution.util.JavaParametersUtil;
 import com.intellij.execution.util.ProgramParametersConfigurator;
 import com.intellij.execution.util.ProgramParametersUtil;
 import com.intellij.java.JavaPluginDisposable;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.compiler.JavaCompilerBundle;
 import com.intellij.openapi.diagnostic.Logger;
@@ -61,6 +62,7 @@ import com.intellij.openapi.extensions.Extensions;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleUtilCore;
 import com.intellij.openapi.progress.EmptyProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.projectRoots.JavaSdkType;
@@ -79,6 +81,9 @@ import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.platform.ide.progress.ModalTaskOwner;
+import com.intellij.platform.ide.progress.TaskCancellation;
+import com.intellij.platform.ide.progress.TasksKt;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiJavaModule;
@@ -298,8 +303,20 @@ public abstract class JavaTestFrameworkRunnableState<T extends
     appendRepeatMode();
 
     var asyncStackTraceForExceptions = isPrintAsyncStackTraceForExceptions();
-    if (asyncStackTraceForExceptions && Registry.is("debugger.async.stack.trace.for.exceptions.printing", false)) {
-      AsyncStacksUtils.addDebuggerAgent(getJavaParameters(), getEnvironment().getProject(), true);
+    if (asyncStackTraceForExceptions && Registry.is("debugger.async.stack.trace.for.exceptions.printing", false) &&
+        AsyncStacksUtils.isAgentEnabled()) {
+      var parameters = getJavaParameters();
+      var project = getEnvironment().getProject();
+      if (ApplicationManager.getApplication().isDispatchThread()) {
+        var title = ExecutionBundle.message("progress.title.patch.java.command.line.parameters");
+        TasksKt.runWithModalProgressBlocking(ModalTaskOwner.project(project), title, TaskCancellation.nonCancellable(), (_, _) -> {
+          AsyncStacksUtils.addDebuggerAgent(parameters, project, true);
+          return null;
+        });
+      }
+      else {
+        AsyncStacksUtils.addDebuggerAgent(parameters, project, true);
+      }
     }
 
     TargetedCommandLineBuilder commandLineBuilder = super.createTargetedCommandLine(request);
@@ -765,6 +782,7 @@ public abstract class JavaTestFrameworkRunnableState<T extends
         String jreHome = configuration.isAlternativeJrePathEnabled() ? configuration.getAlternativeJrePath() : null;
         wWriter.println(packageName);
         for (Module module : perModule.keySet()) {
+          ProgressManager.checkCanceled();
           wWriter.println(toChangeWorkingDirectory ? ProgramParametersUtil.getWorkingDir(configuration, project, module)
                                                    : workingDirectory);
           wWriter.println(module.getName());

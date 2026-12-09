@@ -17,9 +17,7 @@ import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspClientManagerListener
 import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.platform.lsp.api.LspServerState
-import com.intellij.platform.lsp.common.FakeLspIntegrationProvider
-import com.intellij.platform.lsp.common.configureServerSession
-import com.intellij.platform.lsp.common.currentServerSession
+import com.intellij.platform.lsp.common.UnansweredRequest
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.lsp.impl.LspClientImpl
 import com.intellij.platform.lsp.impl.LspClientManagerImpl
@@ -30,21 +28,27 @@ import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsigh
 import com.intellij.psi.PsiManager
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.common.waitUntilAssertSucceeds
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.fixture.moduleFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import org.eclipse.lsp4j.Hover
 import org.eclipse.lsp4j.MarkupContent
 import org.eclipse.lsp4j.MarkupKind
+import org.eclipse.lsp4j.ShowDocumentParams
 import org.eclipse.lsp4j.TextDocumentContentRefreshParams
 import org.eclipse.lsp4j.TextDocumentContentRegistrationOptions
 import org.eclipse.lsp4j.TextDocumentContentResult
 import org.eclipse.lsp4j.WorkspaceServerCapabilities
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import org.eclipse.lsp4j.jsonrpc.messages.Either
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseError
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -72,7 +76,6 @@ internal class LspDynamicFilesTest {
 
   private val codeInsightFixture by codeInsightFixture(projectFixture, tempDirFixture)
 
-  @Suppress("unused")
   private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
     configureServerCapabilities = {
       hoverProvider = Either.forLeft(true)
@@ -85,9 +88,9 @@ internal class LspDynamicFilesTest {
   @Test
   fun `decompiled file keeps the original uri and the producing client`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
     val manager = LspClientManagerImpl.getInstanceImpl(project)
-    val client = manager.getRunningClients().single()
+    val client = fakeLspIntegration.client
 
     val uri = "jar:///lib/foo.jar!/com/foo/Bar.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -115,8 +118,8 @@ internal class LspDynamicFilesTest {
   @Test
   fun `hover in a decompiled file uses the original uri`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
-    val client = LspClientManagerImpl.getInstanceImpl(project).getRunningClients().single()
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+    val client = fakeLspIntegration.client
 
     val uri = "jar:///lib/foo.jar!/com/foo/Bar.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -142,9 +145,9 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a stopped client serves no decompiled files`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
     val manager = LspClientManagerImpl.getInstanceImpl(project)
-    val client = manager.getRunningClients().single()
+    val client = fakeLspIntegration.client
 
     val uri = "jrt://jdk/java.base/java/lang/String.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -163,9 +166,9 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a restarted client adopts a decompiled file`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
     val manager = LspClientManagerImpl.getInstanceImpl(project)
-    val client = manager.getRunningClients().single()
+    val client = fakeLspIntegration.client
 
     val uri = "jar:///lib/foo.jar!/com/foo/Bar.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -176,9 +179,9 @@ internal class LspDynamicFilesTest {
     assertNotNull(decompiled)
 
     stopClientsAndWait(manager)
-    manager.startClientsIfNeeded(FakeLspIntegrationProvider::class.java)
-    val restartedSession = configureServerSession(project, virtualFile)
-    val restarted = manager.getRunningClients().single()
+    manager.startClientsIfNeeded(fakeLspIntegration.providerClass)
+    val restartedSession = fakeLspIntegration.serverSession(virtualFile)
+    val restarted = fakeLspIntegration.client
     assertNotSame(client, restarted)
 
     restartedSession.expectNotification(restartedSession.DID_OPEN) {
@@ -195,9 +198,9 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a restart serves a decompiled file when no local file is open`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
     val manager = LspClientManagerImpl.getInstanceImpl(project)
-    val client = manager.getRunningClients().single()
+    val client = fakeLspIntegration.client
 
     val uri = "jar:///lib/foo.jar!/com/foo/Bar.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -210,10 +213,10 @@ internal class LspDynamicFilesTest {
     // only the decompiled tab remains: the open-editors scan cannot revive the server, the restart must reuse the descriptor
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(virtualFile) }
     restartClientAndWait(manager, client)
-    val restarted = manager.getRunningClients().single()
+    val restarted = fakeLspIntegration.client
     assertNotSame(client, restarted)
 
-    val restartedSession = currentServerSession(project)
+    val restartedSession = fakeLspIntegration.serverSession()
     restartedSession.expectNotification(restartedSession.DID_OPEN) {
       it.textDocument.uri == uri && it.textDocument.text == "decompiled text" &&
       it.textDocument.languageId == "class" && it.textDocument.version == 0
@@ -227,9 +230,9 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a client does not adopt a decompiled file from another provider's server`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
     val manager = LspClientManagerImpl.getInstanceImpl(project)
-    val client = manager.getRunningClients().single()
+    val client = fakeLspIntegration.client
 
     val uri = "jar:///lib/foo.jar!/com/foo/Bar.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -241,8 +244,8 @@ internal class LspDynamicFilesTest {
     decompiled!!.putUserData(LspDynamicFiles.CONTENT_BY_SERVER_ID, getServerId(AnotherLspProvider::class.java, client.descriptor))
 
     stopClientsAndWait(manager)
-    manager.startClientsIfNeeded(FakeLspIntegrationProvider::class.java)
-    configureServerSession(project, virtualFile)
+    manager.startClientsIfNeeded(fakeLspIntegration.providerClass)
+    fakeLspIntegration.serverSession(virtualFile)
 
     val clients = readAction { manager.getClientsForFileRequests(decompiled) }
     assertTrue(clients.isEmpty(), "Another provider's server produced the file, so no client must adopt it: $clients")
@@ -251,15 +254,16 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a jar target with server content is served by the server, not by the archive file system`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
-    val client = LspClientManagerImpl.getInstanceImpl(project).getRunningClients().single()
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+    val client = fakeLspIntegration.client
 
     val jarEntry = createJarEntry()
     val uri = "jar://${jarEntry.path}"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
       TextDocumentContentResult("served text")
     }
-    val target = client.dynamicFiles.findTargetFile(uri)
+    // the public API of LspClient, which a plugin calls for its own navigation
+    val target = (client as LspClient).findTargetFile(uri)
     serverSession.awaitExpected()
 
     assertNotNull(target)
@@ -271,8 +275,8 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a jar target without server content resolves through the descriptor only`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    configureServerSession(project, virtualFile)
-    val client = LspClientManagerImpl.getInstanceImpl(project).getRunningClients().single()
+    fakeLspIntegration.serverSession(virtualFile)
+    val client = fakeLspIntegration.client
 
     val warnings = Collections.synchronizedList(mutableListOf<String>())
     val processor = object : LoggedErrorProcessor() {
@@ -282,7 +286,7 @@ internal class LspDynamicFilesTest {
       }
     }
     val target = LoggedErrorProcessor.executeWith(processor).use {
-      client.dynamicFiles.findTargetFile("zip:///lib/foo.zip!/com/foo/Bar.txt")
+      (client as LspClient).findTargetFile("zip:///lib/foo.zip!/com/foo/Bar.txt")
     }
 
     assertNull(target)
@@ -292,8 +296,8 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a jrt target decompiles without a uri warning`() = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
-    val client = LspClientManagerImpl.getInstanceImpl(project).getRunningClients().single()
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+    val client = fakeLspIntegration.client
 
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri.startsWith("jrt:") }) {
       TextDocumentContentResult("decompiled text")
@@ -319,8 +323,8 @@ internal class LspDynamicFilesTest {
   @Test
   fun `a content refresh replaces the text of the served file`(): Unit = timeoutRunBlocking {
     val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
-    val client = LspClientManagerImpl.getInstanceImpl(project).getRunningClients().single()
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+    val client = fakeLspIntegration.client
 
     val uri = "jar:///lib/foo.jar!/com/foo/Bar.class"
     serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
@@ -368,6 +372,75 @@ internal class LspDynamicFilesTest {
     serverSession.sendRequest(serverSession.TEXT_DOCUMENT_CONTENT_REFRESH) { TextDocumentContentRefreshParams("jar:///nowhere.jar!/x/Y.class") }
   }
 
+  @Test
+  fun `showDocument opens a file with server content`() = timeoutRunBlocking {
+    val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+
+    val uri = "jar:///lib/foo.jar!/com/foo/Bar.txt"
+    serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
+      TextDocumentContentResult("served text")
+    }
+    serverSession.expectNotification(serverSession.DID_OPEN) { it.textDocument.uri == uri }
+    val result = serverSession.sendRequest(serverSession.SHOW_DOCUMENT) { ShowDocumentParams(uri) }
+    serverSession.awaitExpected()
+
+    assertTrue(result.isSuccess)
+    val file = withContext(Dispatchers.EDT) { findOpenDynamicFile(uri) }
+    assertNotNull(file)
+    assertEquals("served text", VfsUtilCore.loadText(file!!))
+  }
+
+  @Test
+  fun `showDocument fails when the server answers the content request with an error`() = timeoutRunBlocking {
+    val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+
+    val uri = "jar:///lib/foo.jar!/com/foo/Unknown.txt"
+    serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) {
+      throw ResponseErrorException(ResponseError(ResponseErrorCode.InvalidParams, "unknown uri", null))
+    }
+    // an error response is a normal server answer: it must give a negative result, not an IDE error
+    val result = serverSession.sendRequest(serverSession.SHOW_DOCUMENT) { ShowDocumentParams(uri) }
+    serverSession.awaitExpected()
+
+    assertFalse(result.isSuccess)
+    assertNull(withContext(Dispatchers.EDT) { findOpenDynamicFile(uri) })
+  }
+
+  @Test
+  fun `a server cancel of showDocument cancels the content request`() = timeoutRunBlocking {
+    val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+
+    val uri = "jar:///lib/foo.jar!/com/foo/Slow.txt"
+    val pendingContent = UnansweredRequest()
+    val contentRequested = serverSession.expectRequest(serverSession.TEXT_DOCUMENT_CONTENT, { it.uri == uri }) { pendingContent.hold() }
+    val showDocument = async { serverSession.sendRequest(serverSession.SHOW_DOCUMENT) { ShowDocumentParams(uri) } }
+    contentRequested.await()
+
+    // the cancel of the server-side future sends `$/cancelRequest` for showDocument
+    showDocument.cancel()
+
+    waitUntilAssertSucceeds(message = "the client must cancel the content request via $/cancelRequest") {
+      assertTrue(pendingContent.isCancelled)
+    }
+    assertNull(withContext(Dispatchers.EDT) { findOpenDynamicFile(uri) })
+  }
+
+  @Test
+  fun `showDocument fails for a scheme without server content`() = timeoutRunBlocking {
+    val virtualFile = codeInsightFixture.configureByText("test.txt", "hello").virtualFile
+    val serverSession = fakeLspIntegration.serverSession(virtualFile)
+
+    val result = serverSession.sendRequest(serverSession.SHOW_DOCUMENT) { ShowDocumentParams("zip:///lib/foo.zip!/com/foo/Bar.txt") }
+
+    assertFalse(result.isSuccess)
+  }
+
+  private fun findOpenDynamicFile(uri: String): VirtualFile? =
+    FileEditorManager.getInstance(project).openFiles.firstOrNull { LspDynamicFiles.getDynamicFileUri(it) == uri }
+
   private fun createJarEntry(): VirtualFile {
     val entryPath = "com/foo/Bar.txt"
     val jarPath = tempDir.resolve("lib.jar")
@@ -411,7 +484,7 @@ internal class LspDynamicFilesTest {
           removed.complete(Unit)
         }
       }, disposable, false)
-      LspClientManager.getInstance(project).stopClients(FakeLspIntegrationProvider::class.java)
+      LspClientManager.getInstance(project).stopClients(fakeLspIntegration.providerClass)
       removed.await()
     }
     finally {
@@ -420,7 +493,7 @@ internal class LspDynamicFilesTest {
   }
 }
 
-/** A provider that shares the descriptor with [FakeLspIntegrationProvider], to prove that the client identity includes the provider. */
+/** A provider that shares the descriptor with the fake provider, to prove that the client identity includes the provider. */
 private class AnotherLspProvider : LspIntegrationProvider {
   override fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspIntegrationProvider.LspClientStarter) = Unit
 }

@@ -18,7 +18,6 @@ import com.intellij.util.Alarm
 import com.intellij.util.asSafely
 import com.intellij.util.ui.JBUI
 import kotlinx.coroutines.yield
-import java.awt.AWTEvent
 import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
@@ -35,42 +34,43 @@ internal class ComponentAreaPopupContext(
   project: Project,
   component: Component,
   private val areaWithinComponent: Rectangle,
-  private val onDocumentationSessionDone: Runnable?,
+  private var onDocumentationSessionDone: Runnable?,
   private val minHeight: Int,
   private val delay: Int,
 ) : DefaultPopupContext(project, null) {
 
-  private val myComponentReference = WeakReference(component)
-  private var boundsHandler: DocSessionPopupBoundsHandler? = null
+  private val myComponentReference: WeakReference<Component?> = WeakReference(component)
+  private val boundsHandler: DocSessionPopupBoundsHandler = DocSessionPopupBoundsHandler()
 
-  private var mouseMovementTracker = MouseMovementTracker()
+  private var mouseMovementTracker: MouseMovementTracker = MouseMovementTracker()
 
   val session: DocumentationManager.DocumentationOnHoverSession = object : DocumentationManager.DocumentationOnHoverSession {
     override fun mouseOutsideOfSourceArea() {
-      boundsHandler?.mouseOutsideOfSourceArea()
+      boundsHandler.mouseOutsideOfSourceArea()
     }
 
     override fun mouseWithinSourceArea() {
-      boundsHandler?.mouseWithinSourceArea()
+      boundsHandler.mouseWithinSourceArea()
     }
 
     override fun tryFinishImmediately(): Boolean {
-      boundsHandler?.let { return it.tryFinishImmediately() }
-      onDocumentationSessionDone?.run()
-      return true
+      return boundsHandler.tryFinishImmediately()
     }
-
   }
 
-  override fun boundsHandler(): PopupBoundsHandler =
-    DocSessionPopupBoundsHandler().also { boundsHandler = it }
+  override fun boundsHandler(): PopupBoundsHandler = boundsHandler
+
+  fun finishSession() {
+    val callback = onDocumentationSessionDone
+    onDocumentationSessionDone = null
+    callback?.run()
+  }
 
   inner class DocSessionPopupBoundsHandler : PopupBoundsHandler {
-
-    private var mouseMoved = false
-    private var mouseInDocPopup = false
-    private var hideRequested = false
-    private var isMovingTowardsPopup = false
+    private var mouseMoved: Boolean = false
+    private var mouseInDocPopup: Boolean = false
+    private var hideRequested: Boolean = false
+    private var isMovingTowardsPopup: Boolean = false
     private var clickedInside: Boolean = false
     private var popup: AbstractPopup? = null
     private var alarm: Alarm? = null
@@ -105,42 +105,39 @@ internal class ComponentAreaPopupContext(
         popup.show(position)
         relocatePopupIfNeeded(popup)
         val window = SwingUtilities.getWindowAncestor(popup.content)
-        getInstance().addDispatcher(object : IdeEventQueue.NonLockedEventDispatcher {
-
-          override fun dispatch(e: AWTEvent): Boolean {
-            if (e.source == window) {
-              when (e.id) {
-                MouseEvent.MOUSE_EXITED -> if (!clickedInside) {
-                  mouseLeftPopup()
-                }
-                MouseEvent.MOUSE_ENTERED -> if (!clickedInside) {
-                  mouseEnteredPopup()
-                }
-                MouseEvent.MOUSE_CLICKED -> clickedInside = true
+        getInstance().addDispatcher(IdeEventQueue.NonLockedEventDispatcher { e ->
+          if (e.source == window) {
+            when (e.id) {
+              MouseEvent.MOUSE_EXITED -> if (!clickedInside) {
+                mouseLeftPopup()
               }
-            }
-            else if (e.id == MouseEvent.MOUSE_CLICKED && clickedInside) {
-              if (SwingUtilities.getWindowAncestor(e.source.asSafely<Component>()) != window) {
-                mouseInDocPopup = false
-                clickedInside = false
-                alarm?.cancelAllRequests()
-                alarm = null
-                popup.cancel()
+              MouseEvent.MOUSE_ENTERED -> if (!clickedInside) {
+                mouseEnteredPopup()
               }
+              MouseEvent.MOUSE_CLICKED -> clickedInside = true
             }
-            if (e.id == MouseEvent.MOUSE_MOVED && e is MouseEvent) {
-              mouseMoved = true
-              val screenBounds = popup.consumedScreenBounds
-              isMovingTowardsPopup = mouseMovementTracker.isMovingTowards(e, screenBounds)
-            }
-            return false
           }
+          else if (e.id == MouseEvent.MOUSE_CLICKED && clickedInside) {
+            if (SwingUtilities.getWindowAncestor(e.source.asSafely<Component>()) != window) {
+              mouseInDocPopup = false
+              clickedInside = false
+              alarm?.cancelAllRequests()
+              alarm = null
+              popup.cancel()
+            }
+          }
+          if (e.id == MouseEvent.MOUSE_MOVED && e is MouseEvent) {
+            mouseMoved = true
+            val screenBounds = popup.consumedScreenBounds
+            isMovingTowardsPopup = mouseMovementTracker.isMovingTowards(e, screenBounds)
+          }
+          false
         }, popup)
       }, delay)
     }
 
     fun mouseOutsideOfSourceArea() {
-      if (popup?.isVisible == false) {
+      if (popup?.isVisible != true) {
         hideRequested = true
         alarm?.cancelAllRequests()
         popup?.cancel()
@@ -164,7 +161,7 @@ internal class ComponentAreaPopupContext(
         popup?.cancel()
       }
       else {
-        onDocumentationSessionDone?.run()
+        finishSession()
       }
       return true
     }
@@ -185,7 +182,7 @@ internal class ComponentAreaPopupContext(
     private fun scheduleHide() {
       alarm?.let {
         if (it.isEmpty) {
-          it.addRequest(Runnable {
+          it.addRequest({
             if (isMovingTowardsPopup) {
               scheduleHide()
             }
@@ -224,12 +221,28 @@ internal class ComponentAreaPopupContext(
         popup.cancel()
         return
       }
+      val bottom = bottomAboveArea(popup)
       if (!resized) {
         resizePopup(popup, popupUpdateEvent)
         yield()
       }
       adjustPopupHeight(popup, popupUpdateEvent)
+      if (bottom != null) {
+        // A popup above the area keeps its bottom edge when its height changes.
+        val location = popup.locationOnScreen
+        val y = bottom - popup.size.height
+        if (y != location.y) {
+          popup.setLocation(Point(location.x, y))
+        }
+      }
       relocatePopupIfNeeded(popup)
+    }
+
+    private fun bottomAboveArea(popup: AbstractPopup): Int? {
+      if (!popup.isVisible) return null
+      val componentLocation = myComponentReference.get()?.locationOnScreen ?: return null
+      val bottom = popup.locationOnScreen.y + popup.size.height
+      return bottom.takeIf { it <= componentLocation.y + areaWithinComponent.y }
     }
 
     private fun adjustPopupHeight(

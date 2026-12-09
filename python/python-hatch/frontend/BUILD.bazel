@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -29,6 +30,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-frontend:frontend"],
     deps = [
         # do not sort,
         "//python/python-hatch/common",
@@ -37,39 +39,14 @@ jvm_library(
         "//platform/core-api:core",
         "//python/python-pytools/common",
         "//python/python-pytools/frontend",
-        "//platform/platform-frontend:frontend",
-    ],
-)
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_frontend",
-    module_name = "intellij.python.hatch.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//python/python-hatch/common:common_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//python/python-pytools/common:common_test_lib",
-        "//python/python-pytools/frontend:frontend_test_lib",
-        "//platform/platform-frontend:frontend_test_lib",
     ],
 )
 ### auto-generated section `build intellij.python.hatch.frontend` end
 
 ### auto-generated section `iml intellij.python.hatch.frontend` start
-exports_files(
-    [
-        "intellij.python.hatch.frontend.iml",
-        "resources/intellij.python.hatch.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.hatch.frontend",
+    descriptors = ["resources/intellij.python.hatch.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.python.hatch.frontend` end

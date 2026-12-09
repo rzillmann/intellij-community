@@ -7,7 +7,6 @@ import com.intellij.database.datagrid.GridRow;
 import com.intellij.database.datagrid.GridUtil;
 import com.intellij.database.datagrid.ModelIndex;
 import com.intellij.database.datagrid.ModelIndexSet;
-import com.intellij.database.datagrid.SelectionModelUtil;
 import com.intellij.database.datagrid.ViewIndex;
 import com.intellij.database.run.ui.DataAccessType;
 import com.intellij.database.run.ui.grid.CellAttributes;
@@ -19,6 +18,7 @@ import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionPlaces;
 import com.intellij.openapi.actionSystem.ActionPopupMenu;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.wm.IdeFocusManager;
 import com.intellij.ui.CellRendererPanel;
 import com.intellij.ui.ComponentUtil;
@@ -26,17 +26,18 @@ import com.intellij.ui.IdeBorderFactory;
 import com.intellij.ui.PopupHandler;
 import com.intellij.ui.border.CustomLineBorder;
 import com.intellij.ui.hover.TableHoverListener;
-import com.intellij.util.ObjectUtils;
+import com.intellij.ui.table.JBTable;
 import com.intellij.util.ui.JBUI;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.BorderFactory;
 import javax.swing.Icon;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JTable;
 import javax.swing.SwingConstants;
-import javax.swing.table.TableCellRenderer;
+import javax.swing.table.TableColumnModel;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -56,31 +57,39 @@ import static java.awt.event.InputEvent.ALT_DOWN_MASK;
 import static javax.swing.SwingUtilities.isLeftMouseButton;
 
 /**
+ * The view's row header: row numbers, or the column names while the grid is transposed. It follows the main table's rows and row heights.
+ * A press or a drag selects whole rows across both tables, and a drag on a row's edge resizes that row.
+ *
  * @author gregsh
  */
 public class TableResultRowHeader extends GridRowHeader {
-  private final DataGrid myResultPanel;
-  private final TableResultView myTable;
+  private final DataGrid myGrid;
+  private final TableResultView myView;
+  /** The main table, for row geometry, paint settings and its Swing row selection; grid operations go through {@link #myView}. */
+  private final JBTable myTable;
   private final ActionGroup myPopupActions;
   private final RowHeaderCellRenderer myRenderer;
+  private final TableHoverListener myHoverListener = new TableHoverListener() {
+    @Override
+    public void onHover(@NotNull JTable table, int row, int column) {
+      revalidate();
+      repaint();
+    }
+  };
 
-  public TableResultRowHeader(@NotNull DataGrid resultPanel, @NotNull TableResultView view, @Nullable ActionGroup popupActions) {
-    super(view, () -> view.getShowHorizontalLines(), () -> view.getShowLastHorizontalLine());
-    myResultPanel = resultPanel;
-    myTable = view;
+  public TableResultRowHeader(@NotNull DataGrid grid, @NotNull TableResultView view, @Nullable ActionGroup popupActions) {
+    super(view.rowHeaderTable(), () -> view.getShowHorizontalLines(), () -> view.rowHeaderTable().getShowLastHorizontalLine());
+    myGrid = grid;
+    myView = view;
+    myTable = view.rowHeaderTable();
     myPopupActions = popupActions;
     myRenderer = new MyRowHeaderCellRenderer(createTransposedRenderer(), createRegularRenderer());
 
     GutterMouseListener mouseListener = new GutterMouseListener();
     addMouseMotionListener(mouseListener);
     addMouseListener(mouseListener);
-    new TableHoverListener() {
-      @Override
-      public void onHover(@NotNull JTable table, int row, int column) {
-        revalidate();
-        repaint();
-      }
-    }.addTo(myTable);
+    myHoverListener.addTo(myTable);
+    Disposer.register(this, () -> myHoverListener.removeFrom(myTable));
   }
 
   protected @NotNull RowHeaderCellComponentBase createRegularRenderer() {
@@ -97,12 +106,12 @@ public class TableResultRowHeader extends GridRowHeader {
   }
 
   @Override
-  public @NotNull JTable getTable() {
+  protected @NotNull JTable getTable() {
     return myTable;
   }
 
   private boolean isTransposed() {
-    return myTable.isTransposed();
+    return myView.isTransposed();
   }
 
   public int rowForPoint(@Nullable Point point) {
@@ -133,14 +142,14 @@ public class TableResultRowHeader extends GridRowHeader {
   private void paintCellEffects(Graphics g, int row, Rectangle cellRect) {
     CellAttributes attributes;
     if (isTransposed()) {
-      attributes = myResultPanel.getMarkupModel().getColumnHeaderAttributes(
-        ViewIndex.forColumn(myResultPanel, row).toModel(myResultPanel),
-        myResultPanel.getColorsScheme());
+      attributes = myGrid.getMarkupModel().getColumnHeaderAttributes(
+        ViewIndex.forColumn(myGrid, row).toModel(myGrid),
+        myGrid.getColorsScheme());
     }
     else {
-      attributes = myResultPanel.getMarkupModel().getRowHeaderAttributes(
-        ViewIndex.forRow(myResultPanel, row).toModel(myResultPanel),
-        myResultPanel.getColorsScheme());
+      attributes = myGrid.getMarkupModel().getRowHeaderAttributes(
+        ViewIndex.forRow(myGrid, row).toModel(myGrid),
+        myGrid.getColorsScheme());
     }
     if (attributes != null) {
       CellRenderingUtils.paintCellEffect(g, cellRect, attributes, DataGridUIUtil.softHighlightOf(attributes.getEffectColor()));
@@ -153,22 +162,23 @@ public class TableResultRowHeader extends GridRowHeader {
     int viewRowIdx = rowForPoint(point);
     if (viewRowIdx < 0 || !isTransposed()) return null;
 
-    ModelIndex<GridColumn> columnIdx = ModelIndex.forColumn(myResultPanel, myTable.convertRowIndexToModel(viewRowIdx));
-    return GridHelper.get(myResultPanel).getColumnTooltipHtml(myResultPanel, columnIdx);
+    ModelIndex<GridColumn> columnIdx = ModelIndex.forColumn(myGrid, myTable.convertRowIndexToModel(viewRowIdx));
+    return GridHelper.get(myGrid).getColumnTooltipHtml(myGrid, columnIdx);
   }
 
   private class GutterMouseListener extends PopupHandler {
     private boolean mySelectWhileDraggingInExclusiveMode;
     private int myResizingRow = -1;
-    private boolean myResizingColumn = false;
+    /** Whether a drag resizes the row header's own width, which only a transposed grid allows. */
+    private boolean myResizingWidth = false;
 
     @Override
     public void mouseClicked(MouseEvent e) {
       if (isTransposed() && isLeftMouseButton(e) && e.getModifiersEx() == ALT_DOWN_MASK) {
         int viewRow = myTable.rowAtPoint(e.getPoint());
-        int modelColumn = myResultPanel.getRawIndexConverter().column2Model().applyAsInt(viewRow);
-        DataGridSettings settings = GridUtil.getSettings(myResultPanel);
-        myTable.toggleSortOrder(ModelIndex.forColumn(myResultPanel, modelColumn), settings == null || settings.isAddToSortViaAltClick());
+        int modelColumn = myGrid.getRawIndexConverter().column2Model().applyAsInt(viewRow);
+        DataGridSettings settings = GridUtil.getSettings(myGrid);
+        myView.toggleSortOrder(ModelIndex.forColumn(myGrid, modelColumn), settings == null || settings.isAddToSortViaAltClick());
         return;
       }
       if (isLeftMouseButton(e) && e.getClickCount() % 2 == 0) {
@@ -184,9 +194,9 @@ public class TableResultRowHeader extends GridRowHeader {
       int viewRow = myTable.rowAtPoint(point);
       if (viewRow < 0) return;
       if (isTransposed()) {
-        int modelColumn = myResultPanel.getRawIndexConverter().column2Model().applyAsInt(viewRow);
+        int modelColumn = myGrid.getRawIndexConverter().column2Model().applyAsInt(viewRow);
         if (modelColumn >= 0) {
-          myTable.invokeColumnPopup(ModelIndex.forColumn(myResultPanel, modelColumn), comp, point);
+          myView.invokeColumnPopup(ModelIndex.forColumn(myGrid, modelColumn), comp, point);
         }
       }
       else if (myPopupActions != null) {
@@ -194,16 +204,16 @@ public class TableResultRowHeader extends GridRowHeader {
         menu.getComponent().show(comp, x, y);
       }
       else {
-        int modelRow = myResultPanel.getRawIndexConverter().row2Model().applyAsInt(viewRow);
+        int modelRow = myGrid.getRawIndexConverter().row2Model().applyAsInt(viewRow);
         if (modelRow >= 0) {
-          myTable.invokeRowPopup(comp, x, y);
+          myView.invokeRowPopup(comp, x, y);
         }
       }
     }
 
     @Override
     public void mouseMoved(MouseEvent e) {
-      if (shouldResizeColumn(e)) {
+      if (shouldResizeWidth(e)) {
         setCursor(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR));
       }
       else if (shouldResizeRow(e)) {
@@ -218,14 +228,14 @@ public class TableResultRowHeader extends GridRowHeader {
       return getRowToResize(e) != -1;
     }
 
-    private boolean shouldResizeColumn(MouseEvent e) {
-      return myTable.isTransposed() && e.getX() >= (getWidth() - 5) && e.getX() <= getWidth();
+    private boolean shouldResizeWidth(MouseEvent e) {
+      return isTransposed() && e.getX() >= (getWidth() - 5) && e.getX() <= getWidth();
     }
 
     @Override
     public void mousePressed(MouseEvent e) {
-      if (shouldResizeColumn(e)) {
-        myResizingColumn = true;
+      if (shouldResizeWidth(e)) {
+        myResizingWidth = true;
       }
       else {
         int rowToResize = getRowToResize(e);
@@ -233,7 +243,7 @@ public class TableResultRowHeader extends GridRowHeader {
           myResizingRow = rowToResize;
         }
         else {
-          myResultPanel.getAutoscrollLocker().runWithLock(() -> processSelectionEvent(e, false));
+          myGrid.getAutoscrollLocker().runWithLock(() -> processSelectionEvent(e, false));
         }
       }
       super.mousePressed(e);
@@ -242,13 +252,13 @@ public class TableResultRowHeader extends GridRowHeader {
     @Override
     public void mouseReleased(MouseEvent e) {
       myResizingRow = -1;
-      myResizingColumn = false;
+      myResizingWidth = false;
       super.mouseReleased(e);
     }
 
     @Override
     public void mouseDragged(@NotNull MouseEvent e) {
-      if (myResizingColumn) {
+      if (myResizingWidth) {
         TableResultRowHeader.this.updatePreferredSize(e.getX(), true);
         TableResultRowHeader.this.revalidate();
         TableResultRowHeader.this.repaint();
@@ -258,7 +268,7 @@ public class TableResultRowHeader extends GridRowHeader {
         int oldRowHeight = myTable.getRowHeight(myResizingRow);
         int newRowHeight = Math.max(myTable.getRowHeight(), e.getY() - cellRect.y);
         if (oldRowHeight != newRowHeight) {
-          myTable.setRowHeight(myResizingRow, newRowHeight);
+          myView.setRowHeight(myResizingRow, newRowHeight);
         }
       }
       else {
@@ -270,7 +280,7 @@ public class TableResultRowHeader extends GridRowHeader {
       int rowAtPoint = rowForPoint(e.getPoint());
       if (rowAtPoint == -1) return -1;
 
-      // resize area is 6px
+      // A point within 4 px of a row's bottom edge, on either side, resizes that row.
       Rectangle cellRect = myTable.getCellRect(rowAtPoint, 0, true);
       int yInCellRect = e.getY() - cellRect.y;
       return yInCellRect < 4 ? (rowAtPoint == 0 ? -1 : rowAtPoint - 1) :
@@ -283,37 +293,39 @@ public class TableResultRowHeader extends GridRowHeader {
         e.consume();
         return;
       }
-      if (!myTable.hasFocus()) IdeFocusManager.getInstance(myResultPanel.getProject()).requestFocus(myTable, true);
       boolean selected = processSelectionEventInternal(e, isDragEvent, currentRow);
-      myResultPanel.getHiddenColumnSelectionHolder().setWholeRowSelected(!isTransposed() && selected);
+      // Typing then edits the lead cell, which the pinned table may show. The row header isn't a table, so it asks for the focus itself.
+      JComponent focusTarget = myView.leadColumnTable();
+      if (!focusTarget.hasFocus()) IdeFocusManager.getInstance(myGrid.getProject()).requestFocus(focusTarget, true);
+      myGrid.getHiddenColumnSelectionHolder().setWholeRowSelected(!isTransposed() && selected);
       e.consume();
     }
 
     private boolean processSelectionEventInternal(MouseEvent e, boolean isDragEvent, int currentRow) {
       boolean interval = GridUtil.isIntervalModifierSet(e);
       boolean exclusive = GridUtil.isExclusiveModifierSet(e);
-      TableSelectionModel selectionModel = ObjectUtils.tryCast(SelectionModelUtil.get(myResultPanel, myTable), TableSelectionModel.class);
-      if (selectionModel == null) return false;
+      TableSelectionModel selectionModel = myView.selectionModel();
+      TableColumnModel gridColumns = myView.getViewColumnModel();
       if (interval) {
         int lead = myTable.getSelectionModel().getLeadSelectionIndex();
         if (exclusive) {
           selectionModel.addRowSelectionInterval(currentRow, lead);
-          selectionModel.addColumnSelectionInterval(myTable.getColumnCount() - 1, 0);
+          selectionModel.addColumnSelectionInterval(gridColumns.getColumnCount() - 1, 0);
         }
         else {
           selectionModel.setRowSelectionInterval(currentRow, lead);
-          selectionModel.setColumnSelectionInterval(myTable.getColumnCount() - 1, 0);
+          selectionModel.setColumnSelectionInterval(gridColumns.getColumnCount() - 1, 0);
         }
         return true;
       }
       else if (exclusive) {
         if (!isDragEvent) {
           mySelectWhileDraggingInExclusiveMode = !myTable.isRowSelected(currentRow) ||
-                                                 myTable.getSelectedColumnCount() != myTable.getColumnCount();
+                                                 gridColumns.getSelectedColumnCount() != gridColumns.getColumnCount();
         }
         if (mySelectWhileDraggingInExclusiveMode) {
-          selectionModel.addRowSelection(ModelIndexSet.forRows(myResultPanel, currentRow));
-          selectionModel.addColumnSelectionInterval(myTable.getColumnCount() - 1, 0);
+          selectionModel.addRowSelection(ModelIndexSet.forRows(myGrid, currentRow));
+          selectionModel.addColumnSelectionInterval(gridColumns.getColumnCount() - 1, 0);
         }
         else {
           myTable.removeRowSelectionInterval(currentRow, currentRow);
@@ -323,16 +335,16 @@ public class TableResultRowHeader extends GridRowHeader {
       else {
         int lead = isDragEvent ? myTable.getSelectionModel().getLeadSelectionIndex() : currentRow;
         selectionModel.setRowSelectionInterval(currentRow, lead);
-        selectionModel.setColumnSelectionInterval(myTable.getColumnCount() - 1, 0);
+        selectionModel.setColumnSelectionInterval(gridColumns.getColumnCount() - 1, 0);
         return true;
       }
     }
 
     private void toggleColumnSorting(MouseEvent e) {
-      if (!e.isConsumed() && isTransposed() && myResultPanel.isSortViaOrderBy()) {
-        ViewIndex<GridColumn> viewIndex = ViewIndex.forColumn(myResultPanel, rowForPoint(e.getPoint()));
-        ModelIndex<GridColumn> idx = viewIndex.toModel(myResultPanel);
-        myResultPanel.toggleSortColumns(Collections.singletonList(idx), false);
+      if (!e.isConsumed() && isTransposed() && myGrid.isSortViaOrderBy()) {
+        ViewIndex<GridColumn> viewIndex = ViewIndex.forColumn(myGrid, rowForPoint(e.getPoint()));
+        ModelIndex<GridColumn> idx = viewIndex.toModel(myGrid);
+        myGrid.toggleSortColumns(Collections.singletonList(idx), false);
         e.consume();
       }
     }
@@ -341,22 +353,10 @@ public class TableResultRowHeader extends GridRowHeader {
       int rowToResize = getRowToResize(e);
       if (e.isConsumed() || rowToResize == -1) return;
 
-      int expandedHeight = getExpandedRowHeight(rowToResize);
+      int expandedHeight = myView.expandedRowHeight(rowToResize);
       int newHeight = myTable.getRowHeight(rowToResize) >= expandedHeight ? myTable.getRowHeight() : expandedHeight;
 
-      myTable.setRowHeight(rowToResize, newHeight);
-    }
-
-    private int getExpandedRowHeight(int row) {
-      int expandedHeight = myTable.getRowHeight();
-      for (int column = 0; column < myTable.getColumnCount(); column++) {
-        TableCellRenderer renderer = myTable.getCellRenderer(row, column);
-        if (renderer != null) {
-          Component c = myTable.prepareRenderer(renderer, row, column);
-          expandedHeight = Math.max(expandedHeight, c.getPreferredSize().height);
-        }
-      }
-      return expandedHeight;
+      myView.setRowHeight(rowToResize, newHeight);
     }
   }
 
@@ -386,14 +386,14 @@ public class TableResultRowHeader extends GridRowHeader {
 
     @Override
     public Color getBackground() {
-      Color background = myTable.isTransposed() ?
-                         myResultPanel.getColorModel().getColumnHeaderBackground(getColumnModelIndex()) :
-                         myResultPanel.getColorModel().getRowHeaderBackground(getRowModelIndex());
+      Color background = isTransposed() ?
+                         myGrid.getColorModel().getColumnHeaderBackground(getColumnModelIndex()) :
+                         myGrid.getColorModel().getRowHeaderBackground(getRowModelIndex());
       if (background != null) {
         return background;
       }
-      Color hoveredColor = myTable.getShowHorizontalLines() || myTable.isStriped() ? null : myResultPanel.getHoveredRowBackground();
-      Color stripedColor = myTable.isStriped() ? myResultPanel.getStripeRowBackground() : null;
+      Color hoveredColor = myTable.getShowHorizontalLines() || myTable.isStriped() ? null : myGrid.getHoveredRowBackground();
+      Color stripedColor = myTable.isStriped() ? myGrid.getStripeRowBackground() : null;
       return hoveredColor != null && myRow == TableHoverListener.getHoveredRow(myTable)
              ? hoveredColor
              : stripedColor != null && myRow % 2 == 0
@@ -403,9 +403,9 @@ public class TableResultRowHeader extends GridRowHeader {
 
     @Override
     public Color getForeground() {
-      return myTable.isTransposed() ?
-             myResultPanel.getColorModel().getColumnHeaderForeground(getColumnModelIndex()) :
-             myResultPanel.getColorModel().getRowHeaderForeground(getRowModelIndex());
+      return isTransposed() ?
+             myGrid.getColorModel().getColumnHeaderForeground(getColumnModelIndex()) :
+             myGrid.getColorModel().getRowHeaderForeground(getRowModelIndex());
     }
 
     private void paintBackground(Graphics g) {
@@ -417,12 +417,12 @@ public class TableResultRowHeader extends GridRowHeader {
 
     private @NotNull ModelIndex<GridRow> getRowModelIndex() {
       assert !isTransposed();
-      return ModelIndex.forRow(myResultPanel, myResultPanel.getRawIndexConverter().row2Model().applyAsInt(myRow));
+      return ModelIndex.forRow(myGrid, myGrid.getRawIndexConverter().row2Model().applyAsInt(myRow));
     }
 
     private @NotNull ModelIndex<GridColumn> getColumnModelIndex() {
       assert isTransposed();
-      return ModelIndex.forColumn(myResultPanel, myResultPanel.getRawIndexConverter().column2Model().applyAsInt(myRow));
+      return ModelIndex.forColumn(myGrid, myGrid.getRawIndexConverter().column2Model().applyAsInt(myRow));
     }
   }
 
@@ -461,7 +461,7 @@ public class TableResultRowHeader extends GridRowHeader {
     }
 
     private @NotNull String getRowNumberString() {
-      return GridUtil.getRowName(myResultPanel, getRow());
+      return GridUtil.getRowName(myGrid, getRow());
     }
 
     protected void drawEffects(Graphics g, Rectangle r) {
@@ -469,7 +469,7 @@ public class TableResultRowHeader extends GridRowHeader {
 
     private int getBaseline() {
       FontMetrics metrics = myTable.getFontMetrics(myTable.getFont());
-      return (myTable.getTextLineHeight() + metrics.getAscent() - metrics.getDescent() + JBUI.scale(4)) / 2;
+      return (myView.getTextLineHeight() + metrics.getAscent() - metrics.getDescent() + JBUI.scale(4)) / 2;
     }
 
     private int preferredWidthOf(String text) {
@@ -478,8 +478,8 @@ public class TableResultRowHeader extends GridRowHeader {
   }
 
   protected class ColumnInfoRowHeaderCellComponent extends RowHeaderCellComponentBase {
-    private final JLabel myNameLabel = new TableResultView.LabelWithFallbackFont(myTable);
-    private final JLabel mySortLabel = new TableResultView.LabelWithFallbackFont(myTable);
+    private final JLabel myNameLabel = new GridTable.LabelWithFallbackFont(myTable);
+    private final JLabel mySortLabel = new GridTable.LabelWithFallbackFont(myTable);
 
     public ColumnInfoRowHeaderCellComponent() {
       setLayout(new BorderLayout());
@@ -496,8 +496,8 @@ public class TableResultRowHeader extends GridRowHeader {
       assert isTransposed();
 
       ModelIndex<GridColumn> modelColumnIdx =
-        ViewIndex.forColumn(myResultPanel, viewRowIdx).toModel(myResultPanel);
-      GridColumn column = myResultPanel.getDataModel(DataAccessType.DATA_WITH_MUTATIONS).getColumn(modelColumnIdx);
+        ViewIndex.forColumn(myGrid, viewRowIdx).toModel(myGrid);
+      GridColumn column = myGrid.getDataModel(DataAccessType.DATA_WITH_MUTATIONS).getColumn(modelColumnIdx);
       if (column == null) return;
 
       Font font = myTable.getTableHeader().getFont();
@@ -507,26 +507,26 @@ public class TableResultRowHeader extends GridRowHeader {
       myNameLabel.setForeground(fg);
       mySortLabel.setForeground(fg);
 
-      Icon icon = GridHelper.get(myResultPanel).getColumnIcon(myResultPanel, column, forDisplay);
+      Icon icon = GridHelper.get(myGrid).getColumnIcon(myGrid, column, forDisplay);
       myNameLabel.setIcon(icon);
-      String displayTypeName = isBinary(modelColumnIdx, myResultPanel) ?
-                               " (" + myResultPanel.getDisplayType(modelColumnIdx).getName() + ")" :
+      String displayTypeName = isBinary(modelColumnIdx, myGrid) ?
+                               " (" + myGrid.getDisplayType(modelColumnIdx).getName() + ")" :
                                "";
-      myNameLabel.setText(myResultPanel.getName(column) + displayTypeName);
+      myNameLabel.setText(myGrid.getName(column) + displayTypeName);
 
       mySortLabel.setText("");
       mySortLabel.setIcon(null);
-      if (myResultPanel.isSortViaOrderBy() && myResultPanel.getComparator(modelColumnIdx) != null) {
-        int sortOrder = myResultPanel.getSortOrder(column);
-        mySortLabel.setIcon(TableResultView.getSortOrderIcon(sortOrder));
-        mySortLabel.setText(myResultPanel.countSortedColumns() > 1 ? TableResultView.getSortOrderText(sortOrder) : "");
+      if (myGrid.isSortViaOrderBy() && myGrid.getComparator(modelColumnIdx) != null) {
+        ColumnSortMark sortMark = ColumnSortMark.fromGridSortOrder(myGrid.getSortOrder(column), myGrid.countSortedColumns() > 1);
+        mySortLabel.setIcon(GridTable.getSortOrderIcon(sortMark.getDirection()));
+        mySortLabel.setText(GridTable.getSortOrderText(sortMark));
       }
     }
 
     @Override
     protected void paintComponent(Graphics g) {
       super.paintComponent(g);
-      drawEffects(g, TableResultView.getLabelTextRect(myNameLabel));
+      drawEffects(g, GridTable.getLabelTextRect(myNameLabel));
     }
 
     protected void drawEffects(Graphics g, Rectangle r) {
@@ -546,10 +546,11 @@ public class TableResultRowHeader extends GridRowHeader {
     @Override
     public Component getRendererComponent(int row, boolean forDisplay) {
       RowHeaderCellComponentBase c = isTransposed() ? myTransposed : myRegular;
-      int li = isLeftSide() ? 1 : 0; //left indicator
-      int ri = 1 - li; //right indicator
+      // A line on the side that faces the table.
+      int rightLine = isLeftSide() ? 1 : 0;
+      int leftLine = 1 - rightLine;
       c.setBorder(BorderFactory.createCompoundBorder(
-        new CustomLineBorder(myTable.getGridColor(), 0, ri, 0, li),
+        new CustomLineBorder(myTable.getGridColor(), 0, leftLine, 0, rightLine),
         JBUI.Borders.empty(0, 8)));
 
       c.setRow(row, forDisplay);

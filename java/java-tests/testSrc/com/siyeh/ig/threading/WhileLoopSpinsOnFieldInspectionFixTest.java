@@ -15,41 +15,48 @@
  */
 package com.siyeh.ig.threading;
 
-import com.intellij.codeInsight.daemon.quickFix.LightQuickFixParameterizedTestCase;
+import com.intellij.JavaTestUtil;
+import com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixture;
+import com.intellij.codeInsight.daemon.quickFix.LightQuickFixOptions;
 import com.intellij.codeInspection.LocalInspectionTool;
-import com.intellij.openapi.application.PathManager;
-import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.pom.java.LanguageLevel;
 import com.intellij.testFramework.IdeaTestUtil;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-public class WhileLoopSpinsOnFieldInspectionFixTest extends LightQuickFixParameterizedTestCase {
+import java.util.List;
 
-  @Override
-  protected LocalInspectionTool @NotNull [] configureLocalInspectionTools() {
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixFixture;
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixTestFiles;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaTestDescriptor;
+
+@TestApplication
+public class WhileLoopSpinsOnFieldInspectionFixTest {
+  private static final String TEST_DATA_PATH =
+    JavaTestUtil.getJavaTestDataPath() + "/ig" + "/com/siyeh/igtest/threading/while_loop_spins_on_field";
+  private static final TestFixture<LightJavaProject> projectFixture =
+    lightJavaProjectFixture(lightJavaTestDescriptor(LanguageLevel.JDK_1_8, IdeaTestUtil::getMockJdk9));
+  private final TestFixture<LightQuickFixFixture> quickFixFixture =
+    lightQuickFixFixture(projectFixture, TEST_DATA_PATH, () -> List.of(createInspections()), LightQuickFixOptions.DEFAULT.withLanguageLevelFromFileName());
+
+  static List<String> files() {
+    return lightQuickFixTestFiles(TEST_DATA_PATH);
+  }
+
+  @ParameterizedTest(name = "{argumentSetNameOrArgumentsWithNames}")
+  @MethodSource("files")
+  void parameterized(String fileName) {
+    quickFixFixture.get().doTest(fileName);
+  }
+
+  private static LocalInspectionTool @NotNull [] createInspections() {
     WhileLoopSpinsOnFieldInspection inspection = new WhileLoopSpinsOnFieldInspection();
     inspection.ignoreNonEmtpyLoops = true;
     return new LocalInspectionTool[]{inspection};
-  }
-
-  @Override
-  protected LanguageLevel getDefaultLanguageLevel() {
-    return LanguageLevel.JDK_1_8;
-  }
-
-  @Override
-  protected Sdk getProjectJDK() {
-    return IdeaTestUtil.getMockJdk9();
-  }
-
-  @Override
-  protected String getBasePath() {
-    return "/com/siyeh/igtest/threading/while_loop_spins_on_field";
-  }
-
-  @NotNull
-  @Override
-  protected String getTestDataPath() {
-    return PathManager.getCommunityHomePath() + "/java/java-tests/testData/ig";
   }
 }

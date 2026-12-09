@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,46 +23,23 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/project-frame"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/core-api:core",
         "//platform/extensions",
         "//platform/ide-core",
-        "//platform/project-frame",
         "//platform/projectModel-api:projectModel",
         "//platform/util",
-    ],
-)
-
-jvm_library(
-    name = "welcome-screen_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.welcomeScreen",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":welcome-screen",
-        "//platform/core-api:core_test_lib",
-        "//platform/extensions:extensions_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/project-frame:project-frame_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/util:util_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.welcomeScreen` end
 
 ### auto-generated section `iml intellij.platform.welcomeScreen` start
-exports_files(
-    [
-        "intellij.platform.welcomeScreen.iml",
-        "resources/intellij.platform.welcomeScreen.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.welcomeScreen",
+    descriptors = ["resources/intellij.platform.welcomeScreen.xml"],
+    target = "welcome-screen",
 )
 ### auto-generated section `iml intellij.platform.welcomeScreen` end

@@ -99,6 +99,14 @@ abstract class WelcomeScreenProjectProvider {
       return getWelcomeScreenProjectProvider()?.getWelcomeScreenProjectPath()
     }
 
+    /**
+     * Tells if the welcome project of the registered provider opens as a welcome-experience frame, see
+     * [doOwnsWelcomeExperienceProject]. Returns `false` when no provider is registered.
+     */
+    fun ownsWelcomeExperienceProject(): Boolean {
+      return getWelcomeScreenProjectProvider()?.doOwnsWelcomeExperienceProject() ?: false
+    }
+
     @Suppress("unused")
     fun canOpenFilesFromSystemFileManager(filePath: Path): Boolean {
       return getWelcomeScreenProjectProvider()?.canOpenFilesFromSystemFileManager(filePath) ?: false
@@ -106,10 +114,6 @@ abstract class WelcomeScreenProjectProvider {
 
     fun getProjectPaneToActivateId(): String? {
       return getWelcomeScreenProjectProvider()?.doGetProjectPaneToActivateId()
-    }
-
-    fun getStartupToolWindowIdToActivate(): String? {
-      return getWelcomeScreenProjectProvider()?.doGetStartupToolWindowIdToActivate()
     }
 
     fun getToolWindowIdsToExclusiveShowing(): Set<String> {
@@ -143,6 +147,12 @@ abstract class WelcomeScreenProjectProvider {
     return Path.of(getProjectsBasePath(), getWelcomeScreenProjectDirName()).absolute()
   }
 
+  private fun defaultProjectPath(): Path {
+    val defaultProjectDir = getUserHomeProjectDir()
+    cachedProjectsBasePath = defaultProjectDir
+    return Path.of(defaultProjectDir, getWelcomeScreenProjectDirName()).absolute()
+  }
+
   @OptIn(ExperimentalPathApi::class)
   @Internal
   fun getWelcomeScreenProjectPathForInternalUsage(): Path {
@@ -153,6 +163,13 @@ abstract class WelcomeScreenProjectProvider {
         projectPath.createDirectories()
       }
       catch (_: IOException) {
+        try {
+          val defaultPath = defaultProjectPath()
+          defaultPath.createDirectories()
+          return defaultPath
+        }
+        catch (_: IOException) {
+        }
       }
     }
     else {
@@ -201,6 +218,20 @@ abstract class WelcomeScreenProjectProvider {
     return name == getWelcomeScreenProjectName() || name == getWelcomeScreenProjectDirName()
   }
 
+  /**
+   * Return true if the welcome project opens as a welcome-experience frame.
+   *
+   * Such a frame is the project that [doIsWelcomeScreenProject] recognizes, and the platform gives it the
+   * [ProjectFrameCapability.WELCOME_EXPERIENCE] capability. A feature that puts a window of its own into that frame
+   * reads this fact before the welcome project opens, for example the Agent Sessions window.
+   *
+   * Return false if the project at the welcome-project path opens as an ordinary project frame, as the DataGrip
+   * default project does. A provider that returns false must also return false from [doIsWelcomeScreenProject].
+   *
+   * [doIsEditableProject] is a separate fact. An editable welcome project, such as the PyCharm one, still returns true.
+   */
+  protected open fun doOwnsWelcomeExperienceProject(): Boolean = true
+
   open fun showHomeActionInProjectWidget(): Boolean = true
 
   open fun showRunWidget(): Boolean = PlatformUtils.isPyCharm()
@@ -237,11 +268,6 @@ abstract class WelcomeScreenProjectProvider {
   }
 
   @Internal
-  suspend fun doCreateOrOpenWelcomeScreenProjectForInternalUsage(path: Path): Project {
-    return doCreateOrOpenWelcomeScreenProject(path, projectToClose = null)
-  }
-
-  @Internal
   suspend fun doCreateOrOpenWelcomeScreenProjectForInternalUsage(path: Path, projectToClose: Project?, forceOpenInNewFrame: Boolean = false): Project {
     if (forceOpenInNewFrame) {
       return doCreateOrOpenWelcomeScreenProjectInNewFrame(path)
@@ -253,8 +279,6 @@ abstract class WelcomeScreenProjectProvider {
 
   protected open fun doGetProjectPaneToActivateId(): String? = null
 
-  protected open fun doGetStartupToolWindowIdToActivate(): String? = null
-
   protected open fun getToolWindowIdsToExclusiveShowing(): Set<String> = emptySet()
 
   open fun addWelcomeProjectNewAction(): Boolean = true
@@ -262,6 +286,8 @@ abstract class WelcomeScreenProjectProvider {
 
 @Suppress("DuplicatedCode")
 private fun getProjectsBasePath(): String {
+  cachedProjectsBasePath?.let { return it }
+
   val application = ApplicationManager.getApplication()
   val fromSettings = if (application == null || application.isHeadlessEnvironment) null else GeneralLocalSettings.getInstance().defaultProjectDirectory
   if (!fromSettings.isNullOrEmpty()) {
@@ -283,12 +309,5 @@ private fun getProjectsBasePath(): String {
 }
 
 private fun getUserHomeProjectDir(): String {
-  val appNamesInfo = ApplicationNamesInfo.getInstance()
-  val productName = if (PlatformUtils.isCLion() || PlatformUtils.isAppCode() || PlatformUtils.isDataGrip() || PlatformUtils.isMPS()) {
-    appNamesInfo.productName
-  }
-  else {
-    appNamesInfo.lowercaseProductName
-  }
-  return Path.of(System.getProperty("user.home"), productName + "Projects").toString()
+  return Path.of(System.getProperty("user.home"), ApplicationNamesInfo.getInstance().defaultProjectDirectoryName).toString()
 }

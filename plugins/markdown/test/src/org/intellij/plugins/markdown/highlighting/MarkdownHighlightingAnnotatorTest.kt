@@ -2,12 +2,36 @@
 package org.intellij.plugins.markdown.highlighting
 
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.markup.EffectType
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightModuleFixture
+import com.intellij.testFramework.DumbModeTestUtils
+import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.junit5.fixture.projectFixture
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 import java.awt.Font
 
-class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
+@TestApplication
+class MarkdownHighlightingAnnotatorTest {
+  companion object {
+    private val projectFixture = projectFixture(openAfterCreation = true)
+  }
+
+  private val myFixture by codeInsightModuleFixture(projectFixture)
+
+  @TestDisposable
+  lateinit var disposable: Disposable
+
+  @Test
   fun testHeadersKeepLevelHighlighting() {
     val text = """
       # Strong **Header**
@@ -24,6 +48,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "Setext Header", MarkdownHighlighterColors.HEADER_LEVEL_1)
   }
 
+  @Test
   fun testContainerMarkersKeepMarkerHighlighting() {
     val text = """
       # Heading Level 1
@@ -46,37 +71,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, ">", MarkdownHighlighterColors.BLOCK_QUOTE_MARKER)
   }
 
-  fun testBlockQuoteLinesAreHighlightedUpToTheirLineBreaks() {
-    val text = "- > a [link](x) `code`\n  > > b\n\ntail"
-    myFixture.configureByText("test.md", text)
-    val highlights = myFixture.doHighlighting()
-
-    val lines = highlights
-      .filter { it.forcedTextAttributesKey == MarkdownHighlighterColors.BLOCK_QUOTE }
-      .sortedBy { it.startOffset }
-      .map { text.substring(it.startOffset, it.endOffset) }
-    assertEquals(listOf("> a [link](x) `code`\n", "> > b", "\n"), lines)
-    assertElementHighlightedWithKey(highlights, "link", MarkdownHighlighterColors.LINK_TEXT)
-    assertElementHighlightedWithKey(highlights, "code", MarkdownHighlighterColors.CODE_SPAN)
-  }
-
-  fun testAlertLinesAreHighlightedLikeBlockQuoteLines() {
-    val text = "> [!NOTE]\n> text\n\ntail"
-    myFixture.configureByText("test.md", text)
-    val highlights = myFixture.doHighlighting()
-
-    val lines = highlights
-      .filter { it.forcedTextAttributesKey == MarkdownHighlighterColors.BLOCK_QUOTE }
-      .sortedBy { it.startOffset }
-      .map { text.substring(it.startOffset, it.endOffset) }
-    assertEquals(listOf("> [!NOTE]\n", "> text", "\n"), lines)
-    assertElementHighlightedWithKey(highlights, ">", MarkdownHighlighterColors.BLOCK_QUOTE_MARKER)
-    assertEmpty(
-      "The TEXT background must not hide the quote background",
-      highlights.filter { it.forcedTextAttributesKey == MarkdownHighlighterColors.TEXT },
-    )
-  }
-
+  @Test
   fun testInlineFormattingAndLinksKeepInheritedHighlighting() {
     val text = "A **bold** and *italic* [link](target.md)"
     myFixture.configureByText("test.md", text)
@@ -88,6 +83,32 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "target.md", MarkdownHighlighterColors.LINK_DESTINATION)
   }
 
+  @Test
+  fun testInlineWebLinksUseDestinationHighlighting() {
+    val url = "https://github.com/jonathanlermitage/intellij-extra-icons-plugin/issues/113"
+    val autolink = "https://example.com"
+    myFixture.configureByText("test.md", "* [fix #113]($url)\n\n$autolink")
+    val highlights = myFixture.doHighlighting()
+
+    assertElementHighlightedWithKey(highlights, "fix", MarkdownHighlighterColors.LINK_TEXT)
+    assertElementHighlightedWithKey(highlights, url, MarkdownHighlighterColors.LINK_DESTINATION)
+    assertElementHighlightedWithKey(highlights, url, MarkdownHighlighterColors.AUTO_LINK, HighlightingState.NOT_HIGHLIGHTED)
+    assertElementHighlightedWithKey(highlights, autolink, MarkdownHighlighterColors.AUTO_LINK)
+  }
+
+  @Test
+  fun testInlineWebLinkFollowedByClosingCurlyQuoteKeepsDestinationHighlighting() {
+    val url = "http://www.voiceofdharma.org/indology/ReplytoWitzel.html"
+    val text = "[$url]($url)”"
+    myFixture.configureByText("test.md", text)
+    val highlights = myFixture.doHighlighting()
+
+    assertElementHighlightedWithKey(highlights, url, MarkdownHighlighterColors.LINK_LABEL, HighlightingState.NOT_HIGHLIGHTED)
+    assertElementHighlightedWithKey(highlights, url, MarkdownHighlighterColors.LINK_DESTINATION, startOffset = text.lastIndexOf(url))
+    assertElementHighlightedWithKey(highlights, "”", MarkdownHighlighterColors.LINK_DESTINATION, HighlightingState.NOT_HIGHLIGHTED)
+  }
+
+  @Test
   fun testHighlightCoversTextAndMarkers() {
     val text = "A ==marked **bold**== text"
     myFixture.configureByText("test.md", text)
@@ -101,13 +122,15 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "text", MarkdownHighlighterColors.HIGHLIGHT, HighlightingState.NOT_HIGHLIGHTED)
   }
 
+  @Test
   fun testSingleAndTripleEqualsAreNotHighlighted() {
     myFixture.configureByText("test.md", "A =one= and ===three===")
     val highlights = myFixture.doHighlighting()
 
-    assertEmpty(highlights.filter { it.forcedTextAttributesKey == MarkdownHighlighterColors.HIGHLIGHT })
+    assertThat(highlights.filter { it.forcedTextAttributesKey == MarkdownHighlighterColors.HIGHLIGHT }).isEmpty()
   }
 
+  @Test
   fun testInlineFootnotesUseDedicatedHighlighting() {
     val text = "Before ^[Inline footnote text] after"
     myFixture.configureByText("test.md", text)
@@ -123,6 +146,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun testInlineFootnotesWorkInHeadersAndTables() {
     val text = """
       # Header ^[Header note]
@@ -141,6 +165,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "Table note", MarkdownHighlighterColors.INLINE_FOOTNOTE)
   }
 
+  @Test
   fun testCitationsUseDedicatedHighlighting() {
     val citations = listOf(
       "[@doe99]" to listOf("@doe99"),
@@ -152,9 +177,9 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     val highlights = myFixture.doHighlighting()
 
     var searchStart = 0
-    for ((citation, citationKeys) in citations) {
+    for ([citation, citationKeys] in citations) {
       val citationStart = text.indexOf(citation, searchStart)
-      assertTrue("Citation '$citation' was not found", citationStart >= 0)
+      assertTrue(citationStart >= 0, "Citation '$citation' was not found")
       for (citationKey in citationKeys) {
         val keyOffset = citationStart + citation.indexOf(citationKey)
         assertElementHighlightedWithKey(
@@ -175,6 +200,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     }
   }
 
+  @Test
   fun testCitationsKeepContainerHighlighting() {
     val text = "**bold [@doe99]**\n# Header [@smith04]"
     myFixture.configureByText("test.md", text)
@@ -186,6 +212,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "@smith04", MarkdownHighlighterColors.HEADER_LEVEL_1)
   }
 
+  @Test
   fun testEscapedCaretDoesNotStartInlineFootnote() {
     val text = "\\^[not inline]"
     myFixture.configureByText("test.md", text)
@@ -206,6 +233,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun testOrdinaryShortReferenceLinksAreNotCitations() {
     val text = "[id]\n[mail user@example.com]"
     myFixture.configureByText("test.md", text)
@@ -226,6 +254,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun testIndentedFenceUsesFenceHighlighting() {
     val text = """
       World
@@ -247,6 +276,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     )
   }
 
+  @Test
   fun testEmptyIndentedFenceUsesFenceHighlighting() {
     val text = """
           ```java
@@ -259,6 +289,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "java", MarkdownHighlighterColors.CODE_FENCE_LANGUAGE)
   }
 
+  @Test
   fun testCodeSpansKeepCodeSpanHighlightingInsideHeaders() {
     myFixture.configureByText("test.md", "`Standalone`\n#### Header `Code`")
     val highlights = myFixture.doHighlighting()
@@ -268,6 +299,15 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "Code", MarkdownHighlighterColors.HEADER_LEVEL_4)
   }
 
+  @Test
+  fun testCodeSpansKeepCodeSpanHighlightingInsideInlineHtml() {
+    myFixture.configureByText("test.md", "`test <a> hello`")
+    val highlights = myFixture.doHighlighting()
+
+    assertElementHighlightedWithKey(highlights, "<a>", MarkdownHighlighterColors.CODE_SPAN)
+  }
+
+  @Test
   fun testCodeSpansKeepCodeSpanHighlightingForProjectClassesInHeader() {
     myFixture.addFileToProject("Z.java", "class Z {}")
     myFixture.addFileToProject("X.java", "class X {}")
@@ -280,6 +320,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHighlightedWithKey(highlights, "X", MarkdownHighlighterColors.CODE_SPAN)
   }
 
+  @Test
   fun testCodeSpansKeepCodeSpanHighlightingInDifferentContexts() {
     val cases = listOf(
       "# Header `Code`" to MarkdownHighlighterColors.HEADER_LEVEL_1,
@@ -295,7 +336,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
       "[Link](target.md) and `Code`" to MarkdownHighlighterColors.TEXT,
     )
 
-    for ((text, inheritedKey) in cases) {
+    for ([text, inheritedKey] in cases) {
       myFixture.configureByText("test.md", text)
       val highlights = myFixture.doHighlighting()
 
@@ -312,6 +353,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     }
   }
 
+  @Test
   fun testCodeSpansKeepBoldAndItalicHighlighting() {
     val text = "_**Some `code`**_"
     myFixture.configureByText("test.md", text)
@@ -321,6 +363,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHasFontType(highlights, "code", Font.BOLD or Font.ITALIC)
   }
 
+  @Test
   fun testCodeSpansKeepHeadingAndEmphasisHighlighting() {
     val text = "Setext ~~**`Header`**~~\n==="
     myFixture.configureByText("test.md", text)
@@ -329,6 +372,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementHasFontType(highlights, "Header", Font.BOLD or Font.ITALIC)
   }
 
+  @Test
   fun testCodeSpansKeepStrikethroughHighlighting() {
     val text = "~~_**Some `code`**_~~"
     myFixture.configureByText("test.md", text)
@@ -339,6 +383,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     assertElementDoesNotHaveEffectType(highlights, "`", EffectType.STRIKEOUT)
   }
 
+  @Test
   fun testDefinitionListTermsOverrideCodeSpanHighlighting() {
     myFixture.configureByText("test.md", """
       ## Command-line options
@@ -359,7 +404,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
       :  Print the version number
     """.trimIndent())
     val highlights = myFixture.doHighlighting()
-    val fileText = myFixture.file.text
+    val fileText = fileText()
 
     for (term in listOf("help", "license", "upgrade", "verify", "version")) {
       val startOffset = fileText.indexOf("`$term`") + 1
@@ -367,6 +412,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     }
   }
 
+  @Test
   fun testImagesKeepImageHighlightingInDifferentContexts() {
     val text = """
       # Markdown WYSIWYG Demo
@@ -401,6 +447,7 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     }
   }
 
+  @Test
   fun testNestedContainersCreateUniquePerRangeTextAnnotations() {
     myFixture.configureByText("test.md", """
       # Header with **bold**
@@ -418,7 +465,21 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
       .groupBy { HighlightKey(it.startOffset, it.endOffset, it.forcedTextAttributesKey) }
       .filterValues { it.size > 1 }
 
-    assertTrue("Duplicate forced text attribute annotations: ${duplicates.keys.joinToString()}", duplicates.isEmpty())
+    assertTrue(duplicates.isEmpty(), "Duplicate forced text attribute annotations: ${duplicates.keys.joinToString()}")
+  }
+
+  @Test
+  fun testHeadingsEmphasisAndCodeSpansAreHighlightedInDumbMode() {
+    CodeInsightTestFixtureImpl.mustWaitForSmartMode(false, disposable)
+    DumbModeTestUtils.runInDumbModeSynchronously(myFixture.project) {
+      val text = "# Header\n\n**bold** `code`\n"
+      myFixture.configureByText("test.md", text)
+      val highlights = myFixture.doHighlighting()
+
+      assertElementHighlightedWithKey(highlights, "Header", MarkdownHighlighterColors.HEADER_LEVEL_1)
+      assertElementHighlightedWithKey(highlights, "bold", MarkdownHighlighterColors.BOLD)
+      assertElementHighlightedWithKey(highlights, "code", MarkdownHighlighterColors.CODE_SPAN)
+    }
   }
 
   private fun assertElementHighlightedWithKey(
@@ -426,9 +487,9 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     element: String,
     attributesKey: TextAttributesKey,
     highlightingState: HighlightingState = HighlightingState.HIGHLIGHTED,
-    startOffset: Int = myFixture.file.text.indexOf(element),
+    startOffset: Int = fileText().indexOf(element),
   ) {
-    assertTrue("Fragment '$element' was not found", startOffset >= 0)
+    assertTrue(startOffset >= 0, "Fragment '$element' was not found")
     val endOffset = startOffset + element.length
     val rangePredicate = { highlight: HighlightInfo ->
       highlight.startOffset <= startOffset && highlight.endOffset >= endOffset
@@ -439,12 +500,12 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
 
     when (highlightingState) {
       HighlightingState.HIGHLIGHTED -> assertTrue(
-        "Expected '$element' to be highlighted with $attributesKey",
-        highlights.any(highlightedPredicate)
+        highlights.any(highlightedPredicate),
+        "Expected '$element' to be highlighted with $attributesKey"
       )
       HighlightingState.NOT_HIGHLIGHTED -> assertFalse(
-        "Expected '$element' to be highlighted with $attributesKey",
-        highlights.any { it.hasTextAttributesKey(attributesKey) && rangePredicate(it) }
+        highlights.any { it.hasTextAttributesKey(attributesKey) && rangePredicate(it) },
+        "Expected '$element' to be highlighted with $attributesKey"
       )
     }
   }
@@ -453,15 +514,15 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     highlights: List<HighlightInfo>,
     element: String,
     fontType: Int,
-    startOffset: Int = myFixture.file.text.indexOf(element),
+    startOffset: Int = fileText().indexOf(element),
   ) {
-    assertTrue("Fragment '$element' was not found", startOffset >= 0)
+    assertTrue(startOffset >= 0, "Fragment '$element' was not found")
     val endOffset = startOffset + element.length
     assertTrue(
-      "Expected '$element' to use font type $fontType",
       highlights.any {
         it.forcedTextAttributes?.fontType == fontType && it.startOffset <= startOffset && it.endOffset >= endOffset
       },
+      "Expected '$element' to use font type $fontType",
     )
   }
 
@@ -469,15 +530,15 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     highlights: List<HighlightInfo>,
     element: String,
     effectType: EffectType,
-    startOffset: Int = myFixture.file.text.indexOf(element),
+    startOffset: Int = fileText().indexOf(element),
   ) {
-    assertTrue("Fragment '$element' was not found", startOffset >= 0)
+    assertTrue(startOffset >= 0, "Fragment '$element' was not found")
     val endOffset = startOffset + element.length
     assertTrue(
-      "Expected '$element' to use effect type $effectType",
       highlights.any {
         it.forcedTextAttributes?.effectType == effectType && it.startOffset <= startOffset && it.endOffset >= endOffset
       },
+      "Expected '$element' to use effect type $effectType",
     )
   }
 
@@ -485,17 +546,19 @@ class MarkdownHighlightingAnnotatorTest : BasePlatformTestCase() {
     highlights: List<HighlightInfo>,
     element: String,
     effectType: EffectType,
-    startOffset: Int = myFixture.file.text.indexOf(element),
+    startOffset: Int = fileText().indexOf(element),
   ) {
-    assertTrue("Fragment '$element' was not found", startOffset >= 0)
+    assertTrue(startOffset >= 0, "Fragment '$element' was not found")
     val endOffset = startOffset + element.length
     assertFalse(
-      "Expected '$element' not to use effect type $effectType",
       highlights.any {
         it.forcedTextAttributes?.effectType == effectType && it.startOffset <= startOffset && it.endOffset >= endOffset
       },
+      "Expected '$element' not to use effect type $effectType",
     )
   }
+
+  private fun fileText(): String = timeoutRunBlocking { readAction { myFixture.file.text } }
 
   private enum class HighlightingState {
     HIGHLIGHTED,

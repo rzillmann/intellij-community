@@ -7,6 +7,7 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.PlainTextFileType
 import com.intellij.openapi.project.DumbAware
@@ -17,6 +18,7 @@ import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.lsWidget.LspWidgetInternalService
 import com.intellij.platform.lsp.impl.LspClientImpl
 import com.intellij.platform.lsp.impl.LspClientManagerImpl
+import com.intellij.platform.lsp.impl.serviceView.ShowLspServerLogWidgetAction
 import com.intellij.testFramework.LightVirtualFile
 
 /**
@@ -30,6 +32,8 @@ internal class LspWidgetInternalServiceImpl : LspWidgetInternalService() {
     lspClient.errorOutput ?: return null
     return OpenLspErrorOutputAction(lspClient)
   }
+
+  override fun createShowServerLogAction(lspClient: LspClient): AnAction = ShowLspServerLogWidgetAction(lspClient)
 
   override fun restartLspClient(lspClient: LspClient) {
     LanguageServiceWidgetUsagesCollector
@@ -61,8 +65,16 @@ private class OpenLspErrorOutputAction(
   private val lspClient: LspClientImpl,
 ) : AnAction(LspBundle.message("action.OpenLspErrorOutputAction.text"), null, AllIcons.General.Error), DumbAware {
   override fun actionPerformed(e: AnActionEvent) {
-    val fileName = LspBundle.message("server.error.output.editor.tab.name", lspClient.descriptor.presentableName)
-    val file = LightVirtualFile(fileName, PlainTextFileType.INSTANCE, lspClient.errorOutput ?: "")
-    FileEditorManager.getInstance(lspClient.project).openTextEditor(OpenFileDescriptor(lspClient.project, file), true)
+    openLspServerErrorOutput(lspClient)
   }
+}
+
+/** Opens the last part of the server error output (`stderr`) of [lspClient] in an editor tab. */
+internal fun openLspServerErrorOutput(lspClient: LspClientImpl) {
+  val fileName = LspBundle.message("server.error.output.editor.tab.name", lspClient.descriptor.presentableName)
+  val file = LightVirtualFile(fileName, PlainTextFileType.INSTANCE, lspClient.errorOutput ?: "")
+  val fileEditorManager = FileEditorManager.getInstance(lspClient.project)
+  val openDescriptor = OpenFileDescriptor(lspClient.project, file)
+  fileEditorManager.requestOpenTextEditor(openDescriptor, FileEditorOpenRequest.fromDescriptor(openDescriptor)
+    .withRequestFocus(true))
 }

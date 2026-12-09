@@ -6,8 +6,8 @@ import com.intellij.mcpserver.clients.McpClient
 import com.intellij.mcpserver.clients.McpClientInfo
 import com.intellij.mcpserver.clients.impl.ClaudeCodeClient
 import com.intellij.mcpserver.clients.impl.CodexClient
-import com.intellij.mcpserver.frontend.settings.McpServerSettingsConfigurable
-import com.intellij.mcpserver.frontend.util.getConsentDialog
+import com.intellij.mcpserver.configurables.McpServerSettingsConfigurable
+import com.intellij.mcpserver.util.getConsentDialog
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
@@ -200,13 +200,14 @@ internal data class McpServerTerminalPromotionCandidates(
 
   fun reconfigureClients(): List<McpClient> {
     return setupClients().filter { client ->
-      client.hasPromotionCandidateConfig() && !client.isPortCorrect()
+      client.hasPromotionCandidateConfig() && (!client.isConfigUpToDate() || client.missesScopeHeaders())
     }
   }
 
   fun reconfigureClients(expectedPort: Int): List<McpClient> {
     return setupClients().filter { client ->
-      client.hasPromotionCandidateConfig(expectedPort) && !client.isPortCorrect(expectedPort)
+      client.hasPromotionCandidateConfig(expectedPort) &&
+      (!client.isConfigUpToDate(expectedPort) || client.missesScopeHeaders(expectedPort))
     }
   }
 
@@ -248,10 +249,10 @@ internal fun determineMcpServerTerminalPromotionIssue(
   isServerRunning: Boolean,
   isClientConfigured: Boolean?,
   hasPromotionCandidateConfig: Boolean,
-  isPortCorrect: Boolean,
+  isConfigUpToDate: Boolean,
 ): McpServerTerminalPromotionIssue? {
   return when {
-    hasPromotionCandidateConfig && !isPortCorrect -> McpServerTerminalPromotionIssue.RECONFIGURE_CLIENT
+    hasPromotionCandidateConfig && !isConfigUpToDate -> McpServerTerminalPromotionIssue.RECONFIGURE_CLIENT
     !isServerRunning -> McpServerTerminalPromotionIssue.ENABLE_SERVER
     isClientConfigured != true -> McpServerTerminalPromotionIssue.CONFIGURE_CLIENT
     else -> null
@@ -307,7 +308,7 @@ private fun resolveTerminalPromotion(project: Project, provider: McpServerTermin
     isServerRunning = McpServerService.getInstance().isRunning,
     isClientConfigured = client.isConfigured(),
     hasPromotionCandidateConfig = client.hasPromotionCandidateConfig(),
-    isPortCorrect = client.isPortCorrect(),
+    isConfigUpToDate = client.isConfigUpToDate() && !client.missesScopeHeaders(),
   ) ?: return null
   return McpServerTerminalPromotion(
     provider = provider,
@@ -374,7 +375,7 @@ private fun showMcpServerTerminalPromotionBanner(
       val configuredClients = ArrayList<McpClient>(clientsToConfigure.size)
 
       for (targetClient in clientsToConfigure.distinct()) {
-        val shouldConfigureClient = !targetClient.isConnectedToThisIde()
+        val shouldConfigureClient = !targetClient.isConnectedToThisIde() || targetClient.missesScopeHeaders()
         if (!shouldConfigureClient) {
           continue
         }

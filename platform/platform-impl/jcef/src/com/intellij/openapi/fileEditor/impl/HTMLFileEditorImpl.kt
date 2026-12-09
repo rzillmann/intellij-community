@@ -5,6 +5,7 @@ import com.intellij.CommonBundle
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.plugins.MultiPanel
+import com.intellij.openapi.actionSystem.CommonShortcuts
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.IdeUrlTrackingParametersProvider
 import com.intellij.openapi.components.service
@@ -16,6 +17,7 @@ import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.fileEditor.impl.HTMLEditorProvider.ResourceHandler.Resource
 import com.intellij.openapi.fileEditor.impl.HTMLEditorProvider.ResourceHandler.ResourceRequest
 import com.intellij.openapi.fileEditor.impl.HTMLEditorProvider.ResourceHandler.ResourceResponse
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.ActionCallback
 import com.intellij.openapi.util.Disposer
@@ -25,19 +27,25 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.StatusBar
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
+import com.intellij.platform.ide.impl.jcef.JcefSearchSession
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.ui.components.JBLoadingPanel
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowserBase.ErrorPage
+import com.intellij.ui.jcef.JBCefJSQuery
 import com.intellij.ui.jcef.JCEFHtmlPanel
 import com.intellij.util.ui.EdtInvocationManager
 import com.intellij.util.ui.UIUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.cef.browser.CefBrowser
@@ -68,6 +76,7 @@ import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JComponent
+import javax.swing.JPanel
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val LOADING_KEY = 1
@@ -81,6 +90,8 @@ internal class HTMLFileEditorImpl(
 ) : UserDataHolderBase(), HTMLEditorProvider.HTMLFileEditor {
   private val loadingPanel = JBLoadingPanel(BorderLayout(), this)
   private val contentPanel = JCEFHtmlPanel(true, null, null)
+  private val contentWithSearchBar = JPanel(BorderLayout()).apply { add(contentPanel.component, BorderLayout.CENTER) }
+  private var searchSession: Deferred<JcefSearchSession>? = null
   private val timeoutJob = AtomicReference<Job>()
   private val initial = AtomicBoolean(true)
   private val navigating = AtomicBoolean(false)
@@ -92,7 +103,7 @@ internal class HTMLFileEditorImpl(
     override fun create(key: Int): JComponent {
       return when (key) {
         LOADING_KEY -> loadingPanel
-        CONTENT_KEY -> contentPanel.component
+        CONTENT_KEY -> contentWithSearchBar
         else -> throw IllegalArgumentException("Unknown key: ${key}")
       }
     }
@@ -154,18 +165,27 @@ internal class HTMLFileEditorImpl(
 
     val queryHandler = request.queryHandler
     if (queryHandler != null) {
+      val framePolicy = when {
+        request.html != null -> JBCefJSQuery.FramePolicy.mainFrameOf("file://")
+        request.trustedOrigins.isNotEmpty() -> JBCefJSQuery.FramePolicy.mainFrameOf(*request.trustedOrigins.toTypedArray())
+        else -> JBCefJSQuery.FramePolicy.mainFrame()
+      }
       val config = CefMessageRouter.CefMessageRouterConfig(HTMLEditorProvider.JS_FUNCTION_NAME, "${HTMLEditorProvider.JS_FUNCTION_NAME}Cancel")
-      jsRouter = JBCefApp.getInstance().createMessageRouter(config)
-      jsRouter!!.addHandler(object : CefMessageRouterHandlerAdapter() {
-        override fun onQuery(browser: CefBrowser, frame: CefFrame, id: Long, request: String?, persistent: Boolean, callback: CefQueryCallback): Boolean {
-          htmlTabScope.launch {
-            runCatching { queryHandler.query(id, request ?: "") }
-              .onSuccess { callback.success(it) }
-              .onFailure { callback.failure(-1, "${it.javaClass}: ${it.message}") }
+      jsRouter = JBCefApp.getInstance().createMessageRouter(config).apply {
+        addHandler(framePolicy.guard(contentPanel, object : CefMessageRouterHandlerAdapter() {
+          override fun onQuery(browser: CefBrowser, frame: CefFrame, id: Long, request: String?, persistent: Boolean, callback: CefQueryCallback): Boolean {
+            htmlTabScope.launch {
+              runCatching { queryHandler.query(id, request ?: "") }
+                .onSuccess { callback.success(it) }
+                .onFailure {
+                  if (it is CancellationException) ensureActive()
+                  callback.failure(-1, "${it.javaClass}: ${it.message}")
+                }
+            }
+            return true
           }
-          return true
-        }
-      }, true)
+        }), true)
+      }
       contentPanel.jbCefClient.cefClient.addMessageRouter(jsRouter)
     }
 
@@ -188,11 +208,8 @@ internal class HTMLFileEditorImpl(
           requestInitiator: String?,
           disableDefaultHandling: BoolRef?,
         ): CefResourceRequestHandler? {
-          val uri = request?.url?.toURIOrNull() ?: return null
-          if (!handler.shouldInterceptRequest(ResourceRequest(uri)))
-            return null
-
-          return REQUEST_HANDLER
+          val uri = request?.url?.toURIOrNull()
+          return if (uri != null && handler.shouldInterceptRequest(ResourceRequest(uri))) REQUEST_HANDLER else null
         }
       }
 
@@ -220,6 +237,9 @@ internal class HTMLFileEditorImpl(
       }
     }
 
+    DumbAwareAction.create { showSearchBar() }
+      .registerCustomShortcutSet(CommonShortcuts.getFind(), contentWithSearchBar, this)
+
     multiPanel.select(CONTENT_KEY, true)
 
     val html = request.html
@@ -236,6 +256,18 @@ internal class HTMLFileEditorImpl(
     }
   }
 
+  private fun showSearchBar() {
+    val session = searchSession ?: htmlTabScope.async(Dispatchers.EDT) {
+      val created = JcefSearchSession.create(project, contentPanel.cefBrowser, contentPanel.component)
+      contentWithSearchBar.add(created.component, BorderLayout.NORTH)
+      contentWithSearchBar.revalidate()
+      created
+    }.also { searchSession = it }
+    htmlTabScope.launch(Dispatchers.EDT) {
+      session.await().showSearchBar()
+    }
+  }
+
   private fun browse(url: String) = BrowserUtil.browse(IdeUrlTrackingParametersProvider.getInstance().augmentUrl(url))
 
   override fun getComponent(): JComponent = multiPanel
@@ -244,18 +276,15 @@ internal class HTMLFileEditorImpl(
 
   override fun getName(): String = IdeBundle.message("tab.title.html.preview")
 
-  override fun setState(state: FileEditorState) {
-  }
+  override fun setState(state: FileEditorState) {}
 
   override fun isModified(): Boolean = false
 
   override fun isValid(): Boolean = true
 
-  override fun addPropertyChangeListener(listener: PropertyChangeListener) {
-  }
+  override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
 
-  override fun removePropertyChangeListener(listener: PropertyChangeListener) {
-  }
+  override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
 
   override fun dispose() {
     htmlTabScope.cancel()
@@ -263,7 +292,6 @@ internal class HTMLFileEditorImpl(
       contentPanel.jbCefClient.cefClient.removeMessageRouter(router)
       router.dispose()
     }
-
     requestHandler?.let { handler ->
       contentPanel.jbCefClient.removeRequestHandler(handler, contentPanel.cefBrowser)
     }
@@ -273,12 +301,10 @@ internal class HTMLFileEditorImpl(
 }
 
 internal class HTMLFileEditorResourceHandler(val handler: HTMLEditorProvider.ResourceHandler, parentCoroutineScope: CoroutineScope) : CefResourceHandlerAdapter() {
-
-  lateinit var uri: URI
-  var myStream: InputStream? = null
-  val coroutineScope: CoroutineScope = parentCoroutineScope.childScope("HTMLFileEditorResourceHandler")
-  lateinit var resourceResponse: ResourceResponse
-  lateinit var resource: Resource
+  private var myStream: InputStream? = null
+  private val coroutineScope: CoroutineScope = parentCoroutineScope.childScope("HTMLFileEditorResourceHandler")
+  private lateinit var resourceResponse: ResourceResponse
+  private lateinit var resource: Resource
 
   override fun processRequest(request: CefRequest, callback: CefCallback): Boolean {
     val uri = request.url.toURIOrNull() ?: return false.also { callback.cancel() }

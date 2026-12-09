@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -41,71 +42,37 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//plugins/kotlin/base/psi",
+        "//plugins/kotlin/base/indices",
+        "//plugins/kotlin/base/platforms",
+        "//platform/indexing-api:indexing",
+        "//plugins/kotlin/base/facet",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir",
-        "//libraries/kotlinc/kotlin-compiler-ir:libraries-kotlinc-kotlin-compiler-ir",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api",
+        "//libraries/kotlinc/kotlin-analysis-api-syntax-surface:libraries-kotlinc-kotlin-analysis-api-syntax-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-surface:libraries-kotlinc-kotlin-analysis-api-surface",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation:libraries-kotlinc-kotlin-analysis-api-implementation",
         "//platform/core-api:core",
         "//platform/execution-impl",
         "//plugins/kotlin/base/util",
-        "//plugins/kotlin/base/psi",
         "//platform/util",
-        "//plugins/kotlin/base/indices",
-        "//plugins/kotlin/base/platforms",
         "//plugins/kotlin/base/project-structure",
         "//plugins/kotlin/base/analysis-api/analysis-api-utils:kotlin-base-analysis-utils",
         "//plugins/kotlin/base/code-insight",
         "//platform/core-impl",
-        "//platform/indexing-api:indexing",
         "//java/java-psi-api:psi",
-        "//plugins/kotlin/base/facet",
-    ],
-)
-
-jvm_library(
-    name = "kotlin-codeInsight-base_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_kotlin-codeInsight-base",
-    module_name = "intellij.kotlin.codeInsight.base",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":kotlin-codeInsight-base",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-ir:libraries-kotlinc-kotlin-compiler-ir_test_lib",
-        "//libraries/kotlinc/analysis-api:libraries-kotlinc-analysis-api_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//plugins/kotlin/base/util:util_test_lib",
-        "//plugins/kotlin/base/psi:psi_test_lib",
-        "//platform/util:util_test_lib",
-        "//plugins/kotlin/base/indices:indices_test_lib",
-        "//plugins/kotlin/base/platforms:platforms_test_lib",
-        "//plugins/kotlin/base/project-structure:project-structure_test_lib",
-        "//plugins/kotlin/base/analysis-api/analysis-api-utils:kotlin-base-analysis-utils_test_lib",
-        "//plugins/kotlin/base/code-insight:code-insight_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//plugins/kotlin/base/facet:facet_test_lib",
     ],
 )
 ### auto-generated section `build intellij.kotlin.codeInsight.base` end
 
 ### auto-generated section `iml intellij.kotlin.codeInsight.base` start
-exports_files(
-    [
-        "intellij.kotlin.codeInsight.base.iml",
-        "resources/intellij.kotlin.codeInsight.base.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.codeInsight.base",
+    descriptors = ["resources/intellij.kotlin.codeInsight.base.xml"],
+    target = "kotlin-codeInsight-base",
 )
 ### auto-generated section `iml intellij.kotlin.codeInsight.base` end

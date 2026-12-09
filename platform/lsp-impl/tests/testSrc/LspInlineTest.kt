@@ -11,7 +11,8 @@ import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.customization.LspCodeActionsSupport
 import com.intellij.platform.lsp.api.customization.LspCustomization
 import com.intellij.platform.lsp.api.customization.LspIntentionAction
-import com.intellij.platform.lsp.common.configureServerSession
+import com.intellij.platform.lsp.common.LspMethod
+import com.intellij.platform.lsp.common.ServerSessionProtocolScope
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.lsp.testFramework.awaitFileOpenedByLspServer
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
@@ -26,6 +27,8 @@ import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.fixture.moduleFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
+import com.intellij.ui.ChooserInterceptor
+import com.intellij.ui.UiInterceptors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.eclipse.lsp4j.CodeAction
@@ -73,9 +76,11 @@ internal class LspInlineTest {
     }
   }
 
+  /** The IDE asks for the code actions at the caret in the background, whatever the test checks. */
+  private val allowAutomaticCodeActions: ServerSessionProtocolScope.() -> Set<LspMethod> = { DOCUMENT_SYNC + CODE_ACTION }
+
   @Nested
   inner class WithExtractCapability {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -83,6 +88,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf(CodeActionKind.RefactorInline, CodeActionKind.RefactorExtract)
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // the inline action runs outside any command, so applying the returned edit must start its own
@@ -90,7 +96,7 @@ internal class LspInlineTest {
     fun `inline applies the single returned code action`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.CODE_ACTION, { it.textDocument.uri == fileUri }) {
@@ -111,12 +117,38 @@ internal class LspInlineTest {
       codeInsightFixture.checkResult("inlined bar")
     }
 
+    @Test
+    fun `inline offers the preferred action first in the chooser`() = timeoutRunBlocking {
+      val virtualFile = codeInsightFixture.configureByText("preferredInline.txt", "foo bar").virtualFile
+      awaitFileOpenedByLspServer(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+      val fileUri = serverSession.fileUri(virtualFile)
+      serverSession.expectRequest(serverSession.CODE_ACTION, {
+        it.textDocument.uri == fileUri && it.context.only == listOf(CodeActionKind.RefactorInline)
+      }) {
+        listOf("ordinary", "preferred").map { replacement ->
+          Either.forRight(CodeAction(replacement).apply {
+            kind = CodeActionKind.RefactorInline
+            isPreferred = replacement == "preferred"
+            edit = WorkspaceEdit(mapOf(fileUri to listOf(TextEdit(Range(Position(0, 0), Position(0, 3)), replacement))))
+          })
+        }
+      }
+
+      withContext(Dispatchers.EDT) {
+        UiInterceptors.register(ChooserInterceptor(null, ".*") { choices -> choices.first() })
+        codeInsightFixture.testAction(InlineAction())
+      }
+      serverSession.awaitExpected()
+      codeInsightFixture.checkResult("preferred bar")
+    }
+
     // a server may answer with a bare Command instead of a CodeAction; the kind filter must keep it
     @Test
     fun `inline runs the single returned bare command on the server`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.CODE_ACTION, { it.textDocument.uri == fileUri }) {
@@ -138,7 +170,7 @@ internal class LspInlineTest {
       val otherElement = readAction { otherFile.findElementAt(0)!! }
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.CODE_ACTION, { it.textDocument.uri == fileUri }) {
@@ -170,7 +202,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithoutExtractCapability {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -178,6 +209,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf(CodeActionKind.RefactorInline)
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // the inline action resolves its handler from InlineActionHandler, so an inline-only server needs no Extract provider
@@ -185,7 +217,7 @@ internal class LspInlineTest {
     fun `inline works when the server supports no extract actions`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.CODE_ACTION, { it.textDocument.uri == fileUri }) {
@@ -210,7 +242,7 @@ internal class LspInlineTest {
     @Test
     fun `extract is unavailable when the server supports no extract actions`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
-      configureServerSession(project, virtualFile)
+      fakeLspIntegration.serverSession(virtualFile)
 
       withContext(Dispatchers.EDT) {
         val presentation = codeInsightFixture.testAction(IntroduceVariableAction())
@@ -222,7 +254,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithVariableExtractCapabilityOnly {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -230,6 +261,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf("refactor.extract.variable")
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // each Extract action gates on its own kind, so one supported subtype must not enable the others
@@ -237,7 +269,7 @@ internal class LspInlineTest {
     fun `extract method is unavailable when the server supports extract variable only`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      configureServerSession(project, virtualFile)
+      fakeLspIntegration.serverSession(virtualFile)
 
       withContext(Dispatchers.EDT) {
         val presentation = codeInsightFixture.testAction(ExtractMethodAction())
@@ -250,7 +282,7 @@ internal class LspInlineTest {
     fun `introduce variable works when the server supports extract variable only`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.CODE_ACTION, { it.textDocument.uri == fileUri }) {
@@ -274,7 +306,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithConstantExtractCapabilityOnly {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -282,6 +313,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf("refactor.extract.constant")
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // a server can serve its only scoped-value extraction under `refactor.extract.constant`, so the fallback kind must answer
@@ -289,7 +321,7 @@ internal class LspInlineTest {
     fun `introduce variable falls back to extract constant when the primary kind yields nothing`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(
@@ -324,7 +356,7 @@ internal class LspInlineTest {
     fun `introduce field falls back to extract constant when the primary kind yields nothing`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(
@@ -357,7 +389,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithVariableAndConstantExtractCapabilities {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -365,6 +396,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf("refactor.extract.variable", "refactor.extract.constant")
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // the actions come from the first kind that yields any, so the fallback kind must not mix its actions in
@@ -372,7 +404,7 @@ internal class LspInlineTest {
     fun `introduce variable takes the primary kind and does not request the fallback`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       val variableRequested = serverSession.expectRequest(
@@ -409,7 +441,7 @@ internal class LspInlineTest {
     fun `introduce variable falls back to extract constant when the primary kind yields only disabled actions`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(
@@ -446,7 +478,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithDroppingCustomization {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = DroppingCustomization(),
       configureServerCapabilities = {
@@ -454,6 +485,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf(CodeActionKind.RefactorInline)
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // the refactoring shortcuts respect the plugin's code action filter like the intention popup does
@@ -461,7 +493,7 @@ internal class LspInlineTest {
     fun `inline skips the code actions the customizer drops`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
 
       serverSession.expectRequest(serverSession.CODE_ACTION, { it.textDocument.uri == fileUri }) {
@@ -494,7 +526,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithQuickFixCapabilityOnly {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -502,6 +533,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf(CodeActionKind.QuickFix)
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // a server can add code action kinds with a dynamic registration; the static list must not veto them
@@ -509,7 +541,7 @@ internal class LspInlineTest {
     fun `inline works for a dynamic registration next to a static code action capability`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
       serverSession.sendRequest(serverSession.REGISTER_CAPABILITY) {
         RegistrationParams(listOf(Registration("inline-actions", "textDocument/codeAction", CodeActionRegistrationOptions().apply {
@@ -538,7 +570,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithSimilarlyNamedExtractCapability {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
       configureServerCapabilities = {
@@ -546,6 +577,7 @@ internal class LspInlineTest {
           codeActionKinds = listOf("refactor.extract.variable2")
         })
       },
+      allowUnmatched = allowAutomaticCodeActions,
     )
 
     // `refactor.extract.variable2` is outside the `refactor.extract.variable` subtree, so it must not enable Introduce Variable
@@ -553,7 +585,7 @@ internal class LspInlineTest {
     fun `introduce variable is unavailable for a similarly prefixed capability kind`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
       awaitFileOpenedByLspServer(project, virtualFile)
-      configureServerSession(project, virtualFile)
+      fakeLspIntegration.serverSession(virtualFile)
 
       withContext(Dispatchers.EDT) {
         val presentation = codeInsightFixture.testAction(IntroduceVariableAction())
@@ -565,7 +597,6 @@ internal class LspInlineTest {
 
   @Nested
   inner class WithoutCodeActionCapability {
-    @Suppress("unused")
     private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
       lspCustomization = InlineAndExtractCustomization(),
     )
@@ -574,7 +605,7 @@ internal class LspInlineTest {
     @Test
     fun `inline works for a dynamically registered code action capability`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
       serverSession.sendRequest(serverSession.REGISTER_CAPABILITY) {
         RegistrationParams(listOf(Registration("inline-actions", "textDocument/codeAction", CodeActionRegistrationOptions().apply {
@@ -604,7 +635,7 @@ internal class LspInlineTest {
     @Test
     fun `inline works when an earlier dynamic registration advertises other kinds only`() = timeoutRunBlocking {
       val virtualFile = codeInsightFixture.configureByText("test.txt", "foo bar").virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
       val fileUri = serverSession.fileUri(virtualFile)
       serverSession.sendRequest(serverSession.REGISTER_CAPABILITY) {
         RegistrationParams(listOf(

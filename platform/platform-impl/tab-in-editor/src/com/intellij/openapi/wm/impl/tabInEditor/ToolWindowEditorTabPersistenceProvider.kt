@@ -24,7 +24,7 @@ interface ToolWindowEditorTabPersistenceProvider {
   /**
    * Whether [serialize] can produce state this provider is able to restore [content] from.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun canSerialize(content: Content): Boolean
 
   /**
@@ -32,12 +32,28 @@ interface ToolWindowEditorTabPersistenceProvider {
    *
    * Contract: Only called for a [content] that [canSerialize] accepted.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun serialize(content: Content): Element
 
   /**
    * Recreates the content described by [element], or returns `null` when it cannot be restored.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun deserialize(project: Project, element: Element): Content?
+
+  /**
+   * Filters the [states] of editor tabs that close before [deserialize] restores their content, and returns the states whose tabs
+   * are allowed to close. It can ask the user. Then the platform calls [releasePendingState] for each state of a closed tab.
+   *
+   * **Contract:** all [states] belong to [project] and to the tool window of this provider.
+   */
+  @RequiresEdt
+  fun filterPendingStatesToClose(project: Project, states: List<Element>): List<Element> = states
+
+  /**
+   * Releases what [element] refers to, when its editor tab closes before [deserialize] restores the content.
+   * The platform calls it where it releases the content of a restored tab, also at the project close.
+   */
+  @RequiresEdt
+  fun releasePendingState(project: Project, element: Element) {}
 }

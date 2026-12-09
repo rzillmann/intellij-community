@@ -8,6 +8,8 @@ import com.intellij.openapi.application.smartReadAction
 import com.intellij.openapi.extensions.ExtensionNotApplicableException
 import com.intellij.openapi.extensions.ExtensionPointListener
 import com.intellij.openapi.extensions.PluginDescriptor
+import com.intellij.openapi.extensions.TechnologyFilter
+import com.intellij.openapi.extensions.TechnologyFilterListener
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.AdditionalLibraryRootsListener
 import com.intellij.openapi.roots.ModuleRootEvent
@@ -54,6 +56,11 @@ internal class LibraryDependentToolWindowManager : ProjectActivity {
                              AdditionalLibraryRootsListener { _: String?, _: Collection<VirtualFile?>?, _: Collection<VirtualFile?>?, _: String? ->
                                check(checkRequests.tryEmit(null))
                              })
+        ApplicationManager.getApplication().messageBus.connect(this).subscribe(TechnologyFilter.TOPIC, TechnologyFilterListener { changed ->
+          if (changed == project) {
+            check(checkRequests.tryEmit(null))
+          }
+        })
         LibraryDependentToolWindow.EXTENSION_POINT_NAME.addExtensionPointListener(
           object : ExtensionPointListener<LibraryDependentToolWindow> {
             override fun extensionAdded(extension: LibraryDependentToolWindow, pluginDescriptor: PluginDescriptor) {
@@ -61,7 +68,8 @@ internal class LibraryDependentToolWindowManager : ProjectActivity {
             }
 
             override fun extensionRemoved(extension: LibraryDependentToolWindow, pluginDescriptor: PluginDescriptor) {
-              ToolWindowManager.getInstance(project).getToolWindow(extension.id)?.remove()
+              // only a tool window of this project: a frame guest gets the tool window of the whole frame of its frame owner
+              ToolWindowManager.getInstance(project).getToolWindow(extension.id)?.takeIf { it.project === project }?.remove()
             }
           }, project)
       }
@@ -101,6 +109,10 @@ private suspend fun checkToolWindowStatuses(project: Project, extensionId: Strin
       extensions = extensions.filter { it.id == extensionId }
     }
     val existing = extensions.filterTo(HashSet()) { toolWindow ->
+      // a tool window of a disabled tech is removed, as for a missing library
+      if (!TechnologyFilter.getInstance().isApplicable(toolWindow.pluginDescriptor, project)) {
+        return@filterTo false
+      }
       val helper = toolWindow.librarySearchHelper
       helper != null && helper.isLibraryExists(project)
     }
@@ -121,7 +133,8 @@ private suspend fun checkToolWindowStatuses(project: Project, extensionId: Strin
 private suspend fun applyWindowsState(state: LibraryWindowsState) {
   val toolWindowManager = ToolWindowManager.getInstance(state.project) as ToolWindowManagerImpl
   for (libraryToolWindow in state.extensions) {
-    var toolWindow = toolWindowManager.getToolWindow(libraryToolWindow.id)
+    // only a tool window of this manager: a frame guest gets the tool window of the whole frame of its frame owner
+    val toolWindow = toolWindowManager.getEntry(libraryToolWindow.id)?.toolWindow
     if (state.existing.contains(libraryToolWindow)) {
       if (toolWindow == null) {
         toolWindowManager.initToolWindow(libraryToolWindow, libraryToolWindow.pluginDescriptor)

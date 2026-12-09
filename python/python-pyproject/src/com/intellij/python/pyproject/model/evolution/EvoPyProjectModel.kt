@@ -1,68 +1,75 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.pyproject.model.evolution
 
-import com.jetbrains.python.sdk.add.v2.FileSystemWithEel
-import com.jetbrains.python.errorProcessing.ErrorSink
-import com.intellij.python.sdk.common.evolution.EvoAddNewOptionDto
-import com.intellij.python.sdk.backend.evolution.EvoToolContext
-import com.intellij.python.sdk.backend.PythonInterpreterRegistry
-import com.intellij.platform.util.coroutines.flow.zipWithNext
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
+import com.intellij.openapi.application.UI
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceIfCreated
+import com.intellij.openapi.diagnostic.fileLogger
+import com.intellij.openapi.diagnostic.runAndLogException
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.FileEditorManagerListener.FILE_EDITOR_MANAGER
 import com.intellij.openapi.module.Module
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.psi.PsiElement
-import com.intellij.python.externalIndex.PyExternalFilesIndexService
-import com.intellij.util.concurrency.annotations.RequiresReadLock
-import com.intellij.openapi.project.Project
-import com.intellij.python.sdk.backend.PythonInterpreter
-import com.intellij.openapi.util.io.FileUtil
 import com.intellij.platform.backend.workspace.WorkspaceModel
+import com.intellij.platform.util.coroutines.flow.zipWithNext
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
+import com.intellij.platform.workspace.jps.entities.ExcludeUrlEntity
 import com.intellij.platform.workspace.jps.entities.FacetEntity
 import com.intellij.platform.workspace.jps.entities.InheritedSdkDependency
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ProjectSettingsEntity
+import com.intellij.platform.workspace.jps.entities.SourceRootEntity
 import com.intellij.platform.workspace.storage.VersionedStorageChange
 import com.intellij.platform.workspace.storage.WorkspaceEntity
 import com.intellij.platform.workspace.storage.entities
+import com.intellij.psi.PsiElement
+import com.intellij.python.community.common.sdk.sendPythonAvailableEvent
+import com.intellij.python.externalIndex.PyExternalFilesIndexService
+import com.intellij.python.pyproject.model.internal.pyProject.getPyProjectsWithCurrentStorage
+import com.intellij.python.pyproject.model.internal.pyProject.getPyProjectsWithStorage
 import com.intellij.python.pyproject.model.internal.workspaceBridge.affectsWorkspaceLayout
 import com.intellij.python.pyproject.model.internal.workspaceBridge.getWorkspaceLayout
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.PythonInterpreterKey
+import com.intellij.python.sdk.backend.isInterpreterLibraryFlowEnabled
+import com.intellij.python.sdk.backend.PythonInterpreterRegistry
 import com.intellij.python.sdk.backend.evolution.EvoPyProject
 import com.intellij.python.sdk.backend.evolution.EvoWorkspace
 import com.intellij.python.sdk.common.evolution.EvoPyProjectDto
+import com.intellij.util.concurrency.annotations.RequiresReadLock
+import com.intellij.workspaceModel.ide.legacyBridge.findModuleEntity
 import com.jetbrains.python.project.PyProject
 import com.jetbrains.python.project.PyProject.Companion.getPyProjects
-import com.intellij.python.pyproject.model.internal.pyProject.getPyProjectsWithStorage
-import com.intellij.workspaceModel.ide.legacyBridge.findModuleEntity
+import com.jetbrains.python.project.isMain
 import com.jetbrains.python.project.project
-import java.nio.file.Path
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration.Companion.minutes
-import com.intellij.openapi.diagnostic.fileLogger
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
+import java.nio.file.Path
+import kotlin.time.Duration.Companion.minutes
 
 private val logger = fileLogger()
 
@@ -70,13 +77,20 @@ private val logger = fileLogger()
 private val AWAIT_INTERPRETER_TIMEOUT = 1.minutes
 
 /**
- * The entities [PyProject] is derived from ([com.intellij.python.pyproject.model.internal.pyProject.PyProjectImpl]):
+ * The entities that a [PyProject] comes from, see [com.intellij.python.pyproject.model.internal.pyProject.baseDirOf]:
  * the module (for its type), its facets (for a Python facet on a module of another type) and its content roots (for
  * the base dir). A change to any of them can add, remove or move a `PyProject`, or repoint one at another interpreter,
- * which a module holds among its dependencies; a change to anything else cannot.
+ * which a module holds among its dependencies. The source roots and the exclusions are the other roots of a
+ * `PyProject`, see `com.jetbrains.python.project.sourceRoots`. A change to anything else cannot alter a
+ * snapshot.
  */
-private val PY_PROJECT_ENTITIES: List<Class<out WorkspaceEntity>> =
-  listOf(ModuleEntity::class.java, FacetEntity::class.java, ContentRootEntity::class.java)
+private val PY_PROJECT_ENTITIES: List<Class<out WorkspaceEntity>> = listOf(
+  ModuleEntity::class.java,
+  FacetEntity::class.java,
+  ContentRootEntity::class.java,
+  SourceRootEntity::class.java,
+  ExcludeUrlEntity::class.java,
+)
 
 /**
  * Whether this change can alter anything [EvoPyProjectModel.computeSnapshot] reads: the entities a [PyProject] is
@@ -85,16 +99,13 @@ private val PY_PROJECT_ENTITIES: List<Class<out WorkspaceEntity>> =
  * leaves a stale workspace behind.
  */
 private fun VersionedStorageChange.affectsPyProjects(): Boolean =
-  PY_PROJECT_ENTITIES.any { getChanges(it).isNotEmpty() } || changesInheritedInterpreter() || affectsWorkspaceLayout()
+  PY_PROJECT_ENTITIES.any { getChanges(it).isNotEmpty() } || changesInheritedPythonSdk() || affectsWorkspaceLayout()
 
 /**
- * Whether this change gives a module that inherits its interpreter another one.
- *
- * Such a module has an [InheritedSdkDependency], and [sdkReferenceOf] reads its interpreter from
- * [ProjectSettingsEntity]. Only that field counts, and only while a module inherits it. So a change of any other
- * setting, or a project where no module inherits, publishes no snapshot.
+ * Whether this change makes the project SDK a Python SDK while a module inherits it. The legacy flow then reads that SDK
+ * as the interpreter of the module, see [sdkReferenceOf]. A change of any other setting publishes no snapshot.
  */
-private fun VersionedStorageChange.changesInheritedInterpreter(): Boolean =
+private fun VersionedStorageChange.changesInheritedPythonSdk(): Boolean =
   getChanges(ProjectSettingsEntity::class.java).any { it.oldEntity?.projectSdk != it.newEntity?.projectSdk } &&
   storageAfter.entities<ModuleEntity>().any { module -> module.dependencies.any { it is InheritedSdkDependency } }
 
@@ -137,10 +148,10 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
      */
     val main: EvoPyProject?,
     /**
-     * The SDK names the modules refer to, also names that the SDK table does not hold.
-     * A change of one of these SDKs in the SDK table starts a recompute.
+     * The interpreters the modules refer to, as the owner directory and the ref of each, also those that the registry
+     * does not hold. A change of one of them in the registry starts a recompute.
      */
-    val sdkReferences: Set<String>,
+    val interpreterKeys: Set<PythonInterpreterKey>,
   ) {
     /**
      * Every `PyProject` of this generation, one workspace after another and each workspace's root first.
@@ -153,6 +164,12 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
      * caller that wants one of them by key or by file asks [forKey] or [forFile] instead.
      */
     val evoPyProjects: Sequence<EvoPyProject> get() = workspaces.asSequence().flatMap { it.members }
+
+    /**
+     * The entry of [evoPyProjects] for each module. [forModule] runs for each file that the indexing pushes
+     * properties to, so a scan of [evoPyProjects] per call costs the product of the file count and the project count.
+     */
+    private val byModule: Map<Module, EvoPyProject> = evoPyProjects.associateBy { it.pyProject.residesOnModule }
     /**
      * The target [key] addresses, or `null` when this generation has no such `PyProject` — a key the frontend held
      * across a change that removed it.
@@ -174,9 +191,7 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
      * For a caller that asks about several projects and wants every answer from one generation. A caller that asks
      * about one project calls [getInterpreter] instead.
      */
-    fun forPyProject(pyProject: PyProject): EvoPyProject? =
-      evoPyProjects.firstOrNull { it.pyProject.residesOnModule == pyProject.residesOnModule }
-        ?.takeUnless { it.pyProject.residesOnModule.isDisposed }
+    fun forPyProject(pyProject: PyProject): EvoPyProject? = forModule(pyProject.residesOnModule)
 
     /**
      * The `PyProject` of [file]:
@@ -195,8 +210,12 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
       return main.takeIf { fallsBackToMain }
     }
 
-    private fun forModule(module: Module): EvoPyProject? =
-      evoPyProjects.firstOrNull { it.pyProject.residesOnModule == module }?.takeUnless { module.isDisposed }
+    /** The entry of this generation whose `PyProject` resides on [module], or `null`. A disposed module is rejected. */
+    fun forModule(module: Module): EvoPyProject? = byModule[module]?.takeUnless { module.isDisposed }
+
+    /** The workspace of this generation that has [evoPyProject] as a member, or `null` when no workspace has it. */
+    fun workspaceOf(evoPyProject: EvoPyProject): EvoWorkspace? =
+      workspaces.firstOrNull { workspace -> workspace.members.any { it === evoPyProject } }
 
     /** Every `PyProject`'s own base dir — a workspace member's own, not its root's. Used to exclude sibling projects from env discovery. */
     val baseDirs: Set<Path> = evoPyProjects.mapTo(mutableSetOf()) { it.pyProject.baseDir }
@@ -208,7 +227,7 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
      * find out. Read from the same generation as everything else here, so a caller never mixes two answers.
      *
      * A set, so [PythonInterpreter] equality carries it: two wrappers of one SDK are one interpreter here.
-     * A name that the SDK table does not hold is only in [sdkReferences].
+     * An interpreter that the registry does not hold is only in [interpreterKeys].
      */
     val interpreters: Set<PythonInterpreter> = evoPyProjects.mapNotNullTo(mutableSetOf()) { it.interpreter }
   }
@@ -222,6 +241,9 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
   private val selectionChanges = MutableStateFlow(0)
 
   init {
+    // The migration runs in a coroutine of its own, so a write of it that waits stops no pass of this model.
+    PySdkReferenceMigration.getInstance(project)
+
     scope.launch {
       // Compute up front, then on every workspace-model change that can alter the PyProject set. Conflated: a
       // recomputation reads the whole model from scratch, so an intermediate generation is worth nothing.
@@ -234,12 +256,22 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
         .collect {
           val snapshot = computeSnapshot()
           state.value = snapshot
+          // The writes come after the publish, and from this coroutine. A write from inside the pass waits for the write
+          // lock, and a caller under a modal progress that waits for this snapshot holds that lock. Each write reports
+          // itself, so the next pass reads the result. A failed write is logged, and the model follows the next change.
+          logger.runAndLogException { writeDerivedEntities(snapshot) }
           // An inspection can have read the previous snapshot. Run it again on the new one. A project without Python
-          // projects has nothing that reads it.
+          // projects has nothing that reads it. A daemon that does not exist yet has run nothing, and creating it here
+          // can register it on a project that is already closed.
           if (snapshot.workspaces.isNotEmpty()) {
-            DaemonCodeAnalyzer.getInstance(project).restart("Python project structure changed")
+            logger.runAndLogException { project.serviceIfCreated<DaemonCodeAnalyzer>()?.restart("Python project structure changed") }
           }
         }
+    }
+
+    scope.launch {
+      // The client shows the Python tool windows only for a project with an interpreter, see `SdkAwareToolWindowFactory`.
+      snapshotFlow().collect { sendPythonAvailableEvent(project, it.interpreters.isNotEmpty()) }
     }
 
     project.messageBus.connect(scope).subscribe(FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
@@ -295,42 +327,64 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
    */
   val interpreter: StateFlow<PythonInterpreter?> get() = interpreterState.asStateFlow()
 
-  private fun selectedFile(): VirtualFile? = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+  private suspend fun selectedFile(): VirtualFile? = withContext(Dispatchers.UI) {
+    FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+  }
 
   /**
-   * An event for each change of [PythonInterpreterRegistry] that adds, removes or renames an SDK named in
-   * [Snapshot.sdkReferences]. The project event log does not report interpreters. A change before the first snapshot is
-   * ignored.
+   * An event for each change of [PythonInterpreterRegistry] that adds or removes an interpreter in
+   * [Snapshot.interpreterKeys]. The project event log does not report interpreters. A change before the first snapshot is
+   * ignored. The legacy flow lets the SDK table decide, so there each change of the registry is an event.
    */
-  private fun interpreterChanges(): Flow<Unit> =
-    PythonInterpreterRegistry.getInstance(project).moduleSdkNamesFlow
+  private fun interpreterChanges(): Flow<Unit> {
+    val libraryFlow = isInterpreterLibraryFlowEnabled()
+    return PythonInterpreterRegistry.getInstance(project).keysFlow
       .zipWithNext()
       .filter { (before, after) ->
-        val references = state.value?.sdkReferences ?: return@filter false
-        references.any { name -> (name in before) != (name in after) }
+        val snapshot = state.value ?: return@filter false
+        !libraryFlow || snapshot.interpreterKeys.any { key -> (key in before) != (key in after) }
       }
       .map { }
+  }
 
   /**
-   * The interpreter whose SDK a module names [name], or `null`. The module stores the interpreter of its [PyProject], so
-   * the reference alone decides. A member of a tool workspace names the interpreter of the workspace root.
+   * Builds the interpreter libraries of [snapshot], see [PyInterpreterLibrarySync]. It gives a record to each interpreter
+   * that an entry names and the store does not hold, see [PythonInterpreterRegistry.ensureRecord]. The SDK references
+   * of an older build are not migrated here, see [PySdkReferenceMigration].
    */
-  private suspend fun findPythonInterpreter(name: String): PythonInterpreter? =
-    PythonInterpreterRegistry.getInstance(project).findByModuleSdkName(name)
+  private suspend fun writeDerivedEntities(snapshot: Snapshot) {
+    if (isInterpreterLibraryFlowEnabled()) {
+      // An entry needs no record to name its interpreter, such as after a fresh checkout. The stored record makes the
+      // registry build the interpreter, and the change of the registry starts the next pass.
+      val registry = PythonInterpreterRegistry.getInstance(project)
+      snapshot.interpreterKeys.forEach(registry::ensureRecord)
+    }
+    PyInterpreterLibrarySync.getInstance(project).sync(snapshot.evoPyProjects)
+  }
 
   private suspend fun computeSnapshot(): Snapshot {
-    // Read all module data from this one storage. It does not change, so a module removal cannot break the pass.
-    val (sources, storage) = project.getPyProjectsWithStorage()
+    // Read all module data from this one storage. It does not change, so a module removal cannot break the pass. It
+    // does not wait for the JPS model, so a reader gets a snapshot while the project opens, also under a modal dialog
+    // that holds the synchronization back (PY-93821). The synchronization changes the workspace model, so the next pass
+    // reads its result.
+    val (sources, storage) = project.getPyProjectsWithCurrentStorage()
     val layouts = sources.associate { it.residesOnModule to it.residesOnModule.getWorkspaceLayout(storage) }
     val references = sources.associate { pyProject ->
-      pyProject.residesOnModule to pyProject.residesOnModule.findModuleEntity(storage)?.let { sdkReferenceOf(it, storage) }
+      pyProject.residesOnModule to pyProject.residesOnModule.findModuleEntity(storage)?.let { project.storedInterpreterReferenceOf(it, storage) }
     }
-    val interpreters = references.mapValues { (_, name) -> name?.let { findPythonInterpreter(it) } }
-    val sdkReferences = references.values.filterNotNullTo(mutableSetOf())
+    val registry = PythonInterpreterRegistry.getInstance(project)
+    val interpreters = references.mapValues { (_, reference) -> reference?.let { registry.find(it) } }
+    val interpreterKeys = references.values.filterIsInstance<StoredInterpreterReference.Library>().mapTo(mutableSetOf()) { it.key }
 
     // Every project first, indexed by its module: a project states nothing about a workspace, and a workspace is built
     // from the projects it owns, so this pass has to come first.
-    val projectsByModule = sources.associate { it.residesOnModule to EvoPyProject(it, interpreters[it.residesOnModule]) }
+    val projectsByModule = sources.associate { pyProject ->
+      val entryKey = when (val reference = references[pyProject.residesOnModule]) {
+        is StoredInterpreterReference.Library -> reference.key
+        is StoredInterpreterReference.SdkName, null -> null
+      }
+      pyProject.residesOnModule to EvoPyProject(pyProject, interpreters[pyProject.residesOnModule], entryKey)
+    }
 
     /**
      * The module that identifies the workspace [module] belongs to: its workspace root, or itself when it is in no
@@ -356,11 +410,9 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
       return EvoWorkspace(root, members)
     }
 
-    // Same spelling as the keys, so "is this the main one" is a comparison of like with like.
-    val mainKey = project.basePath?.let { FileUtil.toSystemIndependentName(it) }
     // One workspace per group, built where its first member appears, so the order follows the project model.
     val workspaces = sources.map { it.residesOnModule }.distinctBy(::workspaceKeyOf).map(::workspaceOf)
-    return Snapshot(workspaces, projectsByModule.values.firstOrNull { it.key == mainKey }, sdkReferences)
+    return Snapshot(workspaces, projectsByModule.values.firstOrNull { it.pyProject.isMain }, interpreterKeys)
   }
 
   /**
@@ -370,14 +422,29 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
    * only when the workspace model reports the write, and that report arrives later. So without this wait, a caller
    * that reads the snapshot right after such a function still sees the interpreter from before the write.
    *
-   * Returns at once when the current snapshot already agrees. Gives up after [AWAIT_INTERPRETER_TIMEOUT] and reports an
-   * error, so a snapshot that never agrees cannot block the caller forever.
+   * Returns the snapshot that agrees, so the caller reads the interpreters from the snapshot it waited for and not from a
+   * later one. Returns at once when the current snapshot already agrees. Gives up after [AWAIT_INTERPRETER_TIMEOUT],
+   * reports an error and returns `null`, so a snapshot that never agrees cannot block the caller forever.
+   *
+   * An entry names an interpreter that the registry builds from its record, and a record written a moment ago is not in
+   * the registry yet. The expected interpreter of an entry therefore comes from the computation that read the record,
+   * see [PythonInterpreterRegistry.findEnsuringRecord], and never from an older list that answers `null`.
    */
-  suspend fun awaitInterpreterOf(pyProjects: Collection<PyProject>) {
+  suspend fun awaitInterpreterOf(pyProjects: Collection<PyProject>): Snapshot? {
+    // A test can still write an SDK to a module. Replace it first, so the expected interpreter is the one it names. The
+    // read of the storage below waits for the synchronization with the JPS model too.
+    if (isInterpreterLibraryFlowEnabled()) {
+      PySdkReferenceMigration.getInstance(project).migrateNow()
+    }
     // The interpreter each module refers to now, read the same way as the snapshot reads it.
     val (_, storage) = project.getPyProjectsWithStorage()
+    val registry = PythonInterpreterRegistry.getInstance(project)
     val expected = pyProjects.associateWith { pyProject ->
-      pyProject.residesOnModule.findModuleEntity(storage)?.let { sdkReferenceOf(it, storage) }?.let { findPythonInterpreter(it) }
+      when (val reference = pyProject.residesOnModule.findModuleEntity(storage)?.let { project.storedInterpreterReferenceOf(it, storage) }) {
+        is StoredInterpreterReference.Library -> registry.findEnsuringRecord(reference.key)
+        is StoredInterpreterReference.SdkName -> registry.find(reference)
+        null -> null
+      }
     }
     val agreed = withTimeoutOrNull(AWAIT_INTERPRETER_TIMEOUT) {
       snapshotFlow().first { snapshot ->
@@ -386,7 +453,12 @@ class EvoPyProjectModel(private val project: Project, scope: CoroutineScope) {
     }
     if (agreed == null) {
       logger.error("The snapshot does not state the interpreters after $AWAIT_INTERPRETER_TIMEOUT: $expected")
+      return null
     }
+    // The snapshot coroutine builds the libraries after it publishes. Build them here too, so a caller that resolves
+    // next finds the roots. It runs in the context of the caller, so a modal progress of the caller does not block it.
+    PyInterpreterLibrarySync.getInstance(project).sync(agreed.evoPyProjects)
+    return agreed
   }
 
   /** For tests: suspends until the snapshot holds the current SDK of every Python module. Call it before highlighting. */
@@ -469,6 +541,14 @@ fun Project.currentPythonInterpreter(): PythonInterpreter? = EvoPyProjectModel.g
 suspend fun Project.pythonProjectBaseDirs(): Set<Path> = EvoPyProjectModel.getInstance(this).snapshot().baseDirs
 
 /**
+ * The Python project that resides on [this] module, by [EvoPyProjectModel.Snapshot.forModule]. `null` before the first
+ * snapshot and for a module that is not Python. For code that cannot suspend and gets a module from the platform, such
+ * as an action `update` or a configurable. A caller that can suspend calls [PyProject.getInterpreter] instead.
+ */
+@ApiStatus.Internal
+fun Module.findEvoPyProjectIfReady(): EvoPyProject? = EvoPyProjectModel.getInstance(project).snapshotOrNull()?.forModule(this)
+
+/**
  * The Python project of [this] element, by [EvoPyProjectModel.Snapshot.forFile]. `null` before the first snapshot.
  * For code that cannot suspend, such as an inspection. Each new snapshot restarts the analysis.
  */
@@ -501,20 +581,10 @@ suspend fun PyProject.getInterpreter(): PythonInterpreter? =
   EvoPyProjectModel.getInstance(project).snapshot().forPyProject(this)?.interpreter
 
 /**
- * The context a tool-owned operation on this project runs in: the entry of this project and its workspace, from the
- * current [EvoPyProjectModel.Snapshot], on [fileSystem]. `null` when the snapshot does not hold this project.
- *
- * The widget and the Add dialog build their context here, so a tool acts on one workspace whichever surface asks.
- * [systemPythons] lists the Pythons a new environment can be built on, see [EvoToolContext.systemPythonOptions].
+ * [getInterpreter] without the wait. `null` before the first snapshot. For code that cannot suspend and holds a
+ * [PyProject], such as an action `update` or an inspection.
  */
 @ApiStatus.Internal
-suspend fun PyProject.evoToolContext(
-  fileSystem: FileSystemWithEel,
-  errorSink: ErrorSink = ErrorSink(),
-  systemPythons: suspend (String?) -> List<EvoAddNewOptionDto>,
-): EvoToolContext? {
-  val snapshot = EvoPyProjectModel.getInstance(project).snapshot()
-  val evoPyProject = snapshot.forPyProject(this) ?: return null
-  val workspace = snapshot.workspaces.firstOrNull { w -> w.members.any { it === evoPyProject } } ?: return null
-  return EvoToolContext(workspace, evoPyProject, fileSystem, errorSink, systemPythons)
-}
+fun PyProject.getInterpreterIfReady(): PythonInterpreter? =
+  EvoPyProjectModel.getInstance(project).snapshotOrNull()?.forPyProject(this)?.interpreter
+

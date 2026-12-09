@@ -392,6 +392,19 @@ class NetCommandFactoryJson(NetCommandFactory):
         ]
     )
 
+    def _get_hit_breakpoint_ids(self, py_db, info, stop_reason):
+        if stop_reason not in ("breakpoint", "function breakpoint"):
+            return None
+
+        hit_breakpoint_ids = info.hit_breakpoint_ids
+        if not hit_breakpoint_ids:
+            return None
+
+        if stop_reason == "breakpoint" and any(py_db.has_breakpoint_id_collision(bp_id) for bp_id in hit_breakpoint_ids):
+            return None
+
+        return hit_breakpoint_ids
+
     @overrides(NetCommandFactory.make_thread_suspend_single_notification)
     def make_thread_suspend_single_notification(self, py_db, thread_id, thread, stop_reason):
         exc_desc = None
@@ -434,6 +447,7 @@ class NetCommandFactoryJson(NetCommandFactory):
             text=exc_name,
             allThreadsStopped=True,
             preserveFocusHint=preserve_focus_hint,
+            hitBreakpointIds=self._get_hit_breakpoint_ids(py_db, info, stop_reason),
         )
         event = pydevd_schema.StoppedEvent(body)
         return NetCommand(CMD_THREAD_SUSPEND_SINGLE_NOTIFICATION, 0, event, is_json=True)
@@ -526,6 +540,7 @@ class NetCommandFactoryJson(NetCommandFactory):
             text=exc_name,
             allThreadsStopped=False,
             preserveFocusHint=preserve_focus_hint,
+            hitBreakpointIds=self._get_hit_breakpoint_ids(py_db, info, stop_reason),
         )
         event = pydevd_schema.StoppedEvent(body)
         return NetCommand(CMD_THREAD_SUSPEND, 0, event, is_json=True)
@@ -601,6 +616,11 @@ This may mean a number of things:
         except Exception as e:
             err_response = pydevd_schema.GetTableResponse(request_seq=seq, success=False, body={})
             return NetCommand(CMD_RETURN, 0, err_response, is_json=True)
+
+    @overrides(NetCommandFactory.make_request_error_message)
+    def make_request_error_message(self, seq, command, text):
+        response = pydevd_schema.Response(request_seq=seq, success=False, command=command, body={}, message=text)
+        return NetCommand(CMD_RETURN, 0, response, is_json=True)
 
     def make_get_table_image_message(self, seq, res, int_cmd):
         try:

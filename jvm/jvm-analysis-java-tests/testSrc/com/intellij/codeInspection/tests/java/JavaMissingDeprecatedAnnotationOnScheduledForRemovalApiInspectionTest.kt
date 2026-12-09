@@ -1,16 +1,24 @@
 package com.intellij.codeInspection.tests.java
 
 import com.intellij.jvm.analysis.JavaJvmAnalysisTestUtil
-import com.intellij.jvm.analysis.internal.testFramework.MissingDeprecatedAnnotationOnScheduledForRemovalApiInspectionTestBase
+import com.intellij.jvm.analysis.internal.testFramework.missingDeprecatedAnnotationOnScheduledForRemovalApiInspectionFixture
+import com.intellij.jvm.analysis.internal.testFramework.missingDeprecatedAnnotationOnScheduledForRemovalApiProjectFixture
 import com.intellij.testFramework.TestDataPath
+import com.intellij.testFramework.junit5.TestApplication
+import org.junit.jupiter.api.Test
 
 private const val inspectionPath = "/codeInspection/missingDeprecatedAnnotationOnScheduledForRemovalApi"
 
 @TestDataPath("\$CONTENT_ROOT/testData$inspectionPath")
-class JavaMissingDeprecatedAnnotationOnScheduledForRemovalApiInspectionTest : MissingDeprecatedAnnotationOnScheduledForRemovalApiInspectionTestBase() {
-  override fun getBasePath() = JavaJvmAnalysisTestUtil.TEST_DATA_PROJECT_RELATIVE_BASE_PATH + inspectionPath
+@TestApplication
+class JavaMissingDeprecatedAnnotationOnScheduledForRemovalApiInspectionTest {
+  companion object {
+    private val projectFixture = missingDeprecatedAnnotationOnScheduledForRemovalApiProjectFixture()
+  }
 
+  private val myFixture by missingDeprecatedAnnotationOnScheduledForRemovalApiInspectionFixture(projectFixture, JavaJvmAnalysisTestUtil.testDataPath + inspectionPath)
 
+  @Test
   fun `test missing @Deprecated on @ScheduledForRemoval APIs`() {
     myFixture.testHighlighting("missingDeprecatedAnnotations.java")
   }

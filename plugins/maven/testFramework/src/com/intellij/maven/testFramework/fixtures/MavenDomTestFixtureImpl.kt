@@ -40,6 +40,8 @@ internal class MavenDomTestFixtureImpl internal constructor(
   override val modelVersion: String = MavenConstants.MODEL_VERSION_4_0_0,
   private val skipPluginResolution: Boolean = true,
   override val indices: MavenDomTestFixtureIndices? = null,
+  private val cleanLocalRepository: Path? = null,
+  private val withJdkSources: Boolean = true,
 ) : MavenDomTestFixture {
   override lateinit var disposable: Disposable
   private lateinit var jdkFixture: MavenProjectJDKTestFixture
@@ -98,7 +100,7 @@ internal class MavenDomTestFixtureImpl internal constructor(
 
     // The Maven server process needs a real JDK to start.
     VfsRootAccess.allowRootAccess(disposable, IdeaTestUtil.requireRealJdkHome())
-    jdkFixture = MavenProjectJDKTestFixture(project, JDK_NAME)
+    jdkFixture = MavenProjectJDKTestFixture(project, JDK_NAME, withSources = withJdkSources)
     edtWriteAction { jdkFixture.setUp() }
 
     // Plugin resolution is slow and hits the network; skip it for offline sync unless a test opts in.
@@ -120,6 +122,10 @@ internal class MavenDomTestFixtureImpl internal constructor(
     Files.writeString(settingsXml, CACHE_REDIRECTOR_SETTINGS)
     projectsManager.generalSettings.setUserSettingsFile(settingsXml.toString())
     MavenSettingsCache.getInstance(project).reload()
+
+    if (cleanLocalRepository != null) {
+      repositoryPath = cleanLocalRepository
+    }
 
     if (null != indices) {
       indicesFixture = MavenIndicesTestFixture(dir, project, disposable, indices.localRepoDir, *indices.extraRepoDirs.toTypedArray())
@@ -174,7 +180,7 @@ internal class MavenDomTestFixtureImpl internal constructor(
         <mirrors>
           <mirror>
             <id>central-mirror</id>
-            <url>https://cache-redirector.jetbrains.com/repo1.maven.org/maven2</url>
+            <url>https://cache-redirector.jetbrains.com/maven-central</url>
             <mirrorOf>central</mirrorOf>
           </mirror>
         </mirrors>

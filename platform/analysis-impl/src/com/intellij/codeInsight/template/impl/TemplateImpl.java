@@ -11,6 +11,8 @@ import com.intellij.codeInsight.template.TextResult;
 import com.intellij.modcommand.ModCommand;
 import com.intellij.modcommand.ModPsiUpdater;
 import com.intellij.modcommand.ModTemplateBuilder;
+import com.intellij.openapi.diagnostic.ControlFlowException;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.RangeMarker;
@@ -43,12 +45,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 public class TemplateImpl extends TemplateBase implements SchemeElement {
+  private static final Logger LOG = Logger.getInstance(TemplateImpl.class);
+
   private @NlsSafe String myKey;
   private @NlsContexts.DetailedDescription String myDescription;
+  private volatile @Nullable Supplier<@NlsContexts.DetailedDescription String> myDescriptionSupplier;
   private String myGroupName;
   private char myShortcutChar = TemplateConstants.DEFAULT_CHAR;
   private final List<Variable> myVariables = new SmartList<>();
@@ -64,7 +71,7 @@ public class TemplateImpl extends TemplateBase implements SchemeElement {
     if (isToReformat != template.isToReformat) return false;
     if (isToShortenLongNames != template.isToShortenLongNames) return false;
     if (myShortcutChar != template.myShortcutChar) return false;
-    return Objects.equals(myDescription, template.myDescription) &&
+    return Objects.equals(getDescription(), template.getDescription()) &&
            Objects.equals(myGroupName, template.myGroupName) &&
            Objects.equals(myKey, template.myKey) &&
            string().equals(template.string()) &&
@@ -204,7 +211,9 @@ public class TemplateImpl extends TemplateBase implements SchemeElement {
     setTemplateText(another.templateText());
     myGroupName = another.myGroupName;
     myId = another.myId;
+    Supplier<@NlsContexts.DetailedDescription String> descriptionSupplier = another.myDescriptionSupplier;
     myDescription = another.myDescription;
+    myDescriptionSupplier = descriptionSupplier;
     myShortcutChar = another.myShortcutChar;
     isToReformat = another.isToReformat;
     isToShortenLongNames = another.isToShortenLongNames;
@@ -327,14 +336,42 @@ public class TemplateImpl extends TemplateBase implements SchemeElement {
 
   @Override
   public @NlsContexts.DetailedDescription String getDescription() {
+    Supplier<@NlsContexts.DetailedDescription String> supplier = myDescriptionSupplier;
+    if (supplier != null) {
+      resolveDescription(supplier);
+    }
     return myDescription;
   }
 
-  public void setDescription(@NlsContexts.DetailedDescription @Nullable String value) {
-    value = StringUtil.notNullize(value).trim();
-    if (!StringUtil.equals(value, myDescription)) {
-      myDescription = value;
+  private void resolveDescription(@NotNull Supplier<@NlsContexts.DetailedDescription String> supplier) {
+    try {
+      setDescription(supplier.get());
     }
+    catch (Throwable e) {
+      if (e instanceof ControlFlowException || e instanceof CancellationException) {
+        throw e;
+      }
+      setDescription(null);
+      if (e instanceof Error) {
+        throw e;
+      }
+      LOG.warn("Cannot read the description of template " + myKey + " in group " + myGroupName, e);
+    }
+  }
+
+  public void setDescription(@NlsContexts.DetailedDescription @Nullable String value) {
+    myDescription = StringUtil.notNullize(value).trim();
+    myDescriptionSupplier = null;
+  }
+
+  /**
+   * Sets a description that {@code supplier} computes on the first call of {@link #getDescription()}.
+   * Use it when the description comes from a resource bundle, so that the bundle loads only when some code reads the description.
+   */
+  @ApiStatus.Internal
+  public void setLazyDescription(@NotNull Supplier<@NlsContexts.DetailedDescription String> supplier) {
+    myDescription = null;
+    myDescriptionSupplier = supplier;
   }
 
   public char getShortcutChar() {
@@ -520,8 +557,10 @@ public class TemplateImpl extends TemplateBase implements SchemeElement {
   }
 
   /**
-   * Wraps an expression so that when its {@link Expression#calculateResult} returns {@code null},
-   * the default-value expression is tried as a fallback.
+   * Wraps an expression so that when its {@link Expression#calculateResult} returns {@code null} or empty text,
+   * the default-value expression is tried as a fallback; a default without text keeps the original result.
+   * An empty expression string parses to {@code ConstantNode("")}, so a variable with only a default value
+   * (e.g. {@code expression="" defaultValue="\"i\""}) gets its default this way.
    * <p>
    * This mirrors the fallback logic that {@code TemplateState.recalcSegment()} already applies
    * for the interactive template session — the ModCommand/preview path needs the same behaviour.
@@ -532,7 +571,29 @@ public class TemplateImpl extends TemplateBase implements SchemeElement {
       @Override
       public @Nullable Result calculateResult(ExpressionContext context) {
         Result result = expression.calculateResult(context);
-        return result != null ? result : defaultValue.calculateResult(context);
+        PsiElement element = context.getPsiElementAtStartOffset();
+        if (!isNullOrEmpty(result, element)) return result;
+        // An empty default (`ConstantNode("")`) must not replace a result without text, e.g. the `InvokeActionResult` of `complete()`.
+        Result defaultResult = defaultValue.calculateResult(context);
+        return isNullOrEmpty(defaultResult, element) ? result : defaultResult;
+      }
+
+      /**
+       * A {@code null} quick result keeps the current text, so the default value does not replace it.
+       */
+      @Override
+      public @Nullable Result calculateQuickResult(ExpressionContext context) {
+        Result result = expression.calculateQuickResult(context);
+        if (result == null) return null;
+        PsiElement element = context.getPsiElementAtStartOffset();
+        if (!isNullOrEmpty(result, element)) return result;
+        Result defaultResult = defaultValue.calculateQuickResult(context);
+        return isNullOrEmpty(defaultResult, element) ? result : defaultResult;
+      }
+
+      @Override
+      public boolean requiresCommittedPSI() {
+        return expression.requiresCommittedPSI() || defaultValue.requiresCommittedPSI();
       }
 
       @Override
@@ -545,6 +606,10 @@ public class TemplateImpl extends TemplateBase implements SchemeElement {
         return expression.getLookupFocusDegree();
       }
     };
+  }
+
+  private static boolean isNullOrEmpty(@Nullable Result result, @Nullable PsiElement element) {
+    return result == null || result.equalsToText("", element);
   }
 
   private static @Nullable RangeMarker resolveEndMarker(

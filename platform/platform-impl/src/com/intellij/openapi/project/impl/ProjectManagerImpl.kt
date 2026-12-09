@@ -26,6 +26,8 @@ import com.intellij.ide.RecentProjectsManagerBase
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.cancelAndJoinBlocking
 import com.intellij.ide.cancelAndTryJoin
+import com.intellij.ide.frameInfo
+import com.intellij.ide.frameOwner
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.impl.runUnderModalProgressIfIsEdt
@@ -34,10 +36,14 @@ import com.intellij.ide.lightEdit.LightEditCompatible
 import com.intellij.ide.lightEdit.LightEditService
 import com.intellij.ide.lightEdit.LightEditUtil
 import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.ide.recentProjectMetaInfo
 import com.intellij.ide.startup.impl.StartupManagerImpl
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.trustedProjects.TrustedProjectsDialog.confirmOpeningOrLinkingUntrustedProject
 import com.intellij.ide.welcomeScreen.WelcomeUtils
+import com.intellij.internal.statistic.collectors.fus.ProjectlessData
+import com.intellij.internal.statistic.collectors.fus.ProjectlessLifecycleCollector
+import com.intellij.internal.statistic.eventLog.events.EventPair
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationType
 import com.intellij.notification.NotificationsManager
@@ -73,6 +79,7 @@ import com.intellij.openapi.progress.impl.CoreProgressManager
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectBundle
+import com.intellij.openapi.project.ProjectCloseConfirmationChecker
 import com.intellij.openapi.project.ProjectCloseHandler
 import com.intellij.openapi.project.ProjectCloseListener
 import com.intellij.openapi.project.ProjectCoreUtil
@@ -101,7 +108,12 @@ import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.WindowManagerEx
 import com.intellij.openapi.wm.ex.isBackgroundActivitiesSuppressed
+import com.intellij.openapi.wm.impl.IdeFrameGuests
+import com.intellij.openapi.wm.impl.WindowManagerImpl
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
+import com.intellij.openapi.workspace.impl.ProjectWorkspaceComponentManager
+import com.intellij.openapi.workspace.impl.ProjectWorkspaceManagerImpl
+import com.intellij.openapi.workspace.workspace
 import com.intellij.platform.PROJECT_NEWLY_CREATED
 import com.intellij.platform.PROJECT_NEWLY_OPENED
 import com.intellij.platform.PlatformProjectOpenProcessor
@@ -116,10 +128,10 @@ import com.intellij.platform.eel.EelUnavailableException
 import com.intellij.platform.eel.fs.EelFileUtils
 import com.intellij.platform.eel.provider.EelInitialization
 import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.platform.ide.core.customization.ProjectLifecycleUiCustomization
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer
 import com.intellij.platform.isLoadedFromCacheButHasNoModules
 import com.intellij.platform.isProjectOpenWithoutModule
-import com.intellij.platform.project.ProjectEntitiesStorage
 import com.intellij.platform.workspace.jps.JpsMetrics
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
 import com.intellij.projectImport.ProjectAttachProcessor
@@ -136,7 +148,6 @@ import com.intellij.util.runSuppressing
 import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
 import com.intellij.workspaceModel.ide.impl.jpsMetrics
-import com.intellij.workspaceModel.ide.registerProjectRoot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -270,23 +281,35 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     Disposer.dispose(defaultProject)
   }
 
-  override fun loadProject(path: Path): Project = loadProject(path = path, preloadServices = true)
+  override fun loadProject(path: Path, beforeInit: ((Project) -> Unit)?): Project =
+    loadProject(path = path, preloadServices = true, beforeInit = beforeInit)
 
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
-  fun loadProject(path: Path, preloadServices: Boolean): Project {
+  fun loadProject(path: Path, preloadServices: Boolean, beforeInit: ((Project) -> Unit)? = null): Project {
     @Suppress("DEPRECATION")
     val modalityState = CoreProgressManager.getCurrentThreadProgressModality()
     return runBlockingCancellable {
-      withContext(modalityState.asContextElement() + ClientId.localId.asContextElement()) {
-        prepareProject(
-          projectIdentityFile = path,
-          projectName = null,
-          beforeInit = null,
-          projectInitHelper = null,
-          runConversionBeforeOpen = false,
-          preloadServices = preloadServices,
-        )
+      // On the calling thread of `runBlockingCancellable`, the concurrent module loading would load one module at a time.
+      withContext(modalityState.asContextElement() + Dispatchers.Default) {
+        loadProjectAsync(path = path, preloadServices = preloadServices, beforeInit = beforeInit)
       }
+    }
+  }
+
+  final override suspend fun loadProjectAsync(path: Path, beforeInit: ((Project) -> Unit)?): Project =
+    loadProjectAsync(path = path, preloadServices = true, beforeInit = beforeInit)
+
+  private suspend fun loadProjectAsync(path: Path, preloadServices: Boolean, beforeInit: ((Project) -> Unit)?): Project {
+    return withContext(ClientId.localId.asContextElement()) {
+      prepareProject(
+        projectIdentityFile = path,
+        projectName = null,
+        beforeInit = beforeInit,
+        frameOwner = null,
+        projectInitHelper = null,
+        runConversionBeforeOpen = false,
+        preloadServices = preloadServices,
+      )
     }
   }
 
@@ -401,7 +424,9 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   override fun prepareProjectsForExit(checkCanClose: Boolean): PreparedProjectCloseBatch? {
     ThreadingAssertions.assertWriteIntentReadAccess()
     check(!ApplicationManager.getApplication().isWriteAccessAllowed)
+    // a frame guest closes before the owner of its frame, so an owner never releases a frame that still shows a guest
     val projects = (openProjects.toList() + listOfNotNull(LightEditUtil.getProjectIfCreated())).distinct()
+      .sortedBy { if (IdeFrameGuests.isFrameGuest(it)) 0 else 1 }
     // a light project is closed by `closeProject` without a save, so it has no veto and no preparation
     val heavyProjects = projects.filter { !it.isDisposed && !isLight(it) }
     if (checkCanClose && !heavyProjects.all { canClose(it) }) {
@@ -464,7 +489,8 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       projectImpl.setTemporarilyDisposed(false)
     }
     else if (!isProjectOpened(project) && !LightEdit.owns(project)) {
-      if (dispose) {
+      // a project that is disposed already is closed already
+      if (dispose && !project.isDisposed) {
         if (project is ComponentManagerEx) {
           project.stopServicePreloading()
         }
@@ -479,7 +505,8 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       return true
     }
 
-    if (checkCanClose && !canClose(project)) {
+    val guests = frameGuestsToCloseWith(project)
+    if (checkCanClose && !canCloseWithGuests(project, guests)) {
       return false
     }
 
@@ -500,9 +527,58 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
         return@withDisabledAutoSaveBlocking false
       }
 
+      // the owner is sure to close now, so a guest never closes for an owner that stays open
+      if (!closeFrameGuests(owner = project, askedGuests = guests, saveProject = saveProject, checkCanClose = checkCanClose)) {
+        return@withDisabledAutoSaveBlocking false
+      }
+
       closePreparedProject(project, dispose, projectCloseStartedMs, projectSaveSettingsDurationMs)
       true
     }
+  }
+
+  /**
+   * The open frame guests of [project] that its close asks for a veto. They close with [project], before it, so no guest
+   * stays open with a released frame, see [closeFrameGuests]. A guest whose open is in progress is not asked: its open ends
+   * as cancelled when [project] closes. An exit closes every project itself, the guests before the owners, see
+   * [prepareProjectsForExit].
+   */
+  private fun frameGuestsToCloseWith(project: Project): List<Project> {
+    if (ApplicationManagerEx.getApplicationEx().isExitInProgress) return emptyList()
+    return IdeFrameGuests.frameGuestsOf(project).filter { !it.isDisposed && it.frameGuestOpening == null }
+  }
+
+  /**
+   * Asks the close handlers of [project] and of each open guest in [guests] once, before any of them closes.
+   * A guest that is still opening is not asked, as any project that is not open. A guest whose owner asked already is not asked again.
+   */
+  private fun canCloseWithGuests(project: Project, guests: List<Project>): Boolean {
+    if (project.getUserData(FRAME_GUEST_CLOSE_ASKED_KEY) == true) return true
+    return canClose(project) && guests.all { !isProjectOpened(it) || canClose(it) }
+  }
+
+  /**
+   * Closes the frame guests of [owner] one by one, at the point of no return of its close: [owner] saved and confirmed its
+   * close, so no guest closes for an owner that stays open. A guest whose open is in progress is not closed here: its
+   * allocator ends the open as cancelled, see [FrameGuestOpening.endForOwnerClose], and the open closes the guest on its own.
+   * A guest that finished its open after the veto check is not in [askedGuests], and its own close asks it.
+   * A guest that stays open stops the close, and the guests closed before it stay closed.
+   */
+  private fun closeFrameGuests(owner: Project, askedGuests: List<Project>, saveProject: Boolean, checkCanClose: Boolean): Boolean {
+    if (ApplicationManagerEx.getApplicationEx().isExitInProgress) return true
+    for (guest in IdeFrameGuests.frameGuestsOf(owner)) {
+      if (guest.isDisposed || guest.frameGuestOpening?.endForOwnerClose() == true) continue
+      val asked = guest in askedGuests
+      if (asked) guest.putUserData(FRAME_GUEST_CLOSE_ASKED_KEY, true)
+      val closed = try {
+        closeProject(project = guest, saveProject = saveProject, dispose = true, checkCanClose = checkCanClose)
+      }
+      finally {
+        if (asked) guest.putUserData(FRAME_GUEST_CLOSE_ASKED_KEY, null)
+      }
+      if (!closed) return false
+    }
+    return true
   }
 
   private fun prepareProjectClose(project: Project) {
@@ -520,6 +596,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     projectSaveSettingsDurationMs: Long,
   ) {
     val app = ApplicationManager.getApplication()
+    val projectless = ProjectlessData.forProject(project)
     // the caller's thread context can carry a job of this project's scope; the scope cancellation below must not cancel the close
     Cancellation.withNonCancelableSection().use {
       val projectClosingDurationMs = measureTimeMillis {
@@ -546,7 +623,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
             project.startDispose()
           }
         }
-        fireProjectClosed(project)
+        fireProjectClosed(project, projectless)
         if (!ApplicationManagerEx.getApplicationEx().isExitInProgress) {
           runSuppressing(
             { TimedZipHandler.closeOpenZipReferences() },
@@ -563,7 +640,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
           }
         }
         LifecycleUsageTriggerCollector.onProjectClosedAndDisposed(
-          project, projectCloseStartedMs, projectSaveSettingsDurationMs, projectClosingDurationMs, projectDisposeDurationMs
+          project, projectless, projectCloseStartedMs, projectSaveSettingsDurationMs, projectClosingDurationMs, projectDisposeDurationMs
         )
       }
     }
@@ -649,6 +726,23 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     return true
   }
 
+  private suspend fun needsConfirmationToClose(project: Project): Boolean {
+    if (project.isDisposed) {
+      return false
+    }
+    for (listener in getAllListeners(project)) {
+      try {
+        if (listener is ProjectCloseConfirmationChecker && listener.needsConfirmationToClose(project)) {
+          return true
+        }
+      }
+      catch (e: Throwable) {
+        handleListenerError(e, listener)
+      }
+    }
+    return false
+  }
+
   private fun getAllListeners(project: Project): List<ProjectManagerListener> {
     val projectLevelListeners = getListeners(project)
     // order is critically important due to backward compatibility - project level listeners must be first
@@ -718,6 +812,24 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       return null
     }
 
+    for (interceptor in ProjectOpenInterceptor.EP_NAME.lazySequence()) {
+      val answer = interceptor.intercept(projectIdentityFile, options) ?: continue
+      LOG.info("Project $projectIdentityFile was taken by $interceptor, which answered with ${answer.project?.name}")
+      withContext(NonCancellable) {
+        cancelProjectOpening(options.project)
+      }
+      return answer.project
+    }
+
+    val projectToAttach = options.projectToAttach
+    if (projectToAttach != null && attachWithoutConfirmation(projectToAttach, options, projectIdentityFile)) {
+      LOG.info("Project $projectIdentityFile was given to an attach processor of ${projectToAttach.name} (locationHash=${projectToAttach.locationHash}).")
+      withContext(NonCancellable) {
+        cancelProjectOpening(options.project)
+      }
+      return null
+    }
+
     val projectToClose = getProjectToClose(options)
     if (!options.forceOpenInNewFrame && projectToClose != null) {
       if (attachToExistingOrOpenInTheSameFrame(projectToClose, options, projectIdentityFile)) {
@@ -760,22 +872,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   }
 
   private fun getProjectToClose(options: OpenProjectTask): Project? {
-    options.projectToClose?.let {
-      if (!it.isDefault) {
-        return it
-      }
-    }
-    val openProjects = openProjects
-    if (openProjects.isEmpty()) return null
-
-    // if several projects are opened, ask to reuse not last opened project frame, but last focused (to avoid focus switching)
-    val lastFocusedFrame = IdeFocusManager.getGlobalInstance().lastFocusedFrame
-    var projectToClose = lastFocusedFrame?.project
-    if (projectToClose == null || projectToClose is LightEditCompatible) {
-      projectToClose = openProjects.last()
-    }
-
-    return projectToClose
+    return resolveProjectToClose(options, openProjects.toList(), lastFocusedProject = { IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project })
   }
 
   private suspend fun doOpenAsync(options: OpenProjectTask, projectIdentityFile: Path): Project? {
@@ -802,17 +899,20 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
           }
 
           launch(CoroutineName("project prepare and startup")) {
-            val initFrameEarly = !options.isNewProject && options.beforeOpen == null && options.project == null
+            val initFrameEarly = isFrameInitializedEarly(options)
             val project = span("project prepare") {
               when {
                 options.project != null -> options.project!!
                 options.isNewProject -> prepareNewProject(
-                  projectIdentityFile, options.projectName, options.beforeInit, options.useDefaultProjectAsTemplate,
+                  projectIdentityFile, options.projectName, options.beforeInit, options.frameOwner, options.useDefaultProjectAsTemplate,
                   options.preloadServices, markAsNewlyCreated = options.isProjectCreatedWithWizard,
+                  projectInitHelper = initHelper.takeIf { initFrameEarly },
+                  projectRootDir = options.projectRootDir,
                 )
                 else -> prepareProject(
-                  projectIdentityFile, options.projectName, options.beforeInit,
-                  projectInitHelper = initHelper.takeIf { initFrameEarly }, options.runConversionBeforeOpen, options.preloadServices
+                  projectIdentityFile, options.projectName, options.beforeInit, options.frameOwner,
+                  projectInitHelper = initHelper.takeIf { initFrameEarly }, options.runConversionBeforeOpen, options.preloadServices,
+                  projectRootDir = options.projectRootDir,
                 )
               }
             }
@@ -832,14 +932,12 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
               }
             }
 
-            if (Registry.`is`("ide.create.project.root.entity") && options.projectRootDir != null) {
-              val root = options.projectRootDir!!.toVirtualFileUrl(project.workspaceModel.getVirtualFileUrlManager())
+            val projectRootDir = options.projectRootDir
+            if (Registry.`is`("ide.create.project.root.entity") && projectRootDir != null) {
+              val root = projectRootDir.toVirtualFileUrl(project.workspaceModel.getVirtualFileUrlManager())
               project.serviceAsync<ProjectRootPersistentStateComponent>().addProjectRoot(root.url)
-
-              // We also register the project root here, so the project view will have a "files" node immediately.
-              // Otherwise, it might appear too late causing issues like AMPER-4695
-              registerProjectRoot(project, root)
             }
+            ProjectRootsSynchronizer.doRegister(project) // restore ProjectRootEntity if caches are missing
 
             val addedToOpened = span("project add to opened") {
               addToOpened(project)
@@ -898,6 +996,8 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       }
 
       if (unitTestMode) {
+        // a frame guest leaves the record here too; the rest of `failedToOpenProject` has no place in a test
+        frameAllocator.projectNotLoaded(cannotConvertException = null)
         throw e
       }
 
@@ -929,13 +1029,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
   }
 
   protected open fun createFrameAllocator(projectStoreBaseDir: Path, options: OpenProjectTask): ProjectFrameAllocator {
-    val app = ApplicationManager.getApplication()
-    if (app.isHeadlessEnvironment || app.isUnitTestMode) {
-      return HeadlessProjectFrameAllocator()
-    }
-    else {
-      return IdeProjectFrameAllocator(options, projectStoreBaseDir)
-    }
+    return createProjectFrameAllocator(options, projectStoreBaseDir)
   }
 
   private suspend fun cancelProjectOpening(project: Project?, e: CancellationException? = null) {
@@ -1011,7 +1105,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     return withContext(ClientId.localId.asContextElement()) {
       TrustedProjects.setProjectTrusted(file, isTrusted = true)
       prepareNewProject(
-        file, options.projectName, options.beforeInit, options.useDefaultProjectAsTemplate, options.preloadServices,
+        file, options.projectName, options.beforeInit, options.frameOwner, options.useDefaultProjectAsTemplate, options.preloadServices,
         options.isProjectCreatedWithWizard, markAsNew = false
       ).also { project ->
         TrustedProjects.setProjectTrusted(project, isTrusted = true)
@@ -1037,6 +1131,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     identityFle: Path,
     projectName: String?,
     beforeInit: ((Project) -> Unit)?,
+    frameOwner: Project?,
   ): ProjectImpl {
     // Capture the ProjectImpl inside the `span` block so the reference is available even if the
     // surrounding `withContext` rethrows a parent cancellation on its way out (e.g., a sibling
@@ -1053,6 +1148,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
           parent = ApplicationManager.getApplication().getComponentManagerImpl(),
         ).also { partiallyCreated.set(it) }
       }
+      ProjectWorkspaceManagerImpl.getInstance().bindProject(project, identityFle, frameOwner)
       beforeInit?.let { beforeInit ->
         span("options.beforeInit") {
           beforeInit(project)
@@ -1070,10 +1166,13 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     identityFle: Path,
     projectName: String?,
     beforeInit: ((Project) -> Unit)?,
+    frameOwner: Project?,
     useDefaultProjectAsTemplate: Boolean,
     preloadServices: Boolean,
     markAsNewlyCreated: Boolean,
     markAsNew: Boolean = true,
+    projectInitHelper: ProjectInitHelper? = null,
+    projectRootDir: Path? = null,
   ): Project {
     return coroutineScope {
       val templateAsync = if (useDefaultProjectAsTemplate) {
@@ -1101,12 +1200,13 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
         }
       }
 
-      val project = instantiateProject(identityFle, projectName, beforeInit)
+      val project = instantiateProject(identityFle, projectName, beforeInit, frameOwner)
       try {
         project.putUserData(PROJECT_NEWLY_OPENED, markAsNew)
         project.putUserData(PROJECT_NEWLY_CREATED, markAsNewlyCreated)
         val template = templateAsync?.await()
-        initProject(identityFle, project, preloadServices, template)
+        // `initProject` applies the template before it reports the pre-init to the helper
+        initProject(identityFle, project, preloadServices, template, projectInitHelper, projectRootDir)
         project
       }
       catch (e: Throwable) {
@@ -1128,9 +1228,11 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     projectIdentityFile: Path,
     projectName: String?,
     beforeInit: ((Project) -> Unit)?,
+    frameOwner: Project?,
     projectInitHelper: ProjectInitHelper?,
     runConversionBeforeOpen: Boolean,
     preloadServices: Boolean,
+    projectRootDir: Path? = null,
   ): Project {
     val conversionResult: ConversionResult? = if (runConversionBeforeOpen) {
       runConversion(projectIdentityFile)
@@ -1139,10 +1241,10 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
       null
     }
 
-    val project = instantiateProject(projectIdentityFile, projectName, beforeInit)
+    val project = instantiateProject(projectIdentityFile, projectName, beforeInit, frameOwner)
     try {
       // template as null here because it is not a new project
-      initProject(projectIdentityFile, project, preloadServices, template = null, projectInitHelper)
+      initProject(projectIdentityFile, project, preloadServices, template = null, projectInitHelper, projectRootDir)
       if (conversionResult != null && !conversionResult.conversionNotNeeded()) {
         project.serviceAsync<StartupManager>().runAfterOpened {
           conversionResult.postStartupActivity(project)
@@ -1213,13 +1315,14 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
    * The function confirms the trusted state of [projectDir] when [projectDir] opens in this process.
    */
   private suspend fun attachToExistingOrOpenInTheSameFrame(projectToClose: Project, options: OpenProjectTask, projectDir: Path): Boolean {
-    if (options.forceReuseFrame || WelcomeUtils.noCheckOpenConfirmation(projectToClose)) {
+    if (options.forceReuseFrame || reusesWelcomeFrameWithoutConfirmation(projectToClose)) {
       confirmTrustedStateOrCancel(projectDir, options)
-      return !closeAndDisposeKeepingFrame(projectToClose, options.forceReuseFrame)
+      val enableReuse = options.forceReuseFrame || !hasStoredFrameInfo(projectDir, options)
+      return !closeAndDisposeKeepingFrame(projectToClose, options, enableReuse)
     }
 
     val processor = ProjectAttachProcessor.getProcessor(projectToClose, projectDir, options.project)
-    when (withContext(Dispatchers.EDT) { ProjectUtil.confirmOpenOrAttachProject(projectToClose, processor) }) {
+    when (withContext(Dispatchers.EDT) { ProjectUtil.confirmOpenOrAttachProject(projectToClose, processor, options.windowQuestion) }) {
       GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH -> {
         processor?.beforeAttach(options.project)
         attachToProjectAsync(projectToClose = projectToClose, projectDir = projectDir, processor = processor,
@@ -1233,7 +1336,7 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
         if (canBeOpenedInThisProcess) {
           confirmTrustedStateOrCancel(projectDir, options)
         }
-        if (!closeAndDisposeKeepingFrame(projectToClose)) {
+        if (!closeAndDisposeKeepingFrame(projectToClose, options)) {
           return true
         }
 
@@ -1268,32 +1371,116 @@ open class ProjectManagerImpl : ProjectManagerEx(), Disposable {
     }
   }
 
-  private suspend fun closeAndDisposeKeepingFrame(project: Project, enableReuse: Boolean = true): Boolean {
-    return withContext(Dispatchers.EDT) {
-      try {
-        val windowManager = serviceAsync<WindowManager>() as WindowManagerEx
-        writeIntentReadAction {
-          if (enableReuse) {
-            windowManager.withFrameReuseEnabled().use {
+  /**
+   * Gives [projectDir] to the attach processor of [projectToAttach] with no question to the user,
+   * see [OpenProjectTask.projectToAttach].
+   *
+   * @return `true` when a processor took the request. The caller then opens no project, also after a failed attach.
+   */
+  private suspend fun attachWithoutConfirmation(projectToAttach: Project, options: OpenProjectTask, projectDir: Path): Boolean {
+    val processor = ProjectAttachProcessor.getProcessor(projectToAttach, projectDir, options.project) ?: return false
+    processor.beforeAttach(options.project)
+    attachToProjectAsync(projectToClose = projectToAttach, projectDir = projectDir, processor = processor,
+                         callback = options.callback, beforeOpen = options.beforeOpen)
+    return true
+  }
+
+  /**
+   * A welcome project without user data gives its frame to the new project without a confirmation.
+   * A [ProjectCloseConfirmationChecker] that needs a confirmation to close the project also counts as user data.
+   * An IDE that always opens a project in a new window does not place the project itself, so its welcome project stays open.
+   */
+  private suspend fun reusesWelcomeFrameWithoutConfirmation(projectToClose: Project): Boolean {
+    return !ProjectLifecycleUiCustomization.getInstance().alwaysOpenProjectInNewWindow &&
+           WelcomeUtils.noCheckOpenConfirmation(projectToClose) &&
+           !needsConfirmationToClose(projectToClose)
+  }
+
+  /**
+   * Returns `true` when [options] or the recent projects hold a frame info for [projectDir].
+   * The frame allocator restores the frame of the project from this info.
+   * A project without the info, such as a new project, takes the frame of the project to close.
+   */
+  private suspend fun hasStoredFrameInfo(projectDir: Path, options: OpenProjectTask): Boolean {
+    return options.frameInfo != null ||
+           options.recentProjectMetaInfo?.frame != null ||
+           (serviceAsync<RecentProjectsManager>() as? RecentProjectsManagerBase)?.getProjectMetaInfo(projectDir)?.frame != null
+  }
+
+  /**
+   * Closes [project] for the project that [options] opens. With [enableReuse], the frame of [project] stays for that project.
+   *
+   * The close cancels a caller that works in the scope of [project], for example an action of the frame of [project].
+   * The answer then does not reach the caller, and the caller opens no project, see [endOpenAfterClose].
+   */
+  private suspend fun closeAndDisposeKeepingFrame(project: Project, options: OpenProjectTask, enableReuse: Boolean = true): Boolean {
+    val projectName = project.name
+    var closed = false
+    var answered = false
+    try {
+      val answer = withContext(Dispatchers.EDT) {
+        // The usage statistics read the mark while the project closes. A cancelled close removes it.
+        project.putUserData(ProjectlessLifecycleCollector.CLOSED_BY_ANOTHER_PROJECT, true)
+        try {
+          val windowManager = serviceAsync<WindowManager>() as WindowManagerEx
+          closed = writeIntentReadAction {
+            if (enableReuse) {
+              windowManager.withFrameReuseEnabled().use {
+                closeProject(project, checkCanClose = true)
+              }
+            }
+            else {
               closeProject(project, checkCanClose = true)
             }
           }
-          else {
-            closeProject(project, checkCanClose = true)
+          closed
+        }
+        catch (@Suppress("IncorrectCancellationExceptionHandling") ce: CancellationException) {
+          ensureActive()
+          // log manual CEs
+          @Suppress("IncorrectCancellationExceptionHandling")
+          LOG.error(ce)
+          true
+        }
+        catch (e: Throwable) {
+          LOG.error(e)
+          true
+        }
+        finally {
+          if (!closed && !project.isDisposed) {
+            project.putUserData(ProjectlessLifecycleCollector.CLOSED_BY_ANOTHER_PROJECT, null)
           }
         }
       }
-      catch (@Suppress("IncorrectCancellationExceptionHandling") ce: CancellationException) {
-        ensureActive()
-        // log manual CEs
-        @Suppress("IncorrectCancellationExceptionHandling")
-        LOG.error(ce)
-        true
+      answered = true
+      return answer
+    }
+    finally {
+      if (closed && !answered) {
+        withContext(NonCancellable) {
+          endOpenAfterClose(projectName, options)
+        }
       }
-      catch (e: Throwable) {
-        LOG.error(e)
-        true
-      }
+    }
+  }
+
+  /**
+   * Ends an open that stops after the project [closedProjectName] closed for it, and before the frame allocator of the
+   * new project exists. The project that the caller prepared is disposed, as for each open that ends early. No project
+   * takes the frame that the closed project left for reuse. So the frame goes to the no-project state when no project is
+   * open, see [WelcomeFrame.showIfNoProjectOpened], and it is disposed when a project is open.
+   */
+  private suspend fun endOpenAfterClose(closedProjectName: String, options: OpenProjectTask) {
+    LOG.warn("The open of a project in the frame of '$closedProjectName' is cancelled after '$closedProjectName' closed. " +
+             "A caller that works in the scope of the closed project cancels its own open.")
+    cancelProjectOpening(options.project)
+    if (options.showWelcomeScreen && openProjects.isEmpty()) {
+      WelcomeFrame.showIfNoProjectOpened()
+      return
+    }
+    val windowManager = serviceAsync<WindowManager>() as? WindowManagerImpl ?: return
+    withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) {
+      windowManager.disposeRootFrame()
     }
   }
 
@@ -1312,6 +1499,13 @@ private fun message(e: Throwable): String {
 private val LOG = logger<ProjectManagerImpl>()
 
 private val LISTENERS_IN_PROJECT_KEY = Key.create<MutableList<ProjectManagerListener>>("LISTENERS_IN_PROJECT_KEY")
+
+/**
+ * Set on a frame guest while the close of its owner closes it: the owner close asked the close handlers of the guest
+ * already, see `ProjectManagerImpl.closeProject`. Used under the write-intent lock.
+ */
+private val FRAME_GUEST_CLOSE_ASKED_KEY = Key.create<Boolean>("Project.FrameGuestCloseAsked")
+
 private val CLOSE_HANDLER_EP = ExtensionPointName<ProjectCloseHandler>("com.intellij.projectCloseHandler")
 
 private fun getListeners(project: Project): List<ProjectManagerListener> = project.getUserData(LISTENERS_IN_PROJECT_KEY) ?: emptyList()
@@ -1343,12 +1537,12 @@ private fun fireProjectClosing(project: Project) {
   }
 }
 
-private fun fireProjectClosed(project: Project) {
+private fun fireProjectClosed(project: Project, projectless: EventPair<*>?) {
   if (LOG.isDebugEnabled) {
     LOG.debug("projectClosed $project", Throwable())
   }
 
-  LifecycleUsageTriggerCollector.onBeforeProjectClosed(project)
+  LifecycleUsageTriggerCollector.onBeforeProjectClosed(project, projectless)
   closePublisher.projectClosed(project)
   publisher.projectClosed(project)
   @Suppress("DEPRECATION")
@@ -1430,6 +1624,43 @@ class UnableToSaveProjectNotification(project: Project, readOnlyFiles: List<Virt
   }
 }
 
+/**
+ * Whether the frame of [options] is initialized early: the frame content starts after the pre-init extensions of the project,
+ * in parallel with the rest of the project preparation.
+ * A new project gets it only when its opener asks with [OpenProjectTask.initFrameEarlyForNewProject], or when the project is a
+ * frame guest: the record of a guest must exist before its startup activities run, and only this path waits for the pre-init.
+ */
+@VisibleForTesting
+internal fun isFrameInitializedEarly(options: OpenProjectTask): Boolean {
+  val initFrameEarly = !options.isNewProject || options.initFrameEarlyForNewProject || options.frameOwner != null
+  return initFrameEarly && options.beforeOpen == null && options.project == null
+}
+
+/**
+ * The project whose frame the open of [options] may reuse, or `null` when the open takes no frame of another project.
+ *
+ * A frame guest takes no frame, so there is none to reuse. A project to close that is a frame guest stands for the owner of its
+ * frame. With several open projects, the frame of the last focused project is reused, so the focus does not switch.
+ * [lastFocusedProject] is read only then.
+ */
+@VisibleForTesting
+internal fun resolveProjectToClose(
+  options: OpenProjectTask,
+  openProjects: List<Project>,
+  lastFocusedProject: () -> Project?,
+  ownerOf: (Project) -> Project = IdeFrameGuests::frameOwnerOf,
+): Project? {
+  if (options.frameOwner != null) return null
+  options.projectToClose?.let {
+    if (!it.isDefault) {
+      return ownerOf(it)
+    }
+  }
+  if (openProjects.isEmpty()) return null
+  val projectToClose = lastFocusedProject()?.takeIf { it !is LightEditCompatible } ?: openProjects.last()
+  return ownerOf(projectToClose)
+}
+
 private class ProjectInitHelper(
   private val cs: CoroutineScope,
   private val frameAllocator: ProjectFrameAllocator,
@@ -1456,6 +1687,10 @@ private class ProjectInitHelper(
   fun notifyInit(project: Project) {
     initProjectDeferred.complete(project)
   }
+
+  override fun cancelOpening(cause: CancellationException) {
+    cs.cancel(cause)
+  }
 }
 
 @OptIn(LowLevelLocalMachineAccess::class)
@@ -1479,6 +1714,7 @@ private suspend fun initProject(
   preloadServices: Boolean,
   template: Project?,
   projectInitHelper: ProjectInitHelper? = null,
+  projectRootDir: Path? = null,
 ) {
   LOG.assertTrue(!project.isDefault)
 
@@ -1487,8 +1723,6 @@ private suspend fun initProject(
   }
 
   project.putUserDataIfAbsent(PROJECT_PATH, file)
-
-  serviceAsync<ProjectEntitiesStorage>().createEntity(project)
 
   project.registerComponents()
   registerComponentActivity?.end()
@@ -1513,6 +1747,7 @@ private suspend fun initProject(
 
     if (preloadServices) {
       schedulePreloadServices(project)
+      scheduleWorkspacePreloadServices(project)
     }
 
     preInitJob?.join()
@@ -1609,6 +1844,23 @@ internal fun CoroutineScope.schedulePreloadServices(project: ProjectImpl) {
       syncScope = this,
       onlyIfAwait = project.isLight,
       asyncScope = project.asyncPreloadServiceScope,
+    )
+  }
+}
+
+/** Preloads workspace services during host project initialization. */
+internal fun CoroutineScope.scheduleWorkspacePreloadServices(project: ProjectImpl) {
+  val container = project.workspace.getComponentManagerImpl() as ProjectWorkspaceComponentManager
+  if (container.hostProject !== project) {
+    return
+  }
+  launch(CoroutineName("workspace service preloading (sync)")) {
+    container.preloadServices(
+      modules = PluginManagerCore.getPluginSet().getEnabledModules(),
+      activityPrefix = "workspace ",
+      syncScope = this,
+      onlyIfAwait = project.isLight,
+      asyncScope = container.getCoroutineScope(),
     )
   }
 }

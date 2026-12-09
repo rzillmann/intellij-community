@@ -242,10 +242,11 @@ class ActionMenu constructor(
       setToggledIcon()
       return
     }
-    var icon = presentation.icon ?: return
     if (!UISettings.getInstance().showIconsInMenus) {
       return
     }
+    val darkOverride = menuIconDarkOverride(place, useDarkIcons)
+    var icon = menuIcon(presentation, darkOverride) ?: return
 
     if (MacMenuSettings.isSystemMenu && ActionPlaces.MAIN_MENU == place) {
       // JDK can't correctly paint our HiDPI icons at the system menu bar
@@ -261,8 +262,7 @@ class ActionMenu constructor(
     }
     else {
       setIcon(icon)
-      val presentationDisabledIcon = presentation.disabledIcon
-      setDisabledIcon(presentationDisabledIcon ?: getDisabledIcon(icon))
+      setDisabledIcon(menuDisabledIcon(presentation, darkOverride) ?: getDisabledIcon(icon))
     }
   }
 
@@ -623,7 +623,7 @@ private class SubElementSelector(private val owner: ActionMenu) {
   @JvmField
   var stubItem: StubItem? = null
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun ignoreNextSelectionRequest(timeoutMs: Int) {
     shouldIgnoreNextSelectionRequest = true
     shouldIgnoreNextSelectionRequestTimeoutMs = timeoutMs
@@ -635,19 +635,19 @@ private class SubElementSelector(private val owner: ActionMenu) {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun ignoreNextSelectionRequest() {
     ignoreNextSelectionRequest(-1)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun cancelIgnoringOfNextSelectionRequest() {
     shouldIgnoreNextSelectionRequest = false
     shouldIgnoreNextSelectionRequestSinceTimestamp = -1
     shouldIgnoreNextSelectionRequestTimeoutMs = -1
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun selectSubElementIfNecessary() {
     val shouldIgnoreThisSelectionRequest = if (shouldIgnoreNextSelectionRequest) {
       if (shouldIgnoreNextSelectionRequestTimeoutMs >= 0) {
@@ -670,7 +670,7 @@ private class SubElementSelector(private val owner: ActionMenu) {
     SwingUtilities.invokeLater { selectFirstEnabledElement(thisRequestId) }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun cancelNextSelection() {
     ++currentRequestId
   }
@@ -686,7 +686,7 @@ private class SubElementSelector(private val owner: ActionMenu) {
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun selectFirstEnabledElement(requestId: Int) {
     if (requestId != currentRequestId) {
       // the request was canceled or a newer request was created

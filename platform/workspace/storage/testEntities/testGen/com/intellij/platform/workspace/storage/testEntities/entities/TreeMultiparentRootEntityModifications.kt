@@ -12,9 +12,10 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.TreeMu
 
 @GeneratedCodeApiVersion(3)
 interface TreeMultiparentRootEntityBuilder : WorkspaceEntityBuilder<TreeMultiparentRootEntity> {
-  override var entitySource: EntitySource
   var data: String
   var children: List<TreeMultiparentLeafEntityBuilder>
+  val symbolicId: TreeMultiparentSymbolicId
+    get() = TreeMultiparentSymbolicId(data)
 }
 
 internal object TreeMultiparentRootEntityType : EntityType<TreeMultiparentRootEntity, TreeMultiparentRootEntityBuilder>() {

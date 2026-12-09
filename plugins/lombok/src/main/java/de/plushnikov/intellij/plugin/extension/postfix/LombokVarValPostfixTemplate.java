@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.extension.postfix;
 
 import com.intellij.codeInsight.template.postfix.templates.PostfixIntroduceSite;
@@ -18,6 +19,7 @@ import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiExpression;
 import com.intellij.refactoring.introduceVariable.IntroduceVariableHandler;
 import com.intellij.refactoring.introduceVariable.JavaIntroduceVariableModCommandService;
+import com.intellij.refactoring.introduceVariable.JavaIntroduceVariableModCommandService.RenameMode;
 import de.plushnikov.intellij.plugin.util.LombokLibraryUtil;
 import org.jetbrains.annotations.NotNull;
 
@@ -80,6 +82,6 @@ public abstract class LombokVarValPostfixTemplate extends PostfixTemplateWithExp
     //noinspection HardCodedStringLiteral
     String familyName = MY_SELECTOR.getRenderer().fun(virtualExpr);
     return service.introduceVariableCommand(ctx, new PostfixIntroduceSite(virtualExpr, provider, keyRange),
-                                            service.getContext(virtualExpr), familyName, selectedTypeFQN);
+                                            service.getContext(virtualExpr), familyName, RenameMode.INLINE, selectedTypeFQN);
   }
 }

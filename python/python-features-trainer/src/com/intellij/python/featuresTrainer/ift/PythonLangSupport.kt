@@ -4,21 +4,19 @@ package com.intellij.python.featuresTrainer.ift
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.roots.ModuleRootManager
-import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.python.sdk.backend.getSdkAPI
+import com.intellij.python.sdk.backend.NativePythonInterpreter
+import com.intellij.python.sdk.backend.TargetPythonInterpreter
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.concurrency.annotations.RequiresReadLock
-import com.jetbrains.python.Result
+import com.jetbrains.python.errorProcessing.ErrorSink
 import com.jetbrains.python.errorProcessing.emit
-import com.jetbrains.python.sdk.inspections.InterpreterSettingsQuickFix
 import com.jetbrains.python.projectCreation.createVenvAndSdk
 import com.jetbrains.python.sdk.ModuleOrProject
-import com.jetbrains.python.sdk.pythonSdk
+import com.jetbrains.python.sdk.inspections.InterpreterSettingsQuickFix
+import com.jetbrains.python.sdk.mainPythonInterpreterIfReady
 import com.jetbrains.python.sdk.runWithSdkConfigurationLock
 import com.jetbrains.python.statistics.modules
-import com.jetbrains.python.errorProcessing.ErrorSink
 import training.dsl.LessonContext
 import training.lang.AbstractLangSupport
 import training.learn.CourseManager
@@ -68,20 +66,22 @@ internal class PythonLangSupport(private val errorSink: ErrorSink = ErrorSink())
     ProjectUtils.simpleInstallAndOpenLearningProject(contentRoot, this, openProjectTask, postInitCallback)
   }
 
+  /**
+   * Creates the venv of the learning project and sets it as the interpreter of its Python project. The SDK of a project
+   * is never a Python SDK, so it returns `null`.
+   */
   @Throws(NoSdkException::class)
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  override fun getSdkForProject(project: Project, selectedSdk: Sdk?): Sdk = runWithSdkConfigurationLock(project) {
-    when (val r = createVenvAndSdk(ModuleOrProject.ProjectOnly(project))) {
-      is Result.Failure -> {
-        errorSink.emit(r.error, project)
-        null
-      }
-      is Result.Success -> r.result.getSdkAPI()
-    } ?: throw NoSdkException()
+  @RequiresEdt
+  override fun getSdkForProject(project: Project, selectedSdk: Sdk?): Sdk? {
+    val created = runWithSdkConfigurationLock(project) {
+      createVenvAndSdk(ModuleOrProject.ProjectOnly(project)).also { result -> result.errorOrNull?.let { errorSink.emit(it, project) } }
+    }
+    created.successOrNull ?: throw NoSdkException()
+    return null
   }
 
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun applyProjectSdk(sdk: Sdk, project: Project) {
   }
 
@@ -91,7 +91,8 @@ internal class PythonLangSupport(private val errorSink: ErrorSink = ErrorSink())
 
   override val sampleFilePath = "src/sandbox.py"
 
-  override fun isSdkConfigured(project: Project): Boolean = project.pythonSdk != null
+  // A lesson polls this while it runs, after the project structure has loaded.
+  override fun isSdkConfigured(project: Project): Boolean = project.mainPythonInterpreterIfReady() != null
 
   override val sdkConfigurationTasks: LessonContext.(lesson: KLesson) -> Unit = { lesson ->
     task {
@@ -122,17 +123,15 @@ internal class PythonLangSupport(private val errorSink: ErrorSink = ErrorSink())
     }
   }
 
+  /**
+   * The Python binary of the interpreter of the learning project. The lesson cleanup keeps every directory above a
+   * protected path, so it keeps the virtual environment. The module names its interpreter by a library entry, not by a
+   * module SDK, so the snapshot gives it.
+   */
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
-  override fun getProtectedDirs(project: Project): Set<Path> {
-    return project.getSdks().mapNotNull { it.homePath }.map { Path.of(it) }.toSet()
-  }
-}
-
-@RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
-private fun Project.getSdks(): Set<Sdk> {
-  val projectSdk = ProjectRootManager.getInstance(this).projectSdk
-  val moduleSdks = modules.mapNotNull {
-    ModuleRootManager.getInstance(it).sdk
-  }
-  return (moduleSdks + (projectSdk?.let { listOf(it) } ?: emptyList())).toSet()
+  override fun getProtectedDirs(project: Project): Set<Path> =
+    when (val interpreter = project.mainPythonInterpreterIfReady()) {
+      is NativePythonInterpreter -> setOf(interpreter.pythonBinary)
+      is TargetPythonInterpreter, null -> emptySet()
+    }
 }

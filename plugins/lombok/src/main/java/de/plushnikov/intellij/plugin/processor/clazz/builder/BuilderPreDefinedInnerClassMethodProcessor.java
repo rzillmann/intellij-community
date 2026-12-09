@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.processor.clazz.builder;
 
 import com.intellij.psi.PsiAnnotation;
@@ -36,7 +37,7 @@ public final class BuilderPreDefinedInnerClassMethodProcessor extends AbstractBu
                                                                  @NotNull PsiClass psiBuilderClass) {
     BuilderHandler builderHandler = getBuilderHandler();
     final List<BuilderInfo> builderInfos =
-      builderHandler.createBuilderInfos(psiAnnotation, psiParentClass, psiParentMethod, psiBuilderClass);
+      BuilderHandler.createBuilderInfos(psiAnnotation, psiParentClass, psiParentMethod, psiBuilderClass);
 
     //create constructor
     final Collection<PsiMethod> result = new ArrayList<>(BuilderHandler.createConstructors(psiBuilderClass, psiAnnotation));

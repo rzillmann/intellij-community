@@ -18,6 +18,7 @@ package com.jetbrains.python.validation;
 import com.intellij.codeInsight.daemon.impl.HighlightRangeExtension;
 import com.intellij.lang.ASTNode;
 import com.intellij.lang.annotation.HighlightSeverity;
+import com.intellij.openapi.project.DumbAware;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.tree.TokenSet;
@@ -38,10 +39,18 @@ import com.jetbrains.python.ast.PyAstTypeAliasStatement;
 import com.jetbrains.python.ast.PyAstWithStatement;
 import com.jetbrains.python.highlighting.PyHighlighter;
 import com.jetbrains.python.psi.PyElementType;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-public final class PyKeywordHighlightingAnnotator extends PyAnnotatorBase implements HighlightRangeExtension {
+@ApiStatus.Internal
+public final class PyKeywordHighlightingAnnotator extends PyAnnotatorBase implements HighlightRangeExtension, DumbAware {
+
+  @Override
+  public boolean runInBatchMode() {
+    return false;
+  }
+
 
   @Override
   public boolean isForceHighlightParents(@NotNull PsiFile psiFile) {

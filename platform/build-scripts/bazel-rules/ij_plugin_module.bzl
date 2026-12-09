@@ -1,20 +1,35 @@
 load("@rules_java//java:defs.bzl", "JavaInfo")
-load("@rules_jvm//:jvm.bzl", _jvm_library = "jvm_library")
+load("@rules_jvm//:jvm.bzl", _jvm_library = "jvm_library", _jvm_platform_transition = "jvm_platform_transition")
 load("@rules_kotlin//kotlin/internal:defs.bzl", _KtJvmInfo = "KtJvmInfo")
 load("@rules_pkg//pkg:providers.bzl", "PackageFilegroupInfo", "PackageFilesInfo")
 load(":content_module_jar.bzl", _module_output_jar = "module_output_jar")
+load(":ij_plugin_library_jars.bzl", _library_jars = "library_jars", _select_library_jar = "select_library_jar")
+load(":ij_plugin_non_classpath_data.bzl", "IjPluginArchiveDataInfo")
 
 PluginModuleInfo = provider(
     fields = {
         "module_name": "The module name (from the `<module>` tag for a content module, or the JPS module name for a plugin descriptor module).",
         "all_output_jars": "All JARs that should be packed together with the module inside the plugin distribution",
-        "non_classpath_data": "Files and directories to be copied to the plugin distribution; consists of structs with `file` and `relative_path` properties",
+        "non_classpath_data": "Files, directories and archives to be put into the plugin distribution; consists of structs with `file`, `relative_path` and `mode` properties for a copy, and with `archive`, `relative_path` and `strip_components` properties for an archive to extract",
+        "packed_jar_entry_renamings": "Entries of `packed_deps` JARs to rename or skip; consists of structs with `jars`, `renamed` (a dict of the source path to the new path) and `skipped` (a list of source paths; a path that ends with `/` skips each entry under that directory) properties",
+        "platform_specific": "Whether `non_classpath_data` is a `select()`, so the data depends on the target platform",
     },
 )
+
+# The mode of a file that a `pkg_files` target states no mode for.
+_DEFAULT_MODE = "0644"
 
 def _collect_non_classpath_data(non_classpath_data):
     result = []
     for target in non_classpath_data:
+        if IjPluginArchiveDataInfo in target:
+            archive_data = target[IjPluginArchiveDataInfo]
+            result.append(struct(
+                archive = archive_data.archive,
+                relative_path = archive_data.destination or ".",
+                strip_components = archive_data.strip_components,
+            ))
+            continue
         if PackageFilegroupInfo in target:
             group = target[PackageFilegroupInfo]
             if group.pkg_dirs or group.pkg_symlinks:
@@ -23,36 +38,101 @@ def _collect_non_classpath_data(non_classpath_data):
         else:
             files_infos = [(target[PackageFilesInfo], target.label)]
         for files_info, origin in files_infos:
+            mode = _DEFAULT_MODE
             for attribute, value in files_info.attributes.items():
-                if attribute != "mode" or value != "0644":
+                if attribute != "mode":
                     fail(
                         "non_classpath_data target %s specifies unsupported attribute '%s' = %r" %
                         (origin, attribute, value),
                     )
+                mode = _normalize_mode(value, origin)
             for relative_path, file in files_info.dest_src_map.items():
-                result.append(struct(file = file, relative_path = relative_path or "."))
+                result.append(struct(file = file, relative_path = relative_path or ".", mode = mode))
     return result
 
+def _normalize_mode(value, origin):
+    """Returns `value` as four octal digits, or fails for a value that is not a permission mode of a file."""
+    if type(value) != "string" or len(value) not in [3, 4] or not all([character in "01234567" for character in value.elems()]):
+        fail("non_classpath_data target %s specifies unsupported mode %r: expected 3 or 4 octal digits" % (origin, value))
+    if len(value) == 4 and value[0] != "0":
+        fail("non_classpath_data target %s specifies unsupported mode %r: the setuid, setgid and sticky bits are not supported" % (origin, value))
+    return value if len(value) == 4 else "0" + value
+
+# The value in `packed_deps_entry_renaming` that skips an entry.
+_SKIP_ENTRY = "$skip"
+
+# The separator between the JAR file name and the entry path in a key of `packed_deps_entry_renaming`.
+_JAR_SEPARATOR = "!/"
+
+def _collect_entry_renamings(packed_deps_entry_renaming, jars_by_label):
+    result = []
+    for target, encoded_renaming in packed_deps_entry_renaming.items():
+        label = target.label
+        jars = jars_by_label.get(label)
+        if jars == None:
+            fail("packed_deps_entry_renaming specifies %s, which is not in packed_deps" % label, attr = "packed_deps_entry_renaming")
+
+        # the path of the selected JAR, or "" for all JARs of the label -> the rules for these JARs
+        groups = {}
+        for key, target_path in json.decode(encoded_renaming).items():
+            source_path = key
+            selected_jars = jars
+            group_key = ""
+            if _JAR_SEPARATOR in key:
+                jar_name, source_path = key.split(_JAR_SEPARATOR, 1)
+                jar = _select_library_jar(jar_name, jars, label, attr = "packed_deps_entry_renaming")
+                selected_jars = [jar]
+                group_key = jar.path
+            is_skipped = target_path == _SKIP_ENTRY
+            _check_entry_path(source_path, label, allow_directory = True)
+            if not is_skipped and source_path.endswith("/"):
+                fail(
+                    "packed_deps_entry_renaming of %s renames the directory '%s': a directory can only map to '%s'" %
+                    (label, key, _SKIP_ENTRY),
+                    attr = "packed_deps_entry_renaming",
+                )
+            group = groups.get(group_key)
+            if group == None:
+                group = struct(jars = selected_jars, renamed = {}, skipped = [])
+                groups[group_key] = group
+            if is_skipped:
+                group.skipped.append(source_path)
+                continue
+            _check_entry_path(target_path, label)
+            if target_path == source_path:
+                fail("packed_deps_entry_renaming of %s renames '%s' to the same path" % (label, key), attr = "packed_deps_entry_renaming")
+            group.renamed[source_path] = target_path
+        result.extend(groups.values())
+    return result
+
+def _check_entry_path(path, label, allow_directory = False):
+    """Fails for a path that cannot be a JAR entry or that contains a separator of the packager arguments.
+
+    If `allow_directory` is true, the path can also be a directory path that ends with `/`.
+    """
+    if (type(path) != "string" or not path or path.startswith("/") or "//" in path or
+        (path.endswith("/") and not allow_directory) or any([c in path for c in [":", ",", "\n"]])):
+        expected = "a relative file path or directory path ending with '/'" if allow_directory else "a relative file path"
+        fail(
+            "packed_deps_entry_renaming of %s specifies unsupported entry path %r: expected %s without ':', ',' and line breaks" %
+            (label, path, expected),
+            attr = "packed_deps_entry_renaming",
+        )
+
 def _ij_plugin_module_impl(ctx):
-    module = ctx.attr.module
+    # the `jvm` transition of the attribute makes it a list
+    module = ctx.attr.module[0]
     kt_jvm_info = module[_KtJvmInfo]
 
     module_jar = _module_output_jar(module)
     if module_jar == None:
         fail("%s has a module name ('%s') but produced no output jar" % (module.label, kt_jvm_info.module_name), attr = "module")
     all_output_jars = [module_jar]
+    jars_by_label = {}
     for dep in ctx.attr.packed_deps:
-        java_info = dep[JavaInfo]
-        if hasattr(java_info, "output_jar"):  # from jvm_import rule
-            all_output_jars.append(java_info.output_jar)
-        elif hasattr(java_info, "transitive_runtime_jars"):  # from jvm_library rule for multi-JAR library
-            for output in java_info.transitive_runtime_jars.to_list():
-                all_output_jars.append(output)
-        else:
-            fail(
-                "JavaInfo has neither output_jar not transitive_runtime_jars fields; available fields: %s" %
-                ", ".join(dir(java_info)),
-            )
+        jars = _library_jars(dep)
+        all_output_jars.extend(jars)
+        jars_by_label[dep.label] = jars
 
     return [
         module[DefaultInfo],
@@ -60,32 +140,64 @@ def _ij_plugin_module_impl(ctx):
             module_name = kt_jvm_info.module_name,
             all_output_jars = all_output_jars,
             non_classpath_data = _collect_non_classpath_data(ctx.attr.non_classpath_data),
+            packed_jar_entry_renamings = _collect_entry_renamings(ctx.attr.packed_deps_entry_renaming, jars_by_label),
+            platform_specific = ctx.attr.platform_specific,
         ),
     ]
 
+# `module`, `packed_deps` and `packed_deps_entry_renaming` have the `jvm` transition, so each variant of a platform-specific plugin
+# shares one compilation of the module. `non_classpath_data` has no transition, so its `select()` sees the target platform of the plugin.
 _ij_plugin_module = rule(
     implementation = _ij_plugin_module_impl,
     attrs = {
         "module": attr.label(
             mandatory = True,
             providers = [[JavaInfo, _KtJvmInfo]],
+            cfg = _jvm_platform_transition,
         ),
         "non_classpath_data": attr.label_list(
-            providers = [[PackageFilesInfo], [PackageFilegroupInfo]],
-            doc = """A list of `pkg_files` or `pkg_filegroup` targets from `@rules_pkg`.
+            providers = [[PackageFilesInfo], [PackageFilegroupInfo], [IjPluginArchiveDataInfo]],
+            doc = """A list of `pkg_files` or `pkg_filegroup` targets from `@rules_pkg`, or of `ij_plugin_archive_data` targets.
             The mappings specify relative output paths in the plugin distribution.
             Data for content modules goes under the `modules/<module.name>` directory in the plugin distribution.
-            Groups must contain only file mappings; `pkg_mkdirs`, `pkg_mklink` and `attributes` in `pkg_files` are not supported.
+            Groups must contain only file mappings; `pkg_mkdirs` and `pkg_mklink` are not supported.
+            The `attributes` of a `pkg_files` target can state only `mode`, as 3 or 4 octal digits without the setuid, setgid and sticky
+            bits. The mode applies to each regular file that the target maps, also to each file of a mapped directory. The default mode is
+            `0644`. The `ij_plugin` rule writes each mode other than `0644` to `file-attributes.txt`.
             Symbolic links pointing to files under the same directory are copied as symbolic links inside the distribution.
+            The packager extracts the entries of an `ij_plugin_archive_data` archive, and takes the mode of each file from the archive.
+            For platform-specific data, use `select_for_target_platform` from `//platform/build-scripts/bazel-rules/ij-target-platforms:defs.bzl`.
+            Its `default` value is the data of the cross-platform variant. The plugin then needs `platform_specific = True`.
             """,
+        ),
+        "platform_specific": attr.bool(
+            doc = "Whether `non_classpath_data` is a `select()`. The `ij_plugin_module` macro sets it.",
+            default = False,
         ),
         "packed_deps": attr.label_list(
             providers = [JavaInfo],
+            cfg = _jvm_platform_transition,
             doc = """Dependencies that are packed together with this module in the plugin distribution.
 
             For a content module, the packager merges these JARs into the content module JAR.
             For a plugin descriptor module, each JAR becomes a separate JAR in the `lib` directory, named after the JAR file
             with the version removed.
+            """,
+        ),
+        "packed_deps_entry_renaming": attr.label_keyed_string_dict(
+            cfg = _jvm_platform_transition,
+            doc = """Entries of the `packed_deps` JARs that the packager renames or skips.
+
+            Each key is a label from `packed_deps`. Each value is a JSON object that maps the path of an entry in the JARs of that label
+            to the new path of the entry, or to `$skip`. The packager does not pack an entry that maps to `$skip`.
+            A path that ends with `/` is a directory, for example `resources/com/pty4j/native/`. It can map only to `$skip`.
+            The packager then does not pack any entry under that directory.
+            The packager reports an error if an entry, or an entry under a directory, is in none of the JARs of its label.
+
+            An entry path applies to all JARs of the label. To select one JAR, write `<jar-file-name>!/<entry-path>`.
+            The JAR file name is the name with the version, for example `asm-tree-9.10.1.jar`, or without it, for example `asm-tree.jar`.
+            The rule reports an error if the name matches no JAR of the label, or more than one.
+            Use the `ij_plugin_module` macro, which writes the JSON objects from dicts.
             """,
         ),
     },
@@ -97,6 +209,7 @@ def ij_plugin_module(
         module_name,
         non_classpath_data = [],
         packed_deps = [],
+        packed_deps_entry_renaming = {},
         visibility = None,
         **kwargs):
     """Defines a plugin module that can be included in ij_plugin.
@@ -107,10 +220,27 @@ def ij_plugin_module(
         name: Target name
         module_name: Name of the content module or JPS module for the plugin descriptor module
         non_classpath_data: `pkg_files` or `pkg_filegroup` targets that map files and directories to paths in the distribution.
+            A `pkg_files` target can state the mode of its files with `pkg_attributes(mode = ...)`.
+            An `ij_plugin_archive_data` target gives a TAR archive, which the packager extracts with the modes of its entries.
+            For platform-specific data, use `select_for_target_platform` from `//platform/build-scripts/bazel-rules/ij-target-platforms:defs.bzl`.
+            Its `default` value is the data of the cross-platform variant.
+            A plugin with such a module needs `platform_specific = True`.
         packed_deps: Dependencies that should be packed together with this module in the plugin distribution
+        packed_deps_entry_renaming: A dict that maps a label from `packed_deps` to a dict of entry paths in its JARs.
+            The inner dict maps the path of an entry to its new path, or to `$skip` to leave the entry out.
+            A path that ends with `/` maps to `$skip` and leaves out each entry under that directory.
+            The path of an entry applies to all JARs of the label. `<jar-file-name>!/<entry-path>` selects one JAR,
+            by the file name with or without the version.
+            Use it when two JARs that the packager merges into one JAR have an entry with the same path.
         visibility: Target visibility
         **kwargs: Additional arguments passed to jvm_library macro
     """
+
+    encoded_entry_renaming = {}
+    for label, renaming in packed_deps_entry_renaming.items():
+        if type(renaming) != "dict":
+            fail("packed_deps_entry_renaming of %s must map each label to a dict, but it maps %s to %r" % (name, label, renaming))
+        encoded_entry_renaming[label] = json.encode(renaming)
 
     _jvm_library(
         name = name,
@@ -122,7 +252,9 @@ def ij_plugin_module(
         name = name + "_plugin_module",
         module = name,
         non_classpath_data = non_classpath_data,
+        platform_specific = type(non_classpath_data) == "select",
         packed_deps = packed_deps,
+        packed_deps_entry_renaming = encoded_entry_renaming,
         tags = kwargs.get("tags", []),
         testonly = kwargs.get("testonly", False),
         visibility = visibility,

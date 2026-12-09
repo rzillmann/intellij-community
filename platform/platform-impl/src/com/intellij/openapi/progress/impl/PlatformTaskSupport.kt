@@ -6,6 +6,7 @@ import com.intellij.concurrency.resetThreadContext
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.consumeUnrelatedEvent
+import com.intellij.openapi.DelicateLockingApi
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
@@ -14,6 +15,7 @@ import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.contextModality
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.impl.JobProvider
+import com.intellij.openapi.application.impl.ModalityLockAssociation
 import com.intellij.openapi.application.impl.inModalContext
 import com.intellij.openapi.application.isModalAwareContext
 import com.intellij.openapi.application.runReadActionBlocking
@@ -376,44 +378,43 @@ class PlatformTaskSupport(private val cs: CoroutineScope) : TaskSupport {
       val dispatcherCtx = dispatcher ?: EmptyCoroutineContext
       val modalityContext = newModalityState.asContextElement()
       val pipe = cs.createProgressPipe()
-      val (permitCtx, cleanup) = if (ApplicationManager.getApplication().isWriteAccessAllowed) {
+      val (permitCtx, permitCleanup) = if (ApplicationManager.getApplication().isWriteAccessAllowed) {
         runReadActionBlocking { getLockPermitContext(LockParallelizationSharingPolicy.SHARING_CHECK_TOPMOST_RA) }
       } else {
         getLockPermitContext(LockParallelizationSharingPolicy.SHARING_NO_CHECK_TOPMOST_RA)
       }
-      val taskJob = async(dispatcherCtx + modalityContext + permitCtx) {
-        progressStarted(descriptor.title, descriptor.cancellation, pipe.progressUpdates())
-        // an unhandled exception in `async` can kill the entire computation tree
-        // we need to propagate the exception to the caller, since they may have some way to handle it.
-        runCatching {
-          handleCurrentThreadScopeCoroutines { pipe.collectProgressUpdates(action) }
+      permitCleanup.use {
+        ModalityLockAssociation.associate(newModalityState, permitCtx).use {
+          val taskJob = async(dispatcherCtx + modalityContext + permitCtx) {
+            progressStarted(descriptor.title, descriptor.cancellation, pipe.progressUpdates())
+            // an unhandled exception in `async` can kill the entire computation tree
+            // we need to propagate the exception to the caller, since they may have some way to handle it.
+            runCatching {
+              handleCurrentThreadScopeCoroutines { pipe.collectProgressUpdates(action) }
+            }
+          }
+          val modalJob = cs.launch(modalityContext) {
+            val showIndicatorJob = showModalIndicator(taskJob, descriptor, pipe.progressUpdates(), deferredDialog)
+            try {
+              taskJob.join()
+            }
+            finally {
+              showIndicatorJob.cancel()
+            }
+          }
+          modalJob.invokeOnCompletion {
+            // Unblock `getNextEvent()` in case it's blocked.
+            SwingUtilities.invokeLater(EmptyRunnable.INSTANCE)
+          }
+          resetThreadLocalEventLoop {
+            IdeEventQueue.getInstance().pumpEventsForHierarchy(
+              exitCondition = modalJob::isCompleted,
+              modalComponent = deferredDialog::modalComponent,
+            )
+          }
+          @OptIn(ExperimentalCoroutinesApi::class)
+          taskJob.getCompleted().getOrThrow()
         }
-      }
-      val modalJob = cs.launch(modalityContext) {
-        val showIndicatorJob = showModalIndicator(taskJob, descriptor, pipe.progressUpdates(), deferredDialog)
-        try {
-          taskJob.join()
-        }
-        finally {
-          showIndicatorJob.cancel()
-        }
-      }
-      modalJob.invokeOnCompletion {
-        // Unblock `getNextEvent()` in case it's blocked.
-        SwingUtilities.invokeLater(EmptyRunnable.INSTANCE)
-      }
-      resetThreadLocalEventLoop {
-        IdeEventQueue.getInstance().pumpEventsForHierarchy(
-          exitCondition = modalJob::isCompleted,
-          modalComponent = deferredDialog::modalComponent,
-        )
-      }
-      try {
-        @OptIn(ExperimentalCoroutinesApi::class)
-        taskJob.getCompleted().getOrThrow()
-      }
-      finally {
-        cleanup.finish()
       }
     }
   }
@@ -529,7 +530,7 @@ suspend fun ProgressIndicatorModel.updateFromFlow(updates: Flow<ProgressState>):
  * [text2][ProgressIndicator.setText2], and [fraction][ProgressIndicator.setFraction] from the [updates].
  */
 @Internal
-suspend fun ProgressIndicatorEx.updateFromFlow(updates: Flow<ProgressState>): Nothing {
+suspend fun ProgressIndicator.updateFromFlow(updates: Flow<ProgressState>): Nothing {
   updates.throttle(50).flowOn(Dispatchers.Default).collect { state: ProgressState ->
     text = state.text
     text2 = state.details
@@ -710,7 +711,17 @@ private fun IdeEventQueue.pumpEventsForHierarchy(
   }
 }
 
+/**
+ * This is a VERY guru-only method that will deadlock unless you perform the necessary litanies.
+ *
+ * The method SHALL NOT be called under the modal progress.
+ * If it is - ensure the dialog WILL NOT be ever shown during the pumping by wrapping into [com.intellij.openapi.application.impl.inModalContext]
+ *
+ * The pumping will end ONLY by the AWT event. If no new events are posted - it WILL hang.
+ * Schedule an [EmptyRunnable] on [exitCondition] change to unlock the thread if needed.
+ */
 @Internal
+@DelicateLockingApi
 fun IdeEventQueue.pumpEventsForHierarchy(exitCondition: () -> Boolean) {
   resetThreadContext {
     pumpEventsForHierarchy(

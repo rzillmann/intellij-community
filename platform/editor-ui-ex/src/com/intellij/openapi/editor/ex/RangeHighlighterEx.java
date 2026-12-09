@@ -36,6 +36,28 @@ public interface RangeHighlighterEx extends RangeHighlighter, RangeMarkerEx {
     return null;
   }
 
+  /**
+   * Tells whether the forced text attributes have font families.
+   * The attributes of a text attributes key do not count, because they depend on the scheme.
+   *
+   * @see MarkupModelEx#overlappingFontFamiliesIterator
+   */
+  @ApiStatus.Internal
+  default boolean hasForcedFontFamilies() {
+    TextAttributes attributes = getForcedTextAttributes();
+    return attributes != null && attributes.getFontFamilies() != null;
+  }
+
+  /**
+   * Tells whether the highlighter has a line separator color or a line separator renderer.
+   *
+   * @see MarkupModelEx#overlappingLineSeparatorIterator
+   */
+  @ApiStatus.Internal
+  default boolean hasLineSeparator() {
+    return getLineSeparatorColor() != null || getLineSeparatorRenderer() != null;
+  }
+
   @ApiStatus.Internal
   default @Nullable Color getForcedErrorStripeMarkColor() {
     return null;

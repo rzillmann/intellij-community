@@ -24,6 +24,20 @@ enum class ProjectFrameCapability {
   WELCOME_EXPERIENCE,
 
   /**
+   * Marks a frame that becomes interactive as soon as its restored editor is shown.
+   *
+   * The tool windows, the status bar widgets, the north components and the first fill of the main menu follow the editor.
+   */
+  INTERACTIVE_ON_EDITOR_SHOWN,
+
+  /**
+   * Marks a project the IDE loaded without a frame of its own.
+   *
+   * The user sees no window for it. It runs one action for another frame, usually the welcome screen, and closes again.
+   */
+  NO_FRAME_OF_ITS_OWN,
+
+  /**
    * Suppresses VCS-oriented UI in the frame.
    */
   SUPPRESS_VCS_UI,
@@ -57,6 +71,38 @@ enum class ProjectFrameCapability {
    * Excludes the frame from project-window traversal order and project-window list entries.
    */
   EXCLUDE_FROM_PROJECT_WINDOW_SWITCH_ORDER,
+
+  /**
+   * Marks a frame owner that has no tool window content of its own.
+   *
+   * A tool window with a project selector lists only the frame guests, and no tool window factory builds content for the frame owner.
+   * A tool window that presents every project itself is not affected, see `MultiProjectToolWindowFactory`.
+   */
+  SUPPRESS_OWN_TOOL_WINDOW_CONTENT,
+
+  /**
+   * Marks a frame owner that has no run configurations of its own.
+   *
+   * The Run widget and the Run/Debug Configurations dialog of the frame then show only the run configurations of the frame guests.
+   */
+  SUPPRESS_OWN_RUN_CONFIGURATIONS,
+
+  /**
+   * Marks a frame owner whose startup editors come from its frame guests.
+   *
+   * The guests open after the project open of the owner. The machinery that opens the guests reports the first editor
+   * of the frame to the hot-startup measurement, and reports a frame without editors too, see
+   * `FUSProjectHotStartUpMeasurer.firstOpenedEditorOfGuest`. The project open of the owner reports neither.
+   */
+  GUEST_STARTUP_EDITORS,
+
+  /**
+   * Marks a frame owner that has no project-level settings of its own.
+   *
+   * The project selector of the Settings window lists only the frame guests. A frame without a frame guest shows the settings
+   * of the frame owner.
+   */
+  SUPPRESS_OWN_PROJECT_SETTINGS,
 }
 
 /**
@@ -74,19 +120,16 @@ data class ProjectFrameUiPolicy(
   /** Project View pane id to select on startup. */
   val projectPaneToActivateId: String? = null,
 
-  /** Toolwindow id to activate after toolwindow initialization. */
-  val startupToolWindowIdToActivate: String? = null,
+  /** True if the project open activates the Project view after the tool window initialization. */
+  val activatesProjectViewOnStartup: Boolean = false,
 
-  /** Toolwindow ids to hide after startup activation. */
-  val toolWindowIdsToHideOnStartup: Set<String> = emptySet(),
-
-  /** Toolwindow ids to hide after startup activation. */
+  /** Tool window ids to keep on startup. The project open hides every other tool window. */
   val toolWindowIdsToExclusiveShowing: Set<String> = emptySet(),
 ) {
   fun isEmpty(): Boolean {
     return projectPaneToActivateId == null &&
-           startupToolWindowIdToActivate == null &&
-           toolWindowIdsToHideOnStartup.isEmpty()
+           !activatesProjectViewOnStartup &&
+           toolWindowIdsToExclusiveShowing.isEmpty()
   }
 }
 

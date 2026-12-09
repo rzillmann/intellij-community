@@ -2,6 +2,7 @@
 package com.intellij.util;
 
 import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.ex.DocumentEx;
 import com.intellij.openapi.editor.ex.DocumentSnapshot;
 import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.impl.DocumentImpl;
@@ -74,19 +75,10 @@ public final class DocumentInternalUtil {
     if (document instanceof DocumentImpl) {
       return ((DocumentImpl)document).getCore().snapshot();
     }
+    if (document instanceof DocumentEx) {
+      return new DocumentSnapshotImpl(((DocumentEx)document).getDocumentText());
+    }
     return new DocumentSnapshotImpl(DocumentText.createText(document.getImmutableCharSequence()));
-  }
-
-  public static boolean isInsideSurrogatePair(@NotNull DocumentText documentText, int offset) {
-    return isSurrogatePair(documentText, offset - 1);
-  }
-
-  public static boolean isSurrogatePair(@NotNull DocumentText documentText, int offset) {
-    CharSequence text = documentText.cachedChars();
-    return offset >= 0 &&
-           offset + 1 < text.length() &&
-           Character.isHighSurrogate(text.charAt(offset)) &&
-           Character.isLowSurrogate(text.charAt(offset + 1));
   }
 
   private DocumentInternalUtil() {

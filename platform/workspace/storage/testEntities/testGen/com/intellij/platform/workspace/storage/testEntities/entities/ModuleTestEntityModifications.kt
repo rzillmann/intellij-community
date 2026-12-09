@@ -12,10 +12,11 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.Module
 
 @GeneratedCodeApiVersion(3)
 interface ModuleTestEntityBuilder : WorkspaceEntityBuilder<ModuleTestEntity> {
-  override var entitySource: EntitySource
   var name: String
   var contentRoots: List<ContentRootTestEntityBuilder>
   var facets: List<FacetTestEntityBuilder>
+  val symbolicId: ModuleTestEntitySymbolicId
+    get() = ModuleTestEntitySymbolicId(name)
 }
 
 internal object ModuleTestEntityType : EntityType<ModuleTestEntity, ModuleTestEntityBuilder>() {

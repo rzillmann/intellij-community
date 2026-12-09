@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "resourcegroup")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -8,6 +9,13 @@ content_module_jar(module = ":resources")
 # idecli embeds a copy of this file for its trace consent prompt. The copy must stay identical to
 # the file the IDE bundles: //idecli:trace_consent_up_to_date in the root workspace compares the two.
 exports_files(["src/localConsents.json"])
+
+# The keymap plugins of the published plugins of an installer build hold these files.
+filegroup(
+    name = "keymaps",
+    srcs = glob(["src/keymaps/*.xml"]),
+    visibility = ["//visibility:public"],
+)
 
 ### auto-generated section `build intellij.platform.resources` start
 resourcegroup(
@@ -32,24 +40,14 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "resources_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.resources",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":resources"],
-)
 ### auto-generated section `build intellij.platform.resources` end
 
 ### auto-generated section `iml intellij.platform.resources` start
-exports_files(
-    [
-        "intellij.platform.resources.iml",
+jps_module(
+    name = "intellij.platform.resources",
+    descriptors = ["src/intellij.platform.resources.xml"],
+    target = "resources",
+    exports = [
         "generated/META-INF/intellij.moduleSets.builtInServer.xml",
         "generated/META-INF/intellij.moduleSets.compose.runtime.xml",
         "generated/META-INF/intellij.moduleSets.core.ide.xml",
@@ -98,16 +96,15 @@ exports_files(
         "src/PageSizes.xml",
         "src/idea/DefaultKeymap.xml",
         "src/idea/FindViewColorsScheme.xml",
-        "src/intellij.platform.resources.xml",
         "src/keymaps/$default.xml",
         "src/keymaps/Default for GNOME.xml",
         "src/keymaps/Default for KDE.xml",
         "src/keymaps/Default for XWin.xml",
         "src/keymaps/Emacs.xml",
-        "src/keymaps/Mac OS X 10.5+.xml",
         "src/keymaps/Mac OS X.xml",
-        "src/keymaps/Sublime Text (Mac OS X).xml",
+        "src/keymaps/Mac OS X 10.5+.xml",
         "src/keymaps/Sublime Text.xml",
+        "src/keymaps/Sublime Text (Mac OS X).xml",
         "src/keymaps/macOS System Shortcuts.xml",
         "src/themes/Light.xml",
         "src/themes/expUI/expUI_darculaContrastScheme.xml",
@@ -117,6 +114,5 @@ exports_files(
         "src/themes/islands/IslandSchemeDark.xml",
         "src/themes/islands/highContrastScheme.xml",
     ],
-    visibility = ["//visibility:public"],
 )
 ### auto-generated section `iml intellij.platform.resources` end

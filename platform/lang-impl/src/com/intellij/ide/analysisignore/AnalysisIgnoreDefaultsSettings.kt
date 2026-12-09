@@ -13,8 +13,9 @@ import com.intellij.util.messages.Topic
 import org.jetbrains.annotations.ApiStatus
 
 /**
- * The [default lines][AnalysisIgnoreDefaults.lines] that the user edits in the File Types settings. The state holds no lines while the user
- * keeps the [built-in lines][AnalysisIgnoreDefaults.BUILT_IN_LINES], so that a later product version can change them.
+ * The [default lines][AnalysisIgnoreDefaults.lines] that the user edits on the [Default Exclusions][AnalysisIgnoreDefaultsConfigurable]
+ * page. The state holds no lines while the user keeps the [built-in lines][AnalysisIgnoreDefaults.BUILT_IN_LINES], so that a later
+ * product version can change them.
  */
 @ApiStatus.Internal
 @Service(Service.Level.APP)

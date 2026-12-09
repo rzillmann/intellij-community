@@ -1,13 +1,15 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.multiverse
 
+import com.intellij.codeInsight.multiverse.CodeInsightContextProvider.Answer
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.backgroundWriteAction
+import com.intellij.openapi.application.readAndBackgroundWriteAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.application.runWriteAction
-import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.diagnostic.trace
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.extensions.LoadingOrder
@@ -24,13 +26,15 @@ import com.intellij.psi.impl.PsiManagerEx
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.util.AtomicMapCache
-import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.ThreadingAssertions.assertWriteAccess
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.containers.CollectionFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -38,6 +42,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.TestOnly
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 
 @ApiStatus.Internal
 class CodeInsightContextManagerImpl(
@@ -60,6 +65,20 @@ class CodeInsightContextManagerImpl(
   // The buffer lets tryEmit succeed when subscribers are present. A zero-capacity flow rejects tryEmit and drops the invalidation event.
   private val _changeFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
+  // One consumer merges the waiting requests, so two rechecks never run at the same time.
+  private val recheckRequests = Channel<Set<VirtualFile>>(Channel.UNLIMITED)
+
+  private val invalidator = object : CodeInsightContextProvider.Invalidator {
+    override fun requestInvalidation() {
+      invalidateAllContexts()
+    }
+
+    override fun requestInvalidation(files: Collection<VirtualFile>) {
+      if (files.isEmpty()) return
+      recheckRequests.trySend(files.toSet())
+    }
+  }
+
   init {
     EP_NAME.addChangeListener(cs) {
       cs.launch {
@@ -71,10 +90,10 @@ class CodeInsightContextManagerImpl(
     }
     subscribeToChanges()
     InvalidationBulkFileListener.subscribeToVfsEvents()
+    cs.launch { consumeRecheckRequests() }
   }
 
   private fun subscribeToChanges() {
-    val invalidator = { invalidateAllContexts() }
     EP_NAME.forEachExtensionSafe { provider ->
       provider.subscribeToChanges(project, invalidator)
     }
@@ -87,8 +106,87 @@ class CodeInsightContextManagerImpl(
     project.messageBus.syncPublisher(CodeInsightContextManager.topic).contextsChanged()
     val emitted = _changeFlow.tryEmit(Unit)
     log.assertTrue(emitted, "failed to emit a context invalidation event, subscribers are not notified")
-    log.debug { "[ctx-diag] all contexts invalidated" }
     log.trace { "all contexts are invalidated" }
+  }
+
+  private suspend fun consumeRecheckRequests() {
+    for (first in recheckRequests) {
+      val files = LinkedHashSet(first)
+      while (true) {
+        files.addAll(recheckRequests.tryReceive().getOrNull() ?: break)
+      }
+      try {
+        runSafely { recheck(files) }
+      }
+      catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        log.error(e)
+      }
+    }
+  }
+
+  private suspend fun recheck(files: Set<VirtualFile>) {
+    val changed = readAndBackgroundWriteAction {
+      val checked = checkAnswers(files)
+      if (checked.isEmpty()) {
+        value(checked)
+      }
+      else {
+        writeAction {
+          invalidateContexts(checked)
+          checked
+        }
+      }
+    }
+    if (changed.isEmpty()) {
+      log.trace { "rechecked the contexts of ${files.size} file(s), none changed" }
+    }
+  }
+
+  /**
+   * Compares the cached answer of each file with the answer the providers give now, and returns the files whose answer
+   * changed. A file with no cached answer counts as changed. The GC can clear a cached answer while the editor, the
+   * preferred context and the PSI still use its contexts.
+   * Known gap: a compute that read an old input and caches its answer after this check stays until the next change.
+   */
+  @RequiresReadLock
+  private fun checkAnswers(files: Set<VirtualFile>): Set<VirtualFile> {
+    val changed = LinkedHashSet<VirtualFile>()
+    for (file in files) {
+      if (!file.isValid) continue
+      val cached = allContexts[file]
+      if (cached == null || isAnswerChanged(file, cached, computeContexts(file))) {
+        changed.add(file)
+      }
+    }
+    return changed
+  }
+
+  private fun isAnswerChanged(file: VirtualFile, cached: ContextOrArray, fresh: ContextOrArray): Boolean {
+    if (!isSameContexts(cached, fresh)) return true
+
+    // A single context is also the preferred one, so nothing else is cached for it.
+    if (fresh !is Array<*>) return false
+
+    val cachedPreferred = preferredContext[file] ?: return true
+    return cachedPreferred != selectPreferredContext(file, fresh)
+  }
+
+  private fun invalidateContexts(files: Set<VirtualFile>) {
+    assertWriteAccess()
+    preferredContext.remove(files)
+    allContexts.remove(files)
+    project.messageBus.syncPublisher(CodeInsightContextManager.topic).contextsChanged(files)
+    log.trace { "contexts of ${files.size} file(s) are invalidated: ${files.joinToString { it.path }}" }
+  }
+
+  /** Does what [CodeInsightContextProvider.Invalidator.requestInvalidation] does for [files], at once, on the calling thread. */
+  @TestOnly
+  fun requestInvalidationNow(files: Set<VirtualFile>) {
+    val changed = runReadActionBlocking { checkAnswers(files) }
+    if (changed.isNotEmpty()) {
+      runWriteAction { invalidateContexts(changed) }
+    }
   }
 
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
@@ -101,23 +199,48 @@ class CodeInsightContextManagerImpl(
     return getContextsOf(file).wrapToList()
   }
 
+  /**
+   * Returns the same contexts as [getCodeInsightContexts], but does not put a computed answer into the cache.
+   * Use it for a walk over many files that code insight does not need, such as a statistics collector.
+   */
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
+  fun getCodeInsightContextsWithoutCaching(file: VirtualFile): List<CodeInsightContext> {
+    if (!isSharedSourceSupportEnabled(project)) return listOf(defaultContext())
+
+    ensureReadAccess(file)
+
+    return (allContexts[file] ?: computeContexts(file)).wrapToList()
+  }
+
+  private fun getContextsOf(file: VirtualFile): ContextOrArray = allContexts.getOrPut(file) { computeContexts(file) }
+
   /** lazySequence, not extensionList: getContexts can cost a workspace-index query, so providers past the owner are not asked. */
-  private fun getContextsOf(file: VirtualFile): ContextOrArray = allContexts.getOrPut(file) {
+  private fun computeContexts(file: VirtualFile): ContextOrArray {
     log.trace { "requested all contexts of file ${file.path}" }
 
     for (provider in EP_NAME.lazySequence()) {
-      val contexts = provider.getContextSafely(file) ?: continue
-      return@getOrPut contexts.ifEmpty { listOf(defaultContext()) }.asSequence().toContextOrArray().also {
-        log.debug { "[ctx-diag] computed contexts of ${file.path}: ${it.wrapToList()}" }
+      when (val answer = provider.getContextSafely(file)) {
+        Answer.NotOwned -> continue
+        is Answer.Contexts -> return answer.contexts.asSequence().toContextOrArray()
       }
     }
 
-    defaultContext()
+    // No provider owns a light file. A file copy can carry the context of its original, see setCodeInsightContextOfLightFile.
+    return lightFileContextOf(file) ?: defaultContext()
   }
 
-  /** The provider whose contexts [file] carries. Derived from the contexts, so the cache stores no owner per file. */
+  /**
+   * The provider whose contexts [file] carries. Derived from the contexts, so the cache stores no owner per file.
+   * A light file with an explicit context has no owner, see [setCodeInsightContextOfLightFile].
+   */
   private fun findOwner(file: VirtualFile): CodeInsightContextProvider? {
-    val context = getContextsOf(file).getFirstContextOrNull() ?: return null
+    if (lightFileContextOf(file) != null) return null
+    return findOwnerOf(getContextsOf(file))
+  }
+
+  private fun findOwnerOf(contexts: ContextOrArray): CodeInsightContextProvider? {
+    val context = contexts.getFirstContextOrNull() ?: return null
     return EP_NAME.lazySequence().firstOrNull { runSafely { it.isOwnerOf(context) } == true }
   }
 
@@ -142,7 +265,7 @@ class CodeInsightContextManagerImpl(
     }
 
     return preferredContext.getOrPut(file) {
-      val preferred = selectPreferredContext(file)
+      val preferred = selectPreferredContext(file, contexts)
       log.assertTrue(preferred !== anyContext()) { "preferredContext must not be anyContext" }
       preferred
     }
@@ -159,9 +282,9 @@ class CodeInsightContextManagerImpl(
     return runSafely { block(provider) }
   }
 
-  private fun selectPreferredContext(file: VirtualFile): CodeInsightContext {
-    val contexts = getContextsOf(file).wrapToList()
-    val owner = findOwner(file) ?: return contexts.first()
+  private fun selectPreferredContext(file: VirtualFile, contextOrArray: ContextOrArray): CodeInsightContext {
+    val contexts = contextOrArray.wrapToList()
+    val owner = findOwnerOf(contextOrArray) ?: return contexts.first()
 
     val nominee = runSafely { owner.getPreferredContext(file, project, contexts) } ?: return contexts.first()
     if (nominee in contexts) return nominee
@@ -186,9 +309,9 @@ class CodeInsightContextManagerImpl(
     return context
   }
 
-  /** `null` when the provider does not own [file], or when it threw. A provider that throws is broken, so we isolate it. */
-  private fun CodeInsightContextProvider.getContextSafely(file: VirtualFile): List<CodeInsightContext>? {
-    return runSafely { this.getContexts(file, project) }
+  /** [Answer.NotOwned] when the provider threw. A provider that throws is broken, so we isolate it. */
+  private fun CodeInsightContextProvider.getContextSafely(file: VirtualFile): Answer {
+    return runSafely { this.getContexts(file, project) } ?: Answer.NotOwned
   }
 
   private inline fun <T> runSafely(block: () -> T): T? {
@@ -240,7 +363,7 @@ class CodeInsightContextManagerImpl(
   }
 
   override fun getCodeInsightContextRaw(fileViewProvider: FileViewProvider): CodeInsightContext =
-    fileViewProvider.getUserData(codeInsightContextKey) ?: defaultContext()
+    fileViewProvider.getUserData(codeInsightContextKey) ?: lightFileContextOf(fileViewProvider.virtualFile) ?: defaultContext()
 
   @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
   fun setCodeInsightContext(fileViewProvider: FileViewProvider, context: CodeInsightContext) {
@@ -248,6 +371,22 @@ class CodeInsightContextManagerImpl(
 
     val effectiveContext = context.takeUnless { it == defaultContext() }
     fileViewProvider.putUserData(codeInsightContextKey, effectiveContext)
+  }
+
+  /**
+   * Sets [context] on [file], a light file that no provider owns, such as the file of a completion copy.
+   * Then [getCodeInsightContexts] of [file] reports [context], and so does [getCodeInsightContext] of each view provider
+   * of [file] that has no context of its own.
+   * Without it, the file reports only the default context, and a smart pointer into the copy holds a dead context.
+   */
+  @RequiresReadLock(generateAssertion = false /* IJPL-115548 */)
+  fun setCodeInsightContextOfLightFile(file: LightVirtualFile, context: CodeInsightContext) {
+    log.trace { "set context of LightVirtualFile ${file.path} to $context" }
+
+    log.assertTrue(context != anyContext()) { "a light file must not get anyContext: ${file.path}" }
+    file.putUserData(lightFileContextKey, context.takeUnless { it == defaultContext() })
+    allContexts.remove(listOf(file))
+    preferredContext.remove(listOf(file))
   }
 
   @TestOnly
@@ -298,6 +437,12 @@ private val EP_NAME = ExtensionPointName.create<CodeInsightContextProvider>("com
 
 private val codeInsightContextKey = Key.create<CodeInsightContext>("codeInsightContextKey")
 
+/** The context of a light file that no provider owns. [CodeInsightContextManagerImpl.setCodeInsightContextOfLightFile] sets it. */
+private val lightFileContextKey = Key.create<CodeInsightContext>("lightFileCodeInsightContextKey")
+
+/** The context that [CodeInsightContextManagerImpl.setCodeInsightContextOfLightFile] set on [file], or `null`. */
+private fun lightFileContextOf(file: VirtualFile): CodeInsightContext? = (file as? LightVirtualFile)?.getUserData(lightFileContextKey)
+
 private val log = logger<CodeInsightContextManagerImpl>()
 
 /**
@@ -321,6 +466,10 @@ private fun ContextOrArray.wrapToList(): List<CodeInsightContext> {
   }
 }
 
+private fun isSameContexts(a: ContextOrArray, b: ContextOrArray): Boolean {
+  return if (a is Array<*> && b is Array<*>) a.contentEquals(b) else a == b
+}
+
 private fun Sequence<CodeInsightContext>.toContextOrArray(): ContextOrArray {
   val iterator = this.iterator()
   if (!iterator.hasNext()) return emptyArray<CodeInsightContext>()
@@ -340,6 +489,6 @@ private fun ensureReadAccess(file: VirtualFile) {
   if (file !is LightVirtualFile) {
     // FIXME: the assert had never worked due to IJPL-221633, but when it is enabled some tests fail
     // ThreadingAssertions.softAssertBackgroundThread()
-    ThreadingAssertions.softAssertReadAccess()
+    InternalPsiVersioning.assertReadAccessOrVersionedEnvironment()
   }
 }

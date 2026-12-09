@@ -43,6 +43,7 @@
     <module name="intellij.platform.vcs.log"/>
     <module name="intellij.platform.vcs.log.graph"/>
     <module name="intellij.platform.vcs.log.graph.impl"/>
+    <module name="intellij.platform.vcs.log.impl.shared"/>
   </dependencies>
   <!-- endregion -->
 
@@ -114,6 +115,12 @@
     <postStartupActivity implementation="com.intellij.vcs.log.impl.IdeVcsProjectLog$InitLogStartupActivity"/>
     <registryKey key="vcs.log.tabs.restore.without.filters" defaultValue="false"
                  description="Restore VCS Log tabs with empty filters when project is re-opened"/>
+    <registryKey key="vcs.log.small.data.pack.from.recent.commits" defaultValue="true"
+                 description="Build the small data pack from the recent commits that the refresh loads, instead of loading it separately"/>
+    <registryKey key="vcs.log.joiner.indexed.insert" defaultValue="true"
+                 description="Find the place of each new commit in the log with a binary search, instead of reading the log from the start"/>
+    <registryKey key="vcs.log.commit.hash.cross.project" defaultValue="false"
+                 description="Search the commit of a hash link also in the other open projects, and bring the window of such a project to the front"/>
 
     <cachesInvalidator implementation="com.intellij.vcs.log.impl.VcsLogCachesInvalidator"/>
 
@@ -282,6 +289,10 @@
       <reference ref="Vcs.Log.GoToParent"/>
       <separator/>
     </group>
+    <action id="Vcs.Log.MaximizeCommitMessage" class="com.intellij.vcs.log.ui.actions.MaximizeCommitMessageAction"
+            icon="AllIcons.General.ExpandComponent" internal="true">
+      <add-to-group group-id="Vcs.Log.ContextMenu" anchor="after" relative-to-action="Vcs.CopyRevisionNumberAction"/>
+    </action>
     <group id="Vcs.Log.Toolbar.RightCorner">
       <reference ref="Vcs.Log.ResumeIndexing"/>
       <reference ref="Vcs.Log.Refresh"/>
@@ -300,7 +311,7 @@
       <reference ref="Vcs.Log.ShowDiffPreview"/>
       <reference ref="Vcs.Log.Diff.Preview.Location"/>
     </group>
-    <group id="Vcs.Log.ChangesBrowser.PresentationSettings"
+    <group id="Vcs.Log.ChangesBrowser.PresentationSettings" searchable="false"
            icon="AllIcons.Actions.GroupBy"
            popup="true">
       <reference ref="ChangesView.GroupBy"/>

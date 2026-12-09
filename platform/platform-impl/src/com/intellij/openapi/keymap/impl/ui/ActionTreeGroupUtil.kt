@@ -14,6 +14,7 @@ import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.ex.ActionManagerEx
 import com.intellij.openapi.actionSystem.ex.QuickList
 import com.intellij.openapi.actionSystem.impl.ActionManagerImpl
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.keymap.KeyMapBundle
@@ -26,8 +27,12 @@ import com.intellij.openapi.util.Condition
 import com.intellij.openapi.util.NlsActions
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.Strings
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.TaskCancellation
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.util.containers.JBTreeTraverser
 import org.jetbrains.annotations.ApiStatus
+import java.awt.KeyboardFocusManager
 import java.util.Arrays
 
 private const val EDITOR_PREFIX = "Editor"
@@ -40,6 +45,34 @@ private val LOG = logger<ActionTreeGroupUtil>()
 
 @ApiStatus.Internal
 object ActionTreeGroupUtil {
+  @JvmStatic
+  fun instantiateStubsWithoutText() {
+    val actionIds = ActionsTreeUtil.getStubIdsToInstantiate()
+    if (actionIds.isEmpty()) return
+
+    LOG.info("Creating ${actionIds.size} actions with no text in their stubs: $actionIds")
+    val actionManager = ActionManager.getInstance()
+    val application = ApplicationManager.getApplication()
+    if (application.isDispatchThread && !application.holdsReadLock() && !application.isWriteAccessAllowed) {
+      val activeWindow = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
+      val owner = activeWindow?.let { ModalTaskOwner.component(it) } ?: ModalTaskOwner.guess()
+      runWithModalProgressBlocking(
+        owner,
+        KeyMapBundle.message("action.tree.loading.actions"),
+        TaskCancellation.nonCancellable(),
+      ) {
+        for (actionId in actionIds) {
+          actionManager.getAction(actionId)
+        }
+      }
+    }
+    else {
+      for (actionId in actionIds) {
+        actionManager.getAction(actionId)
+      }
+    }
+  }
+
   @JvmStatic
   fun createMainGroup(project: Project?, keymap: Keymap?, quickLists: Array<QuickList>): Group {
     return createMainGroup(
@@ -61,6 +94,7 @@ object ActionTreeGroupUtil {
     forceFiltering: Boolean,
     filtered: Condition<in AnAction>?,
   ): Group {
+    instantiateStubsWithoutText()
     val baseFilter = filtered?.toActionFilter() ?: { true }
     val wrappedFilter = wrapFilter(baseFilter, keymap)
     val mainGroup = Group(KeyMapBundle.message("all.actions.group.title"))
@@ -169,8 +203,7 @@ private fun createPluginActionsGroup(
 ): Group {
   val actionManager = ActionManagerEx.getInstanceEx()
   val pluginGroup = Group(name, null as String?)
-  Arrays.sort(pluginActions, Comparator.comparing(ActionsTreeUtil::getTextToCompare))
-  for (actionId in pluginActions) {
+  for (actionId in sortByTextToCompare(pluginActions.asList())) {
     val action = actionManager.getActionOrStub(actionId)
     if (isNonExecutableActionGroup(actionId, action)) {
       continue
@@ -349,13 +382,20 @@ private fun createOtherGroup(project: Project?, filtered: ActionFilter, mainGrou
     logUnexpectedNonGroupChildren(otherGroup, unexpectedChildren)
   }
 
-  for (id in result.sortedBy(ActionsTreeUtil::getTextToCompare)) {
+  for (id in sortByTextToCompare(result)) {
     val actionOrStub = actionManager.getActionOrStub(id)
     if ((actionOrStub == null || isSearchable(actionOrStub)) && filtered(actionOrStub)) {
       otherGroup.addActionId(id)
     }
   }
   return otherGroup
+}
+
+private fun sortByTextToCompare(actionIds: Iterable<String>): List<String> {
+  return actionIds.associateWith(ActionsTreeUtil::getTextToCompare)
+    .entries
+    .sortedBy { it.value }
+    .map { it.key }
 }
 
 private fun sortChildGroupsByName(group: Group): List<String> {

@@ -15,6 +15,7 @@ import com.intellij.openapi.components.ComponentManager
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.RoamingType
 import com.intellij.openapi.components.State
+import com.intellij.openapi.components.StateStorageChooserEx
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.impl.stores.IComponentStore
 import com.intellij.openapi.components.impl.stores.stateStore
@@ -25,7 +26,6 @@ import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.getOpenedProjects
 import com.intellij.openapi.project.impl.shared.SharedConfigFolderUtil
-import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.newvfs.ManagingFS
 import com.intellij.platform.ide.progress.ModalTaskOwner
@@ -33,6 +33,7 @@ import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.util.PlatformUtils
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import com.intellij.util.system.OS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -90,7 +91,7 @@ object StoreUtil {
    * Save all unsaved documents and project settings. Must be called from EDT.
    * Use with care because it blocks EDT. Any new usage should be reviewed.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @JvmStatic
   fun saveDocumentsAndProjectSettings(project: Project) {
     SaveAndSyncHandler.getInstance().withDisabledAutoSaveBlocking {
@@ -107,7 +108,7 @@ object StoreUtil {
    *
    * @param forceSavingAllSettings if `true` [Storage.useSaveThreshold] attribute will be ignored and settings of all components will be saved
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @JvmStatic
   @Internal
   fun saveDocumentsAndProjectsAndApp(forceSavingAllSettings: Boolean) {
@@ -170,6 +171,36 @@ fun getStateSpec(originalClass: Class<*>): State? {
 }
 
 /**
+ * @param os the OS of the machine that holds the settings files
+ */
+@Internal
+fun getStorageSpecGenericImpl(stateSpec: State, componentClass: Class<*>, os: OS = OS.CURRENT): List<Storage> {
+  val storages = mutableListOf<Storage>()
+  for (storage in stateSpec.storages) {
+    if (storage.roamingType == RoamingType.PER_OS) {
+      storages.add(StorageImpl.copyWithNewValue(storage, getOsDependentStorage(storage.value, os)))
+      storages.add(StorageImpl.deprecatedCopy(storage))
+    }
+    else {
+      storages.add(storage)
+    }
+  }
+
+  if (storages.size == 1 || StateStorageChooserEx::class.java.isAssignableFrom(componentClass)) {
+    return storages
+  }
+
+  if (storages.isEmpty()) {
+    if (stateSpec.defaultStateAsResource) {
+      return emptyList()
+    }
+    throw AssertionError("No storage specified for ${componentClass.name}")
+  }
+
+  return sortStoragesByDeprecated(storages)
+}
+
+/**
  * Returns the path to the storage file for the given [PersistentStateComponent].
  * The storage file is defined by [Storage.value] of the [State] annotation, and is located under the APP_CONFIG directory.
  *
@@ -201,15 +232,20 @@ private fun getStoragePathSpec(storage: Storage): String {
 }
 
 @Internal
-fun getOsDependentStorage(storagePathSpec: String): String = "${getPerOsSettingsStorageFolderName()}/${storagePathSpec}"
+@JvmOverloads
+fun getOsDependentStorage(storagePathSpec: String, os: OS = OS.CURRENT): String = "${getPerOsSettingsStorageFolderName(os)}/${storagePathSpec}"
 
+/**
+ * Returns the name of the per-OS settings folder that an IDE uses on a machine with [os].
+ */
 @Internal
-fun getPerOsSettingsStorageFolderName(): String = when {
-  SystemInfoRt.isMac -> "mac"
-  SystemInfoRt.isWindows -> "windows"
-  SystemInfoRt.isLinux -> "linux"
-  SystemInfoRt.isFreeBSD -> "freebsd"
-  else -> if (SystemInfoRt.isUnix) "unix" else "other_os"
+@JvmOverloads
+fun getPerOsSettingsStorageFolderName(os: OS = OS.CURRENT): String = when (os) {
+  OS.macOS -> "mac"
+  OS.Windows -> "windows"
+  OS.Linux -> "linux"
+  OS.FreeBSD -> "freebsd"
+  OS.OHOS, OS.Other -> "unix"
 }
 
 /**
@@ -281,7 +317,7 @@ inline fun runInAllowSaveMode(isSaveAllowed: Boolean = true, task: () -> Unit) {
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 @Internal
 fun forPoorJavaClientOnlySaveProjectIndEdtDoNotUseThisMethod(project: Project, forceSavingAllSettings: Boolean = false) {
   SaveAndSyncHandler.getInstance().withDisabledAutoSaveBlocking {

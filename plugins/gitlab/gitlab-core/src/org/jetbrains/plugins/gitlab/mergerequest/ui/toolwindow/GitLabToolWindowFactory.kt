@@ -51,7 +51,7 @@ internal class GitLabToolWindowFactory : ToolWindowFactory, DumbAware {
 
 @Service(Service.Level.PROJECT)
 private class GitLabMergeRequestsToolWindowController(private val project: Project, parentCs: CoroutineScope) {
-  private val cs = parentCs.childScope(this::class, Dispatchers.Main)
+  private val cs = parentCs.childScope(this::class, Dispatchers.EDT)
 
   suspend fun manageToolWindow(toolWindow: ToolWindow) {
     val vm = project.serviceAsync<GitLabProjectViewModel>()
@@ -73,7 +73,7 @@ private class GitLabMergeRequestsToolWindowController(private val project: Proje
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun manageContent(toolWindow: ToolWindow) {
     toolWindow.component.putClientProperty(ToolWindowContentUi.HIDE_ID_LABEL, "true")
     toolWindow.dontHideOnEmptyContent()

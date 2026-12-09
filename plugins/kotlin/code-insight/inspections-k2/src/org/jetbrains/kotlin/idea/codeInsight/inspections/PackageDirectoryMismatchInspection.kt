@@ -13,6 +13,8 @@ import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.components.serviceOrNull
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.PackageIndex
+import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.ui.Messages
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
@@ -25,6 +27,7 @@ import com.intellij.refactoring.util.RefactoringMessageUtil
 import org.jetbrains.kotlin.idea.base.psi.setPackageFqName
 import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.base.util.hasIdentifiersOnly
+import org.jetbrains.kotlin.idea.base.util.isOutsiderFile
 import org.jetbrains.kotlin.idea.base.util.module
 import org.jetbrains.kotlin.idea.codeinsight.api.classic.inspections.AbstractKotlinInspection
 import org.jetbrains.kotlin.idea.core.findExistingNonGeneratedKotlinSourceRootFiles
@@ -52,6 +55,9 @@ class PackageDirectoryMismatchInspection : AbstractKotlinInspection() {
         override fun visitPackageDirective(directive: KtPackageDirective) {
             val project = holder.project
             val file = directive.containingKtFile
+            // an outsider (a diff side, a language server scratch) does not live in its directory, so the directory gives no package
+            if (file.virtualFile?.let(::isOutsiderFile) == true) return
+            if (file.isInSourceWithoutDirectoryPackage()) return
             val packageMatches = if (reportImplicitPackagePrefix)
                 file.packageFqName == file.getFqNameByDirectory()
             else
@@ -94,6 +100,19 @@ class PackageDirectoryMismatchInspection : AbstractKotlinInspection() {
               *fixes.toTypedArray()
             )
         }
+    }
+
+    /**
+     * Returns `true` if the file is in source content, but its directory has no package.
+     * This is the case under a source root whose `packageMatchesDirectory` is `false`.
+     * It is also the case for a single-file source root, because its directory is not in source content.
+     * The directory then gives no package to compare with the package directive.
+     */
+    private fun KtFile.isInSourceWithoutDirectoryPackage(): Boolean {
+        val file = virtualFile ?: return false
+        val directory = file.parent ?: return false
+        return ProjectFileIndex.getInstance(project).isInSourceContent(file) &&
+                PackageIndex.getInstance(project).getPackageNameByDirectory(directory) == null
     }
 
     private class MoveFileToPackageFix(val dirName: String) : LocalQuickFix {

@@ -8,8 +8,11 @@ import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.QueryExecutorBase
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.customization.LspGoToImplementationSupport
+import com.intellij.platform.lsp.impl.LspClientImpl
 import com.intellij.platform.lsp.impl.LspClientManagerImpl
 import com.intellij.platform.lsp.impl.supportsGotoImplementation
 import com.intellij.platform.lsp.util.getOffsetInDocument
@@ -53,8 +56,7 @@ internal class LspImplementationDeclarationSearcher : PomDeclarationSearcher() {
     if (file is VirtualFileWindow) return
 
     val hasSupportingClient = LspClientManagerImpl.getInstanceImpl(project).getClientsForFileRequests(file).any {
-      it.supportsGotoImplementation(file) &&
-      it.descriptor.lspCustomization.goToImplementationCustomizer is LspGoToImplementationSupport
+      it.isGotoImplementationEnabledFor(file)
     }
     if (!hasSupportingClient) return
 
@@ -149,9 +151,13 @@ private fun wordAt(psiFile: PsiFile, offsetInFile: Int): String? {
  * Recognizes the [LspGotoImplementationTarget] source element that [LspImplementationDeclarationSearcher] provided.
  * Sends the
  * [textDocument/implementation](https://microsoft.github.io/language-server-protocol/specification/#textDocument_implementation)
- * request and converts the response to PSI elements in the target files.
+ * request with a `partialResultToken` and converts the results to PSI elements in the target files.
+ * A server that streams partial results fills the popup row by row.
+ *
+ * [DumbAware] because the server needs no index. Without the mark, [QueryExecutorBase.execute] waits for the smart
+ * mode, which never comes in JetBrains Light.
  */
-internal class LspDefinitionsScopedSearcher : QueryExecutorBase<PsiElement, DefinitionsScopedSearch.SearchParameters>(true) {
+internal class LspDefinitionsScopedSearcher : QueryExecutorBase<PsiElement, DefinitionsScopedSearch.SearchParameters>(true), DumbAware {
   override fun processQuery(queryParameters: DefinitionsScopedSearch.SearchParameters, consumer: Processor<in PsiElement>) {
     val sourceElement = queryParameters.element as? PomTargetPsiElement ?: return
     val target = sourceElement.target as? LspGotoImplementationTarget ?: return
@@ -160,21 +166,26 @@ internal class LspDefinitionsScopedSearcher : QueryExecutorBase<PsiElement, Defi
     val psiManager = PsiManager.getInstance(project)
 
     for (lspClient in LspClientManagerImpl.getInstanceImpl(project).getClientsForFileRequests(file)) {
-      if (!lspClient.supportsGotoImplementation(file)) continue
-      if (lspClient.descriptor.lspCustomization.goToImplementationCustomizer !is LspGoToImplementationSupport) continue
+      if (!lspClient.isGotoImplementationEnabledFor(file)) continue
 
-      val locationLinks = lspClient.requestExecutor.getImplementations(file, target.offsetInFile)
-      for (locationLink in locationLinks) {
-        val targetFile = lspClient.dynamicFiles.findTargetFile(locationLink.targetUri) ?: continue
-        val targetPsiFile = psiManager.findFile(targetFile) ?: continue
+      val completed = lspClient.requestExecutor.processImplementations(file, target.offsetInFile) { locationLink ->
+        val targetFile = lspClient.dynamicFiles.findTargetFile(locationLink.targetUri)
+                         ?: return@processImplementations true
+        val targetPsiFile = psiManager.findFile(targetFile) ?: return@processImplementations true
         val range = locationLink.targetSelectionRange ?: locationLink.targetRange
         val targetElement = range
                               ?.let { FileDocumentManager.getInstance().getDocument(targetFile) }
                               ?.let { getOffsetInDocument(it, range.start) }
                               ?.let { LspImplementationTargetElement(targetPsiFile, it) }
                             ?: targetPsiFile
-        if (!consumer.process(targetElement)) return
+        consumer.process(targetElement)
       }
+      if (!completed) return
     }
   }
+}
+
+internal fun LspClientImpl.isGotoImplementationEnabledFor(file: VirtualFile): Boolean {
+  val customizer = descriptor.lspCustomization.goToImplementationCustomizer
+  return customizer is LspGoToImplementationSupport && supportsGotoImplementation(file) && customizer.shouldAskServerForImplementations(file)
 }

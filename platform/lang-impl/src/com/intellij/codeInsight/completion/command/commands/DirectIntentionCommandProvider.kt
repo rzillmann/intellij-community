@@ -28,6 +28,7 @@ import com.intellij.codeInsight.intention.IntentionManager
 import com.intellij.codeInsight.intention.impl.CachedIntentions
 import com.intellij.codeInsight.intention.impl.IntentionActionWithTextCaching
 import com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
+import com.intellij.codeInsight.intention.impl.config.IntentionActionWrapper
 import com.intellij.codeInsight.intention.impl.preview.IntentionPreviewComputable
 import com.intellij.codeInsight.intention.impl.preview.IntentionPreviewUnsupportedOperationException
 import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
@@ -41,6 +42,7 @@ import com.intellij.codeInspection.ex.GlobalInspectionToolWrapper
 import com.intellij.codeInspection.ex.InspectionProfileWrapper
 import com.intellij.codeInspection.ex.LocalInspectionToolWrapper
 import com.intellij.codeInspection.ex.QuickFixWrapper
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.icons.AllIcons
 import com.intellij.lang.Language
 import com.intellij.lang.LanguageExtension
@@ -65,7 +67,6 @@ import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.project.PossiblyDumbAware
-import com.intellij.openapi.project.ProjectTypeService
 import com.intellij.openapi.roots.ProjectRootModificationTracker
 import com.intellij.openapi.util.Iconable
 import com.intellij.openapi.util.Iconable.ICON_FLAG_VISIBILITY
@@ -499,6 +500,7 @@ internal class DirectIntentionCommandProvider : CommandProvider {
           val offsets = offsetProvider?.findOffsets(psiFile, offset) ?: mutableListOf(offset)
 
           val availableIntentions = IntentionManager.getInstance().getAvailableIntentions(mutableListOf(language.id))
+            .filter { IntentionActionWrapper.isApplicableToProject(it, originalFile.project) }
           for (currentOffset in offsets) {
             val actionsToShow = IntentionsInfo()
             for (action in availableIntentions) {
@@ -542,9 +544,7 @@ internal class DirectIntentionCommandProvider : CommandProvider {
                 toRemove.add(intention)
               }
               catch (e: Exception) {
-                if (e is ControlFlowException || e is CancellationException) {
-                  throw e
-                }
+                rethrowControlFlowException(e)
                 toRemove.add(intention)
                 thisLogger().error("Can't check availability of intention", e)
               }
@@ -621,11 +621,10 @@ internal fun getLineRange(psiFile: PsiFile, offset: Int): TextRange {
 private fun getInspectionTools(profile: InspectionProfileWrapper, file: PsiFile): MutableList<LocalInspectionToolWrapper?> {
   val toolWrappers = profile.inspectionProfile.getInspectionTools(file)
   val enabled: MutableList<LocalInspectionToolWrapper?> = ArrayList()
-  val projectTypes = ProjectTypeService.getProjectTypeIds(file.project)
 
   for (toolWrapper in toolWrappers) {
     ProgressManager.checkCanceled()
-    if (!toolWrapper.isApplicable(projectTypes)) continue
+
     val key = toolWrapper.getDisplayKey() ?: continue
     if (!profile.isToolEnabled(key, file)) continue
     val wrapper: LocalInspectionToolWrapper?

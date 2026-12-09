@@ -1,5 +1,7 @@
 package com.intellij.python.sdk.common.evolution
 
+import com.intellij.python.pytools.common.FusId
+import com.intellij.python.sdk.common.PythonInterpreterProblem
 import com.intellij.python.sdk.common.PyInterpreterRef
 import com.intellij.ide.ui.icons.IconId
 import com.intellij.python.sdk.common.EvoRowAction
@@ -22,8 +24,7 @@ import org.jetbrains.annotations.NonNls
 private val LOG: Logger = fileLogger()
 
 /**
- * Split-mode wire contract for the "Evo" Python interpreter widget
- * (registry `python.evolution.widget`).
+ * Split-mode wire contract for the "Evo" Python interpreter widget.
  *
  * All Python-SDK discovery is backend-only, so the frontend widget/popup obtain their display data
  * through these read-only RPC calls and render it into UI; [selectInterpreter] is the single mutating
@@ -46,8 +47,9 @@ private val LOG: Logger = fileLogger()
 @Rpc
 interface PyEvoSdkApi : RemoteApi<Unit> {
   /**
-   * Every `PyProject` in the project, re-emitted whenever that set changes (a module added or removed, a Python
-   * facet gained or lost, a content root moved).
+   * Every `PyProject` in the project, re-emitted with each generation of the backend structure (a module added or
+   * removed, a Python facet gained or lost, a content root moved, an interpreter changed) and with each change of the
+   * roots of an interpreter. See [EvoPyStructureDto.generation].
    *
    * This is the frontend's whole model of the project's Python structure: which keys exist (so it never asks about
    * one that does not), which is the [EvoPyProjectDto.isMain] one (so a file belonging to no module still has an
@@ -55,7 +57,7 @@ interface PyEvoSdkApi : RemoteApi<Unit> {
    * The frontend cannot compute any of it — `PyProject` is a backend notion — and it is a fact about the project
    * rather than about any one target, so it is pushed once instead of asked per target.
    */
-  suspend fun pyProjects(projectId: ProjectId): Flow<List<EvoPyProjectDto>>
+  suspend fun pyProjects(projectId: ProjectId): Flow<EvoPyStructureDto>
 
   /** The Eel interpreter currently configured for the target, as display-ready data (or `null` if none). */
   suspend fun getCurrentInterpreter(projectId: ProjectId, pyProjectKey: String): PyInterpreterDto?
@@ -82,7 +84,7 @@ interface PyEvoSdkApi : RemoteApi<Unit> {
    * for [traceId] (the frontend's per-tree-build id, shared by all commands of one built popup tree).
    *
    * A `refreshable` tool's result is cached for 10 min; [forceRefresh] (from its reload icon) bypasses and refills
-   * that cache. Non-refreshable tools are never cached here (the frontend's short-lived popup-tree cache covers them).
+   * that cache. A tool that is not refreshable is not cached: each load scans it again, so a new environment shows at once.
    */
   suspend fun loadNode(projectId: ProjectId, pyProjectKey: String, nodeId: String, traceId: String, forceRefresh: Boolean): EvoLoadResultDto
 
@@ -238,7 +240,7 @@ suspend fun <T> evoRpcOrNull(call: suspend () -> T): T? =
   }
 
 @ApiStatus.Internal
-suspend fun requestEvoPyProjects(projectId: ProjectId): Flow<List<EvoPyProjectDto>> =
+suspend fun requestEvoPyProjects(projectId: ProjectId): Flow<EvoPyStructureDto> =
   PyEvoSdkApi().pyProjects(projectId)
 
 @ApiStatus.Internal
@@ -278,10 +280,6 @@ suspend fun requestEvoResolveVersion(projectId: ProjectId, pyProjectKey: String,
   PyEvoSdkApi().resolveInterpreterVersion(projectId, pyProjectKey, nodeId, homePath, traceId)
 
 @ApiStatus.Internal
-suspend fun requestEvoAddInterpreter(projectId: ProjectId, pyProjectKey: String, nodeId: String): EvoSelectResultDto =
-  PyEvoSdkApi().addInterpreter(projectId, pyProjectKey, nodeId)
-
-@ApiStatus.Internal
 suspend fun requestEvoPerformNodeAction(projectId: ProjectId, pyProjectKey: String, nodeId: String, actionId: String): EvoSelectResultDto =
   PyEvoSdkApi().performNodeAction(projectId, pyProjectKey, nodeId, actionId)
 
@@ -319,8 +317,7 @@ data class PyInterpreterDto(
    *
    * It is what the package-manager rows apply to, so a change to it changes which of them apply. The frontend never
    * opens it: those rows are gated and run on the backend, against the file resolved there — see
-   * [PyEvoSdkApi.listPackageManagerActions]. What it is read for here is telling one interpreter's rendering from
-   * another's, so a popup built before the file changed is rebuilt after it (`interpreterRowsChanged`).
+   * [PyEvoSdkApi.listPackageManagerActions].
    */
   val dependencyFileUrl: @NonNls String? = null,
   /**
@@ -330,8 +327,32 @@ data class PyInterpreterDto(
    * then lists every tool, as it did before, rather than promoting a node it guessed at.
    */
   val activeNodeId: @NonNls String? = null,
+  /**
+   * Why this interpreter cannot be used, or `null` when it can. An interpreter that an interpreter library entry names
+   * while its environment is gone has one: the widget shows it as unavailable, and offers to install its tool or to make
+   * its environment again instead of a current environment.
+   */
+  val problem: PythonInterpreterProblem? = null,
 )
 
+
+/**
+ * One generation of the Python structure of a project, as [PyEvoSdkApi.pyProjects] pushes it.
+ */
+@ApiStatus.Internal
+@Serializable
+data class EvoPyStructureDto(
+  /** Every `PyProject` of the generation. */
+  val projects: List<EvoPyProjectDto>,
+  /**
+   * The number of this value. It grows with each generation of the structure and with each change of the roots of an
+   * interpreter, also when [projects] stay equal. The backend counts for all its flows together, so a new subscription,
+   * such as after a reconnect, never repeats a number.
+   *
+   * A frontend keeps the answers it asked for one number, and asks again for the next one.
+   */
+  val generation: Long = 0,
+)
 
 /**
  * One `PyProject` as the frontend sees it — see [PyEvoSdkApi.pyProjects].
@@ -373,6 +394,20 @@ data class EvoPyProjectDto(
    * never asked about renders from what another project on the same interpreter already fetched (PY-90174).
    */
   val interpreterRef: PyInterpreterRef? = null,
+  /**
+   * Whether the popup offers the tools and their actions for this `PyProject` — the backend's answer to
+   * `areToolsEnabledFor`, which only it can give: the gate asks about the project's eel, and the frontend's own
+   * machine is the user's laptop even when the project lives on an SSH host (PY-94224).
+   */
+  val toolsEnabled: Boolean = true,
+  /**
+   * Every content root of the module this `PyProject` resides on, in system-independent form, [key] among them.
+   *
+   * Stated here because a frontend with no module model of its own cannot read it, and it is how such a frontend
+   * answers "which `PyProject` holds this file" — see `pyProjectForPath` (PY-94235). Defaults to empty, which is
+   * wire-compatible and leaves the match to [key] alone.
+   */
+  val contentRoots: List<@NonNls String> = emptyList(),
 )
 
 /**
@@ -548,6 +583,7 @@ data class EvoLeafDto(
    * it from, so this says which tool that is. `null` when the row is the showing node's own.
    */
   val ownerNodeId: @NonNls String? = null,
+  val trailingIcon: IconId? = null,
 )
 
 @ApiStatus.Internal
@@ -647,6 +683,11 @@ data class EvoAddNewOptionDto(
    * IDE must not run its own Python installer first, because the tool is about to do that job itself.
    */
   val downloadedByTool: Boolean = false,
+  /**
+   * Only pre-releases of this version exist, such as `3.16.0a1`. The user can pick it, but a plain click of the row
+   * builds on the first option that is not a pre-release.
+   */
+  val preRelease: Boolean = false,
 )
 
 /**
@@ -758,9 +799,30 @@ sealed interface EvoLoadResultDto {
    * [refreshable] is set by the backend when this tool's last scan was slow (> 5 s): such tools are cached for 10 min
    * and shown with an inline reload icon; fast tools stay uncached (covered by the frontend's short popup-tree cache).
    */
-  @Serializable data class Ok(val sections: List<EvoSectionDto>, val refreshable: Boolean = false) : EvoLoadResultDto
-  @Serializable data class Warning(val message: @Nls String) : EvoLoadResultDto
+  @Serializable data class Ok(
+    val sections: List<EvoSectionDto>,
+    val refreshable: Boolean = false,
+    val stepDescription: @Nls String? = null,
+  ) : EvoLoadResultDto
+  /** The tool answered, but has nothing to offer. [toolActions] are what the user can do about it, see [EvoToolActionDto]. */
+  @Serializable data class Warning(
+    val message: @Nls String,
+    val toolActions: List<EvoToolActionDto> = emptyList(),
+  ) : EvoLoadResultDto
   @Serializable data class Error(val message: @Nls String) : EvoLoadResultDto
+}
+
+/**
+ * An action on the tool [tool] that the warning of a node offers, see [EvoLoadResultDto.Warning]. The widget shows it as
+ * a row under the message. [targetVersion] is the version that an [Kind.UPGRADE] reaches, when it is known.
+ */
+@ApiStatus.Internal
+@Serializable
+data class EvoToolActionDto(val kind: Kind, val tool: FusId, val targetVersion: @NlsSafe String? = null) {
+  enum class Kind {
+    /** Update the tool to its newest version, as Settings | Python | Package Managers does. */
+    UPGRADE,
+  }
 }
 
 /** Result of [PyEvoSdkApi.selectInterpreter]. */

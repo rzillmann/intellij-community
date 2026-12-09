@@ -99,7 +99,7 @@ from _pydevd_bundle.pydevd_defaults import PydevdCustomization  # Note: import a
 from _pydevd_bundle.pydevd_custom_frames import CustomFramesContainer, custom_frames_container_init
 from _pydevd_bundle.pydevd_dont_trace_files import DONT_TRACE, PYDEV_FILE, LIB_FILE, DONT_TRACE_DIRS
 from _pydevd_bundle.pydevd_extension_api import DebuggerEventHandler
-from _pydevd_bundle.pydevd_frame_utils import add_exception_to_frame, remove_exception_from_frame, short_stack
+from _pydevd_bundle.pydevd_frame_utils import exception_on_frame, short_stack
 from _pydevd_bundle.pydevd_net_command_factory_xml import NetCommandFactory
 from _pydevd_bundle.pydevd_trace_dispatch import (
     trace_dispatch as _trace_dispatch,
@@ -174,7 +174,7 @@ if SUPPORT_GEVENT:
 if USE_CUSTOM_SYS_CURRENT_FRAMES_MAP:
     from _pydevd_bundle.pydevd_constants import constructed_tid_to_last_frame
 
-__version_info__ = (3, 4, 1)
+__version_info__ = (3, 5, 0)
 __version_info_str__ = []
 for v in __version_info__:
     __version_info_str__.append(str(v))
@@ -633,9 +633,8 @@ class PyDB(object):
         # in that thread (see
         # pydevd_timeout.create_interrupt_this_thread_by_ident_callback). This is the DAP
         # counterpart of the old CMD_INTERRUPT_DEBUG_CONSOLE command.
-        # The lock guards the slot only. A requester calls the callback outside the lock,
-        # because the callback raises a KeyboardInterrupt on the thread which runs the
-        # evaluation, and that thread takes this lock to clear the callback.
+        # A requester calls the callback while it holds the lock. The callback only schedules
+        # the KeyboardInterrupt, so the call returns at once.
         self._console_interrupt_callback = None
         self._console_interrupt_lock = thread.allocate_lock()
 
@@ -1875,24 +1874,14 @@ class PyDB(object):
         """
         with self._console_interrupt_lock:
             callback = self._console_interrupt_callback
-        if callback is None:
-            return False
+            if callback is None:
+                return False
 
-        # Outside the lock, because this raises a KeyboardInterrupt on the thread which runs the
-        # evaluation, and that thread takes the lock to clear the callback.
-        callback()
-
-        with self._console_interrupt_lock:
-            evaluation_ended = self._console_interrupt_callback is None
-
-        if evaluation_ended:
-            # The evaluation ended while this interrupt was delivered, so nothing will raise the
-            # KeyboardInterrupt that was just scheduled. Drop it: left pending, it lands on a
-            # later frame of that thread and takes the debug session down. Every order of the two
-            # threads is covered, because the evaluation clears the callback before it drops a
-            # pending interrupt of its own.
-            callback.cancel()
-            return False
+            # Under the lock, so the interrupt is scheduled before the evaluation clears the
+            # callback, and the evaluation drops it when it ends before raising it. This thread
+            # does not drop it: PyThreadState_SetAsyncExc with a NULL exception hangs CPython
+            # 3.11 (see pydevd_timeout.cancel_pending_interrupt_on_this_thread).
+            callback()
 
         return True
 
@@ -1996,6 +1985,31 @@ class PyDB(object):
                     internal_cmd.do_it(self)
                 except:
                     pydev_log.exception("Error processing internal command.")
+
+    def has_breakpoint_id_collision(self, breakpoint_id):
+        """
+        Whether another breakpoint resolves to the same line as the given one.
+
+        consolidate_breakpoints() keeps a single breakpoint per resolved line, so when
+        several collapse onto one line the survivor's id does not describe what was hit.
+        """
+        # Iterated over snapshots: these maps are mutated in place when breakpoints
+        # change, and this runs on the thread being suspended, not on the reader.
+        for file_to_id_to_breakpoint in (self.file_to_id_to_line_breakpoint, self.file_to_id_to_plugin_breakpoint):
+            for id_to_breakpoint in list(file_to_id_to_breakpoint.values()):
+                pybreakpoint = id_to_breakpoint.get(breakpoint_id)
+                if pybreakpoint is None:
+                    continue
+
+                found = 0
+                for other in list(id_to_breakpoint.values()):
+                    if other.line == pybreakpoint.line:
+                        found += 1
+                        if found > 1:
+                            return True
+                return False
+
+        return False
 
     def consolidate_breakpoints(self, canonical_normalized_filename, id_to_breakpoint, file_to_line_to_breakpoints):
         break_dict = {}
@@ -2158,6 +2172,10 @@ class PyDB(object):
     def send_process_about_to_be_replaced(self):
         """Sends a message that a new process has been created."""
         if self.writer is None or self.cmd_factory is None:
+            return
+        # A child of `os.forkpty` keeps the debugger of the parent, but the writer thread did not survive the fork.
+        # Nothing sends the message then, so do not wait for it. IPython runs `!cmd` this way.
+        if not self.writer.is_alive():
             return
         cmd = self.cmd_factory.make_process_about_to_be_replaced_message()
         if cmd is NULL_NET_COMMAND:
@@ -2390,6 +2408,9 @@ class PyDB(object):
 
         finally:
             info.is_in_wait_loop = False
+            # Scoped to one suspension: set just before the thread waits, cleared here
+            # so a later stop on this thread cannot inherit stale ids.
+            info.hit_breakpoint_ids = None
             info.update_stepping_info()
 
         self.cancel_async_evaluation(get_current_thread_id(thread), str(id(frame)))
@@ -2499,18 +2520,67 @@ class PyDB(object):
     def do_stop_on_unhandled_exception(self, thread, frame, frames_byid, arg):
         pydev_log.debug("We are stopping in unhandled exception.")
         try:
-            add_exception_to_frame(frame, arg)
-            self.send_caught_exception_stack(thread, arg, id(frame))
-            try:
-                self.set_suspend(thread, CMD_ADD_EXCEPTION_BREAK)
-                self.do_wait_suspend(thread, frame, "exception", arg, EXCEPTION_TYPE_UNHANDLED)
-            except:
-                self.send_caught_exception_stack_proceeded(thread)
+            with exception_on_frame(frame, arg):
+                self.send_caught_exception_stack(thread, arg, id(frame))
+                try:
+                    self.set_suspend(thread, CMD_ADD_EXCEPTION_BREAK)
+                    self.do_wait_suspend(thread, frame, "exception", arg, EXCEPTION_TYPE_UNHANDLED)
+                except:
+                    self.send_caught_exception_stack_proceeded(thread)
         except:
             pydev_log.exception("We've got an error while stopping in unhandled exception: %s.", arg[0])
         finally:
-            remove_exception_from_frame(frame)
             frame = None
+
+    def trigger_exception_handler(self, excinfo, as_uncaught=True):
+        """
+        Triggers post-mortem debugging as if handling an uncaught exception.
+
+        If as_uncaught is True (default), applies the client's uncaught-exception breakpoint
+        filters (no-op if they exclude this exception); if False, stops directly on the deepest
+        non-internal frame of the traceback (no-op if there is none). The traceback has already
+        been unwound, so stepping from the stop behaves like pdb.post_mortem.
+
+        :param excinfo: A tuple of (exc_type, exc_value, exc_traceback).
+        """
+        if not as_uncaught:
+            tb = excinfo[2]
+
+            # Innermost frame that isn't debugger-internal.
+            user_frame = None
+            while tb is not None:
+                if self.get_file_type(tb.tb_frame) != self.PYDEV_FILE:
+                    user_frame = tb.tb_frame
+                tb = tb.tb_next
+
+            if user_frame is None:
+                pydev_log.warn("trigger_exception_handler: no user frame found in traceback")
+                return
+
+        thread = threading.current_thread()
+        additional_info = self.set_additional_thread_info(thread)
+
+        # PEP 669 protects stops made from inside a monitoring callback against
+        # re-entrancy; a stop from normal user code gets no such protection, so
+        # suspend this thread's tracing until we resume. Side effect: breakpoints
+        # hit by code evaluated in the debug console during this stop won't
+        # trigger on this thread.
+        saved_sys_monitoring_trace = False
+        try:
+            if PYDEVD_USE_SYS_MONITORING:
+                saved_sys_monitoring_trace = pydevd_sys_monitoring.suspend_current_thread_tracing()
+            additional_info.is_tracing += 1
+            try:
+                if as_uncaught:
+                    stop_on_unhandled_exception(self, thread, additional_info, excinfo)
+                else:
+                    # frames_byid is unused; excinfo's traceback keeps the frames alive.
+                    self.do_stop_on_unhandled_exception(thread, user_frame, None, excinfo)
+            finally:
+                additional_info.is_tracing -= 1
+        finally:
+            if saved_sys_monitoring_trace:
+                pydevd_sys_monitoring.resume_current_thread_tracing()
 
     def set_trace_for_frame_and_parents(self, thread_ident: Optional[int], frame, **kwargs):
         disable = kwargs.pop("disable", False)

@@ -13,16 +13,14 @@ import com.intellij.lang.Language;
 import com.intellij.lang.LanguageUtil;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.application.ex.ApplicationManagerEx;
-import com.intellij.openapi.diagnostic.Attachment;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.diagnostic.RuntimeExceptionWithAttachments;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileTypes.BinaryFileTypeDecompilers;
 import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.project.DumbModeListenerBackgroundable;
-import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.FileIndexFacade;
 import com.intellij.openapi.util.LowMemoryWatcher;
@@ -273,6 +271,13 @@ public final class FileManagerImpl implements FileManagerEx {
 
   @Override
   public @NotNull List<FileViewProvider> findCachedViewProviders(@NotNull VirtualFile vFile) {
+    if (EagerViewProviderRevalidation.isEnabled()) {
+      List<FileViewProvider> providers = myVFileToViewProviderMap.getAllProvidersWithNoReanimation(vFile);
+      if (providers.isEmpty()) {
+        return myLightViewProviderCache.getAllProvidersWithNoReanimation(vFile);
+      }
+      return providers;
+    }
     List<FileViewProvider> providers = myVFileToViewProviderMap.getAllProvidersAndReanimateIfNecessary(vFile);
     if (providers.isEmpty()) {
       return myLightViewProviderCache.getAllProvidersAndReanimateIfNecessary(vFile);
@@ -287,13 +292,18 @@ public final class FileManagerImpl implements FileManagerEx {
 
   @Override
   public FileViewProvider findCachedViewProvider(@NotNull VirtualFile vFile, @NotNull CodeInsightContext context) {
-    FileViewProvider viewProvider = myVFileToViewProviderMap.getAndReanimateIfNecessary(vFile, context);
+    boolean pure = EagerViewProviderRevalidation.isEnabled();
+    FileViewProvider viewProvider = pure
+                                    ? myVFileToViewProviderMap.getWithNoReanimation(vFile, context)
+                                    : myVFileToViewProviderMap.getAndReanimateIfNecessary(vFile, context);
     if (InternalPsiVersioning.isInsideVersioningButNotLocks()) {
       return viewProvider;
     }
 
     if (viewProvider == null) {
-      return myLightViewProviderCache.getAndReanimateIfNecessary(vFile, context);
+      return pure
+             ? myLightViewProviderCache.getWithNoReanimation(vFile, context)
+             : myLightViewProviderCache.getAndReanimateIfNecessary(vFile, context);
     }
     return viewProvider;
   }
@@ -301,6 +311,18 @@ public final class FileManagerImpl implements FileManagerEx {
   private @Nullable FileViewProvider getRawCachedViewProvider(@NotNull VirtualFile vFile, @NotNull CodeInsightContext context) {
     FileViewProvider viewProvider = myVFileToViewProviderMap.getRaw(vFile, context);
     return viewProvider == null ? myLightViewProviderCache.getRaw(vFile, context) : viewProvider;
+  }
+
+  /**
+   * Returns the cached view providers of {@code vFile} without a validity check, so the call does not change the cache.
+   */
+  @TestOnly
+  public @NotNull @Unmodifiable List<FileViewProvider> getRawCachedViewProvidersForTests(@NotNull VirtualFile vFile) {
+    if (!ApplicationManager.getApplication().isUnitTestMode()) {
+      throw new IllegalStateException("This method is only for unit tests");
+    }
+
+    return getRawCachedViewProviders(vFile);
   }
 
   private @NotNull @Unmodifiable List<FileViewProvider> getRawCachedViewProviders(@NotNull VirtualFile vFile) {
@@ -413,21 +435,32 @@ public final class FileManagerImpl implements FileManagerEx {
 
   @Override
   public void processFileTypesChanged(boolean clearViewProviders) {
-    if (myProcessingFileTypesChange) return;
-    myProcessingFileTypesChange = true;
-    DebugUtil.performPsiModification(null, () -> {
+    processFileTypesChanged(clearViewProviders, false);
+  }
+
+  @Override
+  public void processPsiClassesChanged() {
+    processFileTypesChanged(true, true);
+  }
+
+  private void processFileTypesChanged(boolean clearViewProviders, boolean clearLightFiles) {
+    WriteIntentReadAction.run(() -> {
+      if (myProcessingFileTypesChange) return;
+      myProcessingFileTypesChange = true;
       try {
-        ApplicationManager.getApplication().runWriteAction(() -> {
-          PsiTreeChangeEventImpl event = new PsiTreeChangeEventImpl(myManager);
-          event.setPropertyName(PsiTreeChangeEvent.PROP_FILE_TYPES);
-          myManager.beforePropertyChange(event);
+        DebugUtil.performPsiModification(null, () -> {
+          ApplicationManager.getApplication().runWriteAction(() -> {
+            PsiTreeChangeEventImpl event = new PsiTreeChangeEventImpl(myManager);
+           event.setPropertyName(PsiTreeChangeEvent.PROP_FILE_TYPES);
+            myManager.beforePropertyChange(event);
 
-          possiblyInvalidatePhysicalPsi();
-          if (clearViewProviders) {
-            clearViewProviders("processFileTypesChanged", false);
-          }
+            possiblyInvalidatePhysicalPsi();
+            if (clearViewProviders) {
+              clearViewProviders("processFileTypesChanged", clearLightFiles);
+            }
 
-          myManager.propertyChanged(event);
+            myManager.propertyChanged(event);
+          });
         });
       }
       finally {
@@ -440,7 +473,43 @@ public final class FileManagerImpl implements FileManagerEx {
   @Override
   public void possiblyInvalidatePhysicalPsi() {
     removeInvalidDirs();
-    myVFileToViewProviderMap.markPossiblyInvalidated();
+    if (!EagerViewProviderRevalidation.isEnabled()) {
+      myVFileToViewProviderMap.markPossiblyInvalidated();
+      return;
+    }
+    FileViewProviderCache.ReanimationRequest markResult = myVFileToViewProviderMap.getCandidatesForRevalidation();
+    List<FileViewProvider> excessProviders = markResult.getExcessProviders();
+    if (!excessProviders.isEmpty()) {
+      DebugUtil.performPsiModification("invalidate excess view providers", () -> {
+        for (FileViewProvider provider : excessProviders) {
+          markInvalidated(provider);
+        }
+      });
+    }
+    // the service is created on the first mark, so a core environment that never marks starts no coroutine
+    ViewProviderRevalidator.getInstance(myManager.getProject()).requestBulkRevalidation(markResult.getProvidersToRevalidate());
+  }
+
+  @TestOnly
+  @Override
+  public boolean isRevalidationInProgress() {
+    ViewProviderRevalidator revalidator = myManager.getProject().getServiceIfCreated(ViewProviderRevalidator.class);
+    return revalidator != null && revalidator.isBusy();
+  }
+
+  /**
+   * @return {@code true} if the cache still has one of {@code providers} for {@code vFile}
+   */
+  boolean hasAnyCachedViewProvider(@NotNull VirtualFile vFile, @NotNull List<? extends FileViewProvider> providers) {
+    return ContainerUtil.exists(myVFileToViewProviderMap.getAllProvidersRaw(vFile), provider -> providers.contains(provider));
+  }
+
+  /**
+   * @see FileViewProviderCache#getRecreationFailureReason(VirtualFile, List)
+   */
+  @RequiresReadLock
+  @Nullable String getRecreationFailureReason(@NotNull VirtualFile vFile, @NotNull List<? extends FileViewProvider> providers) {
+    return myVFileToViewProviderMap.getRecreationFailureReason(vFile, providers);
   }
 
   @Override
@@ -785,7 +854,11 @@ public final class FileManagerImpl implements FileManagerEx {
     ensureValidAndDispatchPendingEvents(vFile);
 
     FileViewProvider viewProvider = getRawCachedViewProvider(vFile, context);
-    if (viewProvider == null || PossibleInvalidationKt.isPossiblyInvalidated(viewProvider)) {
+    if (viewProvider == null) {
+      return null;
+    }
+    // with EagerViewProviderRevalidation, the mark does not mean that the PSI can be dead
+    if (!EagerViewProviderRevalidation.isEnabled() && PossibleInvalidationKt.isPossiblyInvalidated(viewProvider)) {
       return null;
     }
 

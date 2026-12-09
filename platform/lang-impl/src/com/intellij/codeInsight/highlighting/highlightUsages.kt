@@ -1,5 +1,5 @@
 // Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-@file:ApiStatus.Internal
+@file:ApiStatus.Experimental
 
 package com.intellij.codeInsight.highlighting
 
@@ -19,10 +19,13 @@ import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.model.Symbol
 import com.intellij.model.psi.PsiSymbolService
 import com.intellij.model.psi.impl.targetSymbols
-import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.progress.blockingContextToIndicator
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiReference
@@ -32,6 +35,7 @@ import com.intellij.psi.search.SearchScope
 import com.intellij.psi.search.searches.ReferencesSearch
 import org.jetbrains.annotations.ApiStatus
 
+@ApiStatus.Internal
 fun highlightUsages(project: Project, editor: Editor, file: PsiFile): Boolean {
   val allTargets = targetSymbols(file, editor.caretModel.offset)
   if (allTargets.isEmpty()) {
@@ -46,9 +50,19 @@ fun highlightUsages(project: Project, editor: Editor, file: PsiFile): Boolean {
 
 private fun highlightSymbolUsages(project: Project, editor: Editor, file: PsiFile, symbol: Symbol, clearHighlights: Boolean) {
   val hostEditor = InjectedLanguageEditorUtil.getTopLevelEditor(editor)
-  val (readRanges, writeRanges, readDeclarationRanges, writeDeclarationRanges) = ActionUtil.underModalProgress(
+  // a write action between attempts of the read action may invalidate the PSI behind the symbol, so each attempt restores it
+  val symbolPointer = symbol.createPointer()
+  // the only caller (HighlightUsagesHandler) enables alternative resolve on the EDT; the read action runs on another thread
+  val (readRanges, writeRanges, readDeclarationRanges, writeDeclarationRanges) = runWithModalProgressBlocking(
     project, FindBundle.message("progress.title.finding.usages")
-  ) { getUsageRanges(file, symbol) } ?: return
+  ) {
+    readAction {
+      blockingContextToIndicator {
+        val restoredSymbol = symbolPointer.dereference() ?: return@blockingContextToIndicator null
+        DumbService.getInstance(project).computeWithAlternativeResolveEnabled<UsageRanges?, Throwable> { getUsageRanges(file, restoredSymbol) }
+      }
+    }
+  } ?: return
   HighlightUsagesHandler.highlightUsages(
     project, hostEditor,
     readRanges + readDeclarationRanges,
@@ -58,7 +72,7 @@ private fun highlightSymbolUsages(project: Project, editor: Editor, file: PsiFil
   HighlightUsagesHandler.setStatusText(project, null, readRanges.size + writeRanges.size, clearHighlights)
 }
 
-@ApiStatus.Internal
+@ApiStatus.Experimental
 fun getUsageRanges(file: PsiFile, symbol: Symbol): UsageRanges? {
   val psiTarget: PsiElement? = PsiSymbolService.getInstance().extractElementFromSymbol(symbol)
   val hostFile = InjectedLanguageManager.getInstance(file.project).getTopLevelFile(file) ?: file

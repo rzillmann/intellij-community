@@ -74,7 +74,7 @@ class VcsRootScanner(private val project: Project, coroutineScope: CoroutineScop
         .debounce(1.seconds)
         .collectLatest {
           withContext(Dispatchers.IO) {
-            project.service<InitialVfsRefreshService>().awaitInitialVfsRefreshFinished()
+            InitialVfsRefreshService.getInstance(project).awaitInitialVfsRefreshFinished()
 
             coroutineToIndicator {
               val errors = VcsRootErrorsFinder.getInstance(project).find()

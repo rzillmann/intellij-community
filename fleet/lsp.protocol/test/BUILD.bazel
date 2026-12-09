@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
@@ -12,17 +13,14 @@ fleet_wasmjs_module(
         "@community//fleet/ktor/client/core:wasmjs_module_lib",
         "@community//fleet/lsp.protocol:wasmjs_module_lib",
         "@community//fleet/test-runtime:wasmjs_module_lib",
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_test",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_io_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@kmp_deps_wasmjs//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_test",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_io_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
     visibility = ["//visibility:public"],
-    deps = [
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-    ],
 )
 
 ### auto-generated section `build fleet.lsp.protocol.test` start
@@ -39,21 +37,6 @@ create_kotlinc_options(
 )
 
 jvm_library(
-    name = "test",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "fleet.lsp.protocol.test",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "@lib//:kotlin-stdlib",
-        "//libraries/kotlinx/coroutines/core",
-    ],
-)
-
-jvm_library(
     name = "test_test_lib",
     testonly = True,
     srcs = glob(
@@ -67,47 +50,33 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//fleet/lsp.protocol",
-        "//fleet/lsp.protocol:lsp.protocol_test_lib",
-    ],
+    associates = ["//fleet/lsp.protocol"],
     kotlinc_opts = ":custom_test",
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":test"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
         "//libraries/kotlinx/coroutines/test",
-        "//libraries/kotlinx/coroutines/test:test_test_lib",
         "//libraries/io",
-        "//libraries/io:io_test_lib",
         "//libraries/kotlinx/serialization/core",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
         "//libraries/kotlinx/serialization/json",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
         "//fleet/ktor/client/core",
-        "//fleet/ktor/client/core:core_test_lib",
         "//fleet/test-runtime",
-        "//fleet/test-runtime:test-runtime_test_lib",
         "//fleet/util/logging/slf4j",
-        "//fleet/util/logging/slf4j:slf4j_test_lib",
         "@lib//:slf4j-jdk14",
     ],
 )
 ### auto-generated section `build fleet.lsp.protocol.test` end
 
 ### auto-generated section `iml fleet.lsp.protocol.test` start
-exports_files(
-    [
-        "fleet.lsp.protocol.test.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.lsp.protocol.test",
+    target = "test_test_lib",
 )
 ### auto-generated section `iml fleet.lsp.protocol.test` end
 

@@ -7,6 +7,7 @@ import com.intellij.openapi.extensions.ExtensionPointName;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.util.KeyedLazyInstance;
 import com.intellij.util.KeyedLazyInstanceEP;
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -48,6 +49,7 @@ public abstract class VirtualFileSystem {
    * @param path the path to find file by
    * @return a virtual file if found, {@code null} otherwise
    */
+  @RequiresBackgroundThread(generateAssertion = false)
   public abstract @Nullable VirtualFile findFileByPath(@NotNull @NonNls String path);
 
   /**
@@ -96,12 +98,19 @@ public abstract class VirtualFileSystem {
    * @param listener the listener
    * @see VirtualFileListener
    * @see VirtualFileManager#VFS_CHANGES
+   * @deprecated Use {@link #addVirtualFileListenerBackgroundable(VirtualFileListener, Disposable)}
+   * or the {@link VirtualFileManager#VFS_CHANGES_BG} message bus topic instead.
    */
+  @Deprecated
   public abstract void addVirtualFileListener(@NotNull VirtualFileListener listener);
 
   /**
    * Same as {@link #addVirtualFileListener(VirtualFileListener)}, but automatically removes listener when {@code disposable} is disposed.
+   *
+   * @deprecated Use {@link #addVirtualFileListenerBackgroundable(VirtualFileListener, Disposable)}
+   * or the {@link VirtualFileManager#VFS_CHANGES_BG} message bus topic instead.
    */
+  @Deprecated
   public final void addVirtualFileListener(@NotNull VirtualFileListener listener, @NotNull Disposable disposable) {
     addVirtualFileListener(listener);
     Disposer.register(disposable, () -> removeVirtualFileListener(listener));
@@ -113,6 +122,10 @@ public abstract class VirtualFileSystem {
    * @param listener the listener
    */
   public abstract void removeVirtualFileListener(@NotNull VirtualFileListener listener);
+
+  public void addVirtualFileListenerBackgroundable(@NotNull VirtualFileListener listener, @NotNull Disposable disposable) {
+    addVirtualFileListener(listener, disposable);
+  }
 
   /**
    * Implementation of deleting files in this file system.

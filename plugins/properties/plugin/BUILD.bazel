@@ -1,0 +1,45 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `build intellij.properties.plugin` start
+jvm_library(
+    name = "plugin",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.properties.plugin",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `build intellij.properties.plugin` end
+
+### auto-generated section `plugin intellij.properties.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/properties/copyright",
+        "//plugins/properties/properties-psi-impl:backend-psi",
+        "//plugins/properties:properties-backend",
+        "//plugins/properties/structuralsearch:structuralSearch",
+        "//plugins/properties/properties-common:properties",
+        "//plugins/properties/properties-psi-api:psi",
+    ],
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.properties.plugin` end
+
+### auto-generated section `iml intellij.properties.plugin` start
+jps_module(
+    name = "intellij.properties.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
+)
+### auto-generated section `iml intellij.properties.plugin` end

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -10,7 +11,6 @@ jps_test(
     tags = ["community-aggregator"],
     runtime_deps = [
         ":kotlin-jvm-debugger-eval4j-tests_test_lib",
-        "//:main_test_lib",
     ],
 )
 ### skip generation section `test intellij.kotlin.jvm.debugger.eval4j.tests`
@@ -54,63 +54,33 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/core-api:core"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/core-api:core",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation:libraries-kotlinc-kotlin-analysis-api-implementation",
+        "//libraries/kotlinc/kotlin-build-common:libraries-kotlinc-kotlin-build-common",
+        "//libraries/kotlinc/kotlin-daemon-client:libraries-kotlinc-kotlin-daemon-client",
+    ],
     deps = [
         # do not sort,
         "//java/debugger/openapi:java-debugger",
         "@lib//:kotlin-stdlib",
         "//libraries/asm",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
         "//platform/util",
         "//java/debugger/impl",
-    ],
-)
-
-jvm_library(
-    name = "eval4j_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_eval4j",
-    module_name = "intellij.kotlin.jvm.debugger.eval4j",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":eval4j",
-        "//platform/core-api:core_test_lib",
-        "//java/debugger/openapi:java-debugger_test_lib",
-        "//libraries/asm:asm_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//platform/util:util_test_lib",
-        "//java/debugger/impl:impl_test_lib",
     ],
 )
 ### auto-generated section `build intellij.kotlin.jvm.debugger.eval4j` end
 
 ### auto-generated section `iml intellij.kotlin.jvm.debugger.eval4j` start
-exports_files(
-    [
-        "intellij.kotlin.jvm.debugger.eval4j.iml",
-        "resources/intellij.kotlin.jvm.debugger.eval4j.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.jvm.debugger.eval4j",
+    descriptors = ["resources/intellij.kotlin.jvm.debugger.eval4j.xml"],
+    target = "eval4j",
 )
 ### auto-generated section `iml intellij.kotlin.jvm.debugger.eval4j` end
 
 ### auto-generated section `build intellij.kotlin.jvm.debugger.eval4j.tests` start
-jvm_library(
-    name = "kotlin-jvm-debugger-eval4j-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.kotlin.jvm.debugger.eval4j.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/core-api:core"],
-)
-
 jvm_library(
     name = "kotlin-jvm-debugger-eval4j-tests_test_lib",
     testonly = True,
@@ -122,40 +92,24 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//plugins/kotlin/jvm-debugger/eval4j",
-        "//plugins/kotlin/jvm-debugger/eval4j:eval4j_test_lib",
-    ],
+    module_name = "intellij.kotlin.jvm.debugger.eval4j.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":kotlin-jvm-debugger-eval4j-tests",
-        "//platform/core-api:core_test_lib",
-    ],
+    runtime_deps = ["//platform/core-api:core"],
     deps = [
         # do not sort,
-        "//java/debugger/openapi:java-debugger",
-        "//java/debugger/openapi:java-debugger_test_lib",
         "@lib//:kotlin-stdlib",
         "//libraries/asm",
-        "//libraries/asm:asm_test_lib",
         "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//platform/util",
-        "//platform/util:util_test_lib",
         "//java/debugger/impl",
-        "//java/debugger/impl:impl_test_lib",
+        "//plugins/kotlin/jvm-debugger/eval4j",
     ],
 )
 ### auto-generated section `build intellij.kotlin.jvm.debugger.eval4j.tests` end
 
 ### auto-generated section `iml intellij.kotlin.jvm.debugger.eval4j.tests` start
-exports_files(
-    [
-        "intellij.kotlin.jvm.debugger.eval4j.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.jvm.debugger.eval4j.tests",
+    resources = False,
+    target = "kotlin-jvm-debugger-eval4j-tests_test_lib",
 )
 ### auto-generated section `iml intellij.kotlin.jvm.debugger.eval4j.tests` end

@@ -1,0 +1,67 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+
+### auto-generated section `dev intellij.vcs.github.plugin` start
+dist_plugin(
+    content_modules = {
+        "intellij.vcs.github": "//plugins/github/github-core:vcs-github",
+        "intellij.vcs.github.git": "//plugins/github/github-git:vcs-github-git",
+        "intellij.vcs.github.ultimatePromo": "//plugins/github/ultimate-promo",
+        "intellij.vcs.github.tracker": "//plugins/github/github-tracker:vcs-github-tracker",
+        "intellij.vcs.github.json": "//plugins/github/github-json:vcs-github-json",
+    },
+    main_module = "intellij.vcs.github.plugin",
+    module_labels = {"intellij.vcs.github.plugin": "//plugins/github/plugin"},
+)
+### auto-generated section `dev intellij.vcs.github.plugin` end
+
+### auto-generated section `build intellij.vcs.github.plugin` start
+jvm_library(
+    name = "plugin",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.vcs.github.plugin",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `build intellij.vcs.github.plugin` end
+
+### auto-generated section `plugin intellij.vcs.github.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/github/github-core:vcs-github",
+        "//plugins/github/github-git:vcs-github-git",
+        "//plugins/github/ultimate-promo",
+        "//plugins/github/github-tracker:vcs-github-tracker",
+        "//plugins/github/github-json:vcs-github-json",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            # do not sort,
+            "@@//plugins/github/github-ultimate-features:vcs-github-ultimate-features",
+            "@@//plugins/github/github-ultimate-docker:vcs-github-ultimate-docker",
+            "@@//plugins/github/github-ultimate-cron:vcs-github-ultimate-cron",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.vcs.github.plugin` end
+
+### auto-generated section `iml intellij.vcs.github.plugin` start
+jps_module(
+    name = "intellij.vcs.github.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
+)
+### auto-generated section `iml intellij.vcs.github.plugin` end

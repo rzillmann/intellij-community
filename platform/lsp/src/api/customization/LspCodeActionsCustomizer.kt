@@ -1,11 +1,13 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.lsp.api.customization
 
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspServer
 import com.intellij.psi.PsiFile
 import org.eclipse.lsp4j.CodeAction
 import org.eclipse.lsp4j.Diagnostic
+import org.jetbrains.annotations.ApiStatus
 
 sealed class LspCodeActionsCustomizer
 
@@ -19,7 +21,16 @@ open class LspCodeActionsSupport : LspCodeActionsCustomizer() {
    * [textDocument/codeAction](https://microsoft.github.io/language-server-protocol/specification/#textDocument_codeAction)
    * requests to the LSP server to receive quick fixes for a specific [Diagnostic] (see [CodeAction.diagnostics]).
    */
+  @Deprecated("Override or call shouldAskServerForQuickFixes(file) instead")
   open val quickFixesSupport: Boolean = true
+
+  /**
+   * Whether the IDE asks the server for quick fixes in [file].
+   * Returns [quickFixesSupport] by default.
+   */
+  open fun shouldAskServerForQuickFixes(file: VirtualFile): Boolean =
+    @Suppress("DEPRECATION")
+    quickFixesSupport
 
   /**
    * Creates quick fix for the specific [CodeAction].
@@ -50,7 +61,16 @@ open class LspCodeActionsSupport : LspCodeActionsCustomizer() {
    *
    * See [Intention actions](https://www.jetbrains.com/help/idea/intention-actions.html).
    */
+  @Deprecated("Override or call shouldAskServerForIntentionActions(file) instead")
   open val intentionActionsSupport: Boolean = true
+
+  /**
+   * Whether the IDE asks the server for intention actions in [file].
+   * Returns [intentionActionsSupport] by default.
+   */
+  open fun shouldAskServerForIntentionActions(file: VirtualFile): Boolean =
+    @Suppress("DEPRECATION")
+    intentionActionsSupport
 
   /**
    * Creates an [Intention action](https://www.jetbrains.com/help/idea/intention-actions.html) for the specific [CodeAction].
@@ -65,6 +85,16 @@ open class LspCodeActionsSupport : LspCodeActionsCustomizer() {
   open fun createIntentionAction(lspClient: LspClient, codeAction: CodeAction): LspIntentionAction? =
     @Suppress("DEPRECATION")
     createIntentionAction(lspClient as LspServer, codeAction)
+
+  /**
+   * Whether the Intention popup shows [codeAction].
+   * The IDE asks this only for the code edit suggestions at the caret, which it requests without a kind filter,
+   * and it calls [createIntentionAction] only for an action that this function accepts.
+   * Return `false` for an action that the IDE offers in another place, for example in the Refactor menu or in the Generate popup.
+   * The refactoring shortcuts and [LspCodeActionRunner] request the code actions of a kind, and they do not call this function.
+   */
+  @ApiStatus.Experimental
+  open fun showInIntentionPopup(lspClient: LspClient, codeAction: CodeAction): Boolean = true
 
   @Deprecated(
     "Override or call createIntentionAction(lspClient, codeAction) — the LspClient overload",

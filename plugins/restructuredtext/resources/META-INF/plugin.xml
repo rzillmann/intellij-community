@@ -1,6 +1,6 @@
 <!-- BUILD_USING_BAZEL_MARKER: this plugin is also packaged by the `ij_plugin` Bazel rule, and IjPluginDistributionEquivalenceTest
      checks that the result matches the distribution produced by the build scripts. See IJPL-251444. -->
-<idea-plugin package="com.intellij.restructuredtext">
+<idea-plugin>
   <name>ReStructuredText</name>
   <id>org.jetbrains.plugins.rest</id>
   <description>This plugin enables support for reStructuredText files (*.rst)</description>
@@ -24,9 +24,11 @@
     <module name="intellij.platform.ide.impl"/>
     <module name="intellij.platform.indexing"/>
     <module name="intellij.platform.indexing.impl"/>
+    <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.structureView"/>
     <module name="intellij.platform.util.ui"/>
+    <module name="intellij.spellchecker"/>
     <!-- endregion -->
   </dependencies>
 
@@ -69,7 +71,7 @@
     <indexPatternBuilder implementation="com.intellij.restructuredtext.RestIndexPatternBuilder"/>
     <todoIndexer filetype="ReST" implementationClass="com.intellij.restructuredtext.RestTodoIndexer"/>
 
-    <fileEditorProvider implementation="com.intellij.restructuredtext.editor.RestEditorProvider"/>
+    <fileEditorProvider id="restructured-text-plain-editor" implementation="com.intellij.restructuredtext.editor.RestEditorProvider"/>
     <applicationService serviceImplementation="com.intellij.restructuredtext.python.editor.RestSettings"/>
 
     <editorHighlighterProvider filetype="ReST" implementationClass="com.intellij.restructuredtext.RestEditorHighlighterProvider"/>

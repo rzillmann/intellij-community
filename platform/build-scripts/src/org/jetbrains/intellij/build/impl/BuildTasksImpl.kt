@@ -5,6 +5,7 @@ package org.jetbrains.intellij.build.impl
 
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.io.NioFiles
+import com.intellij.openapi.util.text.StringUtilRt
 import com.intellij.platform.buildData.productInfo.ProductInfoLaunchData
 import com.intellij.platform.buildScripts.concurrency.Joiner
 import com.intellij.platform.buildScripts.concurrency.taskScope
@@ -31,10 +32,12 @@ import org.jetbrains.intellij.build.LinuxLibcImpl
 import org.jetbrains.intellij.build.LocalDistFileContent
 import org.jetbrains.intellij.build.MacLibcImpl
 import org.jetbrains.intellij.build.ModuleOutputProvider
+import org.jetbrains.intellij.build.OhosLibcImpl
 import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.PLUGIN_XML_RELATIVE_PATH
 import org.jetbrains.intellij.build.PluginBundlingRestrictions
 import org.jetbrains.intellij.build.PluginDistribution
+import org.jetbrains.intellij.build.SignNativeFileMode
 import org.jetbrains.intellij.build.VmProperties
 import org.jetbrains.intellij.build.WindowsLibcImpl
 import org.jetbrains.intellij.build.add64IfNeeded
@@ -182,6 +185,29 @@ val SUPPORTED_DISTRIBUTIONS: List<SupportedDistribution> = listOf(
   SupportedDistribution(OsFamily.LINUX, JvmArchitecture.aarch64, LinuxLibcImpl.GLIBC),
 )
 
+/**
+ * The distributions that a build produces only when [BuildOptions.targetOs] names their OS, see [OsFamily.ALL].
+ *
+ * Plugin layouts declare their platform-specific content (native files, executables, OS-specific variants) for each
+ * entry of [SUPPORTED_DISTRIBUTIONS], and the build runs these declarations for all entries, regardless of the target OS.
+ * There is no such content for these distributions, so [SUPPORTED_DISTRIBUTIONS] does not list them.
+ */
+@JvmField
+val ON_REQUEST_DISTRIBUTIONS: List<SupportedDistribution> = listOf(
+  SupportedDistribution(OsFamily.OHOS, JvmArchitecture.aarch64, OhosLibcImpl.DEFAULT),
+)
+
+/**
+ * [SUPPORTED_DISTRIBUTIONS] and the [ON_REQUEST_DISTRIBUTIONS] that the build of [context] targets.
+ * The result is equal to [SUPPORTED_DISTRIBUTIONS] when the build targets no on-request OS.
+ *
+ * Use it where the build produces or fills an OS-specific distribution. Use [SUPPORTED_DISTRIBUTIONS] where a plugin
+ * layout declares platform-specific content.
+ */
+internal fun supportedAndRequestedDistributions(context: BuildContext): List<SupportedDistribution> {
+  return SUPPORTED_DISTRIBUTIONS + ON_REQUEST_DISTRIBUTIONS.filter { context.shouldBuildDistributionForOS(it.os, it.arch) }
+}
+
 fun createIdeaPropertyFile(context: BuildContext): CharSequence {
   val builder = StringBuilder(
     Files.readString(
@@ -230,6 +256,37 @@ internal fun ideaPropertiesFatalErrorNotification(isEap: Boolean): String {
     "idea.fatal.error.notification=disabled\n"
   }
 }
+
+/**
+ * The `bin/idea.properties` text that the distribution of [os] writes from [ideaProperties], see [createIdeaPropertyFile].
+ *
+ * macOS appends the system properties of the platform and [macCustomProperties], except for a language server. Windows
+ * converts the line separators to CRLF. Linux writes the text as it is.
+ */
+internal fun osIdeaProperties(os: OsFamily, ideaProperties: CharSequence, isLanguageServer: Boolean, macCustomProperties: Map<String, String>): String {
+  return when (os) {
+    OsFamily.MACOS -> if (isLanguageServer) {
+      ideaProperties.toString()
+    }
+    else {
+      val platformProperties = MAC_IDEA_PROPERTIES + macCustomProperties.map { (key, value) -> "$key=$value" }
+      (ideaProperties.lineSequence() + platformProperties).joinToString(separator = "\n")
+    }
+    OsFamily.WINDOWS -> StringUtilRt.convertLineSeparators(ideaProperties.toString(), "\r\n")
+    else -> ideaProperties.lineSequence().joinToString("\n")
+  }
+}
+
+/** The lines that a macOS distribution appends to `idea.properties`. */
+private val MAC_IDEA_PROPERTIES: List<String> = listOf(
+  "\n#---------------------------------------------------------------------",
+  "# macOS-specific system properties",
+  "#---------------------------------------------------------------------",
+  "com.apple.mrj.application.live-resize=false",
+  "apple.awt.fileDialogForDirectories=true",
+  "apple.awt.graphics.UseQuartz=true",
+  "apple.awt.fullscreencapturealldisplays=false",
+)
 
 private fun layoutShared(context: BuildContext) {
   spanBuilder("copy files shared among all distributions").use {
@@ -333,19 +390,10 @@ private fun buildOsSpecificDistributions(context: BuildContext): List<Distributi
 
     val ideaPropertyFileContent = createIdeaPropertyFile(context)
 
-    spanBuilder("Adjust executable permissions on common dist").use {
-      val matchers = SUPPORTED_DISTRIBUTIONS.mapNotNull {
-        getOsDistributionBuilder(os = it.os, libcImpl = it.libcImpl, context = context)
-      }.flatMap { builder ->
-        JvmArchitecture.entries.flatMap { arch ->
-          builder.generateExecutableFilesMatchers(includeRuntime = true, arch = arch).keys
-        }
-      }
-      updateExecutablePermissions(context.paths.distAllDir, matchers)
-    }
+    updateExecutablePermissions(context.paths.distAllDir, executableFilesMatchers = emptyList())
 
     taskScope(joiner = Joiner.awaitAllOrThrow()) {
-      val tasks = SUPPORTED_DISTRIBUTIONS.mapNotNull { (os, arch, libcImpl) ->
+      val tasks = supportedAndRequestedDistributions(context).mapNotNull { (os, arch, libcImpl) ->
         if (!context.shouldBuildDistributionForOS(os, arch)) {
           return@mapNotNull null
         }
@@ -372,7 +420,7 @@ private fun buildOsSpecificDistributions(context: BuildContext): List<Distributi
   } ?: emptyList()
 }
 
-private fun copyDependenciesFile(context: BuildContext): Path {
+internal fun copyDependenciesFile(context: BuildContext): Path {
   val outputFile = context.paths.artifactDir.resolve("dependencies.txt")
   Files.createDirectories(outputFile.parent)
   context.dependenciesProperties.copy(outputFile)
@@ -387,10 +435,11 @@ private fun checkProjectLibraries(names: Collection<String>, fieldName: String, 
   }
 }
 
-private fun buildSourcesArchive(contentReport: ContentReport, context: BuildContext) {
+/** Writes the sources archive of the open source modules of [modules], see [org.jetbrains.intellij.build.ProductProperties.includeIntoSourcesArchiveFilter]. */
+internal fun buildSourcesArchive(modules: Sequence<String>, context: BuildContext) {
   val productProperties = context.productProperties
   val archiveName = "${productProperties.getBaseArtifactName(context.applicationInfo, context.buildNumber)}-sources.zip"
-  val openSourceModules = getIncludedModules(contentReport.bundled()).filter { moduleName ->
+  val openSourceModules = modules.filter { moduleName ->
     productProperties.includeIntoSourcesArchiveFilter.test(context.outputProvider.findRequiredModule(moduleName), context)
   }.toList()
   zipSourcesOfModules(modules = openSourceModules, targetFile = context.paths.artifactDir.resolve(archiveName), includeLibraries = true, context = context)
@@ -461,18 +510,10 @@ internal fun additionalProperties(): VmProperties = VmProperties(mapOf("user.hom
  * [BuildOptions.OS_NONE]. Such a build packs the plugins to publish and nothing else.
  */
 fun buildDistributions(context: BuildContext): ProjectedContentReport? = block("build distributions") {
-  context.reportDistributionBuildNumber()
-
-  taskScope {
-    fork("check product properties") { checkProductProperties(context) }
-
-    fork("copy dependencies file") { copyDependenciesFile(context) }
-    join()
+  if (context.options.planOnlyPackaging) {
+    checkPlanOnlyPackagingPreconditions(context)
   }
-
-  logFreeDiskSpace("before compilation", context)
-  context.compileProductionModules()
-  logFreeDiskSpace("after compilation", context)
+  prepareDistributionBuild(context)
 
   val distributionState = context.distributionState()
 
@@ -520,7 +561,7 @@ fun buildDistributions(context: BuildContext): ProjectedContentReport? = block("
     val contentReport = spanBuilder("build platform and plugin JARs").use {
       val contentReport = buildDistribution(context)
       if (context.productProperties.buildSourcesArchive) {
-        buildSourcesArchive(contentReport, context)
+        buildSourcesArchive(modules = getIncludedModules(contentReport.bundled()), context = context)
       }
       contentReport
     }
@@ -558,6 +599,53 @@ fun buildDistributions(context: BuildContext): ProjectedContentReport? = block("
   }
 }
 
+/**
+ * The steps that every distribution build runs first: the build number report, the check of the product properties,
+ * `dependencies.txt` and the compilation of the production modules.
+ */
+internal fun prepareDistributionBuild(context: BuildContext) {
+  context.reportDistributionBuildNumber()
+
+  taskScope {
+    fork("check product properties") { checkProductProperties(context) }
+
+    fork("copy dependencies file") { copyDependenciesFile(context) }
+    join()
+  }
+
+  logFreeDiskSpace("before compilation", context)
+  context.compileProductionModules()
+  logFreeDiskSpace("after compilation", context)
+}
+
+/**
+ * Fails when a step of the build reads a file that [BuildOptions.planOnlyPackaging] does not write.
+ *
+ * An OS-specific distribution and a plugin archive copy the packed jars. The searchable options and scrambling run the
+ * packed product or read its jars. Bazel writes the plugins that it builds. Signing reads and writes the native files.
+ */
+internal fun checkPlanOnlyPackagingPreconditions(context: BuildContext) {
+  val problems = ArrayList<String>()
+  for (step in listOf(BuildOptions.OS_SPECIFIC_DISTRIBUTIONS_STEP, BuildOptions.ARCHIVE_PLUGINS, BuildOptions.SEARCHABLE_OPTIONS_INDEX_STEP)) {
+    if (!context.isStepSkipped(step)) {
+      problems.add("the step '$step' is not skipped")
+    }
+  }
+  if (!context.isStepSkipped(BuildOptions.SCRAMBLING_STEP) && context.proprietaryBuildTools.scrambleTool != null) {
+    problems.add("the step '${BuildOptions.SCRAMBLING_STEP}' is not skipped, and the build has a scramble tool")
+  }
+  if (context.options.buildPluginsByBazel) {
+    problems.add("the option 'buildPluginsByBazel' is on")
+  }
+  val signNativeFileMode = context.proprietaryBuildTools.signTool.signNativeFileMode
+  if (signNativeFileMode != SignNativeFileMode.DISABLED) {
+    problems.add("the sign tool signs native files in the mode $signNativeFileMode")
+  }
+  check(problems.isEmpty()) {
+    "The option 'planOnlyPackaging' writes no jar, but the build reads packed files: ${problems.joinToString(separator = "; ")}"
+  }
+}
+
 @Suppress("DEPRECATION")
 private fun checkProductProperties(context: BuildContext) {
   checkProductLayout(context)
@@ -584,7 +672,7 @@ private fun checkProductProperties(context: BuildContext) {
   }
   properties.rootModuleForModularLoader?.let { rootModule ->
     checkModule(rootModule, "productProperties.rootModuleForModularLoader", context)
-    if (properties.productLayout.bundledPluginModules.isNotEmpty()) {
+    if (!properties.loadAllBundledPluginsWithModularLoader && properties.productLayout.bundledPluginModules.isNotEmpty()) {
       context.messages.logErrorAndThrow(
         """
         |'${properties.javaClass.name}' uses module-based loader, so the following bundled plugins must be specified in product-modules.xml file 
@@ -910,31 +998,18 @@ private fun buildCrossPlatformOnlyPlugins(context: BuildContext): Pair<Path?, Li
   return targetDir to descriptorsOfBuiltPlugins
 }
 
-private fun checkClassFiles(root: Path, isDistAll: Boolean, context: BuildContext) {
+internal fun checkClassFiles(root: Path, isDistAll: Boolean, context: BuildContext) {
   // version checking patterns are only for dist all (all non-os and non-arch specific files)
   if (!isDistAll) {
     return
   }
 
   context.executeStep(spanBuilder("checkClassFiles"), BuildOptions.VERIFY_CLASS_FILE_VERSIONS) { span ->
-    val versionCheckerConfig = context.productProperties.versionCheckerConfig
-    val forbiddenSubPaths = context.productProperties.forbiddenClassFileSubPaths
-    val forbiddenSubPathExceptions = context.productProperties.forbiddenClassFileSubPathExceptions
-    if (forbiddenSubPaths.isNotEmpty()) {
-      val forbiddenString = forbiddenSubPaths.let { "(${it.size}): ${it.joinToString()}" }
-      val exceptionsString = forbiddenSubPathExceptions.let { "(${it.size}): ${it.joinToString()}" }
-      span.addEvent("forbiddenSubPaths $forbiddenString, exceptions $exceptionsString")
-    }
-    else {
-      span.addEvent("forbiddenSubPaths: EMPTY (no scrambling checks will be done)")
-    }
-
-    if (versionCheckerConfig.isNotEmpty() || forbiddenSubPaths.isNotEmpty()) {
-      checkClassFiles(versionCheckConfig = versionCheckerConfig, forbiddenSubPaths = forbiddenSubPaths, forbiddenSubPathExceptions = forbiddenSubPathExceptions, root = root)
-    }
-
-    if (forbiddenSubPaths.isNotEmpty()) {
-      span.addEvent("SUCCESS for forbiddenSubPaths at '$root': ${forbiddenSubPaths.joinToString()}")
+    val ruleFiles = context.productProperties.classFileRules
+    span.setAttribute(AttributeKey.stringArrayKey("ruleFiles"), ruleFiles.map { it.toString() })
+    val rules = readClassFileRules(ruleFiles)
+    if (!rules.isEmpty) {
+      checkClassFiles(rules = rules, root = root)
     }
   }
 }
@@ -961,6 +1036,9 @@ internal fun getOsDistributionBuilder(os: OsFamily, libcImpl: LibcImpl, ideaProp
     }
     OsFamily.LINUX -> context.linuxDistributionCustomizer?.let {
       LinuxDistributionBuilder(customizer = it, ideaProperties = ideaProperties, targetLibcImpl = libcImpl as LinuxLibcImpl, context = context)
+    }
+    OsFamily.OHOS -> context.ohosDistributionCustomizer?.let {
+      OhosDistributionBuilder(customizer = it, ideaProperties = ideaProperties, context = context)
     }
   }
 }
@@ -1006,10 +1084,8 @@ private fun crossPlatformZip(
   val fileSystem = FileSystems.getDefault()
   val crossPlatformPluginPatterns = crossPlatformBuiltPlugins
     .flatMap { descriptor ->
-      descriptor.layout.executablePatterns.flatMap { (_, patterns) ->
-        patterns.map { pattern ->
-          fileSystem.getPathMatcher("glob:plugins/${descriptor.layout.directoryName}/$pattern")
-        }
+      descriptor.layout.executableDeclarations.map { declaration ->
+        fileSystem.getPathMatcher("glob:plugins/${descriptor.layout.directoryName}/${declaration.path}")
       }
     }
 
@@ -1165,7 +1241,7 @@ private fun crossPlatformZip(
   }
 }
 
-private fun lookForJunkFiles(context: BuildContext, paths: List<Path>) {
+internal fun lookForJunkFiles(context: BuildContext, paths: List<Path>) {
   val junk = CollectionFactory.createCaseInsensitiveStringSet(setOf("__MACOSX", ".DS_Store"))
   val result = Collections.synchronizedSet(mutableSetOf<Path>())
 
@@ -1235,7 +1311,7 @@ internal fun setLastModifiedTime(directory: Path, context: BuildContext) {
  * Registers the dist files the platform layout declares with a [PlatformDistFilePlacement.RegisteredDistFiles]
  * placement, once per declaration and in declaration order. Production packaging and a complete dev build call it
  * before they copy dist files. A split fragment does not: its distribution gets the same files from the component
- * the dev-distribution plan derives from the declarations.
+ * the distribution plan derives from the declarations.
  */
 internal fun registerPlatformDistFiles(platformLayout: PlatformLayout, context: BuildContext) {
   for (declarations in platformLayout.distFileDeclarations.values) {

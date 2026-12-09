@@ -29,6 +29,7 @@ import com.intellij.psi.util.childrenOfType
 import com.intellij.psi.util.findParentOfType
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
 import com.intellij.util.ui.JBEmptyBorder
+import com.intellij.util.ui.UIUtil
 import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
@@ -69,6 +70,7 @@ import javax.swing.JLabel
 import javax.swing.JList
 import kotlin.io.path.Path
 import kotlin.io.path.absolutePathString
+import kotlin.io.path.isDirectory
 
 /**
  * Inspects expect declarations and reports missing actual declarations.
@@ -166,6 +168,7 @@ class KotlinNoActualForExpectInspection : AbstractKotlinInspection() {
 
                 val actualDeclarations = allModulesCapableOfProvidingActuals.mapNotNull { actualModule ->
                     val sourceSet = KotlinBuildSystemFacade.getInstance().findSourceSet(actualModule) ?: return@mapNotNull null
+                    if (sourceSet.sourceDirectories.isEmpty()) return@mapNotNull null
                     val actualDeclaration = actualDeclaration ?: return@mapNotNull null
                     ActualDeclaration(actualModule, actualDeclaration, sourceSet)
                 }
@@ -265,8 +268,13 @@ internal class CreateActualForExpectLocalQuickFix(
                     it.module in modulesFromDeclarations
                 }
 
+            val modulesWithExistingRoots = actualDeclarations.filter { declaration ->
+                declaration.sourceSet.sourceDirectories.any { it.isDirectory() }
+            }.mapTo(mutableSetOf()) { it.module }
+
             val popup = JBPopupFactory.getInstance().createPopupChooserBuilder(sortedModules)
                 .setTitle(KotlinBundle.message("choose.actual.module"))
+                .setNamerForFiltering { value -> actualDeclarations.find { it.module == value.module }!!.sourceSet.name }
                 .setItemsChosenCallback { modules ->
                     val actualDeclarations = WriteCommandAction.writeCommandAction(project).withName(familyName)
                         .compute(ThrowableComputable<List<KtDeclaration>, Throwable> {
@@ -291,6 +299,9 @@ internal class CreateActualForExpectLocalQuickFix(
                         if (value is ModuleWithLevel) {
                             val (_, _, sourceSet) = actualDeclarations.find { it.module == value.module }!!
                             (component as JLabel).text = "   ".repeat(value.level) + sourceSet.name
+                            if (!isSelected && value.module !in modulesWithExistingRoots) {
+                                component.foreground = UIUtil.getLabelDisabledForeground()
+                            }
                             component.border = JBEmptyBorder(5)
                         }
                         return component
@@ -367,7 +378,7 @@ internal class CreateActualForExpectLocalQuickFix(
      * Get a directory in the [sourceSet] that would allow us to find or create the corresponding KtFile.
      * Create the source root in the IJ model if necessary.
      */
-    @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+    @RequiresWriteLock
     private fun findOrCreateActualDeclarationDirectory(project: Project, actualDeclaration: ActualDeclaration, expectRelativePackagePath: String): PsiDirectory? {
         val actualSourceRoot = actualDeclaration.sourceSet.findOrCreateMostSuitableKotlinSourceRoot() ?: return null
 
@@ -411,7 +422,7 @@ internal class CreateActualForExpectLocalQuickFix(
     }
 }
 
-@RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+@RequiresWriteLock
 private fun KotlinBuildSystemSourceSet.findOrCreateMostSuitableKotlinSourceRoot(): VirtualFile? {
     val sourceDirectoryPath = sourceDirectories
         /*

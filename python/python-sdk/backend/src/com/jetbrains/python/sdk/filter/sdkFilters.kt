@@ -19,8 +19,8 @@ import org.jetbrains.annotations.ApiStatus.Internal
 import java.nio.file.Path
 
 /**
- * Filters and sorts [sdks] the same way [com.jetbrains.python.sdk.getAssignablePythonSdks] does. The "Python Interpreters" dialog
- * passes the editable copies from its own `ProjectSdksModel` here, so the displayed list matches the live one.
+ * The SDKs of [sdks] that this module or project can use, sorted with the remote ones last and then by name. The SDKs of
+ * All Interpreters come through here, see `PythonInterpreterRegistry.allInterpreters`.
  */
 @Internal
 fun ModuleOrProject.filterAssignablePythonSdks(sdks: Collection<Sdk>): List<Sdk> =
@@ -57,8 +57,11 @@ private fun SdkFilter.filterAndSort(sdks: Collection<Sdk>): List<Sdk> =
 private fun Sdk.canBeUsedWith(filter: SdkFilter): Boolean = when (filter) {
   is SdkFilter.OnModuleOrProject -> {
     val targetModuleSitsOn = filter.targetModuleSitsOn
+    val target = targetEnvConfiguration
+    // An SDK with no target is on an eel, and sdkMatchesEel already says if that eel is the one of the project. The
+    // target of the module applies only to an SDK with a target (PY-93439).
     sdkMatchesEel(filter.eelMachine, this) &&
-    (targetModuleSitsOn == null || targetModuleSitsOn.codeCouldProbablyBeRunWithConfig(targetEnvConfiguration))
+    (target == null || targetModuleSitsOn == null || targetModuleSitsOn.codeCouldProbablyBeRunWithConfig(target))
   }
   is SdkFilter.OnEelDescriptor -> {
     val machine = filter.resolvedMachine

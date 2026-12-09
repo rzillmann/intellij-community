@@ -19,8 +19,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.MessageType
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
-import com.intellij.openapi.wm.ToolWindowId
-import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.psi.LambdaUtil
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiMethod
@@ -30,6 +28,7 @@ import com.intellij.psi.search.searches.FunctionalExpressionSearch
 import com.intellij.psi.search.searches.MethodReferencesSearch
 import com.intellij.psi.search.searches.ReferencesSearch
 import com.intellij.usageView.UsageInfo
+import com.intellij.usageView.UsageViewContentManager
 import com.intellij.util.Alarm
 import com.intellij.util.CommonProcessors
 import com.intellij.util.EmptyQuery
@@ -47,11 +46,9 @@ import org.jetbrains.kotlin.idea.base.searching.usages.KotlinFunctionFindUsagesO
 import org.jetbrains.kotlin.idea.base.searching.usages.KotlinPropertyFindUsagesOptions
 import org.jetbrains.kotlin.idea.base.searching.usages.dialogs.KotlinFindFunctionUsagesDialog
 import org.jetbrains.kotlin.idea.base.searching.usages.dialogs.KotlinFindPropertyUsagesDialog
-import org.jetbrains.kotlin.idea.base.util.excludeKotlinSources
 import org.jetbrains.kotlin.idea.findUsages.KotlinFindUsagesSupport
 import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.idea.search.KotlinSearchUsagesSupport
-import org.jetbrains.kotlin.idea.search.KotlinSearchUsagesSupport.SearchUtils.dataClassComponentMethodName
 import org.jetbrains.kotlin.idea.search.KotlinSearchUsagesSupport.SearchUtils.filterDataClassComponentsIfDisabled
 import org.jetbrains.kotlin.idea.search.KotlinSearchUsagesSupport.SearchUtils.isOverridable
 import org.jetbrains.kotlin.idea.search.declarationsSearch.toPossiblyFakeLightMethods
@@ -74,7 +71,6 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtParameterList
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
-import org.jetbrains.kotlin.psi.psiUtil.containingClass
 import org.jetbrains.kotlin.psi.psiUtil.isExpectDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.parameterIndex
 import org.jetbrains.kotlin.psi.psiUtil.parents
@@ -314,44 +310,6 @@ abstract class KotlinFindMemberUsagesHandler<T : KtNamedDeclaration> protected c
 
                 addTask { applyQueryFilters(element, options, forHighlight, ReferencesSearch.search(searchParameters)).forEach(referenceProcessor) }
 
-                if (element is KtElement && !isOnlyKotlinSearch(options.searchScope)) {
-                    val nonKotlinSources = options.searchScope.excludeKotlinSources(project)
-                    val psiMethodScopeSearch = when {
-                        element is KtParameter && element.dataClassComponentMethodName != null -> {
-                            nonKotlinSources
-                        }
-                        else -> options.searchScope
-                    }
-
-                    for (psiMethod in element.toLightMethods().filterDataClassComponentsIfDisabled(kotlinSearchOptions)) {
-                        addTask {
-                            // function as property syntax when there is java super
-                            val query = MethodReferencesSearch.search(psiMethod, psiMethodScopeSearch, true)
-                            applyQueryFilters(
-                                element,
-                                options,
-                                forHighlight,
-                                query
-                            ).forEach(referenceProcessor)
-                        }
-                    }
-
-                    if (element is KtPrimaryConstructor) {
-                        val containingClass = element.containingClass()
-                        if (containingClass?.isAnnotation() == true) {
-                            addTask {
-                                val query = ReferencesSearch.search(containingClass, nonKotlinSources)
-                                applyQueryFilters(
-                                    element,
-                                    options,
-                                    forHighlight,
-                                    query
-                                ).forEach(referenceProcessor)
-                            }
-                        }
-                    }
-                }
-
                 if (element is KtConstructor<*>) {
                     addTask(
                         element.buildProcessDelegationCallKotlinConstructorUsagesTask(options.searchScope) { callElement ->
@@ -464,16 +422,12 @@ abstract class KotlinFindMemberUsagesHandler<T : KtNamedDeclaration> protected c
                     }
                 }
 
-                val windowManager = ToolWindowManager.getInstance(project)
-                windowManager.getToolWindow(ToolWindowId.FIND)?.let { toolWindow ->
-                    windowManager.notifyByBalloon(
-                        toolWindow.id,
-                        MessageType.INFO,
-                        DISABLE_COMPONENT_AND_DESTRUCTION_SEARCH_TEXT,
-                        Actions.Find,
-                        listener
-                    )
-                }
+                UsageViewContentManager.getInstance(project).notifyByBalloon(
+                    MessageType.INFO,
+                    DISABLE_COMPONENT_AND_DESTRUCTION_SEARCH_TEXT,
+                    Actions.Find,
+                    listener
+                )
 
                 Unit
             }

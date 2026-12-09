@@ -2,8 +2,9 @@
 package org.jetbrains.kotlin.idea.gradle.statistics.v2.flow
 
 import com.intellij.openapi.application.PathManager
+import com.intellij.testFramework.common.BazelTestUtil
 import org.jetbrains.kotlin.idea.gradle.statistics.GradleStatisticsEventGroups
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import java.io.File
 import java.security.MessageDigest
 import kotlin.test.assertEquals
@@ -25,7 +26,7 @@ class KotlinBuildToolsFusEvenListTest {
         }
     }
 
-    private val GROUP_EXPECTED_VERSION_AND_HASH = Pair(21, "60de8bc5f268a3a84150fb39c8060f1f")
+    private val GROUP_EXPECTED_VERSION_AND_HASH = Pair(24, "545f17279484753da7b3757106babdf7")
 
     /**
      * The source files that define the reported events and the event metrics.
@@ -56,7 +57,13 @@ class KotlinBuildToolsFusEvenListTest {
     }
 
     private fun versionedSourceFile(fileName: String): File =
-        File(PathManager.getCommunityHomePath() + "/plugins/kotlin/gradle/gradle/src/org/jetbrains/kotlin/idea/gradle/statistics/v2/flow/" + fileName).normalize()
+        if (BazelTestUtil.isUnderBazelTest) {
+            BazelTestUtil.getFileFromBazelRuntime(
+                "@community//plugins/kotlin/gradle/gradle:src/org/jetbrains/kotlin/idea/gradle/statistics/v2/flow/$fileName"
+            ).toFile()
+        } else {
+            File(PathManager.getCommunityHomePath() + "/plugins/kotlin/gradle/gradle/src/org/jetbrains/kotlin/idea/gradle/statistics/v2/flow/" + fileName).normalize()
+        }
 
     private fun calculateFilesChecksum(files: List<File>): String {
         val digest = MessageDigest.getInstance("MD5")

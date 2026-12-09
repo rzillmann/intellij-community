@@ -2,19 +2,20 @@
 package org.jetbrains.kotlin.testGenerator.generator
 
 import org.jetbrains.kotlin.idea.base.test.TestIndexingMode
+import org.jetbrains.kotlin.idea.base.util.capitalizeAsciiOnly
 import org.jetbrains.kotlin.idea.test.kmp.KMPTestPlatform
 import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.testGenerator.generator.methods.GetTestPlatformMethod
 import org.jetbrains.kotlin.testGenerator.generator.methods.RunTestMethod
 import org.jetbrains.kotlin.testGenerator.generator.methods.SetUpMethod
 import org.jetbrains.kotlin.testGenerator.generator.methods.TestCaseMethod
+import org.jetbrains.kotlin.testGenerator.model.DEFAULT_TEST_METHOD_NAME
 import org.jetbrains.kotlin.testGenerator.model.TAnnotation
 import org.jetbrains.kotlin.testGenerator.model.TGroup
 import org.jetbrains.kotlin.testGenerator.model.TModel
 import org.jetbrains.kotlin.testGenerator.model.TSuite
 import org.jetbrains.kotlin.testGenerator.model.makeJavaIdentifier
 import org.jetbrains.kotlin.testGenerator.model.toJavaIdentifier
-import org.jetbrains.kotlin.util.capitalizeDecapitalize.capitalizeAsciiOnly
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.EnumSet
@@ -221,32 +222,67 @@ class SuiteElement private constructor(
     }
 
     /**
-     * Renders this suite as a single top-level JUnit 5 Kotlin class (see `Junit5Suite`). Unlike [render], the generated
-     * class has no `@RunWith` and no nested classes; the `runTest` bridge lives on the hand-written abstract base.
+     * Renders this suite as a JUnit 5 Kotlin class (see `Junit5Suite`). Unlike [render], the generated class has no
+     * `@RunWith`; the `runTest` bridge lives on the hand-written abstract base.
+     *
+     * A suite with nested suites becomes an abstract class that holds one static nested class for each nested suite,
+     * so the test class names stay `Outer$Nested`, as in the JUnit 3 output. Each class with test methods gets
+     * `@TestApplication` and extends the abstract base.
+     * For a specified platform, each class with test methods overrides the `testPlatform` property of the base.
      */
     fun Code.renderKotlin() {
         if (model.ignored) return
-        check(nestedSuites.isEmpty()) { "JUnit 5 generation does not support nested suites (class $className)" }
+        check(methods.isEmpty() || nestedSuites.isEmpty()) { "JUnit 5 generation does not support test methods next to nested suites (class $className)" }
 
         val junit5 = suite.junit5!!
         val testDataPath = testDataPath().toRelativeStringSystemIndependent(group.moduleRoot)
+        val isContainer = nestedSuites.isNotEmpty()
 
-        appendLine("@TestApplication")
-        junit5.classAnnotations.forEach { appendLine("@$it") }
-        appendLine("@TestRoot(\"${group.modulePath}\")")
-        appendLine("@TestDataPath(\"\\\$CONTENT_ROOT\")")
+        if (!isContainer) {
+            appendLine("@TestApplication")
+            junit5.classAnnotations.forEach { appendLine("@$it") }
+        }
+        if (!isNested) {
+            appendTestRootKotlin(group)
+        }
+        appendTestDataPathKotlin(group)
         appendLine("@TestMetadata(\"$testDataPath\")")
 
         val header = buildString {
-            append("class ").append(className)
-            if (junit5.constructorParams.isNotEmpty()) {
-                append("(").append(junit5.constructorParams).append(")")
+            if (isContainer) {
+                append("abstract class ").append(className)
             }
-            append(" : ").append(suite.abstractTestClass.simpleName).append("(").append(junit5.superConstructorArgs).append(")")
+            else {
+                append("class ").append(className)
+                if (junit5.constructorParams.isNotEmpty()) {
+                    append("(").append(junit5.constructorParams).append(")")
+                }
+                append(" : ").append(suite.abstractTestClass.simpleName).append("(").append(junit5.superConstructorArgs).append(")")
+            }
         }
 
         appendBlock(header) {
-            appendList(methods.filterIsInstance<TestCaseMethod>(), separator = "\n\n") { with(it) { renderKotlin() } }
+            if (isContainer) {
+                appendList(nestedSuites, separator = "\n\n") { with(it) { renderKotlin() } }
+            }
+            else {
+                val platformMethods = methods.filterIsInstance<GetTestPlatformMethod>()
+                appendList(platformMethods, separator = "\n\n") { with(it) { renderKotlin() } }
+                if (platformMethods.isNotEmpty()) {
+                    append("\n\n")
+                }
+                appendList(methods.filterIsInstance<TestCaseMethod>(), separator = "\n\n") {
+                    with(it) { renderKotlin(model.testMethodName.takeIf { name -> name != DEFAULT_TEST_METHOD_NAME }) }
+                }
+            }
         }
     }
+}
+
+internal fun Code.appendTestRootKotlin(group: TGroup) {
+    appendLine("@TestRoot(\"${group.modulePath}\")")
+}
+
+internal fun Code.appendTestDataPathKotlin(group: TGroup) {
+    appendLine("@TestDataPath(\"\\\$PROJECT_ROOT/community/plugins/kotlin/${group.modulePath}\")")
 }

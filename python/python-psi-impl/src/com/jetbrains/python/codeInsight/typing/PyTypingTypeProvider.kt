@@ -5,17 +5,14 @@ import com.dynatrace.hash4j.hashing.HashValue128
 import com.dynatrace.hash4j.hashing.Hashing
 import com.google.common.collect.ImmutableMap
 import com.google.common.collect.ImmutableSet
-import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.RecursionManager
 import com.intellij.openapi.util.Ref
 import com.intellij.openapi.util.TextRange
-import com.intellij.openapi.util.io.toNioPathOrNull
 import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.impl.source.resolve.FileContextUtil
-import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
 import com.intellij.psi.util.PsiModificationTracker
@@ -28,6 +25,7 @@ import com.jetbrains.python.PyTokenTypes
 import com.jetbrains.python.ast.PyAstFunction
 import com.jetbrains.python.ast.PyAstTypeParameter
 import com.jetbrains.python.ast.impl.PyUtilCore
+import com.jetbrains.python.codeInsight.PyCodeInsightCounters
 import com.jetbrains.python.codeInsight.controlflow.ScopeOwner
 import com.jetbrains.python.codeInsight.dataflow.scope.ScopeUtil
 import com.jetbrains.python.codeInsight.functionTypeComments.psi.PyFunctionTypeAnnotation
@@ -36,10 +34,6 @@ import com.jetbrains.python.codeInsight.stdlib.PyStdlibTypeProvider
 import com.jetbrains.python.codeInsight.stdlib.getNamedTupleTypeForClass
 import com.jetbrains.python.codeInsight.stdlib.parameterizeNamedTupleType
 import com.jetbrains.python.codeInsight.typeHints.PyTypeHintFile
-import com.jetbrains.python.codeInsight.typeRepresentation.PyModuleTypeName
-import com.jetbrains.python.codeInsight.typeRepresentation.psi.PyFunctionTypeRepresentation
-import com.jetbrains.python.codeInsight.typeRepresentation.resolveByTypeEngineModuleName
-import com.jetbrains.python.codeInsight.typeRepresentation.resolveTypeRepresentationName
 import com.jetbrains.python.codeInsight.typing.PyTypeHintProvider.Companion.parseTypeHint
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider.Context
 import com.jetbrains.python.psi.AccessDirection
@@ -62,6 +56,7 @@ import com.jetbrains.python.psi.PyExpressionCodeFragment
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyForPart
 import com.jetbrains.python.psi.PyFunction
+import com.jetbrains.python.psi.PyImportElement
 import com.jetbrains.python.psi.PyKeywordArgument
 import com.jetbrains.python.psi.PyKnownDecorator
 import com.jetbrains.python.psi.PyKnownDecoratorUtil
@@ -84,6 +79,7 @@ import com.jetbrains.python.psi.PyTupleExpression
 import com.jetbrains.python.psi.PyTypeAliasStatement
 import com.jetbrains.python.psi.PyTypeCommentOwner
 import com.jetbrains.python.psi.PyTypeParameter
+import com.jetbrains.python.psi.PyTypeParameterList
 import com.jetbrains.python.psi.PyTypedElement
 import com.jetbrains.python.psi.PyUtil
 import com.jetbrains.python.psi.PyWithAncestors
@@ -91,18 +87,16 @@ import com.jetbrains.python.psi.PyWithItem
 import com.jetbrains.python.psi.impl.PyBuiltinCache
 import com.jetbrains.python.psi.impl.PyCallExpressionNavigator
 import com.jetbrains.python.psi.impl.PyEvaluator
-import com.jetbrains.python.psi.impl.PyPsiFacadeImpl
 import com.jetbrains.python.psi.impl.PyPsiUtils
 import com.jetbrains.python.psi.impl.stubs.PyTypingAliasStubType
 import com.jetbrains.python.psi.resolve.PyResolveContext
 import com.jetbrains.python.psi.resolve.PyResolveUtil
-import com.jetbrains.python.psi.stubs.PyModuleNameIndex
+import com.jetbrains.python.psi.stubs.PyTypingAliasStub
 import com.jetbrains.python.psi.types.PyAnyType
 import com.jetbrains.python.psi.types.PyCallableParameterImpl
 import com.jetbrains.python.psi.types.PyCallableParameterListType
 import com.jetbrains.python.psi.types.PyCallableParameterListTypeImpl
 import com.jetbrains.python.psi.types.PyCallableParameterVariadicType
-import com.jetbrains.python.psi.types.PyCallableType
 import com.jetbrains.python.psi.types.PyCallableTypeImpl
 import com.jetbrains.python.psi.types.PyClassLikeType
 import com.jetbrains.python.psi.types.PyClassType
@@ -111,15 +105,14 @@ import com.jetbrains.python.psi.types.PyCollectionTypeImpl
 import com.jetbrains.python.psi.types.PyConcatenateType
 import com.jetbrains.python.psi.types.PyInstantiableType
 import com.jetbrains.python.psi.types.PyIntersectionType.Companion.intersectionOrTop
+import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser
 import com.jetbrains.python.psi.types.PyLiteralStringType.Companion.create
 import com.jetbrains.python.psi.types.PyLiteralType
-import com.jetbrains.python.psi.types.PyModuleType
 import com.jetbrains.python.psi.types.PyNamedTupleType
 import com.jetbrains.python.psi.types.PyNarrowedType
 import com.jetbrains.python.psi.types.PyNarrowedType.Companion.create
 import com.jetbrains.python.psi.types.PyNeverType
 import com.jetbrains.python.psi.types.PyNumericTowerUtil
-import com.jetbrains.python.psi.types.PyOverloadType
 import com.jetbrains.python.psi.types.PyParamSpecType
 import com.jetbrains.python.psi.types.PyPositionalVariadicType
 import com.jetbrains.python.psi.types.PySelfType
@@ -131,8 +124,8 @@ import com.jetbrains.python.psi.types.PyTypeChecker.collectGenerics
 import com.jetbrains.python.psi.types.PyTypeFormType
 import com.jetbrains.python.psi.types.PyTypeParameterMapping
 import com.jetbrains.python.psi.types.PyTypeParameterType
-import com.jetbrains.python.psi.types.PyLegacyDocstringTypeParser
 import com.jetbrains.python.psi.types.PyTypeUtil
+import com.jetbrains.python.psi.types.PyTypeUtil.asUnionSequence
 import com.jetbrains.python.psi.types.PyTypeUtil.convertToType
 import com.jetbrains.python.psi.types.PyTypeUtil.derefOrUnknown
 import com.jetbrains.python.psi.types.PyTypeUtil.toKeywordContainerType
@@ -149,7 +142,7 @@ import com.jetbrains.python.psi.types.PyVariance
 import com.jetbrains.python.psi.types.TypeEvalContext
 import com.jetbrains.python.psi.types.isAnyOrUnknown
 import com.jetbrains.python.psi.types.isObject
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
+import com.jetbrains.python.psi.types.isUnknown
 import one.util.streamex.StreamEx
 import org.jetbrains.annotations.ApiStatus
 import java.util.Collections
@@ -222,7 +215,10 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       return Ref(param.toKeywordContainerType(type) ?: PyAnyType.unknown)
     }
     if (PyNames.NONE == param.defaultValueText) {
-      return Ref(PyUnionType.unionOrUnknown(type, PyBuiltinCache.getInstance(param).noneType ?: PyAnyType.unknown))
+      val builtinCache = PyBuiltinCache.getInstance(param)
+      if (!type.acceptsNoneDefault(builtinCache.noneType, context.typeContext)) {
+        return Ref(PyUnionType.unionOrUnknown(type, builtinCache.noneTypeOrUnknown))
+      }
     }
     if (context.typeContext.maySwitchToAST(param)) {
       val defaultValue = param.defaultValue
@@ -339,6 +335,16 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
           }
         }
         return Ref(PyAnyType.unknown)
+      }
+
+      // Without the AST, only the stub has the value of an implicit type alias such as `Alias = Base[T, int]`
+      if (assignedValue != null &&
+          referenceTarget.stub?.getCustomStub(PyTypingAliasStub::class.java) != null &&
+          !context.typeContext.maySwitchToAST(referenceTarget)) {
+        val type = getType(assignedValue, context)?.get()
+        if (type is PyInstantiableType<*>) {
+          return Ref(type.toClass())
+        }
       }
 
       // Return a type from an immediate type hint, e.g., from a syntactic annotation for
@@ -495,7 +501,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       }
     }
     if (anchor is PyExpression && referenceTarget is PyClass && isGeneric(referenceTarget, context.typeContext)) {
-      val parameterizedType = parameterizeClassDefaultAware(referenceTarget, listOf(), context)
+      val parameterizedType = parameterizeClassThroughDefinition(referenceTarget, listOf(), context)
       if (parameterizedType != null) {
         return Ref(parameterizedType.toClass())
       }
@@ -509,8 +515,8 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
   }
 
   override fun getGenericSubstitutions(cls: PyClass, context: Context): Map<PyType?, PyType?> {
-    return PyUtil.getParameterizedCachedValue(cls, context) {
-      calculateGenericSubstitutions(cls, it)
+    return PyUtil.getParameterizedCachedValue(cls, context.typeContext to context.isComputeLegacyTypeParameterBoundsEnabled) {
+      calculateGenericSubstitutions(cls, context)
     }
   }
 
@@ -573,7 +579,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         val isAsync = ASYNC_GENERATOR == qName
         if (!isAsync && GENERATOR != qName) return null
 
-        val noneType: PyType? = PyBuiltinCache.getInstance(type.pyClass).noneType ?: PyAnyType.unknown
+        val noneType: PyType? = PyBuiltinCache.getInstance(type.pyClass).noneTypeOrUnknown
 
         var yieldType: PyType? = PyAnyType.unknown
         var sendType = noneType
@@ -640,9 +646,11 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
   }
 
   @ApiStatus.Internal
-  class Context(val typeContext: TypeEvalContext, val typeRepresentationMode: Boolean = false) {
+  class Context(val typeContext: TypeEvalContext) {
     val typeAliasStack: Stack<PyQualifiedNameOwner> = Stack()
     var isComputeTypeParameterScopeEnabled: Boolean = true
+      private set
+    var isComputeLegacyTypeParameterBoundsEnabled: Boolean = true
       private set
 
     init {
@@ -671,15 +679,19 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       return if (typeAliasStack.isEmpty()) null else typeAliasStack.peek()
     }
 
-    fun pushTypeAlias(alias: PyQualifiedNameOwner) {
-      typeAliasStack.push(alias)
+    /** Runs [action] with an empty type alias stack and then restores the stack. */
+    fun <T> withEmptyTypeAliasStack(action: () -> T): T {
+      val saved = typeAliasStack.toList()
+      typeAliasStack.clear()
       recomputeStrongHashValue()
-    }
-
-    fun popTypeAlias(): PyQualifiedNameOwner? {
-      val res = if (typeAliasStack.isEmpty()) null else typeAliasStack.pop()
-      recomputeStrongHashValue()
-      return res
+      try {
+        return action()
+      }
+      finally {
+        typeAliasStack.clear()
+        typeAliasStack.addAll(saved)
+        recomputeStrongHashValue()
+      }
     }
 
     fun setComputeTypeParameterScopeEnabled(value: Boolean): Boolean {
@@ -689,31 +701,36 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       return prev
     }
 
-    fun getKnownType(expression: PyExpression): PyType? {
-      if (typeContext.isExternal()) {
-        return typeContext.getContextTypeCache()[expression.text to contextStrongHashValue]
+    internal fun <T> withoutLegacyTypeParameterBounds(action: () -> T): T {
+      if (!isComputeLegacyTypeParameterBoundsEnabled) return action()
+      isComputeLegacyTypeParameterBoundsEnabled = false
+      recomputeStrongHashValue()
+      try {
+        return action()
       }
+      finally {
+        isComputeLegacyTypeParameterBoundsEnabled = true
+        recomputeStrongHashValue()
+      }
+    }
+
+    fun getKnownType(expression: PyExpression): PyType? {
       return typeContext.getContextTypeCache()[expression to contextStrongHashValue]
     }
 
     fun assumeType(expression: PyExpression, type: PyType) {
-      if (typeContext.isExternal()) {
-        typeContext.getContextTypeCache()[expression.text to contextStrongHashValue] = type
-      }
-      else {
-        typeContext.getContextTypeCache()[expression to contextStrongHashValue] = type
-      }
+      typeContext.getContextTypeCache()[expression to contextStrongHashValue] = type
     }
 
     private var myContextStrongHashValue: HashValue128? = null
 
     private fun recomputeStrongHashValue() {
-      myContextStrongHashValue = Hashing.xxh3_128().hashCharsTo128Bits(
-        buildList {
-          add(if (isComputeTypeParameterScopeEnabled) "1" else "0")
-          add(typeAliasStack.map { it.qualifiedName })
-        }.joinToString("#")
-      )
+      // Runs on each push and pop of the type alias stack, so hash one buffer without intermediate strings
+      val chars = StringBuilder()
+      chars.append(if (isComputeTypeParameterScopeEnabled) '1' else '0').append('#')
+      if (!isComputeLegacyTypeParameterBoundsEnabled) chars.append('#')
+      typeAliasStack.joinTo(chars, prefix = "[", postfix = "]") { it.qualifiedName.toString() }
+      myContextStrongHashValue = Hashing.xxh3_128().hashCharsTo128Bits(chars)
     }
 
     private val contextStrongHashValue: HashValue128
@@ -751,9 +768,11 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     const val GENERIC: String = "typing.Generic"
     const val PROTOCOL: String = "typing.Protocol"
     const val PROTOCOL_EXT: String = "typing_extensions.Protocol"
+    internal const val PROTOCOL_META: String = "typing._ProtocolMeta"
     const val TYPE: String = "typing.Type"
     const val ANY: String = "typing.Any"
     const val NEW_TYPE: String = "typing.NewType"
+    const val NEW_TYPE_EXT: String = "typing_extensions.NewType"
     const val CALLABLE: String = "typing.Callable"
     const val CALLABLE_EXT: String = "typing_extensions.Callable"
     const val MAPPING: String = "typing.Mapping"
@@ -795,6 +814,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     const val TYPE_ALIAS: String = "typing.TypeAlias"
     const val TYPE_ALIAS_EXT: String = "typing_extensions.TypeAlias"
     const val TYPE_ALIAS_TYPE: String = "typing.TypeAliasType"
+    const val TYPE_ALIAS_TYPE_EXT: String = "typing_extensions.TypeAliasType"
     const val SPECIAL_FORM: String = "typing._SpecialForm"
     const val SPECIAL_FORM_EXT: String = "typing_extensions._SpecialForm"
     const val REQUIRED: String = "typing.Required"
@@ -1114,13 +1134,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       val results: MutableList<PyClassType> = ArrayList()
       for (superClassExpression in getSuperClassExpressions(pyClass)) {
         val type = getType(superClassExpression, context).derefOrUnknown()
-        if (type is PyNamedTupleType && superClassExpression is PySubscriptionExpression) {
-          // A named tuple type reports its field types as its type arguments.
-          // The type arguments of the class must come from the superclass expression, as in `class Sub(Base[str])`.
-          val typeArguments = staticWithCustomContext(context) { getIndexTypes(superClassExpression, it) }
-          results.add(PyCollectionTypeImpl(type.pyClass, false, typeArguments))
-        }
-        else if (type is PyClassType) {
+        if (type is PyClassType) {
           results.add(type)
         }
       }
@@ -1128,6 +1142,20 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     }
 
     private fun collectTypeParameters(cls: PyClass, context: Context): List<PyTypeParameterType> {
+      PyCodeInsightCounters.inc(PyCodeInsightCounters.Counter.TYPE_PARAMETER_QUERIES)
+      // This context state affects the result but is absent from the cache key.
+      if (!context.isTypeAliasStackEmpty || !context.isComputeTypeParameterScopeEnabled) {
+        PyCodeInsightCounters.inc(PyCodeInsightCounters.Counter.TYPE_PARAMETER_BYPASSES)
+        return computeTypeParameters(cls, context)
+      }
+      val cacheKey = context.typeContext to context.isComputeLegacyTypeParameterBoundsEnabled
+      return PyUtil.getParameterizedCachedValueOutsideRecursion(cls, cacheKey) {
+        Collections.unmodifiableList(computeTypeParameters(cls, context))
+      }
+    }
+
+    private fun computeTypeParameters(cls: PyClass, context: Context): List<PyTypeParameterType> {
+      PyCodeInsightCounters.inc(PyCodeInsightCounters.Counter.TYPE_PARAMETER_EVALUATIONS)
       if (!isGeneric(cls, context.typeContext)) {
         return emptyList()
       }
@@ -1162,7 +1190,10 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
             .append(StreamEx.of(typeParams.paramSpecs))
         }
         .select(PyTypeParameterType::class.java)
-        .distinct()
+        // A base such as `Base[type[T]]` gives the class object form of `T`. The class has the instance form as its type parameter.
+        .map { if (it is PyTypeVarType && it.isDefinition) it.toInstance() else it }
+        // The name identifies a type parameter of the class. A base such as `Base["Cls[T]"]` can give `T` another scope owner.
+        .distinct { it.name }
         .toList()
     }
 
@@ -1208,9 +1239,8 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     }
 
     @JvmStatic
-    @JvmOverloads
-    fun getType(expression: PyExpression, context: TypeEvalContext, typeRepresentation: Boolean = false): Ref<PyType?>? =
-      staticWithCustomContext(context, typeRepresentationMode = typeRepresentation) {
+    fun getType(expression: PyExpression, context: TypeEvalContext): Ref<PyType?>? =
+      staticWithCustomContext(context) {
         getType(expression, it)
       }
 
@@ -1219,7 +1249,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       if (knownType != null) {
         return Ref(knownType)
       }
-      for ((alias, resolved) in tryResolvingWithAliases(expression, context.typeContext, context.typeRepresentationMode)) {
+      for ((alias, resolved) in tryResolvingWithAliases(expression, context.typeContext)) {
         val typeRef = getTypeForResolvedElement(expression, alias, resolved, context, parameterizeTopLevel)
         if (typeRef != null) {
           val type = typeRef.get()
@@ -1401,7 +1431,16 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         if (unpackedType != null) {
           return Ref(unpackedType)
         }
-        val typeParameterType: PyType? = getTypeParameterTypeFromTypeParameter(resolved, context)
+        val typeParameterType: PyType? = (resolved as? PyTypeParameter)?.let { typeParameter ->
+          if (isSelfOrForwardTypeParameterReference(typeHint, typeParameter)) {
+            getTypeParameterTypeFromTypeParameter(typeParameter, context, withDefaultAndBound = false)
+          }
+          else {
+            RecursionManager.doPreventingRecursion(typeParameter, false) {
+              getTypeParameterTypeFromTypeParameter(typeParameter, context)
+            }
+          }
+        }
         if (typeParameterType != null) {
           return Ref(typeParameterType)
         }
@@ -1444,10 +1483,6 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         if (classType != null) {
           return classType
         }
-        val typeEngineType = getTypeEngineType(typeHint, context)
-        if (typeEngineType != null) {
-          return typeEngineType
-        }
         return null
       }
       finally {
@@ -1462,79 +1497,6 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         return getNamedTupleTypeForClass(element, context.typeContext)?.toInstance()
       }
       return null
-    }
-
-    private fun getTypeEngineType(typeHint: PyExpression, context: Context): Ref<PyType?>? {
-      if (!context.typeRepresentationMode) return null
-      if (typeHint.text == "Unknown") {
-        return Ref(PyAnyType.unknown)
-      }
-      if (typeHint is PyFunctionTypeRepresentation) {
-        val result = context.typeContext.getType(typeHint)
-        if (result != null) {
-          return Ref(result)
-        }
-      }
-      if (typeHint is PySubscriptionExpression) {
-        val moduleType = getModuleType(typeHint)
-        if (moduleType != null) {
-          return moduleType
-        }
-        val overloadType = getOverloadType(typeHint, context)
-        if (overloadType != null) {
-          return overloadType
-        }
-      }
-      if (typeHint is PyBinaryExpression && typeHint.operator === PyTokenTypes.AT) {
-        val name: String = typeHint.leftExpression.text
-        val scopeExpression = typeHint.rightExpression!!
-        if (name == SELF) {
-          val type = getType(scopeExpression, context) ?: return null
-
-          val scopeType = type.get()
-          if (scopeType is PyClassType) {
-            return Ref(PySelfType(scopeType))
-          }
-        }
-        val scopeOwner = if (scopeExpression is PyReferenceExpression && scopeExpression.asQualifiedName() != null) {
-          val qualifiedName = scopeExpression.asQualifiedName()!!
-          resolveTypeRepresentationName<PyQualifiedNameOwner>(qualifiedName, scopeExpression, context.typeContext)
-        }
-        else null
-        val result = PyTypeVarTypeImpl(name, PyAnyType.unknown).withScopeOwner(scopeOwner)
-        return Ref(result)
-      }
-      return null
-    }
-
-    private fun getModuleType(moduleDefinition: PySubscriptionExpression): Ref<PyType?>? {
-      val name = moduleDefinition.rootOperand.name
-      if (name == null || name != PyModuleTypeName) {
-        return null
-      }
-      val moduleReferenceExpression = moduleDefinition.indexExpression as? PyReferenceExpression ?: return null
-      val moduleName = moduleReferenceExpression.name ?: return null
-      val project = moduleDefinition.project
-      val moduleInitFiles = PyModuleNameIndex.findByQualifiedName(QualifiedName.fromDottedString(moduleName),
-                                                                  project,
-                                                                  GlobalSearchScope.everythingScope(project))
-      val skeletons = PythonSdkUtil.getSkeletonsRootPath(PathManager.getSystemDir().toString())
-      val firstModuleInitFile =
-        moduleInitFiles.find { it != null && !it.virtualFile.path.toNioPathOrNull()!!.startsWith(skeletons) }
-        ?: moduleInitFiles.find { it != null }
-        ?: return null
-
-      return Ref(PyModuleType(firstModuleInitFile))
-    }
-
-    private fun getOverloadType(overloadDefinition: PySubscriptionExpression, context: Context): Ref<PyType?>? {
-      if (overloadDefinition.operand.text != PyNames.OVERLOAD_TYPE) return null
-      val items = PyPsiUtils.flattenParens(overloadDefinition.indexExpression)
-      if (items !is PyTupleExpression) return null
-      val signatures = items.mapNotNull {
-        getType(it, context)?.get() as? PyCallableType
-      }
-      return Ref(PyOverloadType(signatures, null))
     }
 
     private fun getIntersectionType(resolved: PsiElement, context: Context): Ref<PyType?>? {
@@ -1561,7 +1523,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       if (typeHint is PyNoneLiteralExpression ||
           typeHint is PyReferenceExpression && PyNames.NONE == typeHint.text
       ) {
-        return Ref(PyBuiltinCache.getInstance(resolved).noneType ?: PyAnyType.unknown)
+        return Ref(PyBuiltinCache.getInstance(resolved).noneTypeOrUnknown)
       }
       return null
     }
@@ -1615,7 +1577,8 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
 
     /**
      * Creates a [PyTypeFormType] whose represented type is the type denoted by [typeExpr] (a type expression, possibly a
-     * string forward reference). A missing, `Any`, or unsupported [typeExpr] yields a form representing an arbitrary type.
+     * string forward reference). A missing or `Any` [typeExpr] gives a form of `Any`.
+     * A [typeExpr] that is not a valid type expression gives a form of Unknown.
      */
     private fun createTypeFormType(anchor: PsiElement, typeExpr: PyExpression?, context: Context): PyType? {
       val representedType =
@@ -1676,14 +1639,14 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     private fun getClassObjectType(resolved: PsiElement, context: Context): Ref<PyType?>? {
       if (resolved is PySubscriptionExpression) {
         val operand = resolved.operand
-        if (operand.resolvesToQualifiedNames(context, TYPE, PyNames.FQN.TYPE)
+        if (operand.resolvesToQualifiedNames(context.typeContext, TYPE, PyNames.FQN.TYPE)
             || (operand is PyReferenceExpression
                 && operand.asQualifiedName() == QualifiedName.fromDottedString("builtins.type"))
         ) {
           val indexExpr = resolved.indexExpression
           if (indexExpr != null) {
             if (indexExpr.resolvesToQualifiedNames(context.typeContext, ANY)) {
-              return Ref(PyBuiltinCache.getInstance(resolved).typeType)
+              return Ref(PyBuiltinCache.getInstance(resolved).typeType ?: PyAnyType.unknown)
             }
             return indexExpr.getAsClassObjectType(context)
           }
@@ -1692,29 +1655,12 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         }
       }
       else if (TYPE == resolved.getQualifiedName()) {
-        return Ref(PyBuiltinCache.getInstance(resolved).typeType)
+        return Ref(PyBuiltinCache.getInstance(resolved).typeType ?: PyAnyType.unknown)
       }
       return null
     }
 
     private fun PyExpression.getAsClassObjectType(context: Context): Ref<PyType?> {
-      if (context.typeRepresentationMode && this is PyReferenceExpression) {
-        // handle "builtins.type[Generic]" until pyrefly is updated to return fully qualified version
-        val type = PyTypingTypeProvider().getReferenceExpressionType(this, context)
-        if (type != null) {
-          return Ref(type)
-        }
-
-        // pyrefly currently sends special forms as "builtins.type[Literal]"
-        when (this.name) {
-          "Callable" -> createTypingCallableType(this)
-          "Literal" -> PyPsiFacade.getInstance(project).createClassByQName(SPECIAL_FORM, this)?.let { PyClassTypeImpl(it, false) }
-          "TypedDict" -> PyCustomType(TYPED_DICT, null, false, true, PyBuiltinCache.getInstance(this).dictType)
-          "Protocol" -> createTypingProtocolType(this)
-          "Generic" -> createTypingGenericType(this)
-          else -> null
-        }?.let { return Ref(it) }
-      }
       val type = getType(this, context)?.get()
       val classType = type as? PyClassType
       if (classType != null && !classType.isDefinition) {
@@ -1741,9 +1687,6 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       if (ANY == element.getQualifiedName()) {
         return Ref(PyAnyType.any)
       }
-      if (context.typeRepresentationMode && ANY == element.text) {
-        return Ref(PyAnyType.any)
-      }
       return null
     }
 
@@ -1756,17 +1699,15 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
             // we want to parameterize it with its type parameters defaults already here.
             // We need this check for the type argument list because getParameterizedType() relies on getClassType() for
             // getting the type corresponding to the subscription expression operand.
-            val stubRetainedContext: PsiElement = getStubRetainedTypeHintContext(typeHint)
             val shouldParameterize = run {
               val isTopLevelExpression = PsiTreeUtil.skipParentsOfType(typeHint, PyParenthesizedExpression::class.java) is PyStatement
               (!isTopLevelExpression || parameterizeTopLevel) // old style alias
             }
             if (
               shouldParameterize &&
-              type is PyClassType
-              && !(stubRetainedContext is PyClass ||
-                   PsiTreeUtil.getStubOrPsiParentOfType(stubRetainedContext, ScopeOwner::class.java) is PyClass)
-              && (typeHint.parent as? PySubscriptionExpression)?.operand != typeHint &&
+              type is PyClassType &&
+              (typeHint.parent as? PySubscriptionExpression)?.operand != typeHint &&
+              !isTypeHintInClassScope(typeHint) &&
               isGeneric(type, context.typeContext)
             ) {
               val parameterized = parameterizeType(type, context.typeContext)
@@ -1782,6 +1723,16 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       return null
     }
 
+    private fun isTypeHintInClassScope(typeHint: PsiElement): Boolean {
+      var anchor = getStubRetainedTypeHintContext(typeHint)
+      // A quoted base argument has its own fragment inside the fragment for the base class expression.
+      while (true) {
+        val fragment = anchor.containingFile as? PyExpressionCodeFragment ?: break
+        anchor = fragment.context ?: break
+      }
+      return anchor is PyClass || PsiTreeUtil.getStubOrPsiParentOfType(anchor, ScopeOwner::class.java) is PyClass
+    }
+
     private fun getOptionalType(element: PsiElement, context: Context): Ref<PyType?>? {
       if (element is PySubscriptionExpression) {
         if (element.operand.resolvesToQualifiedNames(context.typeContext, OPTIONAL)) {
@@ -1795,7 +1746,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
           if (argExpr != null) {
             argType = getType(argExpr, context).derefOrUnknown()
           }
-          return Ref(PyUnionType.unionOrUnknown(argType, PyBuiltinCache.getInstance(element).noneType ?: PyAnyType.unknown))
+          return Ref(PyUnionType.unionOrUnknown(argType, PyBuiltinCache.getInstance(element).noneTypeOrUnknown))
         }
       }
       return null
@@ -1804,7 +1755,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     private fun getLiteralStringType(resolved: PsiElement, context: Context): Ref<PyType?>? {
       if (resolved is PyTargetExpression) {
         if (resolved.resolvesToQualifiedNames(context.typeContext, LITERALSTRING, LITERALSTRING_EXT)) {
-          return Ref(create(resolved))
+          return Ref(create(resolved) ?: PyAnyType.unknown)
         }
       }
 
@@ -1813,9 +1764,9 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
 
     private fun getLiteralType(resolved: PsiElement, context: Context): Ref<PyType?>? {
       if (resolved is PySubscriptionExpression) {
-        if (resolved.operand.resolvesToQualifiedNames(context, LITERAL, LITERAL_EXT)) {
+        if (resolved.operand.resolvesToQualifiedNames(context.typeContext, LITERAL, LITERAL_EXT)) {
           return resolved.indexExpression
-            ?.let { PyLiteralType.fromLiteralParameter(it, context.typeContext, context.typeRepresentationMode) }
+            ?.let { PyLiteralType.fromLiteralParameter(it, context.typeContext) }
             ?.let { Ref(it) }
         }
       }
@@ -1916,9 +1867,8 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     }
 
     fun isFinal(decoratable: PyDecoratable, context: TypeEvalContext): Boolean {
-      return PyKnownDecoratorUtil
-        .getKnownDecorators(decoratable, context)
-        .any { it === PyKnownDecorator.TYPING_FINAL || it === PyKnownDecorator.TYPING_FINAL_EXT }
+      return PyKnownDecoratorUtil.knownDecoratorsOf(decoratable, context)
+        .containsAny(PyKnownDecorator.TYPING_FINAL, PyKnownDecorator.TYPING_FINAL_EXT)
     }
 
     /**
@@ -1951,14 +1901,6 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       return PyUtil.getParameterizedCachedValue(owner, context) {
         typeHintedWithName(owner, context, CLASS_VAR)
       }
-    }
-
-    private fun PyExpression.resolvesToQualifiedNames(context: Context, vararg names: String?): Boolean {
-      if (!context.typeRepresentationMode) return resolvesToQualifiedNames(context.typeContext, *names)
-      if (this !is PyReferenceExpression) return false
-      val qualifier = this.qualifier ?: return false
-      val qName = qualifier.name + "." + this.name
-      return names.any { it == qName }
     }
 
     private fun PyExpression.resolvesToQualifiedNames(context: TypeEvalContext, vararg names: String?): Boolean {
@@ -2249,7 +2191,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       if (nameArgument !is PyStringLiteralExpression) return null
       val name: String = nameArgument.stringValue
       val defaultExpression = element.getKeywordArgument("default")
-      val boundExpression = element.getKeywordArgument("bound")
+      val boundExpression = if (context.isComputeLegacyTypeParameterBoundsEnabled) element.getKeywordArgument("bound") else null
       val bound = boundExpression?.let { Ref.deref(getType(it, context)) } ?: PyAnyType.unknown
       val defaultType = if (defaultExpression != null) getType(defaultExpression, context) else null
       val variance: PyVariance = getTypeVarVarianceFromDeclaration(element)
@@ -2257,10 +2199,10 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         PyAstTypeParameter.Kind.TypeVar -> {
           // TypeVar __init__ parameters:
           // (name, *constraints, bound = None, contravariant = False, covariant = False, infer_variance = False, default = ...)
-          val constraints = arguments
-            .drop(1)
-            .takeWhile { it !is PyKeywordArgument }
-            .map { getType(it, context).derefOrUnknown() }
+          val constraints = if (context.isComputeLegacyTypeParameterBoundsEnabled) {
+            arguments.drop(1).takeWhile { it !is PyKeywordArgument }.map { getType(it, context).derefOrUnknown() }
+          }
+          else emptyList()
           val assignStmt = element.getParent() as? PyAssignmentStatement
           val mappingPair = assignStmt?.targetsToValuesMapping?.firstOrNull { pair -> pair.second == element }
           val declarationElement = mappingPair?.first as? PyQualifiedNameOwner
@@ -2276,10 +2218,9 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         }
 
         PyAstTypeParameter.Kind.ParamSpec -> {
-          val defaultType = (Ref.deref(defaultType) as? PyCallableParameterVariadicType)?.let { Ref(it) }
           return PyParamSpecType(name)
             .withBound(bound)
-            .withDefaultType(defaultType)
+            .withDefaultType(getParamSpecDefaultType(defaultExpression, defaultType))
             .withVariance(variance)
         }
       }
@@ -2335,9 +2276,36 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       }
     }
 
+    /**
+     * Returns true if [typeHint] is in the default or the bound of a type parameter of a list.
+     * [typeParameter] must also be that type parameter or a later one of the same list.
+     * Such a reference is invalid. A reference to an earlier type parameter is valid in a default.
+     */
+    private fun isSelfOrForwardTypeParameterReference(typeHint: PsiElement, typeParameter: PyTypeParameter): Boolean {
+      val referringTypeParameter = PsiTreeUtil.getContextOfType(typeHint, PyTypeParameter::class.java, false) ?: return false
+      val typeParameters = (referringTypeParameter.parent as? PyTypeParameterList)?.typeParameters ?: return false
+      val index = typeParameters.indexOf(typeParameter)
+      return index >= 0 && index >= typeParameters.indexOf(referringTypeParameter)
+    }
+
+    /** Whether [type] contains [typeParameter] or a later type parameter of the same list. */
+    private fun containsSelfOrForwardTypeParameter(type: PyType?, typeParameter: PyTypeParameter, context: TypeEvalContext): Boolean {
+      val typeParameters = (typeParameter.parent as? PyTypeParameterList)?.typeParameters ?: return false
+      val index = typeParameters.indexOf(typeParameter)
+      if (index < 0) return false
+      return with(PyTypeChecker) { type.collectGenerics(context) }.allTypeParameters.any {
+        typeParameters.indexOf(it.declarationElement as? PyTypeParameter) >= index
+      }
+    }
+
+    /**
+     * The type of the type parameter [element].
+     * Without [withDefaultAndBound], the type has no default, no bound and no constraints.
+     */
     private fun getTypeParameterTypeFromTypeParameter(
       element: PsiElement,
       context: Context,
+      withDefaultAndBound: Boolean = true,
     ): PyTypeParameterType? {
       if (element !is PyTypeParameter) return null
       val name = element.name ?: return null
@@ -2345,22 +2313,17 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       val typeParameterOwner = ScopeUtil.getScopeOwner(element)
       val scopeOwner: PyQualifiedNameOwner? = typeParameterOwner as? PyQualifiedNameOwner
 
-      val defaultType = element.defaultExpressionText
-        ?.let {
-          PyUtil.createExpressionFromFragment(it, element)
+      val (defaultExpression, boundFragment) = if (withDefaultAndBound) getDefaultAndBoundFragments(element) else null to null
+      val defaultType = defaultExpression?.let {
+        val defaultExprWithoutParens = PyPsiUtils.flattenParens(it)
+        if (defaultExprWithoutParens != null) {
+          getTypePreventingRecursion(defaultExprWithoutParens, context)
         }
-        ?.let { defaultExpression ->
-          val defaultExprWithoutParens = PyPsiUtils.flattenParens(defaultExpression)
-          if (defaultExprWithoutParens != null) {
-            getTypePreventingRecursion(defaultExprWithoutParens, context)
-          }
-          else Ref<PyType?>(PyAnyType.unknown)
-        }
-
-      val boundExpression = element.boundExpressionText?.let { boundExpressionText ->
-        PyPsiUtils.flattenParens(PyUtil.createExpressionFromFragment(boundExpressionText, element))
+        else Ref<PyType?>(PyAnyType.unknown)
       }
-      val (boundType, constraints) = when (boundExpression) {
+
+      val boundExpression = PyPsiUtils.flattenParens(boundFragment)
+      val (declaredBoundType, declaredConstraints) = when (boundExpression) {
         null -> PyAnyType.unknown to emptyList()
 
         is PyTupleExpression -> PyAnyType.unknown to boundExpression.elements.map {
@@ -2369,6 +2332,11 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
 
         else -> getTypePreventingRecursion(boundExpression, context).derefOrUnknown() to emptyList()
       }
+      val isInvalidBound = (declaredConstraints + declaredBoundType).any {
+        containsSelfOrForwardTypeParameter(it, element, context.typeContext)
+      }
+      val boundType = if (isInvalidBound) PyAnyType.unknown else declaredBoundType
+      val constraints = if (isInvalidBound) emptyList() else declaredConstraints
 
       val variance =
         if (scopeOwner is PyFunction) PyVariance.INVARIANT else PyVariance.INFER_VARIANCE
@@ -2393,15 +2361,36 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         }
 
         PyAstTypeParameter.Kind.ParamSpec -> {
-          val defaultType = (defaultType?.get() as? PyCallableParameterVariadicType)?.let { Ref(it) }
           PyParamSpecType(name)
             .withScopeOwner(scopeOwner)
             .withBound(boundType)
-            .withDefaultType(defaultType)
+            .withDefaultType(getParamSpecDefaultType(defaultExpression, defaultType))
             .withVariance(variance)
             .withDeclarationElement(declarationElement)
         }
       }
+    }
+
+    /** The default and the bound of [typeParameter], parsed from their text once for each PSI change. */
+    private fun getDefaultAndBoundFragments(typeParameter: PyTypeParameter): Pair<PyExpression?, PyExpression?> =
+      CachedValuesManager.getCachedValue(typeParameter, CachedValueProvider {
+        PyCodeInsightCounters.inc(PyCodeInsightCounters.Counter.TYPE_PARAMETER_FRAGMENT_PARSES)
+        CachedValueProvider.Result.create(
+          Pair(typeParameter.defaultExpressionText?.let { PyUtil.createExpressionFromFragment(it, typeParameter) },
+               typeParameter.boundExpressionText?.let { PyUtil.createExpressionFromFragment(it, typeParameter) }),
+          PsiModificationTracker.MODIFICATION_COUNT,
+        )
+      })
+
+    /**
+     * Returns [PyAnyType.unknown] for the `...` default of a ParamSpec.
+     * An explicit `...` type argument of a ParamSpec gets the same type.
+     */
+    private fun getParamSpecDefaultType(defaultExpression: PyExpression?, defaultType: Ref<PyType?>?): Ref<PyType>? {
+      if (PyPsiUtils.flattenParens(defaultExpression) is PyEllipsisLiteralExpression) {
+        return Ref<PyType>(PyAnyType.unknown)
+      }
+      return (Ref.deref(defaultType) as? PyCallableParameterVariadicType)?.let { Ref<PyType>(it) }
     }
 
     private fun getTypePreventingRecursion(expression: PyExpression, context: Context): Ref<PyType?>? {
@@ -2426,7 +2415,9 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
           .toList()
 
       val closestOwner = typeParamOwnerCandidates.firstOrNull()
-      if (closestOwner is PyFunction) {
+      // A class with a type parameter list does not bind traditional type variables, so an outer scope can bind them.
+      val isNewStyleClass = closestOwner is PyClass && closestOwner.typeParameterList != null
+      if (closestOwner is PyFunction || isNewStyleClass) {
         val typeParameterType = typeParamOwnerCandidates.asSequence()
           .drop(1)
           .firstNotNullOfOrNull { findSameTypeParameterInDefinition(it, name, context) }
@@ -2434,17 +2425,31 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
           return typeParameterType.scopeOwner
         }
       }
-      if (closestOwner != null) {
+      // In `def f(x: Unresolved[T])`, the annotation has no type, so the signature does not show `T`. The function still binds it.
+      if (closestOwner is PyFunction && isArgumentOfUnresolvedGenericInSignature(typeHintContext, closestOwner, context.typeContext)) {
+        return closestOwner
+      }
+      if (closestOwner != null && !isNewStyleClass) {
         val prevComputeTypeParameterScope = context.setComputeTypeParameterScopeEnabled(false)
         try {
-          return if (findSameTypeParameterInDefinition(closestOwner, name, context) != null) closestOwner else null
+          if (findSameTypeParameterInDefinition(closestOwner, name, context) != null) return closestOwner
         }
         finally {
           context.setComputeTypeParameterScopeEnabled(prevComputeTypeParameterScope)
         }
+        // A class body can declare an old-style type alias with its own type parameters.
+        if (closestOwner !is PyClass) return null
       }
 
       // old-style type aliases of form `ListOf = list[T]` or `ListOf: TypeAlias = list[T]`
+      // Without the AST, the value of the alias is a fragment, and the target of the alias is its context.
+      if (typeHintContext is PyTargetExpression) {
+        val assignedValue = PyTypingAliasStubType.getAssignedValueStubLike(typeHintContext)
+        if (assignedValue != null && PsiTreeUtil.isAncestor(assignedValue, typeHint, false) && isTypeAliasValue(assignedValue, context)) {
+          return typeHintContext
+        }
+        return null
+      }
       val assignment = PsiTreeUtil.getParentOfType(
         typeHintContext,
         PyAssignmentStatement::class.java,
@@ -2455,17 +2460,34 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         val assignedValue = PyPsiUtils.flattenParens(assignment.assignedValue)
         if (PsiTreeUtil.isAncestor(assignedValue, typeHintContext, false)) {
           val target = PyPsiUtils.flattenParens(assignment.leftHandSideExpression)
-          if (target is PyTargetExpression) {
-            val isTypeParamDeclaration = assignedValue is PyCallExpression &&
-                                         getTypeParameterKindFromDeclaration(assignedValue, context.typeContext) != null
-            if (!isTypeParamDeclaration && PyTypingAliasStubType.looksLikeTypeHint(assignedValue!!)) {
-              return target
-            }
+          if (target is PyTargetExpression && isTypeAliasValue(assignedValue!!, context)) {
+            return target
           }
         }
       }
 
       return null
+    }
+
+    private fun isTypeAliasValue(assignedValue: PyExpression, context: Context): Boolean {
+      val isTypeParamDeclaration = assignedValue is PyCallExpression &&
+                                   getTypeParameterKindFromDeclaration(assignedValue, context.typeContext) != null
+      return !isTypeParamDeclaration && PyTypingAliasStubType.looksLikeTypeHint(assignedValue)
+    }
+
+    private fun isArgumentOfUnresolvedGenericInSignature(typeHint: PsiElement, function: PyFunction, context: TypeEvalContext): Boolean {
+      if (!context.maySwitchToAST(function)) return false
+      val annotation = PsiTreeUtil.getParentOfType(typeHint, PyAnnotation::class.java, true, ScopeOwner::class.java) ?: return false
+      val annotated = annotation.parent
+      if (annotated !== function && !(annotated is PyNamedParameter && annotated.parent?.parent === function)) return false
+      val resolveContext = PyResolveContext.defaultContext(context)
+      return generateSequence(typeHint.parent) { it.parent }
+        .takeWhile { it !== annotation }
+        .filterIsInstance<PySubscriptionExpression>()
+        .mapNotNull { it.operand as? PyReferenceExpression }
+        .any { operand ->
+          PyResolveUtil.multiResolveDeclaration(operand.getReference(resolveContext), resolveContext).all { it is PyImportElement }
+        }
     }
 
     private fun findSameTypeParameterInDefinition(
@@ -2474,30 +2496,19 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       context: Context,
     ): PyTypeParameterType? {
       // At this moment, the definition of the TypeVar should be the type alias at the top of the stack.
-      // While evaluating type hints of enclosing functions' parameters, resolving to the same TypeVar
-      // definition shouldn't trigger the protection against recursive aliases, so we manually remove
-      // it from the top for the time being.
       if (context.isTypeAliasStackEmpty) {
         return null
       }
-      val typeVarDeclaration = context.popTypeAlias() as PyTargetExpression
-      try {
-        val typeParameters: Iterable<PyTypeParameterType>
-        when (owner) {
-          is PyClass -> {
-            typeParameters = collectTypeParameters(owner, context)
-          }
-          is PyFunction -> {
-            typeParameters = collectTypeParameters(owner, context.typeContext)
-          }
-          else -> {
-            typeParameters = mutableListOf()
-          }
+      // The check evaluates the signature of the owner with an empty alias stack.
+      // Otherwise, the protection against recursive aliases hides the type parameters of the signature.
+      // For example, it hides `T` in `def outer() -> Alias[T]` while `def inner(x: Alias[T])` is evaluated.
+      return context.withEmptyTypeAliasStack {
+        val typeParameters: Iterable<PyTypeParameterType> = when (owner) {
+          is PyClass -> collectTypeParameters(owner, context)
+          is PyFunction -> collectTypeParameters(owner, context.typeContext)
+          else -> emptyList()
         }
-        return typeParameters.find { name == it.name }
-      }
-      finally {
-        context.pushTypeAlias(typeVarDeclaration)
+        typeParameters.find { name == it.name }
       }
     }
 
@@ -2582,15 +2593,23 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       return elements.map { getType(it, context).derefOrUnknown() }
     }
 
-    private fun parameterizeClassDefaultAware(
+    /**
+     * Parameterizes [pyClass] through its generic definition when the raw [actualTypeParams] are not in the final shape.
+     * This is the case when a type parameter has a default,
+     * or when a class generic only over one ParamSpec gets `A[int, str]` as a shorthand for `A[[int, str]]`.
+     */
+    private fun parameterizeClassThroughDefinition(
       pyClass: PyClass,
       actualTypeParams: List<PyType?>,
       context: Context,
     ): PyClassType? {
       val genericDefinitionType = RecursionManager.doPreventingRecursion(pyClass, false) {
-        PyTypeChecker.findGenericDefinitionType(pyClass, context.typeContext)
-      }
-      if (genericDefinitionType != null && genericDefinitionType.typeArguments.any { it is PyTypeParameterType && it.defaultType != null }) {
+        findGenericDefinitionForParameterization(pyClass, context.typeContext)
+      } ?: return null
+      val typeParameters = genericDefinitionType.typeArguments
+      val hasDefaults = typeParameters.any { it is PyTypeParameterType && it.defaultType != null }
+      val isSingleParamSpecParameterization = actualTypeParams.isNotEmpty() && typeParameters.singleOrNull() is PyParamSpecType
+      if (hasDefaults || isSingleParamSpecParameterization) {
         val parameterizedType = PyTypeChecker.parameterizeType(genericDefinitionType, actualTypeParams, context.typeContext)
         if (parameterizedType is PyClassType && parameterizedType.isParameterized) {
           return parameterizedType
@@ -2617,10 +2636,18 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       }
 
       val genericDef = RecursionManager.doPreventingRecursion(classType.pyClass, false) {
-        PyTypeChecker.findGenericDefinitionType(classType.pyClass, context)
+        findGenericDefinitionForParameterization(classType.pyClass, context)
       } ?: return null
 
       return PyTypeChecker.parameterizeType(genericDef, emptyList(), context) as? PyClassType
+    }
+
+    private fun findGenericDefinitionForParameterization(pyClass: PyClass, context: TypeEvalContext): PyClassType? {
+      if (pyClass.typeParameterList != null) return PyTypeChecker.findGenericDefinitionType(pyClass, context)
+      // Applying the arguments needs the defaults and parameter shape. A bound can refer back to this class.
+      return staticWithCustomContext(context) {
+        it.withoutLegacyTypeParameterBounds { PyTypeChecker.findGenericDefinitionType(pyClass, context) }
+      }
     }
 
     private fun getTypeFromTypeAlias(
@@ -2747,7 +2774,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
               }
 
               if (isGeneric(operandType, context.typeContext)) {
-                parameterizeClassDefaultAware(operandType.pyClass, indexTypes, context)?.let {
+                parameterizeClassThroughDefinition(operandType.pyClass, indexTypes, context)?.let {
                   return it.toInstance()
                 }
               }
@@ -2775,28 +2802,22 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     }
 
     private fun tryResolving(expression: PyExpression, context: TypeEvalContext): List<PsiElement> {
-      return tryResolvingWithAliases(expression, context, false).map { it.second }
+      return tryResolvingWithAliases(expression, context).map { it.second }
     }
 
     private fun tryResolvingWithAliases(
       expression: PyExpression,
       context: TypeEvalContext,
-      typeRepresentation: Boolean,
     ): List<Pair<PyQualifiedNameOwner?, PsiElement>> {
       val elements: MutableList<Pair<PyQualifiedNameOwner?, PsiElement>> = ArrayList()
       if (expression is PyReferenceExpression) {
         val results: List<PsiElement?>
-        if (typeRepresentation) {
-          results = expression.resolveTypeRepresentationReference(context)
+        if (context.maySwitchToAST(expression)) {
+          val resolveContext = PyResolveContext.defaultContext(context)
+          results = PyUtil.multiResolveTopPriority(expression, resolveContext)
         }
         else {
-          if (context.maySwitchToAST(expression)) {
-            val resolveContext = PyResolveContext.defaultContext(context)
-            results = PyUtil.multiResolveTopPriority(expression, resolveContext)
-          }
-          else {
-            results = tryResolvingOnStubs(expression, context)
-          }
+          results = tryResolvingOnStubs(expression, context)
         }
         for (element in results) {
           val cls = PyUtil.turnConstructorIntoClass(element as? PyFunction)
@@ -2813,7 +2834,8 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
           if (element is PyTargetExpression) {
             val assignedValue = PyTypingAliasStubType.getAssignedValueStubLike(element)
             if (assignedValue != null) {
-              elements.add(element to assignedValue)
+              val typeAliasTypeValue = (assignedValue as? PyCallExpression)?.let { getTypeAliasTypeValue(it, context) }
+              elements.add(element to (typeAliasTypeValue ?: assignedValue))
               continue
             }
           }
@@ -2840,7 +2862,7 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       if (expression is PySubscriptionExpression) {
         // Possibly a parameterized type alias
         val operandExpression = expression.operand
-        val results = tryResolvingWithAliases(operandExpression, context, typeRepresentation)
+        val results = tryResolvingWithAliases(operandExpression, context)
         for (pair in results) {
           // If the parameterized type is a type alias
           if (pair.first != null) {
@@ -2849,13 +2871,6 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
         }
       }
       return elements.ifEmpty { listOf(null to expression) }
-    }
-
-    private fun PyReferenceExpression.resolveTypeRepresentationReference(context: TypeEvalContext): List<PsiElement?> {
-      val qualifiedName = asQualifiedName() ?: return emptyList()
-      val contextFile = FileContextUtil.getContextFile(this) ?: return emptyList()
-      return PyPsiFacadeImpl.resolveQName(qualifiedName, contextFile)
-        .ifEmpty { listOfNotNull(resolveByTypeEngineModuleName(qualifiedName, contextFile, context)) }
     }
 
     private fun tryResolvingOnStubs(
@@ -2867,6 +2882,9 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
 
       val containingFile = expression.containingFile
       val anchor = containingFile.context
+      if (containingFile is PyExpressionCodeFragment && anchor is PyClass && anchor.typeParameterList != null && qualifiedName != null) {
+        return PyResolveUtil.resolveQualifiedNameInGenericClassHeader(qualifiedName, anchor, context)
+      }
       val scopeOwner: ScopeOwner? = when {
         anchor == null -> pyFile
         // The scope owner of a fragment knows that a parameter or return annotation is resolved outside of the function
@@ -3000,6 +3018,17 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     }
 
     /**
+     * Returns the value of a `TypeAliasType(name, value, ...)` call, or `null` if [call] does not create a `TypeAliasType`.
+     */
+    @ApiStatus.Internal
+    fun getTypeAliasTypeValue(call: PyCallExpression, context: TypeEvalContext): PyExpression? {
+      if (!call.isCalleeText("TypeAliasType")) return null
+      val callee = call.callee as? PyReferenceExpression ?: return null
+      if (!callee.resolvesToQualifiedNames(context, TYPE_ALIAS_TYPE, TYPE_ALIAS_TYPE_EXT)) return null
+      return call.getArgument(1, "value", PyExpression::class.java)
+    }
+
+    /**
      * Checks whether the given assignment is type hinted with `typing.TypeAlias`.
      *
      *
@@ -3071,18 +3100,10 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
     }
 
     private fun <T> staticWithCustomContext(context: TypeEvalContext, delegate: (Context) -> T): T {
-      return staticWithCustomContext(context, false, delegate)
-    }
-
-    private fun <T> staticWithCustomContext(
-      context: TypeEvalContext,
-      typeRepresentationMode: Boolean,
-      delegate: (Context) -> T,
-    ): T {
       var customContext = context.processingContext.get(TYPE_HINT_EVAL_CONTEXT)
       val firstEntrance = customContext == null
       if (firstEntrance) {
-        customContext = Context(context, typeRepresentationMode)
+        customContext = Context(context)
         context.processingContext.put(TYPE_HINT_EVAL_CONTEXT, customContext)
       }
       try {
@@ -3095,4 +3116,14 @@ class PyTypingTypeProvider : PyTypeProviderWithCustomContext<Context?>() {
       }
     }
   }
+}
+
+/**
+ * Tells if a parameter of this type takes a `None` default without the implicit `| None`.
+ * This is the case for a type that `None` matches, such as `Any`, `object` or `Hashable`.
+ * It is also the case for a type variable that admits `None`, alone or in a union, because the `None` default solves it.
+ * A type with an unknown member keeps the `| None`, because a match against an unknown type always passes.
+ */
+private fun PyType?.acceptsNoneDefault(noneType: PyType?, context: TypeEvalContext): Boolean {
+  return noneType != null && asUnionSequence().none { it.isUnknown } && PyTypeChecker.match(this, noneType, context)
 }

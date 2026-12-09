@@ -13,9 +13,10 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiWhiteSpace
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.returnType
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
 import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulSymbol
 import org.jetbrains.kotlin.analysis.api.scopes.declaredMemberScope
 import org.jetbrains.kotlin.analysis.api.session.analyze
@@ -75,7 +76,10 @@ import org.jetbrains.kotlin.psi.KtVisitorVoid
 import org.jetbrains.kotlin.psi.createDestructuringDeclarationByPattern
 import org.jetbrains.kotlin.psi.psiUtil.PsiChildRange
 import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForReceiver
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
+import org.jetbrains.kotlin.psi.psiUtil.quoteIfNeeded
 
 internal class DestructuringDeclarationInspection(
     @JvmField var reportNonParameterCases: Boolean = false,
@@ -98,10 +102,12 @@ internal class DestructuringDeclarationInspection(
         element.getUsageScopeElement() != null
 
     override fun getProblemHighlightType(element: KtDeclaration, context: UsagesToRemove): ProblemHighlightType {
-        val atMostOneUsedComponent = context.introducedEntries().count { !it.isUnusedComponent() } <= 1
+        val usedComponents = context.introducedEntries().count { !it.isUnusedComponent() }
+        val atMostOneUsedComponent = usedComponents <= 1
+        val tooManyFullFormEntries = context.useFullFormNameBasedDestructuring && usedComponents > maxUnusedComponentsInDestructuring
         val reportAsWarning = reportNonParameterCases || element.parent is KtForExpression || context.useFullFormNameBasedDestructuring
 
-        return if (reportAsWarning && !atMostOneUsedComponent) {
+        return if (reportAsWarning && !atMostOneUsedComponent && !tooManyFullFormEntries) {
             ProblemHighlightType.GENERIC_ERROR_OR_WARNING
         } else {
             ProblemHighlightType.INFORMATION
@@ -182,13 +188,15 @@ internal class UseDestructureDeclarationFix<T: KtDeclaration>(private val contex
             val suggestedName = if (isUnusedComponent && underscoreSupported && !allUnused && !context.useFullFormNameBasedDestructuring) {
                 "_"
             } else {
-                KotlinNameSuggester.suggestNameByName(name ?: descriptor) { nameValidator.validate(it) }
+                KotlinNameSuggester.suggestNameByName(name ?: descriptor) {
+                    nameValidator.validate(it) && it !in context.otherReferencedNames
+                }
             }
 
             runWriteActionIfPhysical(element) {
                 variableToDrop?.delete()
                 usagesToReplace.forEach {
-                    val replaced = it.replace(psiFactory.createExpression(suggestedName))
+                    val replaced = it.replace(psiFactory.createExpression(suggestedName.quoteIfNeeded()))
                     (replaced.parent as? KtBlockStringTemplateEntry)?.dropCurlyBracketsIfPossible()
                 }
             }
@@ -196,7 +204,7 @@ internal class UseDestructureDeclarationFix<T: KtDeclaration>(private val contex
             val entry = if (context.useFullFormNameBasedDestructuring) {
                 buildFullNameBasedDestructuringEntry(suggestedName, descriptor)
             } else {
-                suggestedName
+                suggestedName.quoteIfNeeded()
             }
             entries.add(entry)
         }
@@ -217,7 +225,7 @@ internal class UseDestructureDeclarationFix<T: KtDeclaration>(private val contex
             is KtFunctionLiteral -> {
                 val lambda = element.parent as KtLambdaExpression
                 specifyExplicitLambdaSignature(
-                    lambda, modifiableEntries.joinToString(prefix = "(", postfix = ")") { it.componentName })
+                    lambda, modifiableEntries.joinToString(prefix = "(", postfix = ")") { it.componentName.quoteIfNeeded() })
                 runWriteActionIfPhysical(element) {
                     lambda.functionLiteral.valueParameters.singleOrNull()?.replace(
                         psiFactory.createDestructuringParameter("($joinedNames)")
@@ -227,21 +235,29 @@ internal class UseDestructureDeclarationFix<T: KtDeclaration>(private val contex
 
             is KtVariableDeclaration -> {
                 val rangeAfterEq = PsiChildRange(element.initializer, element.lastChild)
-                val modifierList = element.modifierList?.copied<KtModifierList>()
-                val declarationPattern = if (context.useFullFormNameBasedDestructuring) {
-                    "($joinedNames) = $0"
-                } else {
-                    "val ($joinedNames) = $0"
-                }
-                runWriteActionIfPhysical(element) {
-                    val result = element.replace(
-                        psiFactory.createDestructuringDeclarationByPattern(
-                            declarationPattern, rangeAfterEq
+                val modifierList = element.modifierList
+                if (context.useFullFormNameBasedDestructuring) {
+                    val modifierListCopy = modifierList?.copied<KtModifierList>()
+                    val whiteSpaceAfterModifierList = (modifierList?.nextSibling as? PsiWhiteSpace)?.text ?: " "
+                    runWriteActionIfPhysical(element) {
+                        val result = element.replace(
+                            psiFactory.createDestructuringDeclarationByPattern("($joinedNames) = $0", rangeAfterEq)
                         )
-                    ) as KtModifierListOwner
+                        if (modifierListCopy != null) {
+                            val addedModifierList = result.addBefore(modifierListCopy, result.firstChild)
+                            result.addAfter(psiFactory.createWhiteSpace(whiteSpaceAfterModifierList), addedModifierList)
+                        }
+                    }
+                } else {
+                    val modifierListCopy = modifierList?.copied<KtModifierList>()
+                    runWriteActionIfPhysical(element) {
+                        val result = element.replace(
+                            psiFactory.createDestructuringDeclarationByPattern("val ($joinedNames) = $0", rangeAfterEq)
+                        ) as KtModifierListOwner
 
-                    if (modifierList != null && !context.useFullFormNameBasedDestructuring) {
-                        result.setModifierList(modifierList)
+                        if (modifierListCopy != null) {
+                            result.setModifierList(modifierListCopy)
+                        }
                     }
                 }
             }
@@ -249,13 +265,18 @@ internal class UseDestructureDeclarationFix<T: KtDeclaration>(private val contex
     }
 
     private fun buildFullNameBasedDestructuringEntry(name: String, componentName: String): String =
-        if (name == componentName) "val $name" else "val $name = $componentName"
+        if (name == componentName) "val ${name.quoteIfNeeded()}" else "val ${name.quoteIfNeeded()} = ${componentName.quoteIfNeeded()}"
 }
 
 internal data class UsagesToRemove(
     val data: List<UsageData>,
     val removeSelectorInLoopRange: Boolean,
     val useFullFormNameBasedDestructuring: Boolean,
+    /**
+     * Names of the unqualified references in the usage scope that do not refer to a replaced declaration.
+     * A new entry with such a name hides the referenced declaration, for example a property of an `apply` receiver.
+     */
+    val otherReferencedNames: Set<String>,
 ) {
     /**
      * Returns the destructuring entries introduced by the fix.
@@ -365,7 +386,21 @@ private fun collectUsagesToRemove(declaration: KtDeclaration, maxUnusedComponent
         val unusedComponentsToKeep = if (allUnused) 0 else data.count { it.isUnusedComponent() }
         if (unusedComponentsToKeep > maxUnusedComponentsInDestructuring) return null
     }
-    return UsagesToRemove(data, removeSelectorInLoopRange, useFullFormNameBasedDestructuring)
+    val otherReferencedNames = usageScopeElement.collectOtherReferencedNames(declaration, data)
+    return UsagesToRemove(data, removeSelectorInLoopRange, useFullFormNameBasedDestructuring, otherReferencedNames)
+}
+
+private fun PsiElement.collectOtherReferencedNames(declaration: KtDeclaration, data: List<UsageData>): Set<String> {
+    // the fix suggests a name that starts with the entry name, for example `module1` for `module`
+    val entryNames = data.map { it.name ?: it.componentName }
+    val replacedDeclarations = data.mapNotNull { it.declarationToDrop }
+        .flatMap { (it as? KtDestructuringDeclaration)?.entries ?: listOf(it) } + declaration
+    return collectDescendantsOfType<KtNameReferenceExpression> { ref ->
+        val referencedName = ref.getReferencedName()
+        ref.getQualifiedExpressionForSelector() == null &&
+                entryNames.any { referencedName.startsWith(it) } &&
+                ref.mainReference.resolve() !in replacedDeclarations
+    }.mapTo(mutableSetOf(), KtNameReferenceExpression::getReferencedName)
 }
 
 private fun PsiElement.hasBadRefences(

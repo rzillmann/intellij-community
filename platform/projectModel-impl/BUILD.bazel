@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,7 +25,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/ide-core"],
+    runtime_deps = [
+        # do not sort,
+        "//libraries/opentelemetry-semconv",
+        "//platform/ide-core",
+    ],
     deps = [
         # do not sort,
         "//platform/core-api:core",
@@ -46,7 +51,6 @@ jvm_library(
         "//libraries/kryo5",
         "//platform/diagnostic/telemetry",
         "//libraries/opentelemetry",
-        "//libraries/opentelemetry-semconv",
         "//libraries/hash4j",
         "//platform/backend/workspace",
         "//platform/diagnostic",
@@ -57,57 +61,12 @@ jvm_library(
         "//platform/analysis-api:analysis",
     ],
 )
-
-jvm_library(
-    name = "projectModel-impl_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.projectModel.impl",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":projectModel-impl",
-        "//platform/core-api:core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//jps/model-impl:model-impl_test_lib",
-        "//platform/util:util_test_lib",
-        "//jps/model-serialization:model-serialization_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/util-ex:util-ex_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//platform/workspace/storage:storage_test_lib",
-        "//platform/workspace/jps:jps_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//libraries/guava:guava_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//libraries/kryo5:kryo5_test_lib",
-        "//platform/diagnostic/telemetry:telemetry_test_lib",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/opentelemetry-semconv:opentelemetry-semconv_test_lib",
-        "//libraries/hash4j:hash4j_test_lib",
-        "//platform/backend/workspace:workspace_test_lib",
-        "//platform/diagnostic:diagnostic_test_lib",
-        "//platform/eel-provider:eel-provider_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.projectModel.impl` end
 
 ### auto-generated section `iml intellij.platform.projectModel.impl` start
-exports_files(
-    [
-        "intellij.platform.projectModel.impl.iml",
-        "resources/intellij.platform.projectModel.impl.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.projectModel.impl",
+    descriptors = ["resources/intellij.platform.projectModel.impl.xml"],
+    target = "projectModel-impl",
 )
 ### auto-generated section `iml intellij.platform.projectModel.impl` end

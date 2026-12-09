@@ -24,6 +24,7 @@ import com.intellij.database.datagrid.GridSelection;
 import com.intellij.database.datagrid.GridSortingModel;
 import com.intellij.database.datagrid.GridUtil;
 import com.intellij.database.datagrid.GridUtilCore;
+import com.intellij.database.datagrid.HierarchicalColumnsDataGridModel;
 import com.intellij.database.datagrid.HierarchicalColumnsDataGridModel.HierarchicalGridColumn;
 import com.intellij.database.datagrid.ModelIndex;
 import com.intellij.database.datagrid.ModelIndexSet;
@@ -64,6 +65,7 @@ import com.intellij.database.run.ui.table.TableResultView;
 import com.intellij.database.settings.DataGridAppearanceSettings;
 import com.intellij.database.settings.DataGridAppearanceSettings.BooleanMode;
 import com.intellij.database.settings.DataGridSettings;
+import com.intellij.database.util.GridActionUiState;
 import com.intellij.find.FindModel;
 import com.intellij.find.SearchSession;
 import com.intellij.ide.ActivityTracker;
@@ -133,8 +135,6 @@ import javax.swing.JScrollPane;
 import javax.swing.JViewport;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Container;
-import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.event.ActionEvent;
 import java.awt.event.MouseAdapter;
@@ -251,6 +251,8 @@ public class TableResultPanel extends UserDataHolderBase
   private final GridColumnDisplayOrder myColumnsDisplayOrder = new GridColumnDisplayOrder();
   private boolean mySavedColumnsOrderPendingRestore;
   private boolean myApplyingColumnsDisplayOrder;
+  /** Set during {@link #resetFiltersAndLoad}, so that a column replacement resets visibility. */
+  private boolean myVisibilityResetPending;
   private final CachedValue<Map<ModelIndex<GridColumn>, DatabaseDisplayObjectFormatterConfig>> myFormatterConfigCached;
 
   public TableResultPanel(@NotNull Project project,
@@ -364,7 +366,7 @@ public class TableResultPanel extends UserDataHolderBase
   @Override
   public void addResultViewMouseListener(@NotNull MouseListener listener) {
     myResultViewSettings.myMouseListener = listener;
-    myResultView.getComponent().addMouseListener(myResultViewSettings.myMouseListener);
+    myResultView.addMouseListenerToCells(myResultViewSettings.myMouseListener);
   }
 
   @Override
@@ -376,6 +378,12 @@ public class TableResultPanel extends UserDataHolderBase
   public void setResultViewVisibleRowCount(int v) {
     myResultViewSettings.myVisibleRowCount = v;
     if (myResultView != null) myResultView.setVisibleRowCount(v);
+  }
+
+  @Override
+  public void setResultViewFitColumnsToWidth(boolean v) {
+    myResultViewSettings.myFitColumnsToWidth = v;
+    if (myResultView != null) myResultView.setFitColumnsToWidth(v);
   }
 
   @Override
@@ -491,9 +499,10 @@ public class TableResultPanel extends UserDataHolderBase
       }
     });
     if (myResultViewSettings.myMouseListener != null) {
-      myResultView.getComponent().addMouseListener(myResultViewSettings.myMouseListener);
+      myResultView.addMouseListenerToCells(myResultViewSettings.myMouseListener);
     }
     if (myResultViewSettings.myVisibleRowCount > 0) myResultView.setVisibleRowCount(myResultViewSettings.myVisibleRowCount);
+    if (myResultViewSettings.myFitColumnsToWidth) myResultView.setFitColumnsToWidth(true);
     myResultView.showRowNumbers(myResultViewSettings.myShowRowNumbers);
     myResultView.setTransparentColumnHeaderBackground(myResultViewSettings.myTransparentColumnHeaderBg);
     myResultView.setAdditionalRowsCount(myResultViewSettings.myAdditionalRowsCount);
@@ -566,8 +575,7 @@ public class TableResultPanel extends UserDataHolderBase
       private void doRepaint(@NotNull GridRequestSource source) {
         if (!source.isMutatedDataLocally()) return;
         myResultView.getComponent().repaint(50);
-        JViewport header =
-          myMainResultViewComponent instanceof JScrollPane ? ((JScrollPane)myMainResultViewComponent).getRowHeader() : null;
+        JViewport header = myMainResultViewComponent instanceof JScrollPane scrollPane ? scrollPane.getRowHeader() : null;
         Component rowHeader = header == null ? null : header.getView();
         if (rowHeader != null) rowHeader.repaint(50);
       }
@@ -579,6 +587,10 @@ public class TableResultPanel extends UserDataHolderBase
   public void columnsAdded(ModelIndexSet<GridColumn> columnIndices) {
     List<GridColumn> columns = getDataModel(DATA_WITH_MUTATIONS).getColumns();
     myColumnAttributes.newColumns(this, columns);
+    if (myVisibilityResetPending) {
+      myVisibilityResetPending = false;
+      myColumnAttributes.resetVisibility();
+    }
     myColumnWidthState.retain(columns);
     setOrderingFromModel();
     myResultView.columnsAdded(columnIndices);
@@ -710,7 +722,7 @@ public class TableResultPanel extends UserDataHolderBase
     if (ColumnPinning.isEnabled()) myColumnPinModel = updated;
   }
 
-  /** Syncs logical pin state into the current table view, which filters out hidden pinned columns. */
+  /** Syncs logical pin state into the current table view, which shows the pinned table while a pinned column is visible. */
   protected final void updateFrozenColumns() {
     if (!(myResultView instanceof ResultViewWithFrozenColumns view)) return;
     view.setFrozenColumns(ColumnPinning.isEnabled() ? myColumnPinModel.pinnedColumns() : Set.of());
@@ -767,8 +779,8 @@ public class TableResultPanel extends UserDataHolderBase
   @Override
   public @NotNull Set<ModelIndex<GridColumn>> columnsThatCanTogglePin() {
     Set<ModelIndex<GridColumn>> result = new HashSet<>(myColumnPinModel.pinnedColumns());
-    if (!(myResultView instanceof TableResultView view)) return result;
-    for (int modelIndex : view.columnsThatCanBePinned(myColumnPinModel.pinnedColumns())) result.add(ModelIndex.forColumn(this, modelIndex));
+    if (!(myResultView instanceof ResultViewWithFrozenColumns view)) return result;
+    result.addAll(view.columnsThatCanBePinned(myColumnPinModel.pinnedColumns()));
     if (view.canFitPinnedColumns(myColumnPinModel.pinnedColumns())) {
       for (var column : getDataModel(DATA_WITH_MUTATIONS).getColumnIndices().asIterable()) {
         if (!isColumnEnabled(column)) result.add(column);
@@ -813,7 +825,7 @@ public class TableResultPanel extends UserDataHolderBase
   }
 
   /**
-   * Reveals newly unpinned columns after restoring the scroll position captured while they had zero width.
+   * Reveals newly unpinned columns after restoring the scroll position captured while the main table didn't show them.
    */
   private void scrollUnpinnedColumnsIntoView(@NotNull List<ModelIndex<GridColumn>> unpinnedColumns) {
     if (unpinnedColumns.isEmpty() || !(myResultView instanceof ResultViewWithFrozenColumns view)) return;
@@ -1109,7 +1121,7 @@ public class TableResultPanel extends UserDataHolderBase
 
   @Override
   public boolean isCellEditingAllowed() {
-    return myResultView instanceof ResultViewWithCells && ((ResultViewWithCells)myResultView).isCellEditingAllowed();
+    return myResultView instanceof ResultViewWithCells cellsView && cellsView.isCellEditingAllowed();
   }
 
   @Override
@@ -1209,7 +1221,7 @@ public class TableResultPanel extends UserDataHolderBase
 
   @Override
   public boolean isEditing() {
-    return myResultView.isEditingAnywhere();
+    return myResultView.isEditing();
   }
 
   @Override
@@ -1224,15 +1236,15 @@ public class TableResultPanel extends UserDataHolderBase
 
   @Override
   public void editSelectedCell() {
-    if (myResultView instanceof ResultViewWithCells) {
-      ((ResultViewWithCells)myResultView).editSelectedCell();
+    if (myResultView instanceof ResultViewWithCells cellsView) {
+      cellsView.editSelectedCell();
     }
   }
 
   @Override
   public void editSelectedCellWithValue(@Nullable Object value) {
-    if (myResultView instanceof ResultViewWithCells) {
-      ((ResultViewWithCells)myResultView).editSelectedCellWithValue(value);
+    if (myResultView instanceof ResultViewWithCells cellsView) {
+      cellsView.editSelectedCellWithValue(value);
     }
   }
 
@@ -1270,7 +1282,6 @@ public class TableResultPanel extends UserDataHolderBase
     cancelPendingColumnsOrderRestore();
     myColumnsDisplayOrder.set(order, naturalColumnsOrder());
     applyColumnsDisplayOrder();
-    updateFrozenColumns();
     fireColumnOrderChanged();
   }
 
@@ -1423,6 +1434,7 @@ public class TableResultPanel extends UserDataHolderBase
     sink.lazy(PlatformCoreDataKeys.PSI_ELEMENT_ARRAY, () -> {
       return ContainerUtil.ar(getPsiElementForSelection(this));
     });
+    sink.set(DatabaseDataKeys.DATA_GRID_ACTION_UI_STATE_KEY, GridActionUiState.capture(this));
   }
 
   @Override
@@ -1637,16 +1649,16 @@ public class TableResultPanel extends UserDataHolderBase
       if (row == null) return false;
       Object value = column.getValue(row);
       if (value == null) continue;
-      if (value instanceof byte[]) {
-        isViewAllowed &= valueViewCheck.apply((byte[])value);
+      if (value instanceof byte[] bytes) {
+        isViewAllowed &= valueViewCheck.apply(bytes);
         continue;
       }
-      if (value instanceof LobInfo.BlobInfo) {
-        isViewAllowed &= valueViewCheck.apply(((LobInfo.BlobInfo)value).data);
+      if (value instanceof LobInfo.BlobInfo blobInfo) {
+        isViewAllowed &= valueViewCheck.apply(blobInfo.data);
         continue;
       }
-      if (value instanceof TextInfo) {
-        isViewAllowed &= valueViewCheck.apply(((TextInfo)value).bytes);
+      if (value instanceof TextInfo textInfo) {
+        isViewAllowed &= valueViewCheck.apply(textInfo.bytes);
         continue;
       }
       isViewAllowed = false;
@@ -1753,13 +1765,6 @@ public class TableResultPanel extends UserDataHolderBase
 
   @Override
   public void fireContentChanged(@Nullable GridRequestSource.RequestPlace place) {
-    JViewport header = myMainResultViewComponent instanceof JScrollPane ? ((JScrollPane)myMainResultViewComponent).getRowHeader() : null;
-    Component rowHeader = header == null ? null : header.getView();
-    if (rowHeader instanceof TableResultRowHeader) {
-      ((TableResultRowHeader)rowHeader).updatePreferredSize();
-      rowHeader.revalidate();
-      rowHeader.repaint();
-    }
     myModificationTracker.incModificationCount();
     myEventDispatcher.getMulticaster().onContentChanged(this, place);
   }
@@ -2165,12 +2170,8 @@ public class TableResultPanel extends UserDataHolderBase
 
     if (state && myResultView instanceof ResultViewWithColumns resultView) {
       for (GridColumn affectedColumn : affectedColumns) {
-        ModelIndex<GridColumn> affectedIndex = ModelIndex.forColumn(this, affectedColumn.getColumnNumber());
-        restoreColumnWidth(resultView, affectedIndex, affectedColumn);
+        restoreColumnWidth(resultView, ModelIndex.forColumn(this, affectedColumn.getColumnNumber()), affectedColumn);
       }
-    }
-    if (hasPinnedColumns()) {
-      updateFrozenColumns();
     }
   }
 
@@ -2205,7 +2206,6 @@ public class TableResultPanel extends UserDataHolderBase
         restoreColumnWidth(resultView, entry.getKey(), entry.getValue());
       }
     }
-    if (hasPinnedColumns()) updateFrozenColumns();
     fireContentChanged(null);
   }
 
@@ -2337,6 +2337,29 @@ public class TableResultPanel extends UserDataHolderBase
     resetOrderingAndVisibility();
   }
 
+  /**
+   * A flat table keeps hidden columns out of its layout,
+   * so visibility is reset only when the load replaces the columns.
+   */
+  @Override
+  public void resetFiltersAndLoad(@NotNull Runnable load) {
+    if (!(myResultView instanceof TableResultView view) || view.isTransposed() ||
+        getDataModel(DataAccessType.DATABASE_DATA) instanceof HierarchicalColumnsDataGridModel) {
+      resetFilters();
+      load.run();
+      return;
+    }
+    setFilterText("", -1);
+    resetOrdering();
+    myVisibilityResetPending = true;
+    try {
+      load.run();
+    }
+    finally {
+      myVisibilityResetPending = false;
+    }
+  }
+
   @Override
   public void resetView() {
     boolean shouldClearPendingChanges = hasPendingMutations();
@@ -2348,10 +2371,10 @@ public class TableResultPanel extends UserDataHolderBase
     myHiddenColumnSelectionHolder.reset();
     GridSelection<GridRow, GridColumn> selection = getSelectionModel().store();
     resetOrderingAndVisibility();
-    if (myResultView instanceof ResultViewWithRows) ((ResultViewWithRows)myResultView).resetRowHeights();
-    if (myResultView instanceof ResultViewWithColumns) {
-      ((ResultViewWithColumns)myResultView).resetColumnWidths();
-      ((ResultViewWithColumns)myResultView).createDefaultColumnsFromModel();
+    if (myResultView instanceof ResultViewWithRows rowsView) rowsView.resetRowHeights();
+    if (myResultView instanceof ResultViewWithColumns columnsView) {
+      columnsView.resetColumnWidths();
+      columnsView.createDefaultColumnsFromModel();
     }
     myResultView.resetLayout();
     int[] modelIndices = copy.selectedModelIndices(this);
@@ -2387,12 +2410,8 @@ public class TableResultPanel extends UserDataHolderBase
 
   @Override
   public void trueLayout() {
-    Container parent = myResultView != null ? myResultView.getComponent().getParent() : null;
-    if (parent == null) return;
-
-    final Dimension size = parent.getSize();
-    int colNum = getDataModel(DATA_WITH_MUTATIONS).getColumnCount();
-    myResultView.getComponent().setPreferredSize(colNum == 0 ? size : null);
+    if (myResultView == null) return;
+    myResultView.updateCellsPreferredSize(getDataModel(DATA_WITH_MUTATIONS).getColumnCount() == 0);
     myMainResultViewComponent.revalidate();
     myMainResultViewComponent.repaint(50);
   }
@@ -2413,8 +2432,12 @@ public class TableResultPanel extends UserDataHolderBase
   }
 
   private void resetOrderingAndVisibility() {
-    myColumnAttributes.resetOrdering();
     myColumnAttributes.resetVisibility();
+    resetOrdering();
+  }
+
+  private void resetOrdering() {
+    myColumnAttributes.resetOrdering();
     cancelPendingColumnsOrderRestore();
     myColumnsDisplayOrder.reset();
     updateSortKeysFromColumnAttributes();
@@ -2521,6 +2544,7 @@ public class TableResultPanel extends UserDataHolderBase
   private static class ResultViewSettings {
     MouseListener myMouseListener;
     int myVisibleRowCount;
+    boolean myFitColumnsToWidth;
     boolean myShowRowNumbers;
     boolean myTransparentRowHeaderBg;
     boolean myTransparentColumnHeaderBg;

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,11 +23,11 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/editor-ui-api:editor-ui"],
     deps = [
         # do not sort,
         "//platform/tasks-platform-api:tasks",
         "//platform/util",
-        "//platform/editor-ui-api:editor-ui",
         "//platform/util/jdom",
         "//platform/core-api:core",
         "//platform/tasks-platform-impl:tasks-impl",
@@ -38,41 +39,12 @@ jvm_library(
         "//platform/xdebugger-impl/ui",
     ],
 )
-
-jvm_library(
-    name = "tasks.impl.debugger_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.tasks.impl.debugger",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":tasks.impl.debugger",
-        "//platform/tasks-platform-api:tasks_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/tasks-platform-impl:tasks-impl_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/xdebugger-impl:debugger-impl_test_lib",
-        "//platform/xdebugger-api:debugger_test_lib",
-        "//platform/xdebugger-impl/shared:shared_test_lib",
-        "//platform/xdebugger-impl/ui:ui_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.tasks.impl.debugger` end
 
 ### auto-generated section `iml intellij.platform.tasks.impl.debugger` start
-exports_files(
-    [
-        "intellij.platform.tasks.impl.debugger.iml",
-        "resources/intellij.platform.tasks.impl.debugger.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.tasks.impl.debugger",
+    descriptors = ["resources/intellij.platform.tasks.impl.debugger.xml"],
+    target = "tasks.impl.debugger",
 )
 ### auto-generated section `iml intellij.platform.tasks.impl.debugger` end

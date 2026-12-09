@@ -23,29 +23,31 @@ import com.intellij.execution.target.value.constant
 import com.intellij.execution.target.value.getRelativeTargetPath
 import com.intellij.execution.target.value.joinToStringFunction
 import com.intellij.openapi.diagnostic.fileLogger
-import com.intellij.openapi.module.Module
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.python.sdk.backend.PythonEnvironmentContext
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.activationEnvironmentBlocking
+import com.intellij.python.sdk.backend.configureBuilderToRunPythonOnTarget
+import com.intellij.python.sdk.backend.targetAdditionalData
 import com.jetbrains.python.HelperPackage
 import com.jetbrains.python.PYTHONIOENCODING
 import com.jetbrains.python.PYTHONPATH
 import com.jetbrains.python.PyBundle
-import com.jetbrains.python.debugger.PyDebugRunner
 import com.jetbrains.python.packaging.PyExecutionException
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.contentRoots
 import com.jetbrains.python.psi.LanguageLevel
 import com.jetbrains.python.run.features.PyRunToolParameters
 import com.jetbrains.python.run.target.HelpersAwareTargetEnvironmentRequest
 import com.jetbrains.python.run.target.PathMapping
 import com.jetbrains.python.run.target.PathPythonHelpersMapping
 import com.jetbrains.python.run.target.tryResolveAsPythonHelperDir
-import com.jetbrains.python.sdk.PythonEnvUtil
 import com.jetbrains.python.sdk.PythonSdkType
-import com.jetbrains.python.sdk.configureBuilderToRunPythonOnTarget
+import com.jetbrains.python.sdk.add.v2.PathHolder
 import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
-import com.jetbrains.python.sdk.targetAdditionalData
 import com.jetbrains.python.target.PyTargetAwareAdditionalData.Companion.pathsAddedByUser
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
@@ -54,14 +56,51 @@ import kotlin.text.Charsets.UTF_8
 
 private val LOG = fileLogger()
 
+/** The command line that runs this execution with Python of [interpreter] in [targetEnvironment]. */
 @JvmOverloads
 @ApiStatus.Internal
 fun PythonExecution.buildTargetedCommandLine(
   targetEnvironment: TargetEnvironment,
-  sdk: Sdk?,
+  interpreter: PythonInterpreter,
   interpreterParameters: List<String>,
   isUsePty: Boolean = false,
   runTool: PyRunToolParameters? = null,
+): TargetedCommandLine = buildTargetedCommandLine(
+  targetEnvironment, interpreterParameters, isUsePty, runTool,
+  configurePython = { interpreter.configureBuilderToRunPythonOnTarget(it) },
+  userPaths = interpreter.targetAdditionalData?.pathsAddedByUser?.map { it.value }.orEmpty(),
+  activateEnvironment = { PythonSdkType.applyActivationEnvironment(it, interpreter.activationEnvironmentBlocking().successOrNull) },
+)
+
+/** The command line that runs this execution with the Python of the environment of [context] in [targetEnvironment]. */
+@JvmOverloads
+@ApiStatus.Internal
+fun PythonExecution.buildTargetedCommandLine(
+  targetEnvironment: TargetEnvironment,
+  context: PythonEnvironmentContext,
+  interpreterParameters: List<String>,
+  isUsePty: Boolean = false,
+  runTool: PyRunToolParameters? = null,
+): TargetedCommandLine = buildTargetedCommandLine(
+  targetEnvironment, interpreterParameters, isUsePty, runTool,
+  configurePython = { context.configureBuilderToRunPython(it) },
+  userPaths = context.targetUserPaths,
+  activateEnvironment = { PythonSdkType.applyActivationEnvironment(it, context.activationEnvironmentBlocking()) },
+)
+
+/**
+ * The command line of this execution. [configurePython] sets the Python to run, and [activateEnvironment] adds the
+ * variables of the activation of the environment. The variables of [runTool] go last, so the activation does not
+ * replace them.
+ */
+internal fun PythonExecution.buildTargetedCommandLine(
+  targetEnvironment: TargetEnvironment,
+  interpreterParameters: List<String>,
+  isUsePty: Boolean,
+  runTool: PyRunToolParameters?,
+  configurePython: (TargetedCommandLineBuilder) -> Unit,
+  userPaths: List<String>,
+  activateEnvironment: (MutableMap<String, String>) -> Unit,
 ): TargetedCommandLine {
   val commandLineBuilder = TargetedCommandLineBuilder(targetEnvironment.request)
   workingDir?.apply(targetEnvironment)?.let { commandLineBuilder.setWorkingDirectory(it) }
@@ -76,16 +115,13 @@ fun PythonExecution.buildTargetedCommandLine(
       }
     }
     else -> {
-      sdk?.configureBuilderToRunPythonOnTarget(commandLineBuilder)
+      configurePython(commandLineBuilder)
       commandLineBuilder.addParameters(interpreterParameters)
     }
   }
 
   if (runTool != null) {
     applyRunToolAsync(commandLineBuilder, runTool)
-    runTool.envs.forEach { (k, v) ->
-      commandLineBuilder.addEnvironmentVariable(k, v)
-    }
   }
 
   when (this) {
@@ -103,18 +139,19 @@ fun PythonExecution.buildTargetedCommandLine(
       commandLineBuilder.addParameter(resolvedParameter)
     }
   }
-  val userPathList = sdk?.targetAdditionalData?.pathsAddedByUser?.map { it.value }?.map { constant(it) }?.toMutableList() ?: ArrayList()
+  val userPathList = userPaths.mapTo(ArrayList()) { constant(it) }
   initPythonPath(envs, true, userPathList, targetEnvironment.request, false)
   for ((name, value) in envs) {
     commandLineBuilder.addEnvironmentVariable(name, value.apply(targetEnvironment))
   }
   val environmentVariablesForVirtualenv = mutableMapOf<String, String>()
   // TODO [Targets API] It would be cool to activate environment variables for any type of target
-  if (sdk != null) {
-    PythonSdkType.patchEnvironmentVariablesForVirtualenv(environmentVariablesForVirtualenv, sdk)
-  }
+  activateEnvironment(environmentVariablesForVirtualenv)
   // TODO [Targets API] [major] PATH env for virtualenv should extend existing PATH env
   environmentVariablesForVirtualenv.forEach { (name, value) -> commandLineBuilder.addEnvironmentVariable(name, value) }
+  // After the activation: the activate script of an environment holds the absolute path where the environment was made,
+  // such as the path of the original project after a copy. The run tool names the environment where it is now.
+  runTool?.envs?.forEach { (name, value) -> commandLineBuilder.addEnvironmentVariable(name, value) }
   // TODO [Targets API] [major] `PythonSdkFlavor` should be taken into account to pass (at least) "IRONPYTHONPATH" or "JYTHONPATH"
   //  environment variables for corresponding interpreters
   if (isUsePty) {
@@ -125,20 +162,28 @@ fun PythonExecution.buildTargetedCommandLine(
 }
 
 
-@ApiStatus.Internal
-fun applyRunToolAsync(
+private fun applyRunToolAsync(
   commandLineBuilder: TargetedCommandLineBuilder,
   runTool: PyRunToolParameters,
 ) = commandLineBuilder.exePath.localValue
+  // GeneralCommandLine starts the run tool from the MRFS path, but the run tool gets the original exe as an argument,
+  // so on an eel this argument must be the path on the remote machine.
+  .then { originalExe: String? ->
+    when (runTool.exe) {
+      is PathHolder.Eel -> originalExe?.let { PathHolder.Eel(Path.of(it)).toStringOnRemoteMachine() }
+      is PathHolder.Target -> originalExe
+    }
+  }
   .onSuccess { originalExe: String? ->
-    commandLineBuilder.exePath = TargetValue.fixed(runTool.exe)
+    commandLineBuilder.exePath = TargetValue.fixed(runTool.exe.toStringPossiblyMRFS())
     commandLineBuilder.addFixedParametersAt(0, runTool.args)
     if (originalExe != null && runTool.includeOriginalExe) {
       commandLineBuilder.addParameterAt(runTool.args.size, originalExe)
     }
   }
   .onError {
-    throw ExecutionException(PyBundle.message("dialog.message.failed.to.resolve.original.executable.for.run.tool", runTool.exe))
+    throw ExecutionException(PyBundle.message("dialog.message.failed.to.resolve.original.executable.for.run.tool",
+                                              runTool.exe.toStringPossiblyMRFS()))
   }
 
 @ApiStatus.Internal
@@ -168,8 +213,10 @@ private fun PythonExecution.setHelpersCharset() {
 }
 
 @ApiStatus.Internal
-fun prepareHelperScriptExecution(helperPackage: HelperPackage,
-                                 helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest): PythonScriptExecution =
+fun prepareHelperScriptExecution(
+  helperPackage: HelperPackage,
+  helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest,
+): PythonScriptExecution =
   PythonScriptExecution().apply {
     val uploads = applyHelperPackageToPythonPath(helperPackage, helpersAwareTargetRequest)
     pythonScriptPath = resolveUploadPath(helperPackage.asParamString(), uploads)
@@ -200,14 +247,18 @@ fun prepareHelperScriptViaToolExecution(
  * Requests the upload of PyCharm helpers root directory to the target.
  */
 @ApiStatus.Internal
-fun PythonExecution.applyHelperPackageToPythonPath(helperPackage: HelperPackage,
-                                                   helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest): List<PathMapping> {
+fun PythonExecution.applyHelperPackageToPythonPath(
+  helperPackage: HelperPackage,
+  helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest,
+): List<PathMapping> {
   return applyHelperPackageToPythonPath(helperPackage.pythonPathEntries, helpersAwareTargetRequest)
 }
 
 @ApiStatus.Internal
-fun PythonExecution.applyHelperPackageToPythonPath(pythonPathEntries: List<String>,
-                                                   helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest): List<PathMapping> {
+fun PythonExecution.applyHelperPackageToPythonPath(
+  pythonPathEntries: List<String>,
+  helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest,
+): List<PathMapping> {
   return addHelperEntriesToPythonPath(envs, pythonPathEntries, helpersAwareTargetRequest)
 }
 
@@ -221,10 +272,12 @@ fun PythonExecution.applyHelperPackageToPythonPath(pythonPathEntries: List<Strin
  * This assumption comes from [HelpersAwareTargetEnvironmentRequest.preparePyCharmHelpers] method that returns the single path value.
  */
 @ApiStatus.Internal
-fun addHelperEntriesToPythonPath(envs: MutableMap<String, TargetEnvironmentFunction<String>>,
-                                 pythonPathEntries: List<String>,
-                                 helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest,
-                                 failOnError: Boolean = true): List<PathMapping> {
+fun addHelperEntriesToPythonPath(
+  envs: MutableMap<String, TargetEnvironmentFunction<String>>,
+  pythonPathEntries: List<String>,
+  helpersAwareTargetRequest: HelpersAwareTargetEnvironmentRequest,
+  failOnError: Boolean = true,
+): List<PathMapping> {
   val targetPlatform = helpersAwareTargetRequest.targetEnvironmentRequest.targetPlatform
   val pythonHelpersMappings = helpersAwareTargetRequest.preparePyCharmHelpers()
   val pythonHelpersRoots = pythonHelpersMappings.helpers.map(PathPythonHelpersMapping::localPath)
@@ -277,18 +330,22 @@ private fun PythonExecution.appendToPythonPath(value: TargetEnvironmentFunction<
 }
 
 @ApiStatus.Internal
-fun appendToPythonPath(envs: MutableMap<String, TargetEnvironmentFunction<String>>,
-                       value: TargetEnvironmentFunction<String>,
-                       targetPlatform: TargetPlatform) {
+fun appendToPythonPath(
+  envs: MutableMap<String, TargetEnvironmentFunction<String>>,
+  value: TargetEnvironmentFunction<String>,
+  targetPlatform: TargetPlatform,
+) {
   envs.merge(PYTHONPATH, value) { whole, suffix ->
     listOf(whole, suffix).joinToPathValue(targetPlatform)
   }
 }
 
 @ApiStatus.Internal
-fun appendToPythonPath(envs: MutableMap<String, TargetEnvironmentFunction<String>>,
-                       paths: Collection<TargetEnvironmentFunction<String>>,
-                       targetPlatform: TargetPlatform) {
+fun appendToPythonPath(
+  envs: MutableMap<String, TargetEnvironmentFunction<String>>,
+  paths: Collection<TargetEnvironmentFunction<String>>,
+  targetPlatform: TargetPlatform,
+) {
   if (paths.isEmpty()) return
   val value = paths.joinToPathValue(targetPlatform)
   envs.merge(PYTHONPATH, value) { whole, suffix ->
@@ -344,18 +401,18 @@ fun TargetedCommandLine.execute(env: TargetEnvironment, indicator: ProgressIndic
 
 /**
  * Checks whether the base directory of [project] is registered in [this] request. Adds it if it is not.
- * You can also provide [modules] to add its content roots and [Sdk] for which user added custom paths
+ * You can also provide [pyProjects] to add their content roots and [Sdk] for which user added custom paths
  */
 
 @ApiStatus.Internal
-fun TargetEnvironmentRequest.ensureProjectSdkAndModuleDirsAreOnTarget(project: Project, vararg modules: Module) {
+fun TargetEnvironmentRequest.ensureProjectSdkAndModuleDirsAreOnTarget(project: Project, vararg pyProjects: PyProject) {
   fun TargetEnvironmentRequest.addPathToVolume(basePath: Path) {
     if (uploadVolumes.none { basePath.startsWith(it.localRootPath) }) {
       uploadVolumes += UploadRoot(localRootPath = basePath, targetRootPath = TargetPath.Temporary())
     }
   }
-  for (module in modules) {
-    ModuleRootManager.getInstance(module).contentRoots.forEach {
+  for (pyProject in pyProjects) {
+    pyProject.contentRoots.forEach {
       try {
         addPathToVolume(it.toNioPath())
       }
@@ -367,13 +424,10 @@ fun TargetEnvironmentRequest.ensureProjectSdkAndModuleDirsAreOnTarget(project: P
   project.basePath?.let { addPathToVolume(Path.of(it)) }
 }
 
-/**
- * Mimics [PyDebugRunner.disableBuiltinBreakpoint] for [PythonExecution].
- */
-
+/** [disableBuiltinBreakpoint] for a Python of [languageLevel]: Python 3.7 and later have the built-in `breakpoint()`. */
 @ApiStatus.Internal
-fun PythonExecution.disableBuiltinBreakpoint(sdk: Sdk?) {
-  if (sdk != null && PythonSdkFlavor.getFlavor(sdk)?.getLanguageLevel(sdk)?.isAtLeast(LanguageLevel.PYTHON37) == true) {
+fun PythonExecution.disableBuiltinBreakpoint(languageLevel: LanguageLevel) {
+  if (languageLevel.isAtLeast(LanguageLevel.PYTHON37)) {
     addEnvironmentVariable("PYTHONBREAKPOINT", "0")
   }
 }

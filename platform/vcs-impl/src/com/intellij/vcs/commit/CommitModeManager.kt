@@ -6,6 +6,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager.getApplication
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.writeIntentReadAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -21,6 +22,7 @@ import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.ProjectLevelVcsManager.Companion.VCS_CONFIGURATION_CHANGED
 import com.intellij.openapi.vcs.VcsListener
 import com.intellij.openapi.vcs.VcsType
+import com.intellij.openapi.vcs.changes.isCommitHostedInWindow
 import com.intellij.openapi.vcs.impl.VcsEP
 import com.intellij.openapi.vcs.impl.VcsInitObject
 import com.intellij.openapi.vcs.impl.VcsStartupActivity
@@ -74,10 +76,12 @@ class CommitModeManager(private val project: Project, private val coroutineScope
   val commitModeState: StateFlow<CommitMode> = _commitModeState.asStateFlow()
 
   private fun scheduleUpdateCommitMode() {
-    getApplication().invokeLater(::updateCommitMode, ModalityState.nonModal(), project.disposed)
+    coroutineScope.launch(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) {
+      writeIntentReadAction { updateCommitMode() }
+    }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun updateCommitMode() {
     val newCommitMode = getNewCommitMode()
     if (_commitModeState.value == newCommitMode) {
@@ -98,11 +102,6 @@ class CommitModeManager(private val project: Project, private val coroutineScope
       return CommitMode.ModalCommitMode
     }
 
-    // The non-modal commit interface lives in a tool window, which a project that was loaded without being opened has nowhere to show
-    if (!project.isOpen) {
-      return CommitMode.ModalCommitMode
-    }
-
     val commitMode = if (canSetNonModal()) {
       CommitMode.NonModalCommitMode(isCommitTwEnabled, isToggleCommitUi)
     }
@@ -110,7 +109,20 @@ class CommitModeManager(private val project: Project, private val coroutineScope
       CommitMode.ModalCommitMode
     }
 
-    return singleVcs?.getForcedCommitMode(commitMode) ?: commitMode
+    val forcedCommitMode = singleVcs?.getForcedCommitMode(commitMode) ?: commitMode
+    return if (project.isOpen) forcedCommitMode else getCommitModeWithoutToolWindow(forcedCommitMode)
+  }
+
+  /**
+   * Returns the commit mode of a project that is not open.
+   *
+   * Such a project has no tool window. It commits in a window of its own when [isCommitHostedInWindow] is true, and modally in every
+   * other case. The window holds the same tab the Commit tool window would hold, so a mode that replaces that tab works there too. The Git
+   * staging area is one of those.
+   */
+  private fun getCommitModeWithoutToolWindow(commitMode: CommitMode): CommitMode {
+    if (commitMode == CommitMode.ModalCommitMode || commitMode == CommitMode.PendingCommitMode) return commitMode
+    return if (project.isCommitHostedInWindow) commitMode else CommitMode.ModalCommitMode
   }
 
   @CalledInAny
@@ -168,7 +180,7 @@ class CommitModeManager(private val project: Project, private val coroutineScope
   }
 
   fun interface CommitModeListener : EventListener {
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun commitModeChanged()
   }
 

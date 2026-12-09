@@ -65,16 +65,36 @@ def _trim_string_repr_if_needed(value, do_trim=True, max_length=MAX_REPR_LENGTH)
     return value
 
 
+# The packages whose frames and series hold their data in memory, so `shape`, `head()` and `iloc` only read it.
+_PANDAS_PACKAGES = ('pandas', 'geopandas')
+
+
+def _is_pandas_type(type_object):
+    """
+    Whether `type_object` is a pandas or geopandas class, or a subclass of one.
+
+    A frame of another library can have the same class name: pyspark.pandas, dask and modin all have a `DataFrame`
+    and a `Series`. Theirs compute on `head()`, and on pyspark that computation waits for a thread the debugger
+    suspended, so the Variables view never loads (PY-94118). Such a value gets its own repr instead.
+    """
+    for cls in getattr(type_object, '__mro__', ()):
+        package = (getattr(cls, '__module__', None) or '').split('.', 1)[0]
+        if package in _PANDAS_PACKAGES:
+            return True
+    return False
+
+
 def _get_external_collection_repr(collection, raise_exception=False):
     typename = type(collection).__name__
     typename_with_package = type(collection)
 
     # pandas var
     try:
-        if typename == "Series" or typename == "GeoSeries":
-            return _get_series_variable_repr(collection)
-        if typename == "DataFrame" or typename == "GeoDataFrame":
-            return _get_df_variable_repr(collection)
+        if _is_pandas_type(typename_with_package):
+            if typename == "Series" or typename == "GeoSeries":
+                return _get_series_variable_repr(collection)
+            if typename == "DataFrame" or typename == "GeoDataFrame":
+                return _get_df_variable_repr(collection)
     except Exception as e:
         pydev_log.warn("Failed to format pandas variable: " + str(e))
         if raise_exception:
@@ -96,16 +116,6 @@ pydevd_repr_function_python2 = None
 if IS_PY3K:
     from reprlib import Repr
     from itertools import islice
-
-
-    def _possibly_sorted(x):
-        # Since not all sequences of items can be sorted and comparison
-        # functions may raise arbitrary exceptions, return an unsorted
-        # sequence in that case.
-        try:
-            return sorted(x)
-        except Exception:
-            return list(x)
 
 
     class PydevdRepr(Repr):
@@ -160,6 +170,14 @@ if IS_PY3K:
                 else:
                     return "'{x}'".format(x=x)
 
+        def repr_bytes(self, x, level):
+            # `Repr.repr_str` slices the value before the `repr`, so a large value is not copied whole.
+            if self.do_trim:
+                return super().repr_str(x, level)
+            return repr(x)
+
+        repr_bytearray = repr_bytes
+
         def repr_dict(self, x, level):
             n = len(x)
             if n == 0: return '{}'
@@ -169,7 +187,8 @@ if IS_PY3K:
             pieces = []
             curr_length = 0
             max_elements = self.maxdict if self.do_trim else n
-            for key in islice(_possibly_sorted(x), max_elements):
+            # keep the insertion order, as repr() does
+            for key in islice(x, max_elements):
                 keyrepr = repr1(key, newlevel)
                 valrepr = repr1(x[key], newlevel)
                 elem_repr = '%s: %s' % (keyrepr, valrepr)

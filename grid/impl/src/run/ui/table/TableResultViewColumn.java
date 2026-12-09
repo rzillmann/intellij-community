@@ -17,10 +17,19 @@ public abstract class TableResultViewColumn extends TableColumn implements Resul
   private int myWidthFromLayout;
   private boolean myWidthSetByUser;
   private boolean myWidthLockedForLayout;
-  private boolean myFrozenHidden;
+  private @Nullable ColumnPins myPins;
 
   public TableResultViewColumn(int modelIndex) {
     super(modelIndex);
+  }
+
+  void setPins(@Nullable ColumnPins pins) {
+    myPins = pins;
+  }
+
+  /** The column keeps no pin state of its own: it asks the view's columns, and a column of no view is never pinned. */
+  boolean isPinned() {
+    return myPins != null && myPins.isPinned(this);
   }
 
   public abstract @NlsContexts.Tooltip @Nullable String getTooltipText();
@@ -53,14 +62,17 @@ public abstract class TableResultViewColumn extends TableColumn implements Resul
     myWidthSetByUser = true;
     myWidthLockedForLayout = true;
     setPreferredWidth(width);
+    // No table lays a pinned column out, so it takes the width at once.
+    if (isPinned()) setWidth(width);
   }
 
-  /** Width this column takes in the pinned strip: a user width wins, otherwise the wider of laid-out and preferred. */
-  int getFrozenStripWidth() {
+  /** The width this column takes when pinned: a user width wins, otherwise the wider of laid-out and preferred. */
+  int getPinnedWidth() {
     return myWidthSetByUser ? getColumnWidth() : Math.max(getWidth(), getColumnWidth());
   }
 
-  void setFrozenColumnWidth(int width, boolean widthSetByUser) {
+  /** Locks the width of a pinned column, which the column layout then leaves alone. */
+  void setPinnedWidth(int width, boolean widthSetByUser) {
     myWidthSetByUser = widthSetByUser;
     myWidthLockedForLayout = true;
     setPreferredWidth(width);
@@ -80,16 +92,6 @@ public abstract class TableResultViewColumn extends TableColumn implements Resul
   public void clearWidthSetByUser() {
     myWidthSetByUser = false;
     myWidthLockedForLayout = false;
-  }
-
-  @Override
-  public boolean isFrozenHidden() {
-    return myFrozenHidden;
-  }
-
-  @Override
-  public void setFrozenHidden(boolean hidden) {
-    myFrozenHidden = hidden;
   }
 
   public boolean isWidthSetByLayout() {

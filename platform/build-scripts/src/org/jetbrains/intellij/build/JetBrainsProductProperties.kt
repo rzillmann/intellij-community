@@ -23,6 +23,9 @@ import com.jetbrains.plugin.structure.intellij.problems.TemplateWordInPluginId
 import com.jetbrains.plugin.structure.intellij.problems.TemplateWordInPluginName
 import com.jetbrains.plugin.structure.intellij.verifiers.DEFAULT_ILLEGAL_PREFIXES
 import com.jetbrains.plugin.structure.intellij.verifiers.PRODUCT_ID_RESTRICTED_WORDS
+import kotlinx.collections.immutable.PersistentList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.plus
 import org.jetbrains.intellij.build.impl.PlatformJarNames.PLATFORM_CORE_NIO_FS
 import org.jetbrains.jps.model.module.JpsModule
 import org.jetbrains.jps.util.JpsPathUtil
@@ -37,13 +40,6 @@ fun isCommunityModule(module: JpsModule, context: BuildContext): Boolean {
 
 val knownMissingModuleDependencies: List<String> = java.util.List.of(
   "intellij.rider.plugins.fsharp",
-  // conditional xi-include
-  "kotlin.base.scripting.k1",
-  "kotlin.plugin.k2",
-  "intellij.kotlin.ultimate.common.native",
-  "intellij.kotlin.ultimate.native.debugger",
-  // included using `withModule`
-  "intellij.libraries.groovy",
   "intellij.python.frontend",
 )
 
@@ -53,7 +49,7 @@ val knownMissingModuleDependencies: List<String> = java.util.List.of(
  * The folder is in the `lib/` directory of the plugin that owns the library jar.
  * Only `intellij-deps-rocksdbjni` is platform content, so its folder is `lib/rocksdbjni` of the distribution root.
  *
- * One map for all products, because the dev distribution packs a content module jar once for all of them. Only the
+ * One map for all products, because the distribution packs a content module jar once for all of them. Only the
  * language servers ship `intellij-deps-rocksdbjni`.
  */
 val PRESIGNED_NATIVE_LIBS: Map<String, String> = mapOf(
@@ -63,6 +59,16 @@ val PRESIGNED_NATIVE_LIBS: Map<String, String> = mapOf(
   "async-profiler" to "async-profiler",
   "skiko-awt-runtime-all" to "skiko-awt-runtime-all",
   "intellij-deps-rocksdbjni" to "rocksdbjni",
+)
+
+/**
+ * The monorepo modules that map a test class to its code owner.
+ * The published test frameworks use them only inside the monorepo, so no Maven artifact may reference them.
+ */
+internal val CODE_OWNER_MODULES: PersistentList<String> = persistentListOf(
+  "intellij.codeowners",
+  "intellij.codeowners.monorepo.resolver",
+  "intellij.codeowners.runtime.resolver",
 )
 
 private val ALLOWED_PLUGIN_VENDORS: Set<String> = java.util.Set.of(
@@ -83,6 +89,7 @@ abstract class JetBrainsProductProperties : ProductProperties() {
     sbomOptions.license = SoftwareBillOfMaterials.Options.DistributionLicense.JETBRAINS
 
     productLayout.addPlatformSpec { layout -> layout.withModule(IJENT_BOOT_CLASSPATH_MODULE, PLATFORM_CORE_NIO_FS) }
+    mavenArtifacts.omittedModules += CODE_OWNER_MODULES
   }
 
   final override fun validatePlugin(pluginId: String?, result: PluginCreationResult<IdePlugin>): List<PluginProblem> {
@@ -112,14 +119,10 @@ private class InvalidPluginDescriptorError(message: String) : InvalidDescriptorP
 private fun isIntentionallyIgnored(problem: PluginProblem, pluginId: String?): Boolean {
   return when (problem) {
     is ServiceExtensionPointPreloadNotSupported ->
-      // FIXME IDEA-356970
-      pluginId == "com.intellij.plugins.projectFragments" ||
       // FIXME IJPL-169105
       pluginId == "com.jetbrains.remoteDevelopment" ||
       // FIXME IJPL-159498
       pluginId == "org.jetbrains.plugins.docker.gateway" ||
-      // for intellij.build.minimal
-      pluginId == "com.intellij.java" || pluginId == "com.intellij.java.ide" ||
       // it's an internal plugin that should be compatible with older IDEA versions as well,
       // so it's ok to have preloading there
       pluginId == "com.intellij.monorepo.devkit"

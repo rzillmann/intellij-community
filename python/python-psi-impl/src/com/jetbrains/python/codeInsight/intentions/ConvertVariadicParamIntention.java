@@ -1,15 +1,16 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.codeInsight.intentions;
 
-import com.intellij.openapi.editor.Editor;
+import com.intellij.modcommand.ActionContext;
+import com.intellij.modcommand.ModPsiUpdater;
+import com.intellij.modcommand.Presentation;
+import com.intellij.modcommand.PsiUpdateModCommandAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Pair;
 import com.intellij.psi.PsiElement;
-import com.intellij.psi.PsiFile;
 import com.intellij.psi.SyntaxTraverser;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.util.ArrayUtil;
-import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.containers.MultiMap;
 import com.jetbrains.python.PyNames;
@@ -30,6 +31,7 @@ import com.jetbrains.python.psi.PyStringLiteralExpression;
 import com.jetbrains.python.psi.PySubscriptionExpression;
 import com.jetbrains.python.psi.PyUtil;
 import one.util.streamex.StreamEx;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -57,11 +59,10 @@ import java.util.Set;
  *   doSomething(foo)
  *
  */
-public final class ConvertVariadicParamIntention extends PyBaseIntentionAction {
-
-  @Override
-  public @NotNull String getText() {
-    return PyPsiBundle.message("INTN.convert.variadic.param");
+@ApiStatus.Internal
+public final class ConvertVariadicParamIntention extends PsiUpdateModCommandAction<PsiElement> {
+  public ConvertVariadicParamIntention() {
+    super(PsiElement.class);
   }
 
   @Override
@@ -70,12 +71,13 @@ public final class ConvertVariadicParamIntention extends PyBaseIntentionAction {
   }
 
   @Override
-  public boolean isAvailable(@NotNull Project project, Editor editor, PsiFile psiFile) {
-    if (!(psiFile instanceof PyFile)) {
-      return false;
-    }
+  protected @Nullable Presentation getPresentation(@NotNull ActionContext context, @NotNull PsiElement element) {
+    return element.getContainingFile() instanceof PyFile && isAvailable(element)
+           ? Presentation.of(PyPsiBundle.message("INTN.convert.variadic.param"))
+           : null;
+  }
 
-    final PsiElement element = psiFile.findElementAt(editor.getCaretModel().getOffset());
+  private static boolean isAvailable(@NotNull PsiElement element) {
     final PyFunction function = PsiTreeUtil.getParentOfType(element, PyFunction.class);
 
     if (function != null) {
@@ -115,12 +117,11 @@ public final class ConvertVariadicParamIntention extends PyBaseIntentionAction {
   }
 
   @Override
-  public void doInvoke(@NotNull Project project, Editor editor, PsiFile file) throws IncorrectOperationException {
-    final PsiElement element = file.findElementAt(editor.getCaretModel().getOffset());
+  protected void invoke(@NotNull ActionContext context, @NotNull PsiElement element, @NotNull ModPsiUpdater updater) {
     final PyFunction function = PsiTreeUtil.getParentOfType(element, PyFunction.class);
 
     if (function != null) {
-      replaceKeywordContainerUsages(function, project);
+      replaceKeywordContainerUsages(function, context.project());
     }
   }
 

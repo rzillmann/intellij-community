@@ -27,9 +27,11 @@ import com.intellij.python.community.execService.impl.PyExecBundle.message
 import com.intellij.python.community.execService.impl.Uploader
 import com.intellij.python.community.execService.impl.transformerToHandler
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
+import com.jetbrains.python.PyInternalExecApi
 import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.ExecError
+import com.jetbrains.python.errorProcessing.MessageError
 import com.jetbrains.python.errorProcessing.PyResult
 import com.jetbrains.python.venvReader.Directory
 import org.jetbrains.annotations.ApiStatus
@@ -164,7 +166,7 @@ suspend fun ExecService.execGetStdoutInShell(
  *
  * @param[args] command line arguments
  * @param[options]  customizable process run options like timeout or environment variables to use
- * @param[stdInConsumer] optional function that writes something into the process `stdin`
+ * @param[dataForStdIn] optional data for the process `stdin`. The process gets `EOF` after the data.
  * @return stdout or error. It is recommended to put this error into [com.jetbrains.python.errorProcessing.ErrorSink], but feel free to match and process it.
  */
 @CheckReturnValue
@@ -173,10 +175,10 @@ suspend fun <T> ExecService.execute(
   args: Args = Args(),
   options: ExecOptions = ExecOptions(),
   procListener: PyProcessListener? = null,
-  stdInConsumer: StdInConsumer? = null,
+  dataForStdIn: ByteArray? = null,
   processOutputTransformer: ProcessOutputTransformer<T>,
 ): PyResult<T> = reportOutputAsProgress(procListener) { listener ->
-  executeAdvanced(binary, args, options, transformerToHandler(listener, stdInConsumer, processOutputTransformer))
+  executeAdvanced(binary, args, options, transformerToHandler(listener, dataForStdIn, processOutputTransformer))
 }
 
 /**
@@ -210,7 +212,7 @@ suspend fun <T> reportOutputAsProgress(
 /**
  * Error is an optional additionalMessage, that will be used instead of a default one for the [ExecError]
  */
-typealias ProcessOutputTransformer<T> = (EelProcessExecutionResult) -> Result<T, @NlsSafe String?>
+typealias ProcessOutputTransformer<T> = (EelProcessExecutionResult) -> Result<T, @NlsSafe String>
 
 /**
  * Return `stdout` if error code is `0`
@@ -234,19 +236,19 @@ val ZeroCodeStdoutTransformerBool: ZeroCodeStdoutTransformerTyped<Boolean> = Zer
  */
 class ZeroCodeStdoutTransformerTyped<T : Any>(private val checkExitCode: Boolean = true, val strParser: (String) -> T?) :
   ProcessOutputTransformer<T> {
-  override fun invoke(processOutput: EelProcessExecutionResult): Result<T, String?> {
-    if (checkExitCode && processOutput.exitCode != 0) {
-      return Result.failure(message("py.exec.error.not.zero"))
-    }
-    val output = processOutput.stdoutString.trim()
-    val result = strParser(output)
-    return if (result == null) {
-      Result.failure(message("py.exec.error.unexpected.output", output))
+  private val parseStdout: ProcessOutputTransformer<T> = { processOutput ->
+    val result = strParser(processOutput.stdoutString.trim())
+    if (result == null) {
+      processOutput.asFailure()
     }
     else {
       Result.success(result)
     }
   }
+
+  private val transformer = if (checkExitCode) zeroCodeTransformer(parseStdout) else parseStdout
+
+  override fun invoke(processOutput: EelProcessExecutionResult): Result<T, String> = transformer(processOutput)
 }
 
 /**
@@ -256,8 +258,8 @@ class ZeroCodeStdoutTransformerTyped<T : Any>(private val checkExitCode: Boolean
  * @param stdoutParser A function that takes a string (standard output) and parses it into a [Result] containing
  * either a successfully parsed result of type [T], or a failure with an optional [NlsSafe] error message.
  */
-open class ZeroCodeStdoutParserTransformer<T>(val stdoutParser: (String) -> Result<T, @NlsSafe String?>) : ProcessOutputTransformer<T> {
-  override fun invoke(processOutput: EelProcessExecutionResult): Result<T, @NlsSafe String?> {
+open class ZeroCodeStdoutParserTransformer<T>(val stdoutParser: (String) -> Result<T, @NlsSafe String>) : ProcessOutputTransformer<T> {
+  override fun invoke(processOutput: EelProcessExecutionResult): Result<T, @NlsSafe String> {
     val data = ZeroCodeStdoutTransformer.invoke(processOutput).getOr { return it }
     return stdoutParser(data)
   }
@@ -286,6 +288,9 @@ data class DownloadConfig(
  * Configuration for uploading files before command execution.
  * Uses existing upload volume mappings (from web deployment).
  *
+ * When the config is null, the full working directory goes to the target. This copy can delete the files that only the target has.
+ * When the working directory is a sync folder of the target, a null config works as the default [UploadConfig].
+ *
  * @param relativePaths Relative paths to upload from the working directory.
  *                      Empty list means upload no files.
  * @param ensureWorkingDirectoryExists Creates the target working directory before execution, even when no files are uploaded.
@@ -301,12 +306,13 @@ data class UploadConfig(
  * @property[processDescription] optional description to be displayed to user
  * @property[tty] Much like [com.intellij.platform.eel.EelExecApi.Pty]
  * @property[weight] use it to limit the number of concurrent processes not to exhaust user resources, see [ConcurrentProcessWeight]
- * @property[uploadBeforeExecution] configuration for uploading files before command execution (Target-based execution only)
+ * @property[uploadBeforeExecution] configuration for uploading files before command execution (Target-based execution only).
+ * Null uploads the full working directory, except for a sync folder, see [UploadConfig].
  * @property[downloadAfterExecution] configuration for downloading files after command execution (Target-based execution only).
  * To download a directory that is not the working directory, see [DirScope.downloadAfterExecution].
  */
 data class ExecOptions(
-  override val env: Map<String, String> = emptyMap(),
+  override val env: List<EnvVar> = emptyList(),
   override val processDescription: @Nls String? = null,
   val timeout: Duration = 5.minutes,
   override val tty: TtySize? = null,
@@ -322,7 +328,7 @@ data class ExecOptions(
  * Do not remove the `emptyMap()` argument. It selects the real constructor.
  * Without it this initializer calls the function below and reads an uninitialized value.
  */
-private val defaultExecOptions = ExecOptions(emptyMap())
+private val defaultExecOptions = ExecOptions(emptyList())
 
 /**
  * Returns the shared default [ExecOptions] instead of a new instance.
@@ -335,12 +341,18 @@ fun ExecOptions(): ExecOptions = defaultExecOptions
  * See [ExecOptions]
  */
 data class ExecGetProcessOptions(
-  override val env: Map<String, String> = emptyMap(),
+  override val env: List<EnvVar> = emptyList(),
   override val processDescription: @Nls String? = null,
   override val tty: TtySize? = null,
   override val uploadBeforeExecution: UploadConfig? = null,
   override val downloadAfterExecution: DownloadConfig? = null,
-) : ExecOptionsBase
+) : ExecOptionsBase {
+  @Deprecated("Use the one with envVars")
+  constructor(
+    env: Map<String, String>,
+    tty: TtySize? = null,
+  ) : this(env = env.toEnvVars(), tty = tty)
+}
 
 /**
  * The default [ExecGetProcessOptions].
@@ -349,7 +361,7 @@ data class ExecGetProcessOptions(
  * Do not remove the `emptyMap()` argument. It selects the real constructor.
  * Without it this initializer calls the function below and reads an uninitialized value.
  */
-private val defaultExecGetProcessOptions = ExecGetProcessOptions(emptyMap())
+private val defaultExecGetProcessOptions = ExecGetProcessOptions(emptyList())
 
 /**
  * Returns the shared default [ExecGetProcessOptions] instead of a new instance.
@@ -361,7 +373,7 @@ data class TtySize(val rows: UShort, val cols: UShort)
 
 
 /**
- * When we uploaded a [Args.addLocalFile] to a remote machine, how should we report it to a process?
+ * When we uploaded a [Args.addPath] to a remote machine, how should we report it to a process?
  */
 fun interface FileReporter {
   /**
@@ -372,7 +384,7 @@ fun interface FileReporter {
 }
 
 /**
- * Local file provided to [Args.addLocalFile] will magically be available on a remote side.
+ * Local file provided to [Args.addPath] will magically be available on a remote side.
  * How would you like to pass it to a binary?
  */
 sealed interface HowToReportFile {
@@ -384,7 +396,7 @@ sealed interface HowToReportFile {
   /**
    * As a value of env variable [varName]
    */
-  class EnvVar(internal val varName: String) : HowToReportFile
+  class AsEnvVar(internal val varName: String) : HowToReportFile
 }
 
 
@@ -414,8 +426,8 @@ interface DirScope {
 /**
  * ```kotlin
  *   val args = Args()
- *   args.addLocalFile(helper)
- *   args.addTextArgs("-v")
+ *   args.addPath(helper)
+ *   args.addArgs("-v")
  * ```
  */
 class Args(vararg initialArgs: String) {
@@ -428,17 +440,19 @@ class Args(vararg initialArgs: String) {
   fun addArgs(args: List<String>): Args = addArgs(*args.toTypedArray())
 
   /**
-   * This file will be copied to remote machine, and its remote name will be added to the list of arguments or env.
+   * If [path] is on the eel that runs the process, the eel path (without the MRFS prefix) is reported.
+   * If this file is local and eel is remote, it will be copied to remote machine, and its remote name will be added to the list of arguments or env.
    * Use [fileReporter] to control it.
    */
-  fun addLocalFile(localFile: Path, fileReporter: FileReporter = FileReporter { Pair(it, HowToReportFile.AnArgument) }): Args {
-    _args.add(Arg.FileArg(localFile, fileReporter))
+  fun addPath(path: Path, fileReporter: FileReporter = FileReporter { Pair(it, HowToReportFile.AnArgument) }): Args {
+    _args.add(Arg.FileArg(path, fileReporter))
     return this
   }
 
 
   /**
    * Make the full [localDir] available on the remote machine.
+   * To copy none of the files of [localDir], use [addLocalDirWithoutUpload].
    * In [dirScope], call [DirScope.findChild] for each file in [localDir] that you must give to the process.
    * ```kotlin
    *     addLocalDir(etc) {
@@ -470,7 +484,22 @@ class Args(vararg initialArgs: String) {
         download = true
       }
     }.dirScope()
-    _args.add(Arg.DirArg(localDir, files, download))
+    _args.add(Arg.DirArg(localDir, files, download, upload = true))
+    return this
+  }
+
+  /**
+   * Give the process the directory that stands for [localDir] on its machine, but copy none of the files there.
+   * The process sees only the files that are already in that directory, such as the files of a sync folder or of an earlier upload.
+   * That directory can be missing.
+   * If [localDir] is on the same machine as the process, the process gets [localDir] itself.
+   * [andReport] tells how to give the directory to the process.
+   * This function has no download after execution, because a download can delete the local files that the function did not copy.
+   */
+  @PyInternalExecApi
+  @ApiStatus.Internal
+  fun addLocalDirWithoutUpload(localDir: Directory, andReport: FileReporter): Args {
+    _args.add(Arg.DirArg(localDir, listOf(DirEntry.Root to andReport), download = false, upload = false))
     return this
   }
 
@@ -480,7 +509,7 @@ class Args(vararg initialArgs: String) {
   }
 
   /**
-   * Arguments from [addLocalFile] and [addLocalDir].
+   * Arguments from [addPath] and [addLocalDir].
    */
   internal val localArgs: List<Arg.LocalArg>
     get() = _args.mapNotNull {
@@ -493,11 +522,72 @@ class Args(vararg initialArgs: String) {
   /**
    * An eel or a target implementation calls this function. It must supply an [Uploader].
    */
-  internal suspend fun getArgsAndEnv(uploader: Uploader): ArgsAndEnv = ArgsAndEnv.create(_args, uploader)
+  internal suspend fun getArgsAndEnv(uploader: Uploader): Result<ArgsAndEnv, MessageError> = ArgsAndEnv.create(_args, uploader)
 }
 
 
 fun BinaryToExec.asGeneralCommandLine(): PyResult<GeneralCommandLine> = when (this) {
   is BinOnEel -> PyResult.success(GeneralCommandLine(path.toString()).withWorkingDirectory(workDir?.asNioPath()))
   is BinOnTarget -> PyResult.localizedError(message("py.exec.target.binaries.are.not.supported"))
+}
+
+
+/**
+ * Environment variable with [name] and [value].
+ * The API represents vars a list of this class. They will be merged right before execution.
+ * [name] is case-sensitive on POSIX and insensitive on Windows (the platform we execute the code on is taken into account)
+ * The merge logic depends on the [value] type.
+ */
+data class EnvVar(internal val name: String, internal val value: EnvVarVal) {
+  constructor(name: String, value: String) : this(name, EnvVarVal.BareStr(value))
+}
+
+/**
+ * Possible values for [EnvVar]
+ */
+sealed interface EnvVarVal {
+  /**
+   * Just a bare string: latter will rewrite the former.
+   */
+  data class BareStr(internal val str: String) : EnvVarVal
+
+  /**
+   * A path on the eel/target we execute command on (e.g. `/foo/`). [com.intellij.platform.util.annotations.paths.OsPath] string.
+   * These paths will be merged using os-specific separator.
+   *
+   * Only use if you have no [Path]. Use [NioPath] otherwise.
+   */
+  data class RemotePath(internal val path: FullPathOnTarget) : EnvVarVal
+
+  /**
+   * Same as [RemotePath], but also converts [path] to the right format. The preferred approach to represent paths.
+   */
+  data class NioPath(internal val path: Path) : EnvVarVal
+}
+
+/**
+ * Add[name] and [value] ([EnvVarVal.BareStr]) and return a new list
+ */
+fun List<EnvVar>.withVar(name: String, value: String): List<EnvVar> = this + listOf(EnvVar(name, value))
+
+/**
+ * Give a map of string/string ([EnvVarVal.BareStr]) convert it a list of [EnvVar] for an API.
+ */
+fun Map<String, String>.toEnvVars(): List<EnvVar> = map { EnvVar(it.key, it.value) }
+
+/**
+ * A failure with a short message. It has no output, because [ExecError] shows the command, `stdout`, `stderr`
+ * and the exit code.
+ */
+@ApiStatus.Internal
+fun EelProcessExecutionResult.asFailure(): Result.Failure<@Nls String> =
+  PyResult.failure(message("py.exec.error.unexpected.result", exitCode))
+
+/**
+ * Runs [transformer] only when the exit code is `0`. Any other exit code is a failure, see [asFailure].
+ * If [transformer] reads only `stdout`, use [ZeroCodeStdoutParserTransformer] or [ZeroCodeStdoutTransformerTyped].
+ */
+@ApiStatus.Internal
+fun <T> zeroCodeTransformer(transformer: ProcessOutputTransformer<T>): ProcessOutputTransformer<T> = { output ->
+  if (output.exitCode != 0) output.asFailure() else transformer(output)
 }

@@ -5,7 +5,6 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import org.jetbrains.kotlin.idea.compiler.configuration.IdeKotlinVersion.Companion.get
 import org.jetbrains.kotlin.idea.compiler.configuration.KotlinJpsPluginSettings.Companion.shouldImportKotlinJpsPluginVersionFromExternalBuildSystem
-import kotlin.text.ifEmpty
 
 class KotlinJpsPluginSettingsTest : BasePlatformTestCase() {
 
@@ -46,6 +45,67 @@ class KotlinJpsPluginSettingsTest : BasePlatformTestCase() {
             importKotlinJpsVersionAndCheck("1.7.21", "Maven", "1.8.0", "Gradle")
         }
     }
+
+    fun `test checkJpsVersion rejects Kotlin 2_6_0 and later without the Build Tools API`() {
+        setBuildToolsApiEnabled(false)
+        assertNull(KotlinJpsPluginSettings.checkJpsVersion("2.5.20", project))
+        for (version in listOf("2.6.0-dev-1234", "2.6.0-Beta1", "2.6.0", "2.7.0")) {
+            val error = KotlinJpsPluginSettings.checkJpsVersion(version, project)
+            assertTrue("$version: $error", error is NewCompilerVersion)
+            assertEquals(KotlinJpsPluginSettingsTestUtil.legacyCompilerRejectionMessage(version), error?.message)
+        }
+    }
+
+    fun `test checkJpsVersion accepts Kotlin 2_6_0 and later with the Build Tools API`() {
+        setBuildToolsApiEnabled(true)
+        for (version in listOf("2.5.20", "2.6.0-Beta1", "2.6.0", "2.7.0")) {
+            assertNull(version, KotlinJpsPluginSettings.checkJpsVersion(version, project))
+        }
+    }
+
+    fun `test supportedJpsVersion rejects Kotlin 2_6_0 without the Build Tools API`() {
+        setBuildToolsApiEnabled(false)
+        setProjectJpsVersion("2.6.0")
+
+        assertEquals(
+            JpsVersionSupport.Unsupported(KotlinJpsPluginSettingsTestUtil.legacyCompilerRejectionMessage("2.6.0")),
+            KotlinJpsPluginSettings.supportedJpsVersion(project),
+        )
+    }
+
+    fun `test supportedJpsVersion accepts Kotlin 2_6_0 with the Build Tools API`() {
+        setBuildToolsApiEnabled(true)
+        setProjectJpsVersion("2.6.0")
+
+        assertEquals(JpsVersionSupport.Supported("2.6.0"), KotlinJpsPluginSettings.supportedJpsVersion(project))
+    }
+
+    fun `test supportedJpsVersion falls back for a compiler older than the minimum`() {
+        setBuildToolsApiEnabled(false)
+        setProjectJpsVersion("1.5.0")
+
+        assertEquals(
+            JpsVersionSupport.Supported(KotlinJpsPluginSettings.fallbackVersionForOutdatedCompiler),
+            KotlinJpsPluginSettings.supportedJpsVersion(project),
+        )
+    }
+
+    fun `test the bundled Kotlin JPS builder needs the registry key and Kotlin 2_5_20 or later`() {
+        setBuildToolsApiEnabled(false)
+        assertFalse(KotlinArtifactsDownloader.isBuildToolsApiEnabled("2.6.0"))
+
+        setBuildToolsApiEnabled(true)
+        assertFalse(KotlinArtifactsDownloader.isBuildToolsApiEnabled("2.5.10"))
+        assertTrue(KotlinArtifactsDownloader.isBuildToolsApiEnabled("2.5.20"))
+        assertTrue(KotlinArtifactsDownloader.isBuildToolsApiEnabled("2.6.0-Beta1"))
+        assertTrue(KotlinArtifactsDownloader.isBuildToolsApiEnabled("2.6.0"))
+    }
+
+    private fun setBuildToolsApiEnabled(enabled: Boolean) =
+        KotlinJpsPluginSettingsTestUtil.setBuildToolsApiEnabled(enabled, testRootDisposable)
+
+    private fun setProjectJpsVersion(version: String) =
+        KotlinJpsPluginSettingsTestUtil.setProjectJpsVersion(project, version, testRootDisposable)
 
     private fun importKotlinJpsVersionAndCheck(
         versionToSetup: String,

@@ -24,6 +24,7 @@ import com.intellij.openapi.util.UserDataHolder
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.util.text.Strings
+import com.intellij.openapi.vfs.DiskQueryRelay
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.psi.compiled.ClassFileDecompilers
@@ -41,6 +42,7 @@ import org.jetbrains.java.decompiler.main.extern.IFernflowerPreferences
 import org.jetbrains.java.decompiler.main.extern.IResultSaver
 import java.io.IOException
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Future
 import java.util.jar.Manifest
 
@@ -51,6 +53,9 @@ private const val POSTPONE_EXIT_CODE = DialogWrapper.CANCEL_EXIT_CODE
 private const val DECLINE_EXIT_CODE = DialogWrapper.NEXT_USER_EXIT_CODE
 
 private val TASK_KEY: Key<Future<CharSequence>> = Key.create("java.decompiler.optimistic.task")
+
+// the relay throws the IOException of the function as is
+private val BYTECODE_RELAY: DiskQueryRelay<VirtualFile, ByteArray> = DiskQueryRelay { file -> file.contentsToByteArray(false) }
 
 @Suppress("IO_FILE_USAGE", "SplitModeApiUsage")
 class IdeaDecompiler : ClassFileDecompilers.Light() {
@@ -153,7 +158,7 @@ class IdeaDecompiler : ClassFileDecompilers.Light() {
 
       val maxSecProcessingMethod = options[IFernflowerPreferences.MAX_PROCESSING_METHOD]?.toString()?.toIntOrNull() ?: 0
       val decompiler = BaseDecompiler(provider, saver, options, IdeaLogger(), IdeaCancellationManager(maxSecProcessingMethod))
-      files.forEach { decompiler.addSource(java.io.File(it.path)) }
+      files.forEach { decompiler.addSourceFile(java.io.File(it.path)) }
       try {
         decompiler.decompileContext()
       }
@@ -169,6 +174,7 @@ class IdeaDecompiler : ClassFileDecompilers.Light() {
       if (mapping != null) {
         file.putUserData(LineNumbersMapping.LINE_NUMBERS_MAPPING_KEY, LineNumbersMapping.ArrayBasedMapping(mapping))
       }
+      file.putUserData(ORIGINAL_METHOD_NAMES_KEY, saver.originalMethodNames.ifEmpty { null })
 
       return saver.result
     }
@@ -189,19 +195,37 @@ class IdeaDecompiler : ClassFileDecompilers.Light() {
 
   private class MyBytecodeProvider(files: List<VirtualFile>) : IBytecodeProvider {
     private val pathMap = files.associateBy { java.io.File(it.path).absolutePath }
+    private val bytecodeCache = ConcurrentHashMap<String, ByteArray>()
 
-    override fun getBytecode(externalPath: String, internalPath: String?): ByteArray =
-      pathMap[externalPath]?.contentsToByteArray(false) ?: throw AssertionError(externalPath + " not in " + pathMap.keys)
+    override fun getBytecode(externalPath: String, internalPath: String?): ByteArray {
+      val file = pathMap[externalPath] ?: throw AssertionError(externalPath + " not in " + pathMap.keys)
+      return bytecodeCache.getOrPut(externalPath) {
+        BYTECODE_RELAY.accessDiskWithCheckCanceled(file)
+      }
+    }
   }
 
   private class MyResultSaver : IResultSaver {
     var result = ""
     var mapping: IntArray? = null
+    var originalMethodNames: Map<String, Map<String, String>> = emptyMap()
 
     override fun saveClassFile(path: String, qualifiedName: String, entryName: String, content: String, mapping: IntArray?) {
+      saveClassFile(path, qualifiedName, entryName, content, mapping, emptyMap())
+    }
+
+    override fun saveClassFile(
+      path: String,
+      qualifiedName: String,
+      entryName: String,
+      content: String,
+      mapping: IntArray?,
+      originalMethodNames: Map<String, Map<String, String>>,
+    ) {
       if (result.isEmpty()) {
         result = content
         this.mapping = mapping
+        this.originalMethodNames = originalMethodNames
       }
     }
 

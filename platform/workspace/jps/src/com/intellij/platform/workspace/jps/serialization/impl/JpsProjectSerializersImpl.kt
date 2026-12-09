@@ -74,11 +74,11 @@ class JpsProjectSerializersImpl(
 ) : JpsProjectSerializers {
   private val lock = Mutex()
   val moduleSerializers: BidirectionalMap<JpsFileEntitiesSerializer<*>, JpsModuleListSerializer> = BidirectionalMap()
-  internal val serializerToDirectoryFactory = BidirectionalMap<JpsFileEntitiesSerializer<*>, JpsDirectoryEntitiesSerializerFactory<*>>()
+  val serializerToDirectoryFactory = BidirectionalMap<JpsFileEntitiesSerializer<*>, JpsDirectoryEntitiesSerializerFactory<*>>()
   private val internalSourceToExternal = HashMap<JpsFileEntitySource, JpsFileEntitySource>()
-  internal val fileSerializersByUrl = BidirectionalMultiMap<String, JpsFileEntitiesSerializer<*>>()
+  val fileSerializersByUrl = BidirectionalMultiMap<String, JpsFileEntitiesSerializer<*>>()
   private val virtualFileManager: VirtualFileUrlManager = context.virtualFileUrlManager
-  internal val fileIdToFileName = Int2ObjectOpenHashMap<String>()
+  val fileIdToFileName = Int2ObjectOpenHashMap<String>()
 
   // Map of module serializer to boolean that defines whenever modules.xml is external or not
   private val moduleSerializerToExternalSourceBool = HashMap<JpsFileEntitiesSerializer<*>, Boolean>()
@@ -116,7 +116,7 @@ class JpsProjectSerializersImpl(
     additionalModuleRelatedEntities = context.customFacetRelatedEntitySerializers.map { it.rootEntityType }
   }
 
-  internal val directorySerializerFactoriesByUrl = directorySerializersFactories.associateBy { it.directoryUrl }
+  val directorySerializerFactoriesByUrl = directorySerializersFactories.associateBy { it.directoryUrl }
   val moduleListSerializersByUrl: Map<String, JpsModuleListSerializer> = moduleListSerializers.associateBy { it.fileUrl }
 
   private fun createFileInDirectorySource(directoryUrl: VirtualFileUrl, fileName: String): JpsProjectFileEntitySource.FileInDirectory {
@@ -183,9 +183,13 @@ class JpsProjectSerializersImpl(
     val affectedFileLoaders: LinkedHashSet<JpsFileEntitiesSerializer<*>>
     val changedSources = HashSet<JpsFileEntitySource>()
     lock.withLock {
+      val addedButExistingFileUrls = mutableSetOf<String>()
       for (addedFileUrl in addedFileUrls) {
         // The file may already be processed during class initialization
-        if (fileSerializersByUrl.containsKey(addedFileUrl)) continue
+        if (fileSerializersByUrl.containsKey(addedFileUrl)) {
+          addedButExistingFileUrls.add(addedFileUrl)
+          continue
+        }
 
         val factory = directorySerializerFactoriesByUrl[PathUtilRt.getParentPath(addedFileUrl)]
         val newFileSerializer = factory?.createSerializer(addedFileUrl, createFileInDirectorySource(
@@ -196,7 +200,7 @@ class JpsProjectSerializersImpl(
         }
       }
 
-      for ((changedUrl, _) in change.changedFileUrls) {
+      for (changedUrl in change.changedFileUrls.asSequence().map { it.first }.plus(addedButExistingFileUrls)) {
         val serializerFactory = moduleListSerializersByUrl[changedUrl]
         if (serializerFactory != null) {
           val newFileUrls = serializerFactory.loadFileList(reader, virtualFileManager)
@@ -537,7 +541,7 @@ class JpsProjectSerializersImpl(
     saveEntities(storage, ImmutableEntityStorage.empty(), affectedEntitySources, writer)
   }
 
-  internal fun getActualFileUrl(source: EntitySource): String? {
+  fun getActualFileUrl(source: EntitySource): String? {
     val actualFileSource = getActualFileSource(source) ?: return null
     return when (actualFileSource) {
       is JpsGlobalFileEntitySource -> actualFileSource.file.url

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.syntax.scripts` start
@@ -19,29 +20,12 @@ jvm_library(
         "//libraries/jetbrains/annotations",
     ],
 )
-
-jvm_library(
-    name = "scripts_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.syntax.scripts",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":scripts",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.syntax.scripts` end
 
 ### auto-generated section `iml intellij.platform.syntax.scripts` start
-exports_files(
-    [
-        "intellij.platform.syntax.scripts.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.syntax.scripts",
+    resources = False,
+    target = "scripts",
 )
 ### auto-generated section `iml intellij.platform.syntax.scripts` end

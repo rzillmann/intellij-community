@@ -2,13 +2,14 @@
 package com.intellij.ide.plugins.unified
 
 import com.intellij.core.CoreBundle
-import com.intellij.ide.plugins.InstalledPluginsTabSearchResultPanel
 import com.intellij.ide.plugins.MarketplaceTabSearchSortByOptions
 import com.intellij.ide.plugins.newui.MyPluginModel
 import com.intellij.ide.plugins.newui.PluginPreparedUpdateState
 import com.intellij.ide.plugins.newui.PluginProgressState
+import com.intellij.ide.plugins.newui.PluginRowInput
 import com.intellij.ide.plugins.newui.PluginUiModel
 import com.intellij.ide.plugins.newui.SearchQueryParser
+import com.intellij.ide.plugins.newui.isRestartRequired
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.updateSettings.impl.getPresentableName
 import com.intellij.openapi.util.text.StringUtil
@@ -47,6 +48,8 @@ internal data class UnifiedPluginsPageSourceState(
   val mayEstablishSelection: Boolean,
   val searchControls: UnifiedPluginsSearchControlsState = UnifiedPluginsSearchControlsState(),
   val internalDescriptorSettled: Boolean = true,
+  val restartRequired: Boolean = false,
+  val uninstallingPlugins: List<PluginUiModel> = emptyList(),
   /** Identifies the query used by the last completed page projection. */
   val projectedQueryRevision: Long = query.revision,
 ) {
@@ -354,8 +357,17 @@ private fun projectUnifiedPluginsPageSourceState(
   cancellationCheck()
   val route = query.sourceRoute()
   val effectiveSort = UnifiedPluginsQuery.parse(query.rawQuery).effectiveSort
-  val localPluginIds = if (route.local.eligible) {
-    collectLocalPluginIds(localState.sections, cancellationCheck)
+  val installedSection = localState.sections.firstOrNull { it.id == PluginSectionId.Installed }
+  val sessionInstallIds = installedSection?.sessionInstallGroups.orEmpty().flatMapTo(HashSet(), SessionPluginInstallGroup::pluginIds)
+  val sessionInstallInputs = if (sessionInstallIds.isEmpty()) emptyMap() else buildMap {
+    installedSection?.items.orEmpty().forEach { item ->
+      cancellationCheck()
+      val input = item.rowInput
+      if (item.pluginId in sessionInstallIds && input != null) put(item.pluginId, input)
+    }
+  }
+  val excludedLocalIds = if (route.local.eligible) {
+    collectExcludedLocalPluginIds(localState.sections, sessionInstallIds, cancellationCheck)
   }
   else {
     emptySet()
@@ -365,8 +377,16 @@ private fun projectUnifiedPluginsPageSourceState(
                              ?.takeIf { it.queryRevision == query.revision && it.section.id == marketplaceFamilyId }
                              ?.section
                            ?: PluginSectionState(marketplaceFamilyId, status = initialMarketplaceSectionStatus(query))
-  val visibleMarketplaceSection = marketplaceSection.withoutPlugins(localPluginIds, cancellationCheck)
+  val availableMarketplaceSection = marketplaceSection.projectRemoteItems(excludedLocalIds, sessionInstallInputs, cancellationCheck)
+  val visibleMarketplaceSection = if (marketplaceFamilyId == PluginSectionId.Suggested) {
+    availableMarketplaceSection.copy(items = availableMarketplaceSection.items.take(SUGGESTED_PLUGIN_LIMIT))
+  }
+  else {
+    availableMarketplaceSection
+  }
   val cachedProjectionApplies = previousCache.query == query
+  val showsImplementationDetails = route.local.eligible &&
+                                   UnifiedPluginsQuery.parse(route.local.query).effectiveInstalledFilter == UnifiedPluginInstalledFilter.BuiltIn
   val localSections = previousCache.localSections.takeIf {
     cachedProjectionApplies && previousCache.localState === localState
   } ?: localState.sections.map { section ->
@@ -375,7 +395,7 @@ private fun projectUnifiedPluginsPageSourceState(
       PluginSectionId.Installed, PluginSectionId.Bundled -> if (route.local.eligible) {
         section.copy(
           items = filterPluginItems(
-            section.items,
+            if (showsImplementationDetails) localState.implementationDetailItems[section.id].orEmpty() else section.items,
             route.local.query,
             effectiveSort,
             categoryRelevance = section.id == PluginSectionId.Bundled,
@@ -416,7 +436,7 @@ private fun projectUnifiedPluginsPageSourceState(
     }
   }
   val visibleRepositorySections = repositorySections.map { section ->
-    section.withoutPlugins(localPluginIds, cancellationCheck)
+    section.projectRemoteItems(excludedLocalIds, sessionInstallInputs, cancellationCheck)
   }
   cancellationCheck()
   val marketplaceListModelData = marketplaceState?.takeIf { it.queryRevision == query.revision }?.listModelData
@@ -443,6 +463,10 @@ private fun projectUnifiedPluginsPageSourceState(
     repositoryContentRevision = repositoryState?.repositoryContentRevision ?: 0,
     mayEstablishSelection = mayEstablishSelection,
     internalDescriptorSettled = internalState?.descriptorRequestSettled ?: true,
+    uninstallingPlugins = localState.uninstallingPlugins,
+    restartRequired = localState.manualUpdates.values.any {
+      (it.presentation as? UnifiedPluginManualUpdatePresentation.Prepared)?.restartRequired == true
+    } || localState.listModelData.installationStates.values.any { it.status.isRestartRequired() },
     searchControls = composeUnifiedPluginsSearchControls(
       query,
       localState,
@@ -467,29 +491,42 @@ private fun projectUnifiedPluginsPageSourceState(
   )
 }
 
-private fun collectLocalPluginIds(
+private fun collectExcludedLocalPluginIds(
   sections: List<PluginSectionState>,
+  sessionInstallIds: Set<PluginId>,
   cancellationCheck: () -> Unit,
 ): Set<PluginId> = buildSet {
   sections.forEach { section ->
     if (section.id != PluginSectionId.Installed && section.id != PluginSectionId.Bundled) return@forEach
     section.items.forEach { item ->
       cancellationCheck()
-      add(item.pluginId)
+      if (item.pluginId !in sessionInstallIds) add(item.pluginId)
     }
   }
 }
 
-private fun PluginSectionState.withoutPlugins(
+private fun PluginSectionState.projectRemoteItems(
   excludedPluginIds: Set<PluginId>,
+  sessionInstallInputs: Map<PluginId, PluginRowInput>,
   cancellationCheck: () -> Unit,
 ): PluginSectionState {
-  if (items.isEmpty() || excludedPluginIds.isEmpty()) return this
-  val visibleItems = items.filter { item ->
+  if (items.isEmpty() || excludedPluginIds.isEmpty() && sessionInstallInputs.isEmpty()) return this
+  val visibleItems = items.mapNotNull { item ->
     cancellationCheck()
-    item.pluginId !in excludedPluginIds
+    if (item.pluginId in excludedPluginIds) return@mapNotNull null
+    val local = sessionInstallInputs[item.pluginId] ?: return@mapNotNull item
+    val input = item.rowInput ?: return@mapNotNull item
+    val updatedInput = input.copy(
+      installedPlugin = local.installedPlugin,
+      installationState = local.installationState,
+      enabled = if (local.installedPlugin == null) input.enabled else local.enabled,
+      operationInProgress = local.operationInProgress,
+      detailsProgress = local.detailsProgress,
+      preparedUpdate = local.preparedUpdate,
+    )
+    if (updatedInput == input) item else item.copy(rowInput = updatedInput)
   }
-  return if (visibleItems.size == items.size) this else copy(items = visibleItems)
+  return if (visibleItems == items) this else copy(items = visibleItems)
 }
 
 private data class UnifiedPluginsPageProjection(
@@ -564,6 +601,9 @@ internal fun composeUnifiedPluginsSearchControls(
         cancellationCheck()
         add(item)
       }
+    if (parsedQuery.effectiveInstalledFilter == UnifiedPluginInstalledFilter.BuiltIn) {
+      localState.implementationDetailItems.values.forEach(::addAll)
+    }
   }
   val facetItems = buildList {
     addAll(localFacetItems)
@@ -648,6 +688,7 @@ internal fun mergePluginListModelData(
   return PluginListModelData(
     installedModels = remote.installedModels + local.installedModels,
     errors = remote.errors + local.errors,
+    expectedExplanations = remote.expectedExplanations + local.expectedExplanations,
     installationStates = remote.installationStates + local.installationStates,
     updateSources = remote.updateSources + local.updateSources,
   )
@@ -676,7 +717,7 @@ private fun filterPluginItems(
       (!parser.updatedBundled || model.isBundledUpdate) &&
       (!parser.userInstalled || !model.isBundled && !model.isBundledUpdate) &&
       (!parser.invalid || input?.errors?.isNotEmpty() == true) &&
-      (!parser.needUpdate || input?.updateDescriptor != null) &&
+      (!parser.needUpdate || input?.enabled == true && input.updateDescriptor != null) &&
       (parser.updateSources.isEmpty() ||
        (parser.updateSources.contains(item.updateSourceId.getPresentableName()) &&
         input?.installedPlugin?.isUpdateable == true))
@@ -684,13 +725,32 @@ private fun filterPluginItems(
     .mapNotNull { item ->
       val searchQuery = parser.searchQuery ?: return@mapNotNull LocalPluginSearchMatch(item, 0.0)
       val model = item.modelHandle?.model ?: return@mapNotNull null
-      InstalledPluginsTabSearchResultPanel.computeSearchQueryRelevance(model, searchQuery)
+      computeSearchQueryRelevance(model, searchQuery)
         ?.let { LocalPluginSearchMatch(item, it) }
     }
     .toList()
   cancellationCheck()
   return matches.sortedWith(localPluginComparator(sortBy, categoryRelevance, hasTextSearch = parser.searchQuery != null))
     .map(LocalPluginSearchMatch::item)
+}
+
+private fun computeSearchQueryRelevance(descriptor: PluginUiModel, searchQuery: String): Double? {
+  val name = descriptor.name
+  if (name != null && StringUtil.containsIgnoreCase(name, searchQuery)) {
+    return 100.0 + (searchQuery.length / name.length.coerceAtLeast(1).toDouble())
+  }
+
+  val description = descriptor.description
+  if (description != null && StringUtil.containsIgnoreCase(description, searchQuery)) {
+    return 50.0 + (searchQuery.length / description.length.coerceAtLeast(1).toDouble())
+  }
+
+  val pluginId = descriptor.pluginId.idString
+  if (StringUtil.containsIgnoreCase(pluginId, searchQuery)) {
+    return 20.0 + (searchQuery.length / pluginId.length.coerceAtLeast(1).toDouble())
+  }
+
+  return null
 }
 
 private data class LocalPluginSearchMatch(
@@ -798,7 +858,7 @@ private fun filterRepositoryPluginItems(
     .mapNotNull { item ->
       val searchQuery = parser.searchQuery ?: return@mapNotNull 0.0 to item
       val model = item.modelHandle?.model ?: return@mapNotNull null
-      InstalledPluginsTabSearchResultPanel.computeSearchQueryRelevance(model, searchQuery)?.let { it to item }
+      computeSearchQueryRelevance(model, searchQuery)?.let { it to item }
     }
     .sortedByDescending(Pair<Double, PluginItemState>::first)
     .map(Pair<Double, PluginItemState>::second)
@@ -825,7 +885,7 @@ private fun filterInternalPluginItems(
     .mapNotNull { item ->
       val searchQuery = parser.searchQuery ?: return@mapNotNull LocalPluginSearchMatch(item, 0.0)
       val model = item.modelHandle?.model ?: return@mapNotNull null
-      InstalledPluginsTabSearchResultPanel.computeSearchQueryRelevance(model, searchQuery)
+      computeSearchQueryRelevance(model, searchQuery)
         ?.let { LocalPluginSearchMatch(item, it) }
     }
     .toList()

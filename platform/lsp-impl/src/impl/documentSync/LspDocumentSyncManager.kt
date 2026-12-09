@@ -14,20 +14,17 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.platform.lsp.impl.LspClientImpl
 import com.intellij.platform.lsp.impl.LspClientManagerImpl
-import com.intellij.platform.lsp.impl.features.highlighting.LspHighlightingApplier
+import com.intellij.platform.lsp.impl.features.LspFeaturesRefreshing
 import com.intellij.platform.lsp.impl.getDidSaveOptions
 import com.intellij.platform.lsp.impl.textDocumentSyncKind
-import com.intellij.util.application
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.concurrency.annotations.RequiresReadLock
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
-import com.intellij.xml.breadcrumbs.BreadcrumbsXmlWrapper
 import kotlinx.coroutines.launch
 import org.eclipse.lsp4j.DidCloseTextDocumentParams
 import org.eclipse.lsp4j.TextDocumentSyncKind
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -39,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal class LspDocumentSyncManager(private val client: LspClientImpl) {
 
-  private val openedFiles: MutableSet<VirtualFile> = Collections.synchronizedSet(HashSet())
+  private val openedFiles: MutableSet<VirtualFile> = ConcurrentHashMap.newKeySet()
   private val shutdown = AtomicBoolean(false)
 
   /**
@@ -85,7 +82,7 @@ internal class LspDocumentSyncManager(private val client: LspClientImpl) {
     documentVersions.clear()
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun open(file: VirtualFile) {
     if (client.state != LspServerState.Running) {
       val message = "Server is not in the Running state. Ignoring open($file)"
@@ -104,17 +101,14 @@ internal class LspDocumentSyncManager(private val client: LspClientImpl) {
       client.documentMapping.getAdapterForFile(file).sendDidOpen(client, file, document)
 
       client.notifyFileOpened(file)
-      // In the pull model the client is responsible for the initial pull of a just-opened file.
-      // A pull-only server (no publishDiagnostics) would otherwise stay silent until the first daemon pass.
-      LspHighlightingApplier.getInstance(client.project).scheduleHighlightingRefresh(file)
-      application.messageBus.syncPublisher(BreadcrumbsXmlWrapper.FORCE_RELOAD_BREADCRUMBS).run()
+      LspFeaturesRefreshing.refreshAfterDidOpen(client, file)
     }
     else {
       client.logError("open() cannot be called for already opened files. Ignoring: $file")
     }
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun close(file: VirtualFile) {
     if (!openedFiles.remove(file) || shutdown.get()) {
       // Error should not be logged if the sync manager is disposed of, as the server state
@@ -231,7 +225,7 @@ internal class LspDocumentSyncManager(private val client: LspClientImpl) {
    *
    * Full `DidChangeTextDocumentParams` can only be calculated *after* the document mutation, because it needs the new text.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun onDocumentChanged(event: DocumentEvent, file: VirtualFile) {
     if (client.textDocumentSyncKind == TextDocumentSyncKind.Full && isFileOpened(file)) {
       client.documentMapping.getAdapterForFile(file).sendDidChangeFull(client, file, event.document)

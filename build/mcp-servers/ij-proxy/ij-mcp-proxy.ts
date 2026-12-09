@@ -4,6 +4,7 @@ import {cwd, env} from 'node:process'
 import {fileURLToPath} from 'node:url'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
+import type {Implementation} from '@modelcontextprotocol/sdk/types.js'
 import {
   CallToolRequestSchema,
   InitializeRequestSchema,
@@ -39,6 +40,8 @@ const explicitMcpUrl = env.JETBRAINS_MCP_STREAM_URL
   || env.MCP_STREAM_URL
   || env.JETBRAINS_MCP_URL
   || env.MCP_URL
+const IJ_MCP_AUTH_TOKEN = 'IJ_MCP_AUTH_TOKEN'
+const mcpAuthToken = env.IJ_MCP_AUTH_TOKEN
 const defaultHost = '127.0.0.1'
 const defaultPort = 64342
 const defaultPath = '/stream'
@@ -163,6 +166,8 @@ const BASE_BLOCKED_TOOL_NAMES = new Set([...BLOCKED_TOOL_NAMES, ...REPLACED_TOOL
 let ideaUpstream: UpstreamConnection | null = null
 let riderUpstream: UpstreamConnection | null = null
 let discoveryPromise: Promise<void> | null = null
+// Replaced by the downstream client's own on `initialize`, before any upstream connects
+let upstreamClientInfo: Implementation = {name: 'ij-mcp-proxy', version: '1.0.0'}
 
 type ProxyToolCaller = (toolName: string, args: ToolArgs) => Promise<unknown>
 
@@ -287,14 +292,23 @@ if (containerSession) {
   note(`Container session detected: id=${containerSession.sessionId}, workspace=${containerSession.workspacePath}`)
 }
 
+function upstreamRequestHeaders(): Record<string, string> | undefined {
+  const headers: Record<string, string> = {}
+  if (containerSession) {
+    headers[IJ_MCP_CLIENT_TAGS] = `${AIR_CONTAINER_CLIENT_TAG_PREFIX}${containerSession.sessionId}`
+  }
+  if (mcpAuthToken) {
+    headers[IJ_MCP_AUTH_TOKEN] = mcpAuthToken
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined
+}
+
 // --- Discovery ---
 
 function createUpstreamForUrl(url: string): UpstreamConnection {
   const transport = createStreamTransport({
     url,
-    requestHeaders: containerSession
-      ? {[IJ_MCP_CLIENT_TAGS]: `${AIR_CONTAINER_CLIENT_TAG_PREFIX}${containerSession.sessionId}`}
-      : undefined,
+    requestHeaders: upstreamRequestHeaders(),
     queueLimit,
     queueWaitTimeoutMs,
     retryAttempts: STREAM_RETRY_ATTEMPTS,
@@ -305,6 +319,7 @@ function createUpstreamForUrl(url: string): UpstreamConnection {
 
   const conn = new UpstreamConnection({
     transport,
+    clientInfo: upstreamClientInfo,
     projectPath,
     defaultProjectPathKey,
     connectTimeoutMs,
@@ -530,6 +545,7 @@ const serverCapabilities = {
 const proxyServer = new Server(serverInfo, {capabilities: serverCapabilities})
 
 proxyServer.setRequestHandler(InitializeRequestSchema, async (request) => {
+  upstreamClientInfo = request.params.clientInfo
   // Discover IDEs eagerly — no IDE means no reason to run
   await activateDetectedContainerSession()
   await performDiscovery()
@@ -918,6 +934,10 @@ function extractClientTimeoutMs(args: ToolArgs): number | undefined {
 }
 
 function parseLintFilesToolResult(result: unknown): LintFilesToolResult {
+  // callToolForClient does not throw on tool errors; surface the IDE's message instead of a parse failure.
+  if (isRecord(result) && result.isError) {
+    throw new Error(extractTextFromResult(result) || 'Upstream tool error')
+  }
   const structured = extractStructuredContent(result)
   if (!isRecord(structured)) {
     throw new Error('Upstream lint_files returned unexpected result')

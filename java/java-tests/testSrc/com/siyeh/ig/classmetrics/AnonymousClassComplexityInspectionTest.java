@@ -15,23 +15,27 @@
  */
 package com.siyeh.ig.classmetrics;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
 import com.siyeh.ig.classmetrics.impl.AnonymousClassComplexityInspection;
-import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class AnonymousClassComplexityInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class AnonymousClassComplexityInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new AnonymousClassComplexityInspection());
 
+  @Test
   public void testAnonymousClassComplexity() {
-    doTest();
-  }
-
-  @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new AnonymousClassComplexityInspection();
+    inspectionFixture.get().doTest();
   }
 }

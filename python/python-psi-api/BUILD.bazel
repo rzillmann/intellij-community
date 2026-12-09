@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -37,7 +38,12 @@ jvm_library(
         "//python/python-parser:parser",
         "//python/python-ast:ast",
     ],
-    runtime_deps = ["//platform/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/backend",
+        "//platform/editor-ui-api:editor-ui",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+    ],
     deps = [
         # do not sort,
         "//platform/core-api:core",
@@ -50,53 +56,14 @@ jvm_library(
         "//python/python-ast:ast",
         "//python/python-syntax-core:syntax-core",
         "@lib//:kotlin-stdlib",
-        "//platform/editor-ui-api:editor-ui",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-    ],
-)
-
-jvm_library(
-    name = "psi_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_psi",
-    module_name = "intellij.python.psi",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//python/python-parser:parser",
-        "//python/python-parser:parser_test_lib",
-        "//python/python-ast:ast",
-        "//python/python-ast:ast_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":psi",
-        "//platform/core-api:core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//libraries/guava:guava_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//python/python-parser:parser_test_lib",
-        "//python/python-ast:ast_test_lib",
-        "//python/python-syntax-core:syntax-core_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
     ],
 )
 ### auto-generated section `build intellij.python.psi` end
 
 ### auto-generated section `iml intellij.python.psi` start
-exports_files(
-    [
-        "intellij.python.psi.iml",
-        "resources/intellij.python.psi.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.psi",
+    descriptors = ["resources/intellij.python.psi.xml"],
+    target = "psi",
 )
 ### auto-generated section `iml intellij.python.psi` end

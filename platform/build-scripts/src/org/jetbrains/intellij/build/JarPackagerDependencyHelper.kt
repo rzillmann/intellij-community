@@ -19,23 +19,16 @@ import java.util.concurrent.ConcurrentHashMap
  * descriptor take `separate-jar="true"`.
  *
  * Public, and taking the library dependencies as an argument, because two callers need one body: the assembly asks
- * through [JarPackagerDependencyHelper], which caches the dependency list, and the dev-distribution descriptor plan
+ * through [JarPackagerDependencyHelper], which caches the dependency list, and the distribution descriptor plan
  * asks during generation so that a produced descriptor needs no project model. A reproduction in the generator would
  * be a second spelling of two branches, and a drift between the two is a wrong attribute in a shipped descriptor.
  */
 fun isPluginModulePackedIntoSeparateJar(
   module: JpsModule,
   layout: PluginLayout,
-  frontendModuleFilter: FrontendModuleFilter,
   productionLibraryDependencies: List<JpsLibraryDependency>,
 ): Boolean {
-  if (hasOwnModuleLibraries(productionLibraryDependencies, librariesKeptOut = layout.getModulesWithExcludedModuleLibraries().contains(module.name))) {
-    return true
-  }
-  if (!frontendModuleFilter.isModuleCompatibleWithFrontend(layout.mainModule) && frontendModuleFilter.isModuleCompatibleWithFrontend(module.name)) {
-    return true
-  }
-  return false
+  return hasOwnModuleLibraries(productionLibraryDependencies, librariesKeptOut = layout.getModulesWithExcludedModuleLibraries().contains(module.name))
 }
 
 /** [isPluginModulePackedIntoSeparateJar]'s dependency argument, for a caller with no [JarPackagerDependencyHelper]. */
@@ -50,33 +43,16 @@ fun getProductionLibraryDependencies(module: JpsModule): List<JpsLibraryDependen
 internal class JarPackagerDependencyHelper(private val outputProvider: ModuleOutputProvider) {
   private val productionLibraryCache = ConcurrentHashMap<JpsModule, List<JpsLibraryDependency>>()
   private val testRuntimeLibraryCache = ConcurrentHashMap<JpsModule, List<JpsLibraryDependency>>()
-  private val separateJarDependencyObserver = ThreadLocal<((JpsModule, PluginLayout, List<JpsLibraryDependency>) -> Unit)?>()
-
-  /** Observes separate-jar dependencies on this thread. Close the lease on the same thread, in reverse registration order. */
-  internal fun observeSeparateJarDependencies(observer: (JpsModule, PluginLayout, List<JpsLibraryDependency>) -> Unit): AutoCloseable {
-    val owner = Thread.currentThread()
-    val previous = separateJarDependencyObserver.get()
-    val current = { module: JpsModule, layout: PluginLayout, dependencies: List<JpsLibraryDependency> -> observer(module, layout, dependencies) }
-    separateJarDependencyObserver.set(current)
-    return AutoCloseable {
-      check(Thread.currentThread() === owner) { "Close the dependency observer on its original thread" }
-      check(separateJarDependencyObserver.get() === current) { "Close dependency observers in LIFO order" }
-      if (previous == null) separateJarDependencyObserver.remove()
-      else separateJarDependencyObserver.set(previous)
-    }
-  }
 
   fun getModuleDependencies(moduleName: String): Sequence<String> {
     return outputProvider.findRequiredModule(moduleName).getProductionModuleDependencies(withTests = false).map { it.moduleReference.moduleName }
   }
 
-  fun isPluginModulePackedIntoSeparateJar(module: JpsModule, layout: PluginLayout, frontendModuleFilter: FrontendModuleFilter): Boolean {
+  fun isPluginModulePackedIntoSeparateJar(module: JpsModule, layout: PluginLayout): Boolean {
     val dependencies = getLibraryDependencies(module = module, withTests = false)
-    separateJarDependencyObserver.get()?.invoke(module, layout, dependencies)
     return isPluginModulePackedIntoSeparateJar(
       module = module,
       layout = layout,
-      frontendModuleFilter = frontendModuleFilter,
       productionLibraryDependencies = dependencies,
     )
   }

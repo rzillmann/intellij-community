@@ -30,7 +30,6 @@
     <module name="intellij.platform.statistics"/>
     <module name="intellij.platform.structureView"/>
     <module name="intellij.platform.util.ui"/>
-    <module name="intellij.spellchecker"/>
   </dependencies>
   <!-- endregion -->
   
@@ -48,7 +47,6 @@
     <lang.psiStructureViewFactory language="yaml" implementationClass="org.jetbrains.yaml.structureView.YAMLStructureViewFactory"/>
     <qualifiedNameProvider implementation="org.jetbrains.yaml.navigation.YAMLQualifiedNameProvider"/>
     <pom.declarationSearcher implementation="org.jetbrains.yaml.navigation.YAMLScalarKeyDeclarationSearcher"/>
-    <searchEverywhereContributor implementation="org.jetbrains.yaml.navigation.YAMLKeysSearchEverywhereContributor$Factory"/>
     <enterHandlerDelegate implementation="org.jetbrains.yaml.smart.YAMLInjectedElementEnterHandler" order="last"/>
 
     <completion.contributor language="yaml"
@@ -64,8 +62,10 @@
     <renameInputValidator implementation="org.jetbrains.yaml.resolve.YAMLAnchorRenameInputValidator" order="first"/>
     <lang.refactoringSupport language="yaml" implementationClass="org.jetbrains.yaml.resolve.YAMLRefactoringSupportProvider"/>
     <renamePsiElementProcessor implementation="org.jetbrains.yaml.resolve.YAMLRenamePsiElementProcessor"/>
-    <headlessRenamePsiElementProcessor implementation="org.jetbrains.yaml.resolve.YAMLRenamePsiElementProcessor"/>
+    <refactoring.modPlanRenameProvider
+      implementation="org.jetbrains.yaml.resolve.YAMLRenamePsiElementProcessor$ModPlanYAMLRenameProvider"/>
     <headlessRenameSupportedLanguage language="yaml"/>
+    <refactoring.modPlanRenameSupportedLanguage language="yaml"/>
     <languageInjectionContributor implementationClass="org.jetbrains.yaml.schema.YamlJsonSchemaLanguageInjector" language="yaml"
                                   id="yamlJsonSchemaLanguageInjector"/>
     <languageInjectionPerformer implementationClass="org.jetbrains.yaml.YamlLanguageInjectionPerformer" language="yaml"
@@ -161,8 +161,8 @@
     <jsonSchemaEnabler implementation="org.jetbrains.yaml.schema.YamlJsonEnabler"/>
   </extensions>
 
-  <extensions defaultExtensionNs="com.intellij.spellchecker">
-    <support language="yaml" id="yaml" implementationClass="org.jetbrains.yaml.YAMLSpellcheckerStrategy"/>
+  <extensions defaultExtensionNs="com.intellij.yaml">
+    <schemaNameMatcher implementation="org.jetbrains.yaml.YAMLSchemaNameMatcherImpl"/>
   </extensions>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -177,5 +177,8 @@
                     interface="org.jetbrains.yaml.structureView.YAMLCustomStructureViewFactory"
                     dynamic="true">
     </extensionPoint>
+    <extensionPoint qualifiedName="com.intellij.yaml.structuralKeysCompletionSuppressor"
+                    interface="org.jetbrains.yaml.completion.YamlStructuralKeysCompletionContributor$Suppressor"
+                    dynamic="true"/>
   </extensionPoints>
 </idea-plugin>

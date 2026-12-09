@@ -1,3 +1,4 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package de.plushnikov.intellij.plugin.processor.clazz.builder;
 
 import com.intellij.psi.PsiAnnotation;
@@ -20,8 +21,9 @@ import java.util.Optional;
 public abstract class AbstractSuperBuilderPreDefinedInnerClassProcessor extends AbstractClassProcessor {
 
   AbstractSuperBuilderPreDefinedInnerClassProcessor(@NotNull Class<? extends PsiElement> supportedClass,
-                                                    @NotNull String supportedAnnotationClass) {
-    super(supportedClass, supportedAnnotationClass);
+                                                    @NotNull String supportedAnnotationClass,
+                                                    @NotNull String equivalentAnnotationClass) {
+    super(supportedClass, supportedAnnotationClass, equivalentAnnotationClass);
   }
 
   protected SuperBuilderHandler getBuilderHandler() {

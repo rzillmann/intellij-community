@@ -46,7 +46,11 @@ fun EelFileSystemApi.getPath(string: String): EelPath {
 @ApiStatus.Internal
 interface LocalEelFileSystemApi : EelFileSystemApi
 
-// TODO Integrate case-(in)sensitiveness into the interface.
+// TODO Integrate case-(in)sensitiveness into the interface. See "Case Sensitivity" in docs/internal/api-design.md.
+// The answer is a directory attribute today, `EelFileInfo.Type.Directory.sensitivity`; a flag on the descriptor
+// would be wrong, because a case-sensitive ext4 directory and a case-insensitive mount of an NTFS drive at
+// `/mnt/c` may live in one environment. Open: what `move` does when source and target differ only by case,
+// which spelling `PathChange.path` carries, and whether `search` gains a case-matching option.
 
 /**
  * Low-level access to the file system of the environment this [com.intellij.platform.eel.EelApi] is bound to.
@@ -54,7 +58,7 @@ interface LocalEelFileSystemApi : EelFileSystemApi
  * It provides low-level I/O — open, read, write, stat — as well as batched operations. A batched operation lets the implementation
  * make many system calls on its side and stream the results back as a flow. That avoids one request per file, saving round-trips to
  * the environment. For example, [listDirectoryWithAttrs] streams a directory's entries with their attributes, [readFile] reads a whole
- * file's content, and [DirectoryPrefetcher] streams entire directory trees — each in a single call. Against a remote IJent this can
+ * file's content, and [EelPrefetchApi] streams entire directory trees — each in a single call. Against a remote IJent this can
  * turn O(N) round-trips into one RPC, crucial for bulk traversals such as scanning and indexing projects and libraries.
  *
  * It is also the engine behind routed NIO `Path`s: for a non-local environment the platform's routing `FileSystemProvider` implements
@@ -81,6 +85,8 @@ interface EelFileSystemApi {
 
   /**
    * Returns names of files in a directory. If [path] is a symlink, it will be resolved, but no symlinks are resolved among children.
+   *  TODO Return the names read before a failure together with the error, as [walkDirectory] does. Today a directory that
+   *   disappears during the listing yields no names at all.
    */
   @CheckReturnValue
   suspend fun listDirectory(path: EelPath): EelResult<
@@ -94,6 +100,7 @@ interface EelFileSystemApi {
    *
    * `symlinkPolicy` controls resolution of symlinks among children.
    *  TODO The behaviour is different from resolveSymlinks in [stat]. To be fixed.
+   *  TODO Return the entries read before a failure together with the error, as [walkDirectory] does.
    */
   @CheckReturnValue
   @Deprecated("Use the method with the builder")
@@ -111,6 +118,7 @@ interface EelFileSystemApi {
    *
    * `symlinkPolicy` controls resolution of symlinks among children.
    *  TODO The behaviour is different from resolveSymlinks in [stat]. To be fixed.
+   *  TODO Return the entries read before a failure together with the error, as [walkDirectory] does.
    */
   @CheckReturnValue
   suspend fun listDirectoryWithAttrs(@GeneratedBuilder args: ListDirectoryWithAttrsArgs): EelResult<
@@ -157,6 +165,8 @@ interface EelFileSystemApi {
 
   /**
    * Similar to stat(2) and lstat(2). `symlinkPolicy` has an impact only on [EelFileInfo.type] if `path` points on a symlink.
+   *  TODO The behaviour of [SymlinkPolicy] here contradicts [listDirectoryWithAttrs], which resolves `path` whatever the
+   *   policy says. No owner has chosen the single semantics yet.
    */
   @CheckReturnValue
   @Deprecated("Use the method with the builder")
@@ -164,6 +174,7 @@ interface EelFileSystemApi {
 
   /**
    * Similar to stat(2) and lstat(2). `symlinkPolicy` has an impact only on [EelFileInfo.type] if `path` points on a symlink.
+   *  TODO The behaviour of [SymlinkPolicy] here contradicts [listDirectoryWithAttrs]. See the note on the overload above.
    */
   @CheckReturnValue
   suspend fun stat(@GeneratedBuilder args: StatArgs): EelResult<EelFileInfo, StatError> =
@@ -1075,6 +1086,9 @@ interface EelFileSystemPosixApi : EelFileSystemApi {
     // todo
   }
 
+  /**
+   *  TODO [attributes] should be a `Collection`, not a `List`: the order of the attributes carries no meaning.
+   */
   @CheckReturnValue
   suspend fun createDirectory(path: EelPath, attributes: List<CreateDirAttributePosix>): EelResult<Unit, EelFileSystemApi.CreateDirectoryError>
 
@@ -1205,6 +1219,11 @@ interface LocalEelFileSystemWindowsApi : EelFileSystemWindowsApi, LocalEelFileSy
 interface EelFileSystemWindowsApi : EelFileSystemApi {
   override val user: EelUserWindowsInfo
 
+  /**
+   * Returns the roots of the fixed drives, for example `C:\`.
+   * The list does not include network, removable, or optical drives: the IDE does not support a project on them,
+   * and access to them can be slow.
+   */
   suspend fun getRootDirectories(): Collection<EelPath>
 
   @CheckReturnValue

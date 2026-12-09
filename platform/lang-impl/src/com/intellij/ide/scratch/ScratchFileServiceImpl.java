@@ -40,7 +40,7 @@ import com.intellij.openapi.fileTypes.SyntaxHighlighter;
 import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
 import com.intellij.openapi.fileTypes.SyntaxHighlighterProvider;
 import com.intellij.openapi.fileTypes.UnknownFileType;
-import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.progress.Cancellation;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectCloseListener;
@@ -233,7 +233,10 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
 
   private static void processOpenFiles(@NotNull BiConsumer<? super VirtualFile, ? super FileEditorManager> consumer) {
     for (Project project : ProjectManager.getInstance().getOpenProjects()) {
-      FileEditorManager editorManager = FileEditorManager.getInstance(project);
+      // A project can start its disposal after the list was read.
+      // A project without a created editor manager has no open files.
+      FileEditorManager editorManager = project.isDisposed() ? null : project.getServiceIfCreated(FileEditorManager.class);
+      if (editorManager == null) continue;
       for (VirtualFile file : editorManager.getOpenFiles()) {
         if (file.isValid() && !file.isDirectory()) {
           consumer.accept(file, editorManager);
@@ -301,7 +304,7 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
     @Override
     public @Nullable FileType detect(@NotNull VirtualFile file, @NotNull ByteSequence firstBytes, @Nullable CharSequence firstCharsIfText) {
       if (firstCharsIfText == null) return null;
-      return ProgressManager.getInstance().computeInNonCancelableSection(() -> {
+      return Cancellation.computeInNonCancelableSection(() -> {
         FileType byName = FileTypeManager.getInstance().getFileTypeByFileName(file.getName());
         RootType rootType = byName != UnknownFileType.INSTANCE ? null : findRootType(file);
         return rootType != null ? PlainTextFileType.INSTANCE : null;
@@ -445,18 +448,10 @@ public final class ScratchFileServiceImpl extends ScratchFileService implements 
     return WriteAction.compute(() -> {
       VirtualFile dir = VfsUtil.createDirectories(PathUtil.getParentPath(fullPath));
       if (option == Option.create_new_always) {
-        return dir.createChildData(fileSystem, ScratchImplUtil.getNextAvailableName(dir, fileName));
+        return dir.createChildData(fileSystem, ScratchFileCreator.getNextAvailableName(dir, fileName));
       }
-      else if (option == Option.create_if_missing && rootType instanceof ScratchRootType && fileName.startsWith("buffer")) {
-        VirtualFile file = ScratchImplUtil.findFileIgnoreExtension(dir, fileName);
-        if (file != null && !file.getName().equals(fileName)) {
-          file.rename(this, fileName);
-        }
-        return file != null ? file : dir.findOrCreateChildData(fileSystem, fileName);
-      }
-      else {
-        return dir.findOrCreateChildData(fileSystem, fileName);
-      }
+      VirtualFile file = option == Option.create_if_missing ? rootType.findFileToReuse(dir, fileName) : null;
+      return file != null ? file : dir.findOrCreateChildData(fileSystem, fileName);
     });
   }
 

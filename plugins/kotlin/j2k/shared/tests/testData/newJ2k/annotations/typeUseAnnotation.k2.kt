@@ -1,5 +1,5 @@
-// ERROR: This annotation is not applicable to target 'type parameter'. Applicable targets: type usage, expression
-// ERROR: This annotation is not applicable to target 'type parameter'. Applicable targets: type usage, expression
+// ERROR: WRONG_ANNOTATION_TARGET
+// ERROR: WRONG_ANNOTATION_TARGET
 import javaApi.Anon5
 import javaApi.TypeUseAnon1
 import javaApi.TypeUseAnon2
@@ -109,10 +109,10 @@ interface TestTypeParameter<@TypeUseAnon1 F : @TypeUseAnon1 File?> {
 }
 
 class TestNestedTypeArgument {
-    var field: MutableList<String?>? = null
+    var field: List<String?>? = null
 
-    fun foo(param: MutableList<String?>?) {
-        val local: MutableList<String?>? = null
+    fun foo(param: List<String?>?) {
+        val local: List<String?>? = null
     }
 }
 

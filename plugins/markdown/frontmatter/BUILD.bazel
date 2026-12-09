@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -34,36 +35,12 @@ jvm_library(
         "@lib//:kotlin-stdlib",
     ],
 )
-
-jvm_library(
-    name = "frontmatter_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.markdown.frontmatter",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontmatter",
-        "//platform/core-api:core_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//plugins/IntelliLang:langInjection_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//plugins/markdown/core:markdown_test_lib",
-        "//json/backend:backend_test_lib",
-        "//platform/backend:backend_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.markdown.frontmatter` end
 
 ### auto-generated section `iml intellij.markdown.frontmatter` start
-exports_files(
-    [
-        "intellij.markdown.frontmatter.iml",
-        "src/main/resources/intellij.markdown.frontmatter.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.markdown.frontmatter",
+    descriptors = ["src/main/resources/intellij.markdown.frontmatter.xml"],
+    target = "frontmatter",
 )
 ### auto-generated section `iml intellij.markdown.frontmatter` end

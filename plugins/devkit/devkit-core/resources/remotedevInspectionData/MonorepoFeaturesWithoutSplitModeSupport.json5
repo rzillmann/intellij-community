@@ -7,11 +7,12 @@
 {
   pathPatterns: [
     "plugins/llm//*",
-    "plugins/llm-experimental//*",
     "plugins/llm-installer//*",
     "community/python//*",
+    "community/plugins/grazie//*",
     "language-server//*",
-    "draft//*"
+    "draft//*",
+    "python/lsp-mode//*"
   ],
 
   moduleNames: [
@@ -55,6 +56,7 @@
     "intellij.database.ai",
     "intellij.database.ai.tests",
     "intellij.database.artifactsBundle",
+    "intellij.database.config.editor",
     "intellij.database.cliCommands",
     "intellij.database.cliCommands.tests",
     "intellij.database.cloudExplorer.aws",
@@ -65,10 +67,11 @@
     "intellij.database.completionMlRanking",
     "intellij.database.completionMlRanking.tests",
     "intellij.database.connectivity",
-    "intellij.database.connectivity.ex",
+    "intellij.database.connectivity.artifacts",
     "intellij.database.connectivity.tests",
     "intellij.database.core.impl",
     "intellij.database.crossQueries",
+    "intellij.database.crossQueries.ide",
     "intellij.database.dbimport.connectivity",
     "intellij.database.dbimport.core",
     "intellij.database.dbimport.impl",
@@ -132,6 +135,7 @@
     "intellij.database.dialects.snowflake",
     "intellij.database.dialects.snowflake.ex",
     "intellij.database.dialects.spark",
+    "intellij.database.dialects.spark.model",
     "intellij.database.dialects.sql92",
     "intellij.database.dialects.sqlite",
     "intellij.database.dialects.sqlite.ex",
@@ -140,6 +144,7 @@
     "intellij.database.dialects.vertica",
     "intellij.database.dialects.vertica.ex",
     "intellij.database.docker",
+    "intellij.database.explorer",
     "intellij.database.flameGraphs",
     "intellij.database.grazie",
     "intellij.database.grid.impl",
@@ -183,7 +188,6 @@
     "intellij.datagrip.frontend.split",
     "intellij.datagrip.impl",
     "intellij.datagrip.impl.tests",
-    "intellij.datagrip.llmInstaller",
     "intellij.datagrip.main",
     "intellij.datagrip.performanceTests",
     "intellij.dev.core",
@@ -198,6 +202,8 @@
     "intellij.execution.multilaunch.core",
     "intellij.android.streaming",
     "intellij.android.whats-new-assistant",
-    "intellij.android.newProjectWizard"
+    "intellij.android.newProjectWizard",
+    "intellij.angular",
+    "intellij.tbe.common"
   ],
 }

@@ -1,6 +1,7 @@
 #  Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 import threading
 
+from _pydev_bundle.pydev_lazy_imports import is_lazy_import
 from _pydevd_bundle.pydevd_constants import RETURN_VALUES_DICT, dict_iter_items, \
     GET_FRAME_NORMAL_GROUP, GET_FRAME_SPECIAL_GROUP
 
@@ -74,7 +75,7 @@ class Handler(object):
 
 class DunderVarsHandler(Handler):
     def handle(self, key, value, hidden_ns, evaluate_full_value, user_type_renderers=None):
-        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers)
+        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers=user_type_renderers)
 
     @staticmethod
     def is_belong_to_group(key, value, hidden_ns):
@@ -83,7 +84,7 @@ class DunderVarsHandler(Handler):
 
 class SpecialVarsHandler(Handler):
     def handle(self, key, value, hidden_ns, evaluate_full_value, user_type_renderers=None):
-        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers)
+        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers=user_type_renderers)
 
     @staticmethod
     def is_belong_to_group(key, value, hidden_ns):
@@ -92,7 +93,7 @@ class SpecialVarsHandler(Handler):
 
 class IpythonVarsHandler(Handler):
     def handle(self, key, value, hidden_ns, evaluate_full_value, user_type_renderers=None):
-        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers)
+        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers=user_type_renderers)
 
     @staticmethod
     def is_belong_to_group(key, value, hidden_ns):
@@ -101,7 +102,7 @@ class IpythonVarsHandler(Handler):
 
 class PytestVarsHandler(Handler):
     def handle(self, key, value, hidden_ns, evaluate_full_value, user_type_renderers=None):
-        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers)
+        self.regular_handle(key, value, hidden_ns, evaluate_full_value, user_type_renderers=user_type_renderers)
 
     @staticmethod
     def is_belong_to_group(key, value, hidden_ns):
@@ -157,7 +158,7 @@ def is_dunder_var(key_str):
 
 
 def is_hidden_var(value):
-    return get_type(value) in HIDDEN_TYPES
+    return is_lazy_import(value) or get_type(value) in HIDDEN_TYPES
 
 
 def get_type(o):

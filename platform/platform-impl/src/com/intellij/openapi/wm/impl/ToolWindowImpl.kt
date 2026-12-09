@@ -37,6 +37,7 @@ import com.intellij.openapi.actionSystem.impl.FusAwareAction
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.DumbAware
@@ -80,6 +81,7 @@ import com.intellij.ui.content.tabs.TabbedContentAction
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ModalityUiUtil
 import com.intellij.util.SingleAlarm
+import com.intellij.util.StartupUiGate
 import com.intellij.util.cancelOnDispose
 import com.intellij.util.concurrency.SynchronizedClearableLazy
 import com.intellij.util.concurrency.ThreadingAssertions
@@ -130,14 +132,42 @@ private val LOG = logger<ToolWindowManagerImpl>()
   private val parentDisposable: Disposable,
   windowInfo: WindowInfo,
   contentFactory: ToolWindowFactory?,
-  private var isAvailable: Boolean = true,
+  isAvailable: Boolean = true,
   private var stripeTitleProvider: Supplier<@NlsContexts.TabTitle String>,
+  /**
+   * The tool window belongs to a frame guest, and the tool window of the frame owner with the same id presents it.
+   * It never goes into a tool window pane, and it has no stripe button and no activation action of its own.
+   */
+  internal val isPresented: Boolean = false,
+  /** The factory of the tool window has the marker `MultiProjectToolWindowFactory`: the tool window presents every project itself. */
+  internal val isMultiProject: Boolean = false,
 ) : ToolWindowEx {
+  /** The availability the owner asked for, see [setAvailable]; the tool window is available when nothing vetoes it, see [isDisabledByTech]. */
+  private var isAvailableRequested: Boolean = isAvailable
+
+  /**
+   * Whether the project disabled a tech the tool window needs, see [com.intellij.openapi.extensions.TechnologyFilter].
+   *
+   * The instance and the content of the ToolWindow is preserved when its tech is disabled, because many toolwindow factories are
+   * initialized once and break when they are asked a second time for the content for the same Project.
+   */
+  private var isDisabledByTech = false
   private val toolWindowClientId = ClientId.current
   private val contentFactory: AtomicReference<ToolWindowFactory?> = AtomicReference(contentFactory)
 
   @JvmField
   var windowInfoDuringInit: WindowInfoImpl? = null
+
+  /**
+   * The default stripe button visibility for a registration without a saved layout entry.
+   * Registration sets the plugin default. Each explicit [setShowStripeButton] call replaces this value.
+   * The frontend uses the value from the first model publication in the New UI.
+   * Publication can follow registration for a lazy host window. Later changes do not update an existing frontend window.
+   * The current layout state is stored in [windowInfo].
+   */
+  @Volatile
+  var stripeButtonVisibilityDefault: Boolean = true
+    internal set
 
   private val focusTask by lazy { FocusTask(this) }
   val focusAlarm: SingleAlarm by lazy { SingleAlarm(focusTask, 0, parentDisposable) }
@@ -147,6 +177,66 @@ private val LOG = logger<ToolWindowManagerImpl>()
   override fun getId(): String = id
 
   override fun getProject(): Project = toolWindowManager.project
+
+  /**
+   * The slot of the frame owner that holds this presented tool window. Only [ToolWindowManagerPresentation] writes it:
+   * it sets the slot when the frame owner starts to present this tool window, and it clears the slot when the frame owner stops.
+   */
+  internal var presentingSlot: PresentingSlot? = null
+
+  /**
+   * The tool window of the frame owner that presents this tool window of a frame guest now.
+   * `null` for a tool window that is not presented, see [isPresented], and for a presented tool window that the frame owner
+   * does not present: such a tool window is hidden, and it has no entry in a project selector.
+   */
+  internal val presentedBy: ToolWindowImpl?
+    get() = presentingSlot?.presenting
+
+  /**
+   * This tool window is on the stripe of its project, so the project selector of the presenting tool window lists the project.
+   * A presented tool window has no stripe button of its own, and a presenting tool window keeps its stripe button for its
+   * frame guests. So the flag changes where the stripe button of a tool window in a frame with one project comes and goes:
+   * it leaves with the last content, and it comes back with the next content or the next show.
+   * The manager of a presented tool window writes it, and [ToolWindowManagerPresentation] writes it for a presenting one.
+   * It has no meaning for another tool window.
+   */
+  internal var isOnProjectStripe: Boolean = true
+
+  /**
+   * A frame guest has an entry in the project selector of this presenting tool window. The tool window is available then,
+   * whatever the frame owner asked for, see [isAvailable]. Only [ToolWindowManagerPresentation] writes it.
+   */
+  internal var hasFrameGuestEntry: Boolean = false
+    private set
+
+  /**
+   * The available state that the code of the project of this tool window asked for, see [setAvailable], minus the tech veto,
+   * see [isDisabledByTech]. An entry of a frame guest does not count, see [hasFrameGuestEntry].
+   */
+  internal val isOwnAvailable: Boolean
+    get() = isAvailableRequested && !isDisabledByTech
+
+  /**
+   * The project of the data context of this tool window, or `null`.
+   * With `null`, the data context has the active project of the frame.
+   */
+  val dataContextProject: Project?
+    get() = when {
+      // the tool window of a frame guest shows the content of its project
+      isPresented -> project
+      // the tool window shows every project itself
+      isMultiProject -> null
+      // the legacy mode is on, and the project shows tool window content of its own
+      toolWindowManager.showsOwnProject -> project
+      else -> null
+    }
+
+  /**
+   * The decorator that a tool window pane holds for this tool window, or `null` when the tool window has no decorator yet.
+   * The decorator of a presented tool window is inside the decorator of its presenting tool window.
+   */
+  val decoratorInPane: InternalDecoratorImpl?
+    get() = (presentedBy ?: this).decorator
 
   override fun getDecoration(): ToolWindowEx.ToolWindowDecoration {
     return ToolWindowEx.ToolWindowDecoration(icon, additionalGearActions)
@@ -166,6 +256,13 @@ private val LOG = logger<ToolWindowManagerImpl>()
 
   private var hideOnEmptyContent = false
   var isPlaceholderMode: Boolean = false
+
+  /**
+   * Puts the stripe button of a [ToolWindowAnchor.LEFT] tool window below every other button of the left toolbar in the New UI.
+   * The tool window still docks on the left. Set it in [com.intellij.openapi.wm.ToolWindowFactory.init].
+   * The user cannot drag such a tool window, because the drag has no place for the footer. Move To still moves it.
+   */
+  internal var isInLeftToolbarFooter: Boolean = false
 
   private var pendingContentManagerListeners: PersistentList<ContentManagerListener> = persistentListOf()
 
@@ -288,8 +385,11 @@ private val LOG = logger<ToolWindowManagerImpl>()
 
     val decorator = InternalDecoratorImpl(this, contentUi!!, decoratorChild)
     this.decorator = decorator
+    // the decorator can show the tool window of a frame guest from now on
+    toolWindowManager.presentation.presentingDecoratorCreated(this)
     val editorTabService = ToolWindowEditorTabService.getInstanceOrNull()
-    if (editorTabService != null && editorTabService.hasSupport(id)) {
+    // a presented tool window has no place of its own, so its content cannot move into an editor tab
+    if (editorTabService != null && !isPresented && editorTabService.hasSupport(id)) {
       ApplicationManager.getApplication().invokeLater {
         editorTabService.installDockContainer(toolWindowManager.project, id, decorator)
       }
@@ -433,6 +533,8 @@ private val LOG = logger<ToolWindowManagerImpl>()
       decorator.validate()
       decorator.repaint()
     }
+    // the tool window of a frame guest that this tool window presents follows its visible state and its place
+    toolWindowManager.presentation.presentingInfoApplied(this)
   }
 
   val decoratorComponent: JComponent?
@@ -464,10 +566,17 @@ private val LOG = logger<ToolWindowManagerImpl>()
   }
 
   override fun activate(runnable: Runnable?, autoFocusContents: Boolean, forced: Boolean) {
+    if (!isPresented) {
+      toolWindowManager.presentation.ownerShowRequested(this)
+    }
     toolWindowManager.activateToolWindow(id = id, runnable = runnable, autoFocusContents = autoFocusContents)
   }
 
   override fun isActive(): Boolean {
+    if (isPresented) {
+      // the frame of a frame guest is the frame of its owner, and the manager of the owner knows a floating tool window
+      return windowInfo.isVisible && presentedBy?.isActive == true
+    }
     return windowInfo.isVisible && decorator != null && toolWindowManager.activeToolWindowId == id
   }
 
@@ -487,6 +596,9 @@ private val LOG = logger<ToolWindowManagerImpl>()
 
   override fun show(runnable: Runnable?) {
     EDT.assertIsEdt()
+    if (!isPresented) {
+      toolWindowManager.presentation.ownerShowRequested(this)
+    }
     toolWindowManager.showToolWindow(id)
     callLater(runnable)
   }
@@ -577,7 +689,7 @@ private val LOG = logger<ToolWindowManagerImpl>()
   }
 
   override fun setAvailable(value: Boolean) {
-    if (isAvailable == value) {
+    if (isAvailableRequested == value) {
       return
     }
 
@@ -588,13 +700,70 @@ private val LOG = logger<ToolWindowManagerImpl>()
 
     toolWindowManager.assertIsEdt()
 
-    isAvailable = value
-    if (value) {
-      toolWindowManager.toolWindowAvailable(this)
+    val wasAvailable = isAvailable()
+    isAvailableRequested = value
+    availabilityChanged(wasAvailable)
+
+    if (!isPresented) {
+      // the frame owner has an entry in the project selector while it makes its tool window available
+      toolWindowManager.presentation.availabilityChanged(this)
+    }
+  }
+
+  /**
+   * Vetoes or restores the availability because the project disabled or enabled a tech the tool window needs, see [isDisabledByTech].
+   * The owner's own [setAvailable] calls are remembered while the veto lasts and take effect when it is lifted.
+   */
+  internal fun setDisabledByTech(disabled: Boolean) {
+    if (isDisabledByTech == disabled) {
+      return
+    }
+    val wasAvailable = isAvailable()
+    isDisabledByTech = disabled
+    availabilityChanged(wasAvailable)
+
+    if (!isPresented) {
+      // the frame owner has an entry in the project selector only while its tech is enabled
+      toolWindowManager.presentation.availabilityChanged(this)
+    }
+  }
+
+  /**
+   * Sets [hasFrameGuestEntry]. The manager hears of it only when the tool window becomes available or unavailable.
+   * Without [withStripeButton], a tool window that becomes available gets no stripe button, see `ToolWindowManagerImpl.toolWindowAvailable`.
+   */
+  internal fun setHasFrameGuestEntry(value: Boolean, withStripeButton: Boolean = true) {
+    if (hasFrameGuestEntry == value) {
+      return
+    }
+    val wasAvailable = isAvailable()
+    hasFrameGuestEntry = value
+    availabilityChanged(wasAvailable, withStripeButton)
+  }
+
+  private fun availabilityChanged(wasAvailable: Boolean, withStripeButton: Boolean = true) {
+    val isAvailable = isAvailable()
+    if (wasAvailable == isAvailable) {
+      return
+    }
+    if (isAvailable) {
+      toolWindowManager.toolWindowAvailable(this, withStripeButton)
     }
     else {
       toolWindowManager.toolWindowUnavailable(this)
       contentUi?.dropCaches()
+    }
+  }
+
+  /**
+   * Content came to this tool window, which hides without content, see [setToHideOnEmptyContent]. The tool window is available
+   * again, and it comes back to the stripe that the removal of its last content took it off. No show, no activation.
+   */
+  @ApiStatus.Internal
+  fun contentCameBack() {
+    setAvailable(true)
+    if (!isShowStripeButton || !isOnProjectStripe) {
+      toolWindowManager.restoreStripeButton(id)
     }
   }
 
@@ -613,7 +782,8 @@ private val LOG = logger<ToolWindowManagerImpl>()
     ContentManagerWatcher.watchContentManager(this, contentManager)
   }
 
-  override fun isAvailable(): Boolean = isAvailable
+  /** The availability the owner asked for, minus the tech veto, see [isDisabledByTech]. */
+  override fun isAvailable(): Boolean = isOwnAvailable || hasFrameGuestEntry
 
   override fun getComponent(): JComponent {
     if (toolWindowManager.project.isDisposed) {
@@ -738,6 +908,7 @@ private val LOG = logger<ToolWindowManagerImpl>()
   fun isToHideOnEmptyContent(): Boolean = hideOnEmptyContent
 
   override fun setShowStripeButton(value: Boolean) {
+    stripeButtonVisibilityDefault = value
     val windowInfoDuringInit = windowInfoDuringInit
     if (windowInfoDuringInit == null) {
       toolWindowManager.setShowStripeButton(id, value)
@@ -747,7 +918,13 @@ private val LOG = logger<ToolWindowManagerImpl>()
     }
   }
 
-  override fun isShowStripeButton(): Boolean = windowInfo.isShowStripeButton
+  override fun isShowStripeButton(): Boolean {
+    if (isPresented) {
+      // the frame owner keeps the stripe button
+      return isOnProjectStripe && presentedBy?.isShowStripeButton != false
+    }
+    return windowInfo.isShowStripeButton
+  }
 
   override fun isDisposed(): Boolean = contentManager.isInitialized() && contentManager.value.isDisposed
 
@@ -757,7 +934,15 @@ private val LOG = logger<ToolWindowManagerImpl>()
 
   internal fun scheduleContentInitializationIfNeeded() {
     // todo use lazy loading (e.g. JBLoadingPanel)
-    createContentIfNeeded()
+    if (StartupUiGate.isReady) {
+      createContentIfNeeded()
+    }
+    else {
+      toolWindowManager.coroutineScope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        StartupUiGate.awaitEditorsShown()
+        createContentIfNeeded()
+      }
+    }
   }
 
   @Deprecated("Do not use. Tool window content will be initialized automatically.", level = DeprecationLevel.ERROR)

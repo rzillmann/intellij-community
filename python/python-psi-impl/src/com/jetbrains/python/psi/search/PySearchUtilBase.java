@@ -7,7 +7,6 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.ProjectScope;
-import com.intellij.python.sdk.backend.PythonInterpreterKt;
 import com.intellij.python.sdk.backend.PythonInterpreterExtKt;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -19,7 +18,8 @@ public class PySearchUtilBase {
   /**
    * Creates a scope most suitable for suggesting symbols and files to a user, i.e. in auto-importing or "extended" completion.
    * <p>
-   * This scope covers the project's own sources and its libraries, but excludes
+   * This scope covers the content of the module of {@code anchor}, the content of its module dependencies, and the libraries.
+   * It excludes
    * <ul>
    *   <li>Standard library tests</li>
    *   <li>Stubs for third-party packages in Typeshed</li>
@@ -59,6 +59,6 @@ public class PySearchUtilBase {
   }
 
   public static @Nullable VirtualFile findLibDir(@NotNull Sdk sdk) {
-    return PythonInterpreterExtKt.stdlibLibDirectory(PythonInterpreterKt.pythonInterpreter(sdk, false));
+    return PythonInterpreterExtKt.stdlibLibDirectory(sdk);
   }
 }

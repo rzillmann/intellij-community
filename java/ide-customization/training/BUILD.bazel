@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -33,35 +34,12 @@ jvm_library(
         "//libraries/jetbrains/annotations",
     ],
 )
-
-jvm_library(
-    name = "training_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.ide.customization.training",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":training",
-        "//java/java-features-trainer:featuresTrainer_test_lib",
-        "//platform/util:util-ui_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//plugins/ide-features-trainer:featuresTrainer_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.ide.customization.training` end
 
 ### auto-generated section `iml intellij.java.ide.customization.training` start
-exports_files(
-    [
-        "intellij.java.ide.customization.training.iml",
-        "resources/intellij.java.ide.customization.training.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.ide.customization.training",
+    descriptors = ["resources/intellij.java.ide.customization.training.xml"],
+    target = "training",
 )
 ### auto-generated section `iml intellij.java.ide.customization.training` end

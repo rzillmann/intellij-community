@@ -383,8 +383,8 @@ a:com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerEx
 - s:processHighlights(com.intellij.openapi.editor.ex.MarkupModelEx,com.intellij.openapi.project.Project,com.intellij.lang.annotation.HighlightSeverity,I,I,com.intellij.util.Processor):Z
 - pa:progressIsAdvanced(com.intellij.codeInsight.daemon.impl.HighlightingSession,com.intellij.openapi.editor.Editor,D):V
 c:com.intellij.codeInsight.daemon.impl.DaemonProgressIndicator
-- com.intellij.openapi.progress.util.AbstractProgressIndicatorBase
 - com.intellij.openapi.progress.StandardProgressIndicator
+- com.intellij.openapi.progress.util.AbstractProgressIndicatorBase
 - <init>():V
 - f:cancel():V
 - f:cancel(java.lang.String):V
@@ -720,10 +720,10 @@ Fa:com.intellij.codeInsight.lookup.ClassifierFactory
 - getId():java.lang.String
 - hashCode():I
 c:com.intellij.codeInsight.lookup.CommaTailType
-- com.intellij.codeInsight.TailType
-- sf:INSTANCE:com.intellij.codeInsight.TailType
+- com.intellij.codeInsight.ModNavigatorTailType
+- sf:INSTANCE:com.intellij.codeInsight.ModNavigatorTailType
 - <init>():V
-- processTail(com.intellij.openapi.editor.Editor,I):I
+- processTail(com.intellij.openapi.editor.ModNavigator,I):I
 f:com.intellij.codeInsight.lookup.DefaultLookupItemRenderer
 - com.intellij.codeInsight.lookup.LookupElementRenderer
 - sf:INSTANCE:com.intellij.codeInsight.lookup.DefaultLookupItemRenderer
@@ -2083,6 +2083,7 @@ c:com.intellij.codeInspection.ex.ProblemDescriptorImpl
 - getHintAction():com.intellij.codeInspection.HintAction
 f:com.intellij.codeInspection.ex.ProblemDescriptorUserDataKt
 - sf:FINGERPRINT_DATA:com.intellij.openapi.util.Key
+- sf:VULNERABILITY_IDS:com.intellij.openapi.util.Key
 f:com.intellij.codeInspection.ex.ReportConverterUtil
 - <init>():V
 - s:getReportConverter(java.lang.String):com.intellij.codeInspection.InspectionsReportConverter
@@ -2115,7 +2116,6 @@ f:com.intellij.codeInspection.ex.ToolsImpl
 - removeScope(java.lang.String):V
 - setDefaultState(com.intellij.codeInspection.ex.InspectionToolWrapper,Z,com.intellij.codeHighlighting.HighlightDisplayLevel):V
 - setDefaultState(com.intellij.codeInspection.ex.InspectionToolWrapper,Z,com.intellij.codeHighlighting.HighlightDisplayLevel,java.lang.String):V
-- setEditorAttributesKey(java.lang.String,java.lang.String):V
 - setLevel(com.intellij.codeHighlighting.HighlightDisplayLevel):V
 - setLevel(com.intellij.codeHighlighting.HighlightDisplayLevel,com.intellij.psi.PsiElement):V
 - setLevel(com.intellij.codeHighlighting.HighlightDisplayLevel,java.lang.String,com.intellij.openapi.project.Project):V

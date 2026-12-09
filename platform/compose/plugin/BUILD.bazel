@@ -1,37 +1,50 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
-load("@rules_jvm//:jvm.bzl", "jvm_library")
-load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dev_dist_complex_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_non_classpath_data.bzl", "ij_plugin_library_entries")
+load("//libraries/skiko:natives.bzl", "SKIKO_NATIVE_ENTRIES", "SKIKO_PLATFORM_NATIVES")
+load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dist_complex_plugin")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+load("//platform/build-scripts/bazel-rules/ij-target-platforms:defs.bzl", "select_for_target_platform")
 
 ### auto-generated section `dev intellij.platform.compose.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.libraries.skiko",
-        "intellij.libraries.compose.foundation.desktop",
-        "intellij.libraries.coil",
-        "intellij.platform.jewel.foundation",
-        "intellij.platform.jewel.ui",
-        "intellij.platform.jewel.ideLafBridge",
-        "intellij.platform.compose",
-        "intellij.platform.jewel.markdown.core",
-        "intellij.platform.jewel.markdown.ideLafBridgeStyling",
-        "intellij.platform.jewel.markdown.extensions.autolink",
-        "intellij.platform.jewel.markdown.extensions.gfmAlerts",
-        "intellij.platform.jewel.markdown.extensions.gfmTables",
-        "intellij.platform.jewel.markdown.extensions.gfmStrikethrough",
-        "intellij.platform.jewel.markdown.extensions.frontMatter",
-        "intellij.platform.jewel.markdown.extensions.images",
-        "intellij.platform.compose.markdown",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.libraries.skiko": "//libraries/skiko",
+        "intellij.libraries.compose.foundation.desktop": "//libraries/compose-foundation-desktop",
+        "intellij.libraries.coil": "//libraries/coil",
+        "intellij.platform.jewel.foundation": "//platform/jewel/foundation",
+        "intellij.platform.jewel.ui": "//platform/jewel/ui",
+        "intellij.platform.jewel.ideLafBridge": "//platform/jewel/ide-laf-bridge",
+        "intellij.platform.compose": "//platform/compose",
+        "intellij.platform.jewel.markdown.core": "//platform/jewel/markdown/core",
+        "intellij.platform.jewel.markdown.ideLafBridgeStyling": "//platform/jewel/markdown/ide-laf-bridge-styling",
+        "intellij.platform.jewel.markdown.extensions.autolink": "//platform/jewel/markdown/extensions/autolink",
+        "intellij.platform.jewel.markdown.extensions.gfmAlerts": "//platform/jewel/markdown/extensions/gfm-alerts",
+        "intellij.platform.jewel.markdown.extensions.gfmTables": "//platform/jewel/markdown/extensions/gfm-tables",
+        "intellij.platform.jewel.markdown.extensions.gfmStrikethrough": "//platform/jewel/markdown/extensions/gfm-strikethrough",
+        "intellij.platform.jewel.markdown.extensions.frontMatter": "//platform/jewel/markdown/extensions/front-matter",
+        "intellij.platform.jewel.markdown.extensions.images": "//platform/jewel/markdown/extensions/images",
+        "intellij.platform.compose.markdown": "//platform/compose/markdown",
+    },
     descriptor = "resources/META-INF/plugin.xml",
     main_module = "intellij.platform.compose.plugin",
+    module_labels = {"intellij.platform.compose.plugin": "//platform/compose/plugin"},
+    variants = [
+        "darwin_aarch64",
+        "darwin_x64",
+        "linux_aarch64",
+        "linux_x64",
+        "windows_aarch64",
+        "windows_x64",
+    ],
 )
 
-dev_dist_complex_plugin(
+dist_complex_plugin(
     artifact_inputs = {
         "//platform/compose/plugin:plugin.jar": "intellij.platform.compose.plugin",
     },
-    descriptor = "//platform/compose/plugin:intellij.platform.compose.plugin_dev_descriptor",
+    descriptor = "//platform/compose/plugin:intellij.platform.compose.plugin_{platform}_dev_descriptor",
     execution_version = 2,
     independent_artifacts = [
         "//libraries/skiko:skiko_content_module_jar",
@@ -69,40 +82,77 @@ dev_dist_complex_plugin(
 )
 ### auto-generated section `dev intellij.platform.compose.plugin` end
 
+# Each native file goes to `lib/skiko-awt-runtime-all/`, as the build scripts put the files of `skiko-awt-runtime-all`.
+# `//libraries/skiko` keeps the native entries out of its jar. The build scripts sign the files when they build the IDE artifacts.
+[
+    ij_plugin_library_entries(
+        name = "skiko-natives-" + entry,
+        entries = {entry: "lib/skiko-awt-runtime-all/" + entry},
+        jar_name = "skiko-awt-runtime-all.jar",
+        library = "@lib//:libraries-skiko-jetbrains-skiko-awt-runtime-all",
+    )
+    for entry in SKIKO_NATIVE_ENTRIES
+]
+
+# The native files of the target platform. The cross-platform variant has the files of all platforms, as the build scripts give
+# without a target OS.
+SKIKO_FILES = select_for_target_platform(
+    {platform: [":skiko-natives-" + entry for entry in entries] for platform, entries in SKIKO_PLATFORM_NATIVES.items()},
+    default = [":skiko-natives-" + entry for entry in SKIKO_NATIVE_ENTRIES],
+)
+
 ### auto-generated section `build intellij.platform.compose.plugin` start
-jvm_library(
+ij_plugin_module(
     name = "plugin",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.platform.compose.plugin",
+    # manually written attribute
+    non_classpath_data = SKIKO_FILES,
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.compose.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.platform.compose.plugin` end
 
-### auto-generated section `iml intellij.platform.compose.plugin` start
-exports_files(
-    [
-        "intellij.platform.compose.plugin.iml",
-        "resources/META-INF/plugin.xml",
+### auto-generated section `plugin intellij.platform.compose.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin_plugin_module",
+    content_modules = [
+        # do not sort,
+        "//libraries/skiko:skiko_plugin_module",
+        "//libraries/compose-foundation-desktop:compose-foundation-desktop_plugin_module",
+        "//libraries/coil:coil_plugin_module",
+        "//platform/jewel/foundation",
+        "//platform/jewel/ui:ui_plugin_module",
+        "//platform/jewel/ide-laf-bridge",
+        "//platform/compose",
+        "//platform/jewel/markdown/core:core_plugin_module",
+        "//platform/jewel/markdown/ide-laf-bridge-styling",
+        "//platform/jewel/markdown/extensions/autolink:autolink_plugin_module",
+        "//platform/jewel/markdown/extensions/gfm-alerts",
+        "//platform/jewel/markdown/extensions/gfm-tables:gfm-tables_plugin_module",
+        "//platform/jewel/markdown/extensions/gfm-strikethrough:gfm-strikethrough_plugin_module",
+        "//platform/jewel/markdown/extensions/front-matter",
+        "//platform/jewel/markdown/extensions/images",
+        "//platform/compose/markdown",
     ],
+    # manually written attribute
+    platform_specific = True,
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.platform.compose.plugin` end
+
+### auto-generated section `iml intellij.platform.compose.plugin` start
+jps_module(
+    name = "intellij.platform.compose.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.platform.compose.plugin` end

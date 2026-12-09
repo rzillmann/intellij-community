@@ -14,12 +14,14 @@ import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.idea.ActionsBundle;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.ActionPlaces;
+import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.DataSink;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.actionSystem.UiDataProvider;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.WriteIntentReadAction;
 import com.intellij.openapi.options.BackedByPersistentState;
 import com.intellij.openapi.options.NoAutomaticReset;
 import com.intellij.openapi.options.Configurable;
@@ -29,9 +31,12 @@ import com.intellij.openapi.options.SearchableConfigurable;
 import com.intellij.openapi.components.PersistentStateComponent;
 import com.intellij.openapi.options.ex.ConfigurableVisitor;
 import com.intellij.openapi.options.ex.ConfigurableWrapper;
+import com.intellij.openapi.options.ex.FrameProjectConfigurable;
+import com.intellij.openapi.options.ex.FrameProjectsConfigurableGroup;
 import com.intellij.openapi.options.ex.MutableConfigurableGroup;
 import com.intellij.openapi.options.ex.Settings;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.project.ProjectCloseListener;
 import com.intellij.openapi.ui.LoadingDecorator;
 import com.intellij.openapi.ui.Splitter;
 import com.intellij.openapi.util.ActionCallback;
@@ -41,6 +46,7 @@ import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.wm.IdeFocusManager;
+import com.intellij.openapi.wm.ex.ProjectFrameProjectOrderListener;
 import com.intellij.ui.IdeUICustomization;
 import com.intellij.ui.OnePixelSplitter;
 import com.intellij.ui.SearchTextField;
@@ -52,7 +58,9 @@ import com.intellij.ui.navigation.History;
 import com.intellij.ui.navigation.Place;
 import com.intellij.ui.treeStructure.SimpleNode;
 import com.intellij.internal.statistic.collectors.fus.ui.SettingsCounterUsagesCollector;
+import com.intellij.internal.statistic.collectors.fus.ui.SettingsOpeningTracker;
 import com.intellij.util.concurrency.EdtScheduler;
+import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
 import com.intellij.util.xmlb.XmlSerializer;
@@ -70,12 +78,16 @@ import javax.swing.Action;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
+import javax.swing.LayoutFocusTraversalPolicy;
+import javax.swing.SwingUtilities;
 import java.awt.AWTEvent;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
@@ -95,6 +107,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class SettingsEditor extends AbstractEditor implements UiDataProvider, Place.Navigator {
   private static final Logger LOG = Logger.getInstance(SettingsEditor.class);
   static final String SELECTED_CONFIGURABLE = "settings.editor.selected.configurable";
+  /** The page that the tree selects when it has no better page to select. */
+  private static final String DEFAULT_CONFIGURABLE_ID = "preferences.lookFeel";
   private static final String SPLITTER_PROPORTION = "settings.editor.splitter.proportion";
   private static final float SPLITTER_PROPORTION_DEFAULT_VALUE = .2f;
 
@@ -104,7 +118,9 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
   private final SettingsFilter filter;
   private final SettingsTreeView treeView;
   public final ConfigurableEditor editor;
-  private final OnePixelSplitter mySplitter;
+  private final @Nullable OnePixelSplitter mySplitter;
+  private final @NotNull JComponent mySidebar;
+  private final @NotNull JComponent myContent;
   private final SpotlightPainter spotlightPainter;
   private final LoadingDecorator loadingDecorator;
   private final @NotNull ConfigurableEditorBanner myBanner;
@@ -116,6 +132,10 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
   private final @Nullable AnAction myExtraHeaderAction;
   private final Map<Configurable, ConfigurableController> controllers = new HashMap<>();
   private ConfigurableController lastController;
+  /** The tree of a window that configures several projects, or {@code null} for the tree of one project. */
+  private final @Nullable FrameProjectsConfigurableGroup myFrameProjectsGroup;
+  /** The project selector above the header of a project-level page, or {@code null} for the tree of one project. */
+  private final @Nullable SettingsProjectTabs myProjectTabs;
 
   /**
    * Snapshots of backing {@link PersistentStateComponent} states, captured when the window loses focus
@@ -131,6 +151,13 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     }
   };
 
+
+  /**
+   * The opening that created this editor, for the FUS event of the first page, or null when it is logged or not tracked.
+   */
+  private @Nullable SettingsOpeningTracker.Opening myOpening;
+  private boolean myFirstSelectionDone;
+  private @Nullable Runnable myNavigationToRepeat;
 
   private final AbstractAction myResetAllAction = new AbstractAction(UIBundle.message("settings.reset.all.action.name")) {
     @Override
@@ -149,10 +176,30 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
                  @NotNull ISettingsTreeViewFactory factory,
                  @NotNull SpotlightPainterFactory spotlightPainterFactory,
                  @Nullable AnAction extraHeaderAction) {
+    this(parent, project, groups, configurable, filter, useLeaveState, factory, spotlightPainterFactory, extraHeaderAction, false);
+  }
+
+  /**
+   * @param detached {@code true} for the Settings tool window. Then the editor shows nothing itself:
+   *                 the tool window shows {@link #getSidebar()}, and the Settings editor tab shows {@link #getContent()}.
+   */
+  SettingsEditor(@NotNull Disposable parent,
+                 @NotNull Project project,
+                 @NotNull List<? extends ConfigurableGroup> groups,
+                 @Nullable Configurable configurable,
+                 @Nullable String filter,
+                 boolean useLeaveState,
+                 @NotNull ISettingsTreeViewFactory factory,
+                 @NotNull SpotlightPainterFactory spotlightPainterFactory,
+                 @Nullable AnAction extraHeaderAction,
+                 boolean detached) {
     super(parent);
     myProject = project;
+    myOpening = SettingsOpeningTracker.takeOpening(project);
     myUseLeaveState = useLeaveState;
     myExtraHeaderAction = extraHeaderAction;
+    myFrameProjectsGroup = (FrameProjectsConfigurableGroup)ContainerUtil.find(groups, group -> group instanceof FrameProjectsConfigurableGroup);
+    myProjectTabs = myFrameProjectsGroup == null ? null : new SettingsProjectTabs(myFrameProjectsGroup.getProjects(), this);
     properties = PropertiesComponent.getInstance(project);
     settings = new Settings(groups) {
       @Override
@@ -238,12 +285,18 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
           }
         }
         SettingsDialogPerformanceTracker.startPageLoading();
+        // only the first selection ends the opening, a later one is a user navigation
+        SettingsOpeningTracker.Opening opening = myOpening;
+        myOpening = null;
         Promise<? super Object> result = editor.select(configurable);
         result.onSuccess(it -> {
           updateController(configurable);
           //requestFocusToEditor(); // TODO
           loadingDecorator.stopLoading();
           SettingsDialogPerformanceTracker.finishPageReady();
+          if (opening != null) {
+            SettingsOpeningTracker.logOpened(myProject, opening, configurable);
+          }
         });
         return result;
       }
@@ -373,23 +426,34 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     loadingDecorator = new LoadingDecorator(editor, this, 10, true);
     loadingDecorator.setOverlayBackground(LoadingDecorator.OVERLAY_BACKGROUND);
     myBanner = new ConfigurableEditorBanner(editor.getResetAction(), myBreadcrumbs);
-    searchPanel.setBorder(JBUI.Borders.empty(7, 5, 6, 5));
-    search.setBackground(UIUtil.SIDE_PANEL_BACKGROUND);
-    searchPanel.setBackground(UIUtil.SIDE_PANEL_BACKGROUND);
-    JComponent left = new JPanel(new BorderLayout());
+    Color sidebarBackground = detached ? JBUI.CurrentTheme.ToolWindow.background() : UIUtil.SIDE_PANEL_BACKGROUND;
+    searchPanel.setBorder(detached ? JBUI.Borders.empty(4, 8, 6, 8) : JBUI.Borders.empty(7, 5, 6, 5));
+    search.setBackground(sidebarBackground);
+    searchPanel.setBackground(sidebarBackground);
+    JComponent left = detached ? new DetachedPanel() : new JPanel(new BorderLayout());
     left.add(BorderLayout.CENTER, treeView);
-    JPanel right = new JPanel(new BorderLayout());
+    JPanel right = detached ? new DetachedPanel() : new JPanel(new BorderLayout());
     right.add(BorderLayout.CENTER, loadingDecorator.getComponent());
-    mySplitter = new OnePixelSplitter(false, properties.getFloat(SPLITTER_PROPORTION, SPLITTER_PROPORTION_DEFAULT_VALUE));
-    mySplitter.setHonorComponentsMinimumSize(true);
-    mySplitter.setLackOfSpaceStrategy(Splitter.LackOfSpaceStrategy.HONOR_THE_FIRST_MIN_SIZE);
-    mySplitter.setFirstComponent(left);
-
-    mySplitter.setSecondComponent(right);
-    right.add(BorderLayout.NORTH, withHistoryToolbar(myBanner));
+    right.add(BorderLayout.NORTH, withProjectTabs(withHistoryToolbar(myBanner, detached ? right : this)));
     left.add(BorderLayout.NORTH, searchPanel);
-    editor.setPreferredSize(JBUI.size(800, 600));
-    add(BorderLayout.CENTER, mySplitter);
+    mySidebar = left;
+    myContent = right;
+    if (detached) {
+      mySplitter = null;
+      // the editor tab answers a focus search with the focus of this editor, so the search in a page must stop here
+      right.setFocusTraversalPolicyProvider(true);
+      right.setFocusTraversalPolicy(new LayoutFocusTraversalPolicy());
+      search.getTextEditor().getEmptyText().setText(UIBundle.message("settings.tool.window.search.empty.text"));
+    }
+    else {
+      mySplitter = new OnePixelSplitter(false, properties.getFloat(SPLITTER_PROPORTION, SPLITTER_PROPORTION_DEFAULT_VALUE));
+      mySplitter.setHonorComponentsMinimumSize(true);
+      mySplitter.setLackOfSpaceStrategy(Splitter.LackOfSpaceStrategy.HONOR_THE_FIRST_MIN_SIZE);
+      mySplitter.setFirstComponent(left);
+      mySplitter.setSecondComponent(right);
+      editor.setPreferredSize(JBUI.size(800, 600));
+      add(BorderLayout.CENTER, mySplitter);
+    }
 
     spotlightPainter = spotlightPainterFactory.createSpotlightPainter(project, editor, this, (painter) -> {
       Configurable currentConfigurable = this.filter.context.getCurrentConfigurable();
@@ -401,19 +465,24 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
 
     if (configurable == null) {
       String id = properties.getValue(SELECTED_CONFIGURABLE);
-      configurable = ConfigurableVisitor.findById(id != null ? id : "preferences.lookFeel", groups);
-      if (configurable == null) {
-        configurable = ConfigurableVisitor.find(ConfigurableVisitor.ALL, groups);
-      }
+      configurable = findConfigurableOrFirst(id != null ? id : DEFAULT_CONFIGURABLE_ID, groups);
     }
 
-    treeView.select(configurable).onProcessed(it -> this.filter.update(filter));
+    treeView.select(configurable).onProcessed(it -> {
+      this.filter.update(filter);
+      myFirstSelectionDone = true;
+      Runnable navigationToRepeat = myNavigationToRepeat;
+      myNavigationToRepeat = null;
+      if (navigationToRepeat != null && !isDisposed) {
+        navigationToRepeat.run();
+      }
+    });
 
     Disposer.register(this, treeView);
     installSpotlightRemover();
-    //noinspection CodeBlock2Expr
     search.getTextEditor().addActionListener(event -> {
-      treeView.select(this.filter.context.getCurrentConfigurable()).onProcessed(o -> requestFocusToEditor());
+      var selected = treeView.getSelectedConfigurable();
+      treeView.select(selected != null ? selected : this.filter.context.getCurrentConfigurable()).onProcessed(o -> requestFocusToEditor());
     });
 
     for (ConfigurableGroup group : groups) {
@@ -421,6 +490,190 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
         Disposer.register(this, mutable);
         mutable.addListener(createReloadListener(groups));
       }
+    }
+    if (myFrameProjectsGroup != null) {
+      listenToFrameProjects(myFrameProjectsGroup);
+    }
+  }
+
+  /**
+   * Puts the project selector below {@code header}, outside the scrolled page. The selector is hidden until a project-level
+   * page is selected.
+   */
+  private @NotNull JComponent withProjectTabs(@NotNull JComponent header) {
+    if (myProjectTabs == null) {
+      return header;
+    }
+    myProjectTabs.getComponent().setVisible(false);
+    JPanel panel = new JPanel(new BorderLayout());
+    panel.setOpaque(false);
+    panel.add(BorderLayout.NORTH, header);
+    panel.add(BorderLayout.CENTER, myProjectTabs.getComponent());
+    return panel;
+  }
+
+  private void listenToFrameProjects(@NotNull FrameProjectsConfigurableGroup group) {
+    SettingsFrameProjects projects = group.getProjects();
+    projects.addListener(() -> updateController(filter.context.getCurrentConfigurable()), this);
+    ApplicationManager.getApplication().getMessageBus().connect(this).subscribe(ProjectCloseListener.TOPIC, new ProjectCloseListener() {
+      @Override
+      public void projectClosing(@NotNull Project project) {
+        // the window closes with the frame owner, so its tree needs no change for that close
+        if (project != projects.getFrameOwner()) {
+          forgetFrameProject(project);
+        }
+      }
+    });
+    // the selector lists the projects in the order of the frame, and that order can change with the same projects
+    projects.getFrameOwner().getMessageBus().connect(this).subscribe(ProjectFrameProjectOrderListener.TOPIC, projects::reorder);
+    // a project that left the frame while the tree was built sent its close event before this subscription
+    List<Project> frameProjects = SettingsFrameProjects.listProjects(projects.getFrameOwner());
+    for (Project project : projects.getProjects()) {
+      if (!frameProjects.contains(project)) {
+        forgetFrameProject(project);
+      }
+    }
+    SettingsFrameGuestJoins.follow(group, coroutineScope, this, hasNewNodes -> {
+      if (hasNewNodes) {
+        // the tree shows the new nodes. The filter keeps its context, so the modified marks stay
+        treeView.reloadWithSelection(filter.context.getCurrentConfigurable());
+        settings.reload();
+      }
+    });
+  }
+
+  /**
+   * Drops the pages of {@code project} from the tree and {@code project} from the project selector, because {@code project}
+   * closes. A page that no project has then leaves the tree, see {@link FrameProjectsConfigurableGroup#forget}.
+   */
+  void forgetFrameProject(@NotNull Project project) {
+    FrameProjectsConfigurableGroup group = myFrameProjectsGroup;
+    if (group == null || !group.getProjects().getProjects().contains(project)) {
+      return;
+    }
+    // the pages of the project go first, while the project is alive, and then the selection moves to another project
+    Set<Configurable> removed = group.forget(project);
+    group.getProjects().remove(project);
+    if (!removed.isEmpty()) {
+      showTreeWithout(group, removed);
+    }
+    checkFrameProjectPages();
+  }
+
+  /**
+   * Shows the tree again after {@code removed} left it. When the current page left, the tree selects its nearest parent
+   * that is in the tree, or else the default page.
+   */
+  private void showTreeWithout(@NotNull FrameProjectsConfigurableGroup group, @NotNull Set<Configurable> removed) {
+    List<ConfigurableGroup> groups = List.of(group);
+    Configurable current = filter.context.getCurrentConfigurable();
+    Configurable toSelect = current;
+    // the group compaction can replace a parent with its last child, so only the new tree tells which page is left
+    while (toSelect != null && !isInTree(toSelect, groups)) {
+      toSelect = filter.context.getParentConfigurable(toSelect);
+    }
+    if (toSelect == null && current != null) {
+      toSelect = findConfigurableOrFirst(DEFAULT_CONFIGURABLE_ID, groups);
+    }
+    for (Configurable node : removed) {
+      filter.context.fireReset(node);
+      controllers.remove(node);
+      myLeaveState.remove(node);
+      myStateSnapshots.remove(node);
+    }
+    treeView.reloadWithSelection(toSelect);
+    settings.reload();
+  }
+
+  private static boolean isInTree(@NotNull Configurable configurable, @NotNull List<? extends ConfigurableGroup> groups) {
+    return ConfigurableVisitor.find(candidate -> candidate == configurable, groups) != null;
+  }
+
+  /** The page with {@code id}, or the first page of the tree when the tree has no such page. */
+  private static @Nullable Configurable findConfigurableOrFirst(@NotNull String id, @NotNull List<? extends ConfigurableGroup> groups) {
+    Configurable configurable = ConfigurableVisitor.findById(id, groups);
+    return configurable != null ? configurable : ConfigurableVisitor.find(ConfigurableVisitor.ALL, groups);
+  }
+
+  /** The tree of a window that configures several projects, or {@code null} for the tree of one project. */
+  @Nullable FrameProjectsConfigurableGroup getFrameProjectsGroup() {
+    return myFrameProjectsGroup;
+  }
+
+  /**
+   * Applies the changes of the pages of {@code project}, for example before {@code project} closes.
+   * Returns {@code false} when a page rejects its values. Then the tree selects that page, and the page shows the error.
+   */
+  boolean applyFrameProject(@NotNull Project project) {
+    if (myFrameProjectsGroup == null) {
+      return true;
+    }
+    Set<String> modifiedIds = new HashSet<>();
+    for (FrameProjectConfigurable page : myFrameProjectsGroup.modifiedPagesOf(project)) {
+      try {
+        // a click on a Swing button holds no write-intent lock, and some pages apply in a write action
+        WriteIntentReadAction.runThrowable(() -> page.apply(project));
+        modifiedIds.add(page.getId());
+      }
+      catch (ConfigurationException e) {
+        checkFrameProjectPages();
+        Map<Configurable, ConfigurationException> errors = new HashMap<>(filter.context.getErrors());
+        errors.put(page, e);
+        filter.context.fireErrorsChanged(errors, null);
+        treeView.select(page);
+        return false;
+      }
+    }
+    checkFrameProjectPages();
+    if (!modifiedIds.isEmpty()) {
+      ApplicationManager.getApplication().getMessageBus().syncPublisher(SettingsDialogListener.TOPIC).afterApply(this, modifiedIds);
+    }
+    return true;
+  }
+
+  /** Drops the changes of the pages of {@code project}, for example before {@code project} closes. */
+  void cancelFrameProject(@NotNull Project project) {
+    if (myFrameProjectsGroup == null) {
+      return;
+    }
+    for (FrameProjectConfigurable page : myFrameProjectsGroup.modifiedPagesOf(project)) {
+      page.cancel(project);
+      // the reset drops the mark and the error of the page, and the check marks a page with a change of another project again
+      filter.context.fireReset(page);
+      checkModifiedInternal(page);
+    }
+    updateStatus(filter.context.getCurrentConfigurable());
+  }
+
+  /** Checks each page of several projects for changes again, because the pages of one project changed or left. */
+  private void checkFrameProjectPages() {
+    for (Configurable configurable : new ArrayList<>(filter.context.getModified())) {
+      if (configurable instanceof FrameProjectConfigurable) {
+        checkModifiedInternal(configurable);
+      }
+    }
+    updateStatus(filter.context.getCurrentConfigurable());
+  }
+
+  /**
+   * Shows the project selector for a page of several projects, and the page of the shown project in that page.
+   * The selector lists only the projects that have the page, and it hides when no project has the page.
+   */
+  private void updateFrameProject(@Nullable Configurable configurable) {
+    if (myProjectTabs == null) {
+      return;
+    }
+    boolean visible = false;
+    if (configurable instanceof FrameProjectConfigurable frameProject) {
+      frameProject.showSelectedProject();
+      myProjectTabs.show(frameProject);
+      visible = !frameProject.getProjectsWithPage().isEmpty();
+    }
+    JComponent tabs = myProjectTabs.getComponent();
+    if (tabs.isVisible() != visible) {
+      tabs.setVisible(visible);
+      myContent.revalidate();
+      myContent.repaint();
     }
   }
 
@@ -431,11 +684,21 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
   }
 
   boolean isSidebarVisible() {
-    return mySplitter.getFirstComponent().isVisible();
+    return mySidebar.isVisible();
   }
 
   void setSidebarVisible(boolean visible) {
-    mySplitter.getFirstComponent().setVisible(visible);
+    mySidebar.setVisible(visible);
+  }
+
+  /** The search field and the tree. A detached editor gives them to the Settings tool window. */
+  @NotNull JComponent getSidebar() {
+    return mySidebar;
+  }
+
+  /** The banner and the page. A detached editor gives them to the Settings editor tab. */
+  @NotNull JComponent getContent() {
+    return myContent;
   }
 
   @ApiStatus.Internal
@@ -452,6 +715,9 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
   }
 
   void selectWithFilter(@NotNull Configurable configurable, @Nullable String filterText) {
+    if (!myFirstSelectionDone) {
+      myNavigationToRepeat = () -> selectWithFilter(configurable, filterText);
+    }
     filter.update(filterText);
     treeView.refilterAndSelect(configurable);
   }
@@ -509,14 +775,14 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     search.getTextEditor().addFocusListener(spotlightRemover);
   }
 
-  private JComponent withHistoryToolbar(SimpleBanner component) {
+  private JComponent withHistoryToolbar(SimpleBanner component, JComponent targetComponent) {
     DefaultActionGroup group = new DefaultActionGroup();
     group.add(ActionUtil.copyFrom(new BackAction(), "Back"));
     group.add(ActionUtil.copyFrom(new ForwardAction(), "Forward"));
     if (myExtraHeaderAction != null) {
       group.add(myExtraHeaderAction);
     }
-    JComponent toolbar = ActionUtil.createToolbarComponent(this, ActionPlaces.SETTINGS_HISTORY, group, true);
+    JComponent toolbar = ActionUtil.createToolbarComponent(targetComponent, ActionPlaces.SETTINGS_HISTORY, group, true);
     toolbar.setOpaque(false);
     return createHeaderPanel(component, toolbar);
   }
@@ -556,11 +822,31 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     sink.set(History.KEY, myHistory);
     sink.set(Settings.KEY, settings);
     sink.set(SearchTextField.KEY, search);
+    Project shownProject = getShownProject();
+    if (shownProject != null) {
+      sink.set(CommonDataKeys.PROJECT, shownProject);
+    }
+  }
+
+  /**
+   * The project whose settings the editor shows, or {@code null} for the tree of one project.
+   * A page of several projects shows {@link FrameProjectConfigurable#getShownProject}. Every other page shows the selected project.
+   * The window still belongs to its own project. Only the actions over the editor get this project.
+   */
+  @Nullable Project getShownProject() {
+    FrameProjectsConfigurableGroup group = myFrameProjectsGroup;
+    if (group == null) {
+      return null;
+    }
+    Project project = filter.context.getCurrentConfigurable() instanceof FrameProjectConfigurable page
+                      ? page.getShownProject()
+                      : group.getProjects().getSelected();
+    return project.isDisposed() ? null : project;
   }
 
   @Override
   protected void disposeOnce() {
-    if (properties == null || mySplitter == null) return; // if constructor failed
+    if (properties == null || mySplitter == null) return; // if constructor failed, or the editor is detached
     properties.setValue(SPLITTER_PROPORTION, mySplitter.getProportion(), SPLITTER_PROPORTION_DEFAULT_VALUE);
   }
 
@@ -574,7 +860,24 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     return myResetAllAction;
   }
 
-  private void reset() {
+  /**
+   * Gives the value of a table cell that the user still edits to its page. A check for changes that comes before a
+   * question about them needs this call first, or it does not see that value.
+   */
+  void stopFocusedEditing() {
+    Window window = SwingUtilities.getWindowAncestor(myContent);
+    if (window != null) {
+      UIUtil.stopFocusedEditing(window);
+    }
+  }
+
+  /** Checks the current page for changes at once. Without this call, the editor checks a page only after a delay. */
+  public void checkCurrentModified() {
+    checkModified(filter.context.getCurrentConfigurable());
+  }
+
+  /** Drops every change that waits for Apply, and shows the saved values again. */
+  void reset() {
     checkModified(filter.context.getCurrentConfigurable());
     for (Configurable configurable : filter.context.getModified()) {
       filter.context.fireReset(configurable);
@@ -795,6 +1098,18 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     return ConfigurableVisitor.getId(configurable);
   }
 
+  /**
+   * The currently selected {@link Configurable}, if any. {@link OptionsEditorColleague}s are
+   * only notified of selection <i>changes</i> (see {@link OptionsEditorContext#fireSelected}), so
+   * a colleague registered after the initial page was already selected — e.g. a button built
+   * while constructing the button panel, after the tree already made its first selection — needs
+   * this to synchronize with that initial state instead of waiting for the next navigation.
+   */
+  @ApiStatus.Internal
+  public @Nullable Configurable getSelectedConfigurable() {
+    return editor.getConfigurable();
+  }
+
   private void updateController(@Nullable Configurable configurable) {
     Project project = treeView.findConfigurableProject(configurable);
     myBanner.setProjectText(project != null ? getProjectText(project) : null);
@@ -818,6 +1133,7 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
       lastController = controller;
       controller.setBanner(myBanner);
     }
+    updateFrameProject(configurable);
     updateStatus(configurable);
   }
 
@@ -859,5 +1175,17 @@ public final class SettingsEditor extends AbstractEditor implements UiDataProvid
     return project.isDefault() ?
            customization.projectMessage("configurable.default.project.tooltip") :
            customization.projectMessage("configurable.current.project.tooltip");
+  }
+
+  /** A part of a detached editor. It gives the data of the editor to its children, because the editor itself is not shown. */
+  private final class DetachedPanel extends JPanel implements UiDataProvider {
+    private DetachedPanel() {
+      super(new BorderLayout());
+    }
+
+    @Override
+    public void uiDataSnapshot(@NotNull DataSink sink) {
+      SettingsEditor.this.uiDataSnapshot(sink);
+    }
   }
 }

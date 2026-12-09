@@ -70,6 +70,106 @@ class PluginXmlParserTest {
     Assertions.assertThat(module4.requiredIfAvailable).isNull()
   }
 
+  @Test
+  fun `technology elements are parsed in the declaration order`() {
+    val xml = """
+      <idea-plugin>
+        <technology id="rust" name="Rust" description="The Rust language and Cargo" icon="/icons/rust.svg"/>
+        <technology id="go"/>
+        <technology name="Nameless" icon=""/>
+      </idea-plugin>
+    """.trimIndent()
+
+    val technologies = parse(xml).technologies
+
+    Assertions.assertThat(technologies).hasSize(3)
+    val rust = technologies[0]
+    Assertions.assertThat(rust.id).isEqualTo("rust")
+    Assertions.assertThat(rust.name).isEqualTo("Rust")
+    Assertions.assertThat(rust.description).isEqualTo("The Rust language and Cargo")
+    Assertions.assertThat(rust.icon).isEqualTo("/icons/rust.svg")
+    val go = technologies[1]
+    Assertions.assertThat(go.id).isEqualTo("go")
+    Assertions.assertThat(go.name).isNull()
+    Assertions.assertThat(go.description).isNull()
+    Assertions.assertThat(go.icon).isNull()
+    val withoutId = technologies[2]
+    Assertions.assertThat(withoutId.id).isNull()
+    Assertions.assertThat(withoutId.name).isEqualTo("Nameless")
+    Assertions.assertThat(withoutId.icon).isNull()
+  }
+
+  @Test
+  fun `the installPluginIds attribute is split into trimmed ids`() {
+    val xml = """
+      <idea-plugin>
+        <technology id="jvm" installPluginIds="com.a; com.b;"/>
+        <technology id="go" installPluginIds=""/>
+        <technology id="rust"/>
+      </idea-plugin>
+    """.trimIndent()
+
+    val technologies = parse(xml).technologies
+
+    Assertions.assertThat(technologies[0].installPluginIds).containsExactly("com.a", "com.b")
+    Assertions.assertThat(technologies[1].installPluginIds).isEmpty()
+    Assertions.assertThat(technologies[2].installPluginIds).isEmpty()
+  }
+
+  @Test
+  fun `a descriptor without technology elements has no technologies`() {
+    Assertions.assertThat(parse("<idea-plugin><id>test.plugin</id></idea-plugin>").technologies).isEmpty()
+  }
+
+  @Test
+  fun `a technology-neutral element marks the descriptor`() {
+    val xml = """
+      <idea-plugin>
+        <technology-neutral/>
+        <technology id="rust"/>
+      </idea-plugin>
+    """.trimIndent()
+
+    val descriptor = parse(xml)
+
+    Assertions.assertThat(descriptor.isTechnologyNeutral).isTrue()
+    Assertions.assertThat(descriptor.technologies).hasSize(1)
+  }
+
+  @Test
+  fun `a descriptor without a technology-neutral element is not marked`() {
+    Assertions.assertThat(parse("<idea-plugin><technology id=\"rust\"/></idea-plugin>").isTechnologyNeutral).isFalse()
+  }
+
+  @Test
+  fun `workspace elements go to the workspace container`() {
+    val xml = """
+      <idea-plugin>
+        <extensions defaultExtensionNs="com.intellij">
+          <workspaceService serviceImplementation="a.Service"/>
+        </extensions>
+        <workspaceListeners>
+          <listener class="a.Listener" topic="a.Topic"/>
+        </workspaceListeners>
+      </idea-plugin>
+    """.trimIndent()
+
+    val descriptor = parse(xml)
+
+    val workspace = descriptor.workspaceElementsContainer
+    Assertions.assertThat(workspace.services.map { it.serviceImplementation }).containsExactly("a.Service")
+    Assertions.assertThat(workspace.listeners.map { it.listenerClassName to it.topicClassName })
+      .containsExactly("a.Listener" to "a.Topic")
+    Assertions.assertThat(workspace.components).isEmpty()
+    Assertions.assertThat(descriptor.extensions).isEmpty()
+    for (container in listOf(descriptor.appElementsContainer, descriptor.projectElementsContainer, descriptor.moduleElementsContainer)) {
+      Assertions.assertThat(container.services).isEmpty()
+      Assertions.assertThat(container.listeners).isEmpty()
+      Assertions.assertThat(container.extensionPoints).isEmpty()
+      Assertions.assertThat(container.components).isEmpty()
+    }
+  }
+
   private fun parse(xml: String): RawPluginDescriptor {
     return parseBytes(xml.toByteArray())
   }

@@ -5,10 +5,10 @@ import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemsHolder
 import com.jetbrains.python.PyNames
 import com.jetbrains.python.PyPsiBundle
-import com.jetbrains.python.codeInsight.stdlib.PyDataclassNames.Dataclasses
 import com.jetbrains.python.codeInsight.PyDataclassParameters
 import com.jetbrains.python.codeInsight.parseStdOrDataclassTransformDataclassParameters
 import com.jetbrains.python.codeInsight.resolveDataclassFieldParameters
+import com.jetbrains.python.codeInsight.stdlib.PyDataclassNames.Dataclasses
 import com.jetbrains.python.codeInsight.typing.PyTypingTypeProvider
 import com.jetbrains.python.psi.PyCallExpression
 import com.jetbrains.python.psi.PyClass
@@ -104,6 +104,11 @@ open class PyDataclassVisitor(holder: ProblemsHolder?, context: TypeEvalContext)
                       ProblemHighlightType.GENERIC_ERROR)
     }
 
+    processFrozenInheritance(cls, dataclassParameters)
+  }
+
+  /** Reports a class whose explicit `frozen` state differs from one declared elsewhere in its dataclass hierarchy. */
+  protected fun processFrozenInheritance(cls: PyClass, dataclassParameters: PyDataclassParameters) {
     var frozenInHierarchy: Boolean? = null
     for (current in StreamEx.of(cls).append(cls.getAncestorClasses(myTypeEvalContext))) {
       val currentFrozen = parseStdOrDataclassTransformDataclassParameters(current, myTypeEvalContext)?.frozen ?: continue

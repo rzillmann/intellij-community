@@ -6,12 +6,9 @@ package org.jetbrains.intellij.build.impl.moduleRepository
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.platform.buildScripts.runtimeModuleRepository.PluginDistributionEntry
 import com.intellij.platform.buildScripts.runtimeModuleRepository.RuntimeModuleRepositoryException
-import com.intellij.platform.buildScripts.runtimeModuleRepository.RuntimeModuleRepositoryLayout
-import com.intellij.platform.buildScripts.runtimeModuleRepository.RuntimeModuleRepositoryPluginLayout
 import com.intellij.platform.buildScripts.runtimeModuleRepository.generateRuntimeModuleRepository
 import com.intellij.platform.buildScripts.runtimeModuleRepository.removeDataForSuppressedPlugins
 import com.intellij.platform.buildScripts.runtimeModuleRepository.saveRuntimeModuleRepository
-import com.intellij.platform.buildScripts.runtimeModuleRepository.writeRuntimeModuleRepositoryLayout
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.classPath.PluginBuildDescriptor
 import org.jetbrains.intellij.build.classPath.PluginBuildResult
@@ -21,7 +18,6 @@ import org.jetbrains.intellij.build.impl.DistributionBuilderState
 import org.jetbrains.intellij.build.impl.ModuleOutputPatcher
 import org.jetbrains.intellij.build.impl.PlatformLayout
 import org.jetbrains.intellij.build.impl.PluginLayout
-import org.jetbrains.intellij.build.impl.SUPPORTED_DISTRIBUTIONS
 import org.jetbrains.intellij.build.impl.createPlatformLayout
 import org.jetbrains.intellij.build.impl.getOsAndArchSpecificDistDirectory
 import org.jetbrains.intellij.build.impl.getPluginLayoutsByJpsModuleNames
@@ -33,6 +29,7 @@ import org.jetbrains.intellij.build.impl.projectStructureMapping.DistributionFil
 import org.jetbrains.intellij.build.impl.projectStructureMapping.ModuleLibraryFileEntry
 import org.jetbrains.intellij.build.impl.projectStructureMapping.ModuleOutputEntry
 import org.jetbrains.intellij.build.impl.projectStructureMapping.ProjectLibraryEntry
+import org.jetbrains.intellij.build.impl.supportedAndRequestedDistributions
 import org.jetbrains.intellij.build.telemetry.TraceManager
 import org.jetbrains.intellij.build.telemetry.use
 import java.nio.file.Path
@@ -52,7 +49,8 @@ internal fun generateRuntimeModuleRepositoryForDistribution(
 ) {
   val additionalFrontendOnlyPlugins = context.getLayoutOfAdditionalFrontendOnlyPlugins(platformLayout)
 
-  val osSpecificDistPaths = SUPPORTED_DISTRIBUTIONS.associateWith {
+  val distributions = supportedAndRequestedDistributions(context)
+  val osSpecificDistPaths = distributions.associateWith {
     getOsAndArchSpecificDistDirectory(osFamily = it.os, arch = it.arch, libc = it.libcImpl, context = context)
   }
 
@@ -70,7 +68,7 @@ internal fun generateRuntimeModuleRepositoryForDistribution(
     )
   }
   else {
-    SUPPORTED_DISTRIBUTIONS
+    distributions
       .filter { context.shouldBuildDistributionForOS(it.os, it.arch) }
       .forEach { distribution ->
         val targetDirectory = osSpecificDistPaths.getValue(distribution)
@@ -109,7 +107,6 @@ internal fun generateRuntimeModuleRepositoryForDevBuild(
   targetDirectory: Path,
   context: BuildContext,
   platformLayout: PlatformLayout,
-  layoutFile: Path? = null,
 ) {
   val additionalFrontendOnlyPlugins = computeDescriptorsForAdditionalFrontendPlugins(context, platformLayout)
   generateRepositoryForDistribution(
@@ -120,7 +117,6 @@ internal fun generateRuntimeModuleRepositoryForDevBuild(
     platformLayout = platformLayout,
     context = context,
     entryPathRelativizer = { targetDirectory.relativize(it) },
-    layoutFile = layoutFile,
   )
 }
 
@@ -166,7 +162,6 @@ internal fun generateCrossPlatformRepository(
 /**
  * Generates and saves the runtime module repository for a distribution.
  * @param entryPathRelativizer converts an absolute path to a path relative to the distribution root
- * @param layoutFile where to write the [RuntimeModuleRepositoryLayout] of the distribution, or `null` for none
  */
 private fun generateRepositoryForDistribution(
   targetDirectory: Path,
@@ -176,7 +171,6 @@ private fun generateRepositoryForDistribution(
   additionalFrontendOnlyPlugins: List<PluginBuildResult>,
   platformLayout: PlatformLayout,
   entryPathRelativizer: (Path) -> Path?,
-  layoutFile: Path? = null,
 ) {
   val pluginDescriptorModulesForAdditionalFrontendPlugins = additionalFrontendOnlyPlugins.mapTo(HashSet()) { it.mainModule }
   val corePluginDescriptorModuleName = context.productProperties.applicationInfoModule
@@ -193,19 +187,6 @@ private fun generateRepositoryForDistribution(
     val pluginConfigurationModuleToDistributionEntries = (bundledPlugins + additionalFrontendOnlyPlugins)
       .associateByTo(HashMap(), { it.mainModule }, { toPluginDistributionEntries(it.distribution, entryPathRelativizer) })
     pluginConfigurationModuleToDistributionEntries[corePluginDescriptorModuleName] = toPluginDistributionEntries(platformEntries, entryPathRelativizer)
-    if (layoutFile != null) {
-      // The core plugin, the bundled plugins and the additional frontend-only plugins, in this order.
-      val plugins = (listOf(corePluginDescriptorModuleName) + bundledPlugins.map { it.mainModule }).map { module ->
-        RuntimeModuleRepositoryPluginLayout(descriptorModule = module, entries = pluginConfigurationModuleToDistributionEntries.getValue(module))
-      } + additionalFrontendOnlyPlugins.map { plugin ->
-        RuntimeModuleRepositoryPluginLayout(
-          descriptorModule = plugin.mainModule,
-          additionalFrontendOnlyPlugin = true,
-          entries = pluginConfigurationModuleToDistributionEntries.getValue(plugin.mainModule),
-        )
-      }
-      writeRuntimeModuleRepositoryLayout(RuntimeModuleRepositoryLayout(plugins = plugins), layoutFile)
-    }
     generateRuntimeModuleRepository(
       pluginDescriptorsData = pluginDescriptorsData,
       pluginConfigurationModuleToDistributionEntries = pluginConfigurationModuleToDistributionEntries,

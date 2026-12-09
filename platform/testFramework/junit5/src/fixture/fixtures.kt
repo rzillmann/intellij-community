@@ -3,7 +3,6 @@
 
 package com.intellij.testFramework.junit5.fixture
 
-import com.intellij.execution.RunManager
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.openapi.Disposable
@@ -24,7 +23,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileEditor.ex.FileEditorProviderManager
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.FileEditorProviderManagerImpl
 import com.intellij.openapi.module.Module
@@ -38,6 +37,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.io.toCanonicalPath
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.registry.RegistryValue
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -46,10 +46,7 @@ import com.intellij.openapi.vfs.refreshAndFindVirtualFileOrDirectory
 import com.intellij.openapi.vfs.toNioPathOrNull
 import com.intellij.platform.eel.fs.EelFileSystemApi.CreateTemporaryEntryOptions
 import com.intellij.platform.eel.getOrThrow
-import com.intellij.platform.eel.isWindows
-import com.intellij.platform.eel.provider.LocalEelDescriptor
 import com.intellij.platform.eel.provider.asNioPath
-import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.pom.PomManager
 import com.intellij.project.stateStore
@@ -63,12 +60,11 @@ import com.intellij.testFramework.common.runAll
 import com.intellij.testFramework.common.runAllSuspend
 import com.intellij.testFramework.common.testWorkspaceModelLeak
 import com.intellij.testFramework.replaceService
+import com.intellij.ui.EditorNotifications
+import com.intellij.ui.EditorNotificationsImpl
 import com.intellij.ui.docking.DockManager
 import com.intellij.util.application
 import com.intellij.util.io.createDirectories
-import com.intellij.util.io.delete
-import com.intellij.util.system.WindowsFileLocks
-import com.intellij.util.system.WindowsProcessInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -76,7 +72,6 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.NonNls
 import org.jetbrains.annotations.TestOnly
 import java.io.IOException
-import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
@@ -120,27 +115,30 @@ fun tempPathFixture(root: Path? = null, prefix: String = "IJ", subdirName: Strin
     tempDir = tempDir.resolve(subdirName).createDirectory()
   }
   val realTempDir = tempDir.toRealPath()
-  val localWin = realTempDir.getEelDescriptor().run { this is LocalEelDescriptor && osFamily.isWindows }
   initialized(realTempDir) {
     withContext(Dispatchers.IO) {
       //If files were loaded into VFS, there could be pending updates for them: apply them before deleting the files
       ManagingFS.getInstanceOrNull()?.flushPendingUpdates()
-      repeat(DELETE_ATTEMPTS) { attempt ->
-        try {
-          // This method might throw DirectoryNotEmptyException due to races, hence retry
-          realTempDir.delete(recursively = true)
-          return@withContext
-        }
-        catch (e: IOException) {
-          fileLogger.warn("Can't delete $realTempDir", e)
-          // Only the last attempt reports the locks, because each report needs a kernel call per path.
-          if (localWin && e is FileSystemException && attempt == DELETE_ATTEMPTS - 1) {
-            reportWindowsLocks(e.file?.let { file -> Path(file) } ?: realTempDir)
-          }
-          Thread.sleep(100)
+      deleteRecursivelyWithRetries(realTempDir)
+    }
+  }
+}
+
+/**
+ * Creates a temporary directory that is deleted through the VFS, so that no [VirtualFile] of the test stays valid.
+ * [tempPathFixture] deletes the directory only on disk.
+ */
+@TestOnly
+fun vfsDeletedTempPathFixture(): TestFixture<Path> = testFixture("vfsDeletedTempPathFixture") {
+  val path = tempPathFixture().init()
+  initialized(path) {
+    val directory = LocalFileSystem.getInstance().findFileByNioFile(path)
+    if (directory != null) {
+      writeAction {
+        if (directory.isValid) {
+          directory.delete(directory.fileSystem)
         }
       }
-      realTempDir.delete(recursively = true)
     }
   }
 }
@@ -205,7 +203,8 @@ fun projectFixture(
   openProjectTask: OpenProjectTask = OpenProjectTask.build(),
   openAfterCreation: Boolean = false,
   blueprintResourcePath: Path? = null,
-): TestFixture<Project> = testFixture {
+): TestFixture<Project> = testFixture { context ->
+  val testClass = context.extensionContext.testClass.orElse(null)
   // Background service preloading might trigger service loading after a project gets disposed leading to a test failure.
   val path = pathFixture.init()
   blueprintResourcePath?.let {
@@ -235,15 +234,25 @@ fun projectFixture(
   // Keep command-triggered postponed formatting deterministic while full background service preloading is disabled.
   PomManager.getModel(project)
 
-  // Wait until components fully loaded. Otherwise, we might start loading then when a project is already disposed when a test is too fast.
-  RunManager.getInstanceAsync(project)
   initialized(project) {
     runAllSuspend(
-      { testWorkspaceModelLeak(project) },
+      { cancelEditorNotificationJobs(project) },
+      { testWorkspaceModelLeak(project, testClass) },
       { ProjectManagerEx.getInstanceEx().forceCloseProjectAsync(project, save = false) },
       { application.checkEditorsReleased(project) },
     )
   }
+}
+
+/**
+ * Cancels the editor notification jobs of [project], and waits until they end. The project closes after them.
+ * A job keeps its file editors alive. An editor of a disposed module holds the old workspace model snapshot through its inlays.
+ * [testWorkspaceModelLeak] blocks the EDT, so a job that waits for the EDT cannot end during the check.
+ */
+@TestOnly
+private suspend fun cancelEditorNotificationJobs(project: Project) {
+  val editorNotifications = project.serviceIfCreated<EditorNotifications>() as? EditorNotificationsImpl ?: return
+  editorNotifications.cancelUpdateJobs()
 }
 
 @TestOnly
@@ -596,27 +605,6 @@ private fun <T : Any> replacedServiceFixtureInner(
   initialized(service) {
     Disposer.dispose(disposable)
   }
-}
-
-/** The number of times [tempPathFixture] tries to delete its directory before it gives up. */
-private const val DELETE_ATTEMPTS = 10
-
-/**
- * Writes the processes that hold [path] open to the log. Windows only.
- *
- * Windows does not delete a file that a process holds open, so these processes are the reason the delete failed.
- */
-private fun reportWindowsLocks(path: Path) {
-  WindowsFileLocks.processesUsingPath(path).fold(
-    onSuccess = { processes ->
-      for (handle in processes) {
-        // The kernel gives the command line only to a reader with enough rights, so fall back to the JVM view.
-        val info = WindowsProcessInfo.get(handle.pid()).getOrElse { handle.info() }
-        fileLogger.warn("Path $path is locked by $info")
-      }
-    },
-    onFailure = { fileLogger.warn("Can't read the locks of $path", it) },
-  )
 }
 
 private val fileLogger = fileLogger()

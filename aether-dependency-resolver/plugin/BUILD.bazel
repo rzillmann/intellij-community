@@ -1,17 +1,18 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
 
 ### auto-generated section `dev intellij.java.aetherDependencyResolver.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.java.aetherDependencyResolver",
-        "intellij.libraries.maven.resolver.provider",
-        "intellij.libraries.maven.resolver.transport",
-        "intellij.libraries.plexus.utils",
-        "intellij.repository.search.completion",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.java.aetherDependencyResolver": "//aether-dependency-resolver",
+        "intellij.libraries.maven.resolver.provider": "//libraries/maven-resolver-provider",
+        "intellij.libraries.maven.resolver.transport": "//libraries/maven-resolver-transport",
+        "intellij.libraries.plexus.utils": "//libraries/plexus-utils",
+        "intellij.repository.search.completion": "//plugins/repository-search/completion",
+    },
     main_module = "intellij.java.aetherDependencyResolver.plugin",
+    module_labels = {"intellij.java.aetherDependencyResolver.plugin": "//aether-dependency-resolver/plugin"},
 )
 ### auto-generated section `dev intellij.java.aetherDependencyResolver.plugin` end
 
@@ -28,27 +29,14 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-)
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.aetherDependencyResolver.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
+    runtime_deps = ["//platform/backend"],
 )
 ### auto-generated section `build intellij.java.aetherDependencyResolver.plugin` end
 
 ### auto-generated section `iml intellij.java.aetherDependencyResolver.plugin` start
-exports_files(
-    [
-        "intellij.java.aetherDependencyResolver.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.aetherDependencyResolver.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.java.aetherDependencyResolver.plugin` end

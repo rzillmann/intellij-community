@@ -7,23 +7,35 @@ import com.intellij.lang.ExternalLanguageAnnotators
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.ExternalAnnotator
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.UI
 import com.intellij.openapi.application.UiWithModelAccess
+import com.intellij.openapi.application.WriteActionListener
 import com.intellij.openapi.application.backgroundWriteAction
+import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.openapi.fileEditor.FileEditorProviderBean
 import com.intellij.openapi.fileEditor.FileEditorState
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.fileEditor.TextEditorWithPreview
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
+import com.intellij.openapi.fileEditor.impl.text.TextEditorProvider
+import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileTypes.PlainTextLanguage
 import com.intellij.openapi.progress.Cancellation
+import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.UserDataHolderBase
@@ -36,7 +48,9 @@ import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.common.waitUntil
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.junit5.fixture.TestFixture
 import com.intellij.testFramework.junit5.fixture.editorFixture
+import com.intellij.testFramework.junit5.fixture.fileEditorManagerFixture
 import com.intellij.testFramework.junit5.fixture.moduleFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.psiFileFixture
@@ -49,6 +63,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Test
 import java.beans.PropertyChangeListener
 import java.util.concurrent.atomic.AtomicBoolean
@@ -56,7 +71,11 @@ import javax.swing.JComponent
 import javax.swing.JPanel
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
+@Suppress("SuspiciousPackagePrivateAccess")
 @TestApplication
 class DaemonCodeAnalyzerTest {
   private companion object {
@@ -68,9 +87,12 @@ class DaemonCodeAnalyzerTest {
     val nonAwtFile = sourceRoot.virtualFileFixture("NonAwt.txt", "text")
   }
 
-  private val localEditor = file.editorFixture()
+  private val localEditor: TestFixture<Editor> = file.editorFixture()
 
-  private val highlighting = localEditor.highlightingFixture()
+  private val highlighting: TestFixture<DaemonCodeAnalyzer> = localEditor.highlightingFixture()
+
+  private val wrapperProject: TestFixture<Project> = projectFixture()
+  private val wrapperFileEditorManager: TestFixture<FileEditorManagerImpl> = wrapperProject.fileEditorManagerFixture()
 
   @Test
   fun `non-AWT document change does not acquire daemon read lock`(): Unit = timeoutRunBlocking(context = Dispatchers.Default) {
@@ -141,7 +163,7 @@ class DaemonCodeAnalyzerTest {
   @Test
   fun `non-highlightable editor does not restart daemon`(@TestDisposable disposable: Disposable): Unit = timeoutRunBlocking {
     val virtualFile = nonAwtFile.get()
-    FileEditorProvider.EP_FILE_EDITOR_PROVIDER.point.registerExtension(object : FileEditorProvider, DumbAware {
+    FileEditorProviderBean.EP_NAME.point.registerExtension(FileEditorProviderBean(object : FileEditorProvider, DumbAware {
       override fun accept(project: Project, file: VirtualFile): Boolean = file == virtualFile
 
       override fun createEditor(project: Project, file: VirtualFile): FileEditor = NonHighlightableFileEditor(file)
@@ -149,7 +171,7 @@ class DaemonCodeAnalyzerTest {
       override fun getEditorTypeId(): String = "non-highlightable-editor"
 
       override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
-    }, disposable)
+    }), disposable)
 
     val analyzer = assertIs<DaemonCodeAnalyzerImpl>(DaemonCodeAnalyzer.getInstance(project.get()))
     val fileEditorManager = FileEditorManager.getInstance(project.get())
@@ -170,6 +192,76 @@ class DaemonCodeAnalyzerTest {
         EditorHistoryManager.getInstance(project.get()).removeFile(virtualFile)
       }
     }
+  }
+
+  @Test
+  fun `text editor wrapper keeps the highlighting editor on focus gain`(@TestDisposable disposable: Disposable): Unit = timeoutRunBlocking {
+    val virtualFile = LightVirtualFile("wrapped.txt", "text")
+    FileEditorProviderBean.EP_NAME.point.registerExtension(FileEditorProviderBean(object : FileEditorProvider, DumbAware {
+      override fun accept(project: Project, file: VirtualFile): Boolean = file == virtualFile
+
+      override fun createEditor(project: Project, file: VirtualFile): FileEditor {
+        val textEditor = assertIs<TextEditor>(TextEditorProvider.getInstance().createEditor(project, file))
+        return TextEditorWithPreview(textEditor, NonHighlightableFileEditor(file))
+      }
+
+      override fun getEditorTypeId(): String = "wrapped-text-editor"
+
+      override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
+    }), disposable)
+
+    val fileEditorManager = wrapperFileEditorManager.get()
+    val analyzer = assertIs<DaemonCodeAnalyzerImpl>(DaemonCodeAnalyzer.getInstance(wrapperProject.get()))
+    val tracker = EditorTracker.getInstance(wrapperProject.get())
+    val composite = fileEditorManager.openFile(virtualFile, FileEditorOpenRequest.defaults())
+    withContext(Dispatchers.EDT) {
+      try {
+        val wrapper = assertIs<TextEditorWithPreview>(composite.allEditors.single())
+        tracker.setActiveEditorsInTests(emptyList())
+        assertSame(wrapper.textEditor, analyzer.selectedEditors.single())
+
+        tracker.setActiveEditorsInTests(listOf(wrapper.editor))
+        assertSame(wrapper.textEditor, analyzer.selectedEditors.single())
+      }
+      finally {
+        fileEditorManager.closeFile(virtualFile)
+      }
+    }
+  }
+
+  /**
+   * A request of the file status queue waits for the read lock behind a pending background `edtWriteAction`.
+   * The write action needs the EDT, so the EDT must dispatch events while it waits for the queue.
+   */
+  @Test
+  fun `file status queue wait lets a pending edtWriteAction finish`(@TestDisposable disposable: Disposable): Unit = timeoutRunBlocking {
+    highlighting.get() // init DaemonListeners
+    val analyzer = assertIs<DaemonCodeAnalyzerImpl>(DaemonCodeAnalyzer.getInstance(project.get()))
+    val writeBlock = { }
+    val writePending = CompletableDeferred<Unit>()
+    (ApplicationManager.getApplication() as ApplicationEx).addWriteActionListener(object : WriteActionListener {
+      override fun beforeWriteActionStart(action: Class<*>) {
+        if (action == writeBlock.javaClass) writePending.complete(Unit)
+      }
+    }, disposable)
+    val readActionRan = AtomicBoolean(false)
+    withContext(Dispatchers.EDT) {
+      analyzer.myListeners.runAfterUpdateFileStatusQueue {
+        runBlockingMaybeCancellable {
+          // The bound makes a deadlock fail the test instead of a hang of the EDT.
+          withTimeoutOrNull(5.seconds) {
+            writePending.await()
+            readAction { readActionRan.set(true) }
+          }
+        }
+      }
+      launch(Dispatchers.Default) {
+        edtWriteAction(writeBlock)
+      }
+      TestDaemonCodeAnalyzerImpl(project.get()).waitForUpdateFileStatusBackgroundQueueInTests()
+    }
+    assertTrue(writePending.isCompleted, "The edtWriteAction must become pending")
+    assertTrue(readActionRan.get(), "The queue request must get the read lock after the edtWriteAction")
   }
 
   @Test

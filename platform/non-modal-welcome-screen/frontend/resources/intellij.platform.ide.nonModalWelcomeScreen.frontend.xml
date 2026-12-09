@@ -26,10 +26,25 @@
     />
     <virtualFilePreCloseCheck implementation="com.intellij.platform.ide.nonModalWelcomeScreen.frontend.welcomeFiles.WelcomeFilePreCloseCheck"/>
     <projectCloseHandler implementation="com.intellij.platform.ide.nonModalWelcomeScreen.frontend.welcomeFiles.FrontendWelcomeProjectCloseHandler"/>
+    <statusBarWidgetFactory id="WelcomeFileLanguage"
+                            implementation="com.intellij.platform.ide.nonModalWelcomeScreen.frontend.welcomeFiles.WelcomeFileLanguageWidgetFactory"
+                            order="before Position"/>
   </extensions>
 
   <projectListeners>
     <listener class="com.intellij.platform.ide.nonModalWelcomeScreen.frontend.welcomeFiles.WelcomeFilesEditorListener"
               topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
   </projectListeners>
+
+  <actions resource-bundle="messages.ActionsBundle">
+    <action id="WelcomeSaveFileAction" class="com.intellij.platform.ide.nonModalWelcomeScreen.frontend.welcomeFiles.FrontendWelcomeSaveFileAction">
+      <add-to-group group-id="SaveEditorsGroup" anchor="last"/>
+    </action>
+    <action id="WelcomeFileChangeLanguage"
+            class="com.intellij.platform.ide.nonModalWelcomeScreen.frontend.welcomeFiles.FrontendWelcomeChangeLanguageAction"
+            use-shortcut-of="Scratch.ChangeLanguage">
+      <add-to-group group-id="EditorPopupMenu0"/>
+      <add-to-group group-id="SaveEditorsGroup" anchor="after" relative-to-action="SaveDocument"/>
+    </action>
+  </actions>
 </idea-plugin>

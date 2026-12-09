@@ -3,10 +3,11 @@
   <dependencies>
     <module name="intellij.kotlin.base.compilerConfiguration"/>
     <module name="intellij.kotlin.base.facet"/>
-    <module name="intellij.kotlin.base.jps"/>
     <module name="intellij.kotlin.base.plugin"/>
-    <module name="intellij.libraries.kotlinc.kotlin.compiler.common"/>
-    <module name="intellij.libraries.kotlinc.kotlin.jps.common"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.syntax.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.surface"/>
+    <module name="intellij.libraries.kotlinc.kotlin.analysis.api.implementation.cli.options"/>
+    <module name="intellij.kotlin.jps.util.runtime"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.externalSystem"/>
     <module name="intellij.platform.lang"/>

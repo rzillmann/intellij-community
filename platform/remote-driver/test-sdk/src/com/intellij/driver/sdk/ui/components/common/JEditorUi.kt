@@ -3,6 +3,7 @@ package com.intellij.driver.sdk.ui.components.common
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
 import com.intellij.driver.client.impl.DriverCallException
+import com.intellij.driver.model.DriverIllegalStateException
 import com.intellij.driver.model.LockSemantics
 import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
@@ -15,6 +16,7 @@ import com.intellij.driver.sdk.HintRenderer
 import com.intellij.driver.sdk.Inlay
 import com.intellij.driver.sdk.InlineCompletionLineRenderer
 import com.intellij.driver.sdk.ScrollType
+import com.intellij.driver.sdk.WaitForException
 import com.intellij.driver.sdk.getHighlights
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.logicalPosition
@@ -32,23 +34,42 @@ import com.intellij.driver.sdk.ui.components.elements.JTextFieldUI
 import com.intellij.driver.sdk.ui.components.elements.actionButton
 import com.intellij.driver.sdk.ui.components.elements.checkBox
 import com.intellij.driver.sdk.ui.components.elements.textField
+import com.intellij.driver.sdk.ui.getClipboardText
+import com.intellij.driver.sdk.ui.pasteText
+import com.intellij.driver.sdk.ui.printableString
 import com.intellij.driver.sdk.ui.rdTarget
 import com.intellij.driver.sdk.ui.remote.Component
 import com.intellij.driver.sdk.ui.shouldContainText
-import com.intellij.driver.sdk.wait
 import com.intellij.driver.sdk.waitFor
 import com.intellij.driver.sdk.waitNotNull
+import com.intellij.openapi.diagnostic.fileLogger
 import org.intellij.lang.annotations.Language
-import org.jetbrains.annotations.ApiStatus
 import java.awt.Color
 import java.awt.Point
 import java.awt.Rectangle
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 private const val FOLDING_ANCHOR_SEARCH_WIDTH = 40
+private val WHITESPACE = Regex("\\s+")
+
+private fun normalizeWhitespace(text: String): String = text.replace(WHITESPACE, " ")
 
 private fun Driver.scrollType(name: String = "CENTER") = utility(ScrollType::class).valueOf(name)
+
+@Remote("com.intellij.driver.impl.DriverTestApi")
+private interface DriverTestApi {
+  fun setText(editor: Editor, text: String)
+}
+
+/**
+ * Returns `true` if [e] tells that the IDE has no class or no method for the call.
+ * The Driver finds the call target before the call, so the call did not run.
+ */
+private fun isMissingRemoteMethod(e: Exception): Boolean =
+  (e is DriverIllegalStateException && e.cause is ClassNotFoundException) || // no class found
+  (e is DriverCallException && e.cause is IllegalStateException) // no method found
 
 fun Finder.editor(@Language("xpath") xpath: String? = null): JEditorUiComponent {
   return x(xpath ?: "//div[@class='EditorComponentImpl']",
@@ -84,9 +105,53 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
     get() = document.getText()
     set(value) {
       step("Set text '$value'") {
-        driver.withWriteAction {
-          document.setText(value)
+        if (!setTextAsUserInput(value)) {
+          // An older IDE has no DriverTestApi.setText.
+          driver.withWriteAction { document.setText(value) }
         }
+      }
+    }
+
+  /**
+   * Sets [value] through `DriverTestApi.setText`, which also works in a modal dialog.
+   *
+   * @return `false` if the IDE has no `DriverTestApi.setText`.
+   */
+  private fun setTextAsUserInput(value: String): Boolean {
+    try {
+      driver.utility(DriverTestApi::class).setText(editor, value)
+      return true
+    }
+    catch (e: Exception) {
+      if (isMissingRemoteMethod(e)) return false
+      throw e
+    }
+  }
+
+  /**
+   * Pastes [text] through the system clipboard, like [pasteText], and waits until the document grows and contains [text].
+   *
+   * The function pastes once. The check ignores the amount of whitespace, because the editor can indent the pasted lines.
+   * The document must grow, so a short [text] that the document already contains still proves the paste.
+   * So use it only to insert text, not to replace a selection.
+   * When the check fails within [timeout], the function logs the clipboard content and throws an [AssertionError].
+   * Use [pasteText] when the paste can leave the document unchanged, for example in a read-only editor.
+   */
+  fun pasteTextAndCheck(text: String, timeout: Duration = 3.seconds): Unit =
+    step("Paste '${printableString(text)}' and check that the document contains it") {
+      val textBefore = this.text
+      val expected = normalizeWhitespace(text)
+      pasteText(text)
+      try {
+        waitFor("the document grows and contains the pasted text", timeout = timeout, interval = 100.milliseconds) {
+          val textAfter = this.text
+          textAfter.length > textBefore.length && expected in normalizeWhitespace(textAfter)
+        }
+      }
+      catch (e: WaitForException) {
+        val clipboardText = runCatching { driver.getClipboardText() }.getOrElse { "<the clipboard is not readable: $it>" }
+        fileLogger().warn("The paste of '${printableString(text)}' did not reach the document. The clipboard contains '$clipboardText'")
+        throw AssertionError("The document does not contain the pasted text '${printableString(text)}'", e)
       }
     }
 
@@ -96,6 +161,15 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
 
   fun expandAllFoldings() {
     driver.invokeAction("ExpandAllRegions", component = component)
+  }
+
+  /** Starts the rename refactoring of the element at the caret. */
+  fun renameElement() {
+    driver.invokeAction("RenameElement", component = component)
+  }
+
+  fun scrollHorizontally(scrollTo: Int) {
+    interact { editor.getScrollingModel().scrollHorizontally(scrollTo) }
   }
 
   val foldRegions: List<FoldRegion>
@@ -192,6 +266,10 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
   }
 
   fun getCaretLine(): Int = caretPosition.getLine() + 1
+
+  /** The line at [point] of this component, from 1, as [getCaretLine] gives it. */
+  fun getLineAt(point: Point): Int = interact { xyToLogicalPosition(point).getLine() + 1 }
+
   fun getCaretColumn(): Int = caretPosition.getColumn() + 1
 
   fun getMultipleCaretPositions(): List<Pair<Int, Int>> {
@@ -205,8 +283,8 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
     assert(textIndex >= 0) { "Text '$text' not found in editor" }
     val offset = textIndex + text.length / 2
     val point = interact {
-      val p = offsetToVisualPosition(offset)
-      visualPositionToXY(p)
+      val lineTop = visualPositionToXY(offsetToVisualPosition(offset))
+      Point(lineTop.x, lineTop.y + getLineHeight() / 2)
     }
     robot.click(component, point, button, times)
   }
@@ -239,7 +317,7 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
     }
   }
 
-  private fun calculatePositionPoint(line: Int, column: Int): Point {
+  fun calculatePositionPoint(line: Int, column: Int): Point {
     return interact {
       val lowerPoint = editor.logicalPositionToXY(driver.logicalPosition(line - 1, column - 1))
       Point(lowerPoint.getX().toInt(), lowerPoint.getY().toInt() + editor.getLineHeight() / 2)
@@ -261,7 +339,7 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
   }
 
   fun getLineText(line: Int): String = text.lines().getOrElse(line - 1) { "" }
-  
+
   fun <T> interact(block: Editor.() -> T): T {
     return driver.withContext(OnDispatcher.EDT, semantics = LockSemantics.READ_ACTION) {
       block.invoke(editor)
@@ -274,23 +352,6 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
 
   fun invokeQuickFix(highlightInfo: HighlightInfo, name: String) {
     driver.utility(IntentionActionUtils::class).invokeQuickFix(editor, highlightInfo, name)
-  }
-
-  fun invokeAiIntentionAction(intentionActionName: String) {
-    driver.utility(AiTestIntentionUtils::class).invokeAiAssistantIntention(editor, intentionActionName)
-  }
-
-  /**
-   * @see shouldContainText For better readability
-   */
-  @ApiStatus.ScheduledForRemoval
-  @Deprecated("Use shouldContainText instead", ReplaceWith("shouldContainText(expectedText)"))
-  fun containsText(expectedText: String) {
-    step("Verify that editor contains text: $expectedText") {
-      waitFor(errorMessage = { "Editor doesn't contain text: $expectedText" },
-              getter = { text.trimIndent() },
-              checker = { it.contains(expectedText) })
-    }
   }
 
   /**
@@ -345,13 +406,22 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
     val position = driver.logicalPosition(line, column, component.rdTarget)
     val scrollType = driver.scrollType()
     interact { editor.getScrollingModel().scrollTo(position, scrollType) }
-    wait(200.milliseconds) // wait for scroll to finish
+    waitForScrollingToFinish()
   }
 
   fun scrollToCaret() {
     val scrollType = driver.scrollType()
     interact { editor.getScrollingModel().scrollToCaret(scrollType) }
-    wait(200.milliseconds) // wait for scroll to finish
+    waitForScrollingToFinish()
+  }
+
+  private fun waitForScrollingToFinish() {
+    waitFor("the editor stops scrolling", timeout = 10.seconds, interval = 50.milliseconds) {
+      interact {
+        val scrollingModel = editor.getScrollingModel()
+        scrollingModel.getVisibleArea() == scrollingModel.getVisibleAreaOnScrollingFinished()
+      }
+    }
   }
 
   data class TextAttributes(val startOffset: Int, val endOffset: Int, val effectType: EffectTypeValues, val effectColor: Color?)
@@ -375,11 +445,6 @@ open class JEditorUiComponent(data: ComponentData) : UiComponent(data) {
 interface IntentionActionUtils {
   fun invokeIntentionAction(editor: Editor, intentionActionName: String)
   fun invokeQuickFix(editor: Editor, highlightInfo: HighlightInfo, name: String)
-}
-
-@Remote("com.intellij.ml.llm.codeGeneration.testGeneration.TestIntentionUtils", plugin = "com.intellij.ml.llm/intellij.ml.llm.core")
-interface AiTestIntentionUtils {
-  fun invokeAiAssistantIntention(editor: Editor, intentionName: String)
 }
 
 @Remote("com.intellij.openapi.editor.impl.EditorComponentImpl")
@@ -541,7 +606,7 @@ enum class GutterIcon(val path: String) {
   NEXT_STATEMENT("expui/debugger/nextStatement.svg"),
   GOTO("icons/expui/assocFile@14x14.svg"),
   IMPLEMENT("expui/gutter/implementingMethod.svg"),
-  CONSTEXPR_DEBUG("resharper/RunMarkers/DebugThis.svg")
+  CONSTEXPR_DEBUG("resharper/RunMarkers/CTDebugThis.svg")
 }
 
 data class GutterState(

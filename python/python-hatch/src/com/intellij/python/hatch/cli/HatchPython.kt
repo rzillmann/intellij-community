@@ -5,6 +5,7 @@ import com.intellij.openapi.util.io.NioFiles
 import com.intellij.platform.eel.provider.utils.EelProcessExecutionResultInfo
 import com.intellij.platform.eel.provider.utils.stderrString
 import com.intellij.platform.eel.provider.utils.stdoutString
+import com.intellij.python.community.execService.asFailure
 import com.intellij.python.hatch.cli.HatchPython.PythonInstallResponse.AbortReason
 import com.intellij.python.pytools.backend.runtime.PyToolRuntime
 import com.intellij.python.pytools.backend.runtime.cliArg
@@ -31,19 +32,20 @@ class HatchPython<P : PathHolder>(runtime: PyToolRuntime) : HatchCommand<P>("pyt
    * @param dir The directory in which distributions reside
    */
   suspend fun find(name: String, parent: Boolean? = null, dir: String? = null): PyResult<Path?> {
-    val arguments = cliArgs(
-      cliArg("--parent".takeIf { parent == true }),
-      cliOption("--dir", dir),
-      cliArg(name),
-    )
+    val arguments = cliArgs {
+      if (parent == true) add(cliArg("--parent"))
+      dir?.let { add(cliOption("--dir", it)) }
+      add(cliArg(name))
+    }
 
     return executeAndHandleErrors("find", *arguments) { output ->
       when {
         output.exitCode == 1 && output.stderrString.contains("Distribution not installed: $name") -> Result.success(null)
-        output.exitCode != 0 -> Result.failure(null)
+        output.exitCode != 0 -> output.asFailure()
         else -> {
           val path = NioFiles.toPath(output.stdoutString.trim())
-          path?.let { Result.success(it) } ?: Result.failure(null)
+          // TODO: Add message that path is wrong with map error
+          path?.let { Result.success(it) } ?: output.asFailure()
         }
       }
     }
@@ -138,12 +140,12 @@ class HatchPython<P : PathHolder>(runtime: PyToolRuntime) : HatchCommand<P>("pyt
     update: Boolean? = null,
     dir: String? = null,
   ): PyResult<PythonInstallResponse> {
-    val arguments = cliArgs(
-      cliArg("--update".takeIf { update == true }),
-      cliArg("--private".takeIf { private == true }),
-      cliOption("--dir", dir),
-      names.asList(),
-    )
+    val arguments = cliArgs {
+      if (update == true) add(cliArg("--update"))
+      if (private == true) add(cliArg("--private"))
+      dir?.let { add(cliOption("--dir", it)) }
+      add(names.asList())
+    }
     return executeAndHandleErrors("install", *arguments) { output ->
       Result.success(parsePythonInstallCommandOutput(output))
     }
@@ -158,10 +160,10 @@ class HatchPython<P : PathHolder>(runtime: PyToolRuntime) : HatchCommand<P>("pyt
    * @param dir The directory in which distributions reside
    */
   suspend fun remove(vararg names: String = ALL_NAMES, dir: String? = null): PyResult<PythonRemoveResponse> {
-    val arguments = cliArgs(
-      cliOption("--dir", dir),
-      names.asList(),
-    )
+    val arguments = cliArgs {
+      dir?.let { add(cliOption("--dir", it)) }
+      add(names.asList())
+    }
     return executeAndHandleErrors("remove", *arguments) { processOutput ->
       val output = processOutput.stderrString
       val notInstalledRegex = Regex("""^Distribution is not installed: (.*)$""", RegexOption.MULTILINE)
@@ -199,10 +201,10 @@ class HatchPython<P : PathHolder>(runtime: PyToolRuntime) : HatchCommand<P>("pyt
 
     val expectedOutput = """^(?:\s*Installed\s*\n$tableRegex)?\s*Available\s*\n$tableRegex$""".toRegex(RegexOption.MULTILINE)
 
-    val arguments = cliArgs(
-      cliArg("--ascii"),
-      cliOption("--dir", dir),
-    )
+    val arguments = cliArgs {
+      add(cliArg("--ascii"))
+      dir?.let { add(cliOption("--dir", it)) }
+    }
     return executeAndMatch("show", *arguments, expectedOutput = expectedOutput) { matchResult ->
       matchResult.destructured.let { (installedTable, availableTable) ->
         ShowResponse(
@@ -222,10 +224,10 @@ class HatchPython<P : PathHolder>(runtime: PyToolRuntime) : HatchCommand<P>("pyt
    * @param dir The directory in which distributions reside
    */
   suspend fun update(vararg names: String = ALL_NAMES, dir: String? = null): PyResult<PythonInstallResponse> {
-    val arguments = cliArgs(
-      cliOption("--dir", dir),
-      names.asList(),
-    )
+    val arguments = cliArgs {
+      dir?.let { add(cliOption("--dir", it)) }
+      add(names.asList())
+    }
     return executeAndHandleErrors("update", *arguments) { output ->
       Result.success(parsePythonInstallCommandOutput(output))
     }

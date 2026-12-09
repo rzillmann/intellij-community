@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-jbr-jbr-api"],
     runtime_deps = ["@lib//:libraries-jbr-jbr-api"],
 )
-
-jvm_library(
-    name = "jbr_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.jbr",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-jbr-jbr-api"],
-    runtime_deps = [":jbr"],
-)
 ### auto-generated section `build intellij.libraries.jbr` end
 
 ### auto-generated section `iml intellij.libraries.jbr` start
-exports_files(
-    [
-        "intellij.libraries.jbr.iml",
-        "resources/intellij.libraries.jbr.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.jbr",
+    descriptors = ["resources/intellij.libraries.jbr.xml"],
+    target = "jbr",
 )
 ### auto-generated section `iml intellij.libraries.jbr` end

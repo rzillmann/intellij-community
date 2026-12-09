@@ -15,33 +15,30 @@
  */
 package com.siyeh.ig.controlflow;
 
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.intellij.util.ArrayUtilRt;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
+import static com.siyeh.ig.LightJavaInspectionFixture.INSPECTION_GADGETS_TEST_DATA_PATH;
 
 /**
  * @author Bas Leijdekkers
  */
-public class LoopConditionNotUpdatedInsideLoopInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class LoopConditionNotUpdatedInsideLoopInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_9_ANNOTATED);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new LoopConditionNotUpdatedInsideLoopInspection(), ArrayUtilRt.EMPTY_STRING_ARRAY,
+      INSPECTION_GADGETS_TEST_DATA_PATH + "com/siyeh/igtest/controlflow/loop_condition_not_updated");
 
+  @Test
   public void testLoopConditionNotUpdatedInsideLoop() {
-    doTest();
-  }
-
-  @Override
-  protected LocalInspectionTool getInspection() {
-    return new LoopConditionNotUpdatedInsideLoopInspection();
-  }
-
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_9_ANNOTATED;
-  }
-
-  @Override
-  protected String getBasePath() {
-    return "/java/java-tests/testData/ig/com/siyeh/igtest/controlflow/loop_condition_not_updated";
+    inspectionFixture.get().doTest();
   }
 }

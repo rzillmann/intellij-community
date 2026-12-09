@@ -1,5 +1,7 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
 jps_test(
     name = "vcs-git-featuresTrainer-tests_test",
@@ -8,6 +10,10 @@ jps_test(
     runtime_deps = [":vcs-git-featuresTrainer-tests_test_lib"],
 )
 ### skip generation section `test intellij.vcs.git.featuresTrainer.tests`
+
+### auto-generated section `dev intellij.vcs.git.featuresTrainer` start
+content_module_jar(module = ":vcs-git-featuresTrainer")
+### auto-generated section `dev intellij.vcs.git.featuresTrainer` end
 
 ### auto-generated section `build intellij.vcs.git.featuresTrainer` start
 jvm_library(
@@ -26,10 +32,14 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//libraries/git-learning-project",
+        "//plugins/git4idea:vcs-git",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/git-learning-project",
         "//plugins/ide-features-trainer:featuresTrainer",
         "//platform/analysis-api:analysis",
         "//platform/core-api:core",
@@ -46,7 +56,6 @@ jvm_library(
         "//platform/vcs-api:vcs",
         "//platform/vcs-log/impl",
         "//platform/vcs-log/api:vcs-log",
-        "//plugins/git4idea:vcs-git",
         "//plugins/git4idea/backend",
         "//plugins/git4idea/shared",
         "//platform/lang-impl",
@@ -54,71 +63,20 @@ jvm_library(
         "//platform/dvcs-impl/shared",
         "//platform/vcs-impl/shared",
         "//platform/util:util-ui",
-    ],
-)
-
-jvm_library(
-    name = "vcs-git-featuresTrainer_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.vcs.git.featuresTrainer",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":vcs-git-featuresTrainer",
-        "//libraries/git-learning-project:git-learning-project_test_lib",
-        "//plugins/ide-features-trainer:featuresTrainer_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/dvcs-impl:vcs-dvcs-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/diff-impl:diff-impl_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/vcs-impl:vcs-impl_test_lib",
-        "//platform/vcs-api:vcs_test_lib",
-        "//platform/vcs-log/impl:impl_test_lib",
-        "//platform/vcs-log/api:vcs-log_test_lib",
-        "//plugins/git4idea:vcs-git_test_lib",
-        "//plugins/git4idea/backend:backend_test_lib",
-        "//plugins/git4idea/shared:shared_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/dvcs-impl/shared:shared_test_lib",
-        "//platform/vcs-impl/shared:shared_test_lib",
-        "//platform/util:util-ui_test_lib",
+        "//platform/vcs-log/impl/shared",
     ],
 )
 ### auto-generated section `build intellij.vcs.git.featuresTrainer` end
 
 ### auto-generated section `iml intellij.vcs.git.featuresTrainer` start
-exports_files(
-    [
-        "intellij.vcs.git.featuresTrainer.iml",
-        "resources/intellij.vcs.git.featuresTrainer.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.vcs.git.featuresTrainer",
+    descriptors = ["resources/intellij.vcs.git.featuresTrainer.xml"],
+    target = "vcs-git-featuresTrainer",
 )
 ### auto-generated section `iml intellij.vcs.git.featuresTrainer` end
 
 ### auto-generated section `build intellij.vcs.git.featuresTrainer.tests` start
-jvm_library(
-    name = "vcs-git-featuresTrainer-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.vcs.git.featuresTrainer.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "vcs-git-featuresTrainer-tests_test_lib",
     testonly = True,
@@ -130,75 +88,26 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//plugins/git-features-trainer:vcs-git-featuresTrainer",
-        "//plugins/git-features-trainer:vcs-git-featuresTrainer_test_lib",
-    ],
+    module_name = "intellij.vcs.git.featuresTrainer.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":vcs-git-featuresTrainer-tests",
-        "//platform/platform-impl:ide-impl_test_lib",
-    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/git-learning-project",
-        "//libraries/git-learning-project:git-learning-project_test_lib",
         "//plugins/ide-features-trainer:featuresTrainer",
-        "//plugins/ide-features-trainer:featuresTrainer_test_lib",
-        "//platform/analysis-api:analysis",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-impl:ide-impl",
-        "//platform/core-impl",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/dvcs-impl:vcs-dvcs-impl",
-        "//platform/dvcs-impl:vcs-dvcs-impl_test_lib",
-        "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/diff-impl",
-        "//platform/diff-impl:diff-impl_test_lib",
-        "//platform/code-style-api:codeStyle",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/vcs-impl",
-        "//platform/vcs-impl:vcs-impl_test_lib",
-        "//platform/vcs-api:vcs",
-        "//platform/vcs-api:vcs_test_lib",
-        "//platform/vcs-log/impl",
-        "//platform/vcs-log/impl:impl_test_lib",
-        "//platform/vcs-log/api:vcs-log",
-        "//platform/vcs-log/api:vcs-log_test_lib",
-        "//plugins/git4idea/backend",
-        "//plugins/git4idea/backend:backend_test_lib",
-        "//plugins/git4idea/shared",
-        "//plugins/git4idea/shared:shared_test_lib",
-        "//platform/lang-impl",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
-        "//platform/dvcs-impl/shared",
-        "//platform/dvcs-impl/shared:shared_test_lib",
-        "//platform/vcs-impl/shared",
-        "//platform/vcs-impl/shared:shared_test_lib",
-        "//plugins/ide-features-trainer:featuresTrainer-tests",
+        "//plugins/git-features-trainer:vcs-git-featuresTrainer",
         "//plugins/ide-features-trainer:featuresTrainer-tests_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//platform/testFramework/junit5",
+        "//libraries/junit6",
+        "//plugins/ide-features-trainer/testFramework",
+        "//platform/scratch/plugin",
     ],
 )
 ### auto-generated section `build intellij.vcs.git.featuresTrainer.tests` end
 
 ### auto-generated section `iml intellij.vcs.git.featuresTrainer.tests` start
-exports_files(
-    [
-        "intellij.vcs.git.featuresTrainer.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.vcs.git.featuresTrainer.tests",
+    resources = False,
+    target = "vcs-git-featuresTrainer-tests_test_lib",
 )
 ### auto-generated section `iml intellij.vcs.git.featuresTrainer.tests` end

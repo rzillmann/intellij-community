@@ -47,6 +47,7 @@ import com.intellij.openapi.wm.ToolWindowId
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.platform.CommandLineProjectOpenProcessor
+import com.intellij.platform.ExternalFileTargetProjectProvider
 import com.intellij.platform.FolderProjectOpenProcessor
 import com.intellij.platform.PlatformProjectOpenProcessor
 import com.intellij.platform.PlatformProjectOpenProcessor.Companion.createOptionsToOpenDotIdeaOrCreateNewIfNotExists
@@ -215,7 +216,7 @@ object ProjectUtil {
 
   private suspend fun doOpenOrImportAsync(file: Path, options: OpenProjectTask): Project? {
     if (!options.forceOpenInNewFrame) {
-      findAndFocusExistingProjectForPath(file)?.let {
+      findAndFocusExistingProjectAsync(file)?.let {
         LOG.info("Reusing already opened project $file")
         return it
       }
@@ -272,6 +273,7 @@ object ProjectUtil {
             val childPath = child.toString()
             if (childPath.endsWith(ProjectFileType.DOT_DEFAULT_EXTENSION)) {
               LOG.info("Opening a project with IPR lookup at child path $childPath")
+              findAndFocusExistingProjectAsync(child)?.let { return it }
               val newOptions = options.copy(
                 projectRootDir = file,
                 isNewProject = false,
@@ -453,10 +455,24 @@ object ProjectUtil {
 
   fun findProject(file: Path): Project? = getOpenProjects().firstOrNull { isSameProject(file, it) }
 
+  /** Brings the window of the open project of [file] to the front, and tells each [AlreadyOpenProjectListener]. */
   @JvmStatic
   fun findAndFocusExistingProjectForPath(file: Path): Project? {
     val project = findProject(file) ?: return null
     focusProjectWindow(project = project)
+    ApplicationManager.getApplication().messageBus.syncPublisher(AlreadyOpenProjectListener.TOPIC).openRequested(project)
+    return project
+  }
+
+  /**
+   * Brings the window of the open project of [file] to the front, and tells each [AlreadyOpenProjectListener].
+   * The search and the listeners run in the coroutine context of the caller. The window comes to the front on the EDT.
+   */
+  @Internal
+  suspend fun findAndFocusExistingProjectAsync(file: Path): Project? {
+    val project = findProject(file) ?: return null
+    withContext(Dispatchers.EDT) { focusProjectWindow(project = project) }
+    ApplicationManager.getApplication().messageBus.syncPublisher(AlreadyOpenProjectListener.TOPIC).openRequested(project)
     return project
   }
 
@@ -468,19 +484,22 @@ object ProjectUtil {
    */
   @JvmOverloads
   fun confirmOpenOrAttachProject(project: Project? = null, computed: ProjectAttachProcessor? = null): Int {
+    return confirmOpenOrAttachProject(project, computed, question = null)
+  }
+
+  /**
+   * Asks the question of [confirmOpenOrAttachProject] with the texts of [question], see [OpenProjectTask.windowQuestion].
+   * Without [question], the question has the texts of the platform.
+   */
+  internal fun confirmOpenOrAttachProject(project: Project?, computed: ProjectAttachProcessor?, question: OpenProjectWindowQuestion?): Int {
     var mode = GeneralSettings.getInstance().confirmOpenNewProject
     if (mode == GeneralSettings.OPEN_PROJECT_ASK) {
       if (ApplicationManager.getApplication().isUnitTestMode) return GeneralSettings.OPEN_PROJECT_NEW_WINDOW
       val processor = computed ?: ProjectAttachProcessor.getProcessor(project, null, null)
-      val message = if (processor == null) {
-        IdeBundle.message("prompt.open.project")
-      }
-      else {
-        project?.let { processor.getDescription(it) } ?: IdeBundle.message("prompt.open.project.or.attach")
-      }
+      val texts = windowQuestionTexts(project, processor, question)
       val exitCode = Messages.showDialog(
-        message,
-        IdeBundle.message("prompt.open.project.or.attach.title"), listOfNotNull(
+        texts.message,
+        texts.title, listOfNotNull(
           IdeBundle.message("prompt.open.project.or.attach.button.this.window"),
           IdeBundle.message("prompt.open.project.or.attach.button.new.window"),
           if (processor == null) null else project?.let { processor.getActionText(it) } ?: IdeBundle.message("prompt.open.project.or.attach.button.attach"),
@@ -491,10 +510,27 @@ object ProjectUtil {
         ProjectNewWindowDoNotAskOption())
       mode = if (exitCode == 0) GeneralSettings.OPEN_PROJECT_SAME_WINDOW else if (exitCode == 1) GeneralSettings.OPEN_PROJECT_NEW_WINDOW else if (exitCode == 2 && processor != null) GeneralSettings.OPEN_PROJECT_SAME_WINDOW_ATTACH else -1
       if (mode != -1) {
-        LifecycleUsageTriggerCollector.onProjectFrameSelected(mode)
+        LifecycleUsageTriggerCollector.onProjectFrameSelected(project, mode)
       }
     }
     return mode
+  }
+
+  /**
+   * The title and the message of the question about the window: the texts of [question], else the texts of the platform.
+   * The platform message names the attach when [processor] offers one for [project].
+   */
+  @Internal
+  @VisibleForTesting
+  fun windowQuestionTexts(project: Project?, processor: ProjectAttachProcessor?, question: OpenProjectWindowQuestion?): OpenProjectWindowQuestion {
+    if (question != null) return question
+    val message = if (processor == null) {
+      IdeBundle.message("prompt.open.project")
+    }
+    else {
+      project?.let { processor.getDescription(it) } ?: IdeBundle.message("prompt.open.project.or.attach")
+    }
+    return OpenProjectWindowQuestion(IdeBundle.message("prompt.open.project.or.attach.title"), message)
   }
 
   @JvmStatic
@@ -590,16 +626,15 @@ object ProjectUtil {
   @JvmStatic
   @Suppress("IO_FILE_USAGE")
   fun getUserHomeProjectDir(): String {
-    val productName = if (PlatformUtils.isCLion() || PlatformUtils.isAppCode() || PlatformUtils.isDataGrip() || PlatformUtils.isMPS()) {
-      ApplicationNamesInfo.getInstance().productName
-    }
-    else {
-      ApplicationNamesInfo.getInstance().lowercaseProductName
-    }
-    return SystemProperties.getUserHome().replace('/', java.io.File.separatorChar) + java.io.File.separator + productName + "Projects"
+    val directoryName = ApplicationNamesInfo.getInstance().defaultProjectDirectoryName
+    return SystemProperties.getUserHome().replace('/', java.io.File.separatorChar) + java.io.File.separator + directoryName
   }
 
   suspend fun openOrImportFilesAsync(list: List<Path>, location: String, projectToClose: Project? = null): Project? {
+    if (list.size > 1) {
+      MultipleFileOpener.openExternalFiles(list, projectToClose, forceOpenInNewFrame = true)?.let { return it.project }
+    }
+
     for (file in list) {
       FUSProjectHotStartUpMeasurer.withProjectContextElement(file) {
         openOrImportAsync(file = file, options = OpenProjectTask {
@@ -618,7 +653,9 @@ object ProjectUtil {
       }
 
       LOG.debug { "$location: open file $file" }
-      if (projectToClose == null) {
+      // a provider can name the project of the file, and it can open one when no project is open
+      val targetProject = ExternalFileTargetProjectProvider.findTargetProject(file) ?: projectToClose
+      if (targetProject == null) {
         val openedProject = FUSProjectHotStartUpMeasurer.withProjectContextElement(file) {
           CommandLineProjectOpenProcessor.openProjectAndFile(file = file, tempProject = false)
         }
@@ -635,9 +672,9 @@ object ProjectUtil {
         val virtualFile = StandardFileSystems.local().refreshAndFindFileByPath(FileUtilRt.toSystemIndependentName(file.toString()))
         if (virtualFile != null && virtualFile.isValid) {
           TrustedFiles.markExternallyOpened(virtualFile)
-          OpenFileAction.openFileAsync(virtualFile, projectToClose)
+          OpenFileAction.openFileAsync(virtualFile, targetProject)
         }
-        result = projectToClose
+        result = targetProject
       }
     }
     return result
@@ -678,7 +715,7 @@ object ProjectUtil {
   }
 
   @JvmStatic
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun openOrCreateProject(name: String, file: Path): Project? = runWithModalProgressBlocking(ModalTaskOwner.guess(), "") {
     openOrCreateProjectInner(name, file)
   }
@@ -774,7 +811,7 @@ object ProjectUtil {
     if (existingFile != null) {
       for (p in projectManager.openProjects) {
         if (isSameProject(existingFile, p)) {
-          focusProjectWindow(project = p, stealFocusIfAppInactive = false)
+          withContext(Dispatchers.EDT) { focusProjectWindow(project = p, stealFocusIfAppInactive = false) }
           return p
         }
       }

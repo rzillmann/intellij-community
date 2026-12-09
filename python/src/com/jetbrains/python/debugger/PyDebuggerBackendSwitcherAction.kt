@@ -1,6 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.jetbrains.python.debugger
 
+import com.intellij.execution.ProgramRunnerUtil
+import com.intellij.python.pyproject.model.evolution.findMainEvoPyProjectIfReady
+import com.intellij.python.sdk.backend.PythonInterpreter
+import com.intellij.python.sdk.backend.isOnTarget
+import com.intellij.execution.RunManager
+import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.actions.ReportFeedbackService
@@ -13,53 +19,46 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.ExecutionDataKeys
+import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
+import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.ex.ComboBoxAction
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.progress.runBlockingCancellable
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.ui.MessageDialogBuilder
+import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.installAndEnable
+import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.wm.IdeFrame
 import com.intellij.openapi.wm.ToolWindowId
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.wm.impl.content.ToolWindowContentUi
-import com.intellij.toolWindow.InternalDecoratorImpl
-import com.intellij.execution.ProgramRunnerUtil
-import com.intellij.execution.RunManager
-import com.intellij.execution.executors.DefaultDebugExecutor
-import com.intellij.openapi.actionSystem.ExecutionDataKeys
-import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
-import com.intellij.openapi.actionSystem.Presentation
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.module.ModuleManager
-import com.intellij.openapi.progress.runBlockingCancellable
-import com.intellij.openapi.project.DumbAware
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.ProjectManager
-import com.intellij.openapi.util.NlsSafe
-import com.intellij.openapi.roots.ProjectRootManager
-import com.intellij.openapi.ui.MessageDialogBuilder
-import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.installAndEnable
-import com.jetbrains.python.PyBundle
-import com.jetbrains.python.run.AbstractPythonRunConfiguration
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
-import com.intellij.ui.ColorUtil
-import com.intellij.util.ui.JBUI
-import com.jetbrains.python.sdk.findPythonSdk
-import kotlinx.coroutines.launch
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.platform.debugger.impl.ui.XDebuggerEntityConverter
 import com.intellij.platform.ide.productMode.IdeProductMode
+import com.intellij.python.pyproject.model.evolution.evoPyProjects
+import com.intellij.toolWindow.InternalDecoratorImpl
+import com.intellij.ui.ColorUtil
+import com.intellij.util.ui.JBUI
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebugSessionListener
 import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.impl.ui.DebuggerUIUtil
+import com.jetbrains.python.PyBundle
 import com.jetbrains.python.icons.PythonIcons
+import com.jetbrains.python.run.AbstractPythonRunConfiguration
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import javax.swing.JComponent
 import javax.swing.SwingUtilities
 
@@ -119,7 +118,7 @@ internal class PyDebuggerBackendSwitcherAction : ComboBoxAction(), DumbAware {
     e.presentation.isEnabledAndVisible = true
 
     val storedBackend = PyDebuggerOptionsProvider.getInstance(project).selectedBackend
-    val availableBackends = getAvailableBackends(e)
+    val availableBackends = getHandlersAvailableBackends(e)
     val effectiveBackend = if (availableBackends != null) resolveEffectiveBackend(storedBackend, availableBackends)
     else resolveEffectiveBackend(storedBackend, isDebugpyAvailableInProject(project))
 
@@ -164,7 +163,7 @@ internal class PyDebuggerBackendSwitcherAction : ComboBoxAction(), DumbAware {
     override fun update(e: AnActionEvent) {
       val project = e.project ?: return
       val storedBackend = PyDebuggerOptionsProvider.getInstance(project).selectedBackend
-      val availableBackends = getAvailableBackends(e)
+      val availableBackends = getHandlersAvailableBackends(e)
       val pydevdAvailable = availableBackends?.contains(PyDebuggerBackend.PYDEVD) != false
       val debugpyAvailable = availableBackends?.contains(PyDebuggerBackend.DEBUGPY) ?: isDebugpyAvailableInProject(project)
       val effectiveBackend = if (availableBackends != null) resolveEffectiveBackend(storedBackend, availableBackends)
@@ -189,7 +188,7 @@ internal class PyDebuggerBackendSwitcherAction : ComboBoxAction(), DumbAware {
     }
 
     override fun actionPerformed(e: AnActionEvent) {
-      val availableBackends = getAvailableBackends(e)
+      val availableBackends = getHandlersAvailableBackends(e)
       if (availableBackends != null && (backend !in availableBackends || availableBackends.size == 1)) return
       if (backend == PyDebuggerBackend.DEBUGPY && !isPythonDapPluginInstalledAndEnabled()) return
       e.project?.let { switchBackend(it, backend) }
@@ -259,8 +258,14 @@ internal class PyDebuggerBackendSwitcherAction : ComboBoxAction(), DumbAware {
 
 }
 
-private fun getAvailableBackends(e: AnActionEvent): Set<PyDebuggerBackend>? =
-  PyDebuggerBackendSwitchHandler.EP_NAME.computeSafeIfAny { it.getAvailableBackends(e) }
+/**
+ * Only the handler that owns the context of [e] answers. A null result means the SDK defaults.
+ * The result is also null when no handler owns the context.
+ */
+internal fun getHandlersAvailableBackends(e: AnActionEvent): Set<PyDebuggerBackend>? {
+  val owner = PyDebuggerBackendSwitchHandler.EP_NAME.extensionList.firstOrNull { it.ownsRunProfile(e) } ?: return null
+  return owner.getAvailableBackends(e)
+}
 
 private fun resolveEffectiveBackend(storedBackend: PyDebuggerBackend, availableBackends: Set<PyDebuggerBackend>): PyDebuggerBackend =
   storedBackend.takeIf { it in availableBackends } ?: availableBackends.first()
@@ -314,11 +319,12 @@ private fun isPythonDebugTab(e: AnActionEvent): Boolean {
 }
 
 /**
- * Returns the SDK of the currently selected run configuration, falling back to the project SDK.
+ * Returns the interpreter of the currently selected run configuration, falling back to the interpreter of the main Python
+ * project. The debugger settings and actions ask this after startup, when the project structure has loaded.
  */
-internal fun getEffectiveSdk(project: Project): Sdk? =
-  (RunManager.getInstance(project).selectedConfiguration?.configuration as? AbstractPythonRunConfiguration<*>)?.sdk
-  ?: ProjectRootManager.getInstance(project).projectSdk
+internal fun getEffectiveInterpreter(project: Project): PythonInterpreter? =
+  (RunManager.getInstance(project).selectedConfiguration?.configuration as? AbstractPythonRunConfiguration<*>)?.pythonInterpreter
+  ?: project.findMainEvoPyProjectIfReady()?.interpreter
 
 @ApiStatus.Internal
 fun installPythonDapPlugin(project: Project, onLoaded: Runnable? = null) {
@@ -377,8 +383,8 @@ private fun promptUserToSwitchToDebugpy(openProject: Project) {
 private fun findDebugpyEligibleSessions(project: Project): List<XDebugSession> {
   return XDebuggerManager.getInstance(project).debugSessions.filter { session ->
     val config = session.runProfile as? AbstractPythonRunConfiguration<*> ?: return@filter false
-    val sdk = config.sdk ?: return@filter false
-    isDebugpyAvailableForSdk(sdk, project)
+    val interpreter = config.pythonInterpreter ?: return@filter false
+    isDebugpyAvailable(interpreter)
   }
 }
 
@@ -442,13 +448,12 @@ internal fun pyDebuggerBackendDisplayName(backend: PyDebuggerBackend): String = 
 }
 
 /**
- * Handler-aware per-SDK rule used by the backend-switcher UI.
+ * Handler-aware per-interpreter rule used by the backend-switcher UI.
  *
- * SDKs are accepted when at least one [PyDebuggerBackendSwitchHandler] extension
- * whitelists them.
+ * An interpreter is accepted when at least one [PyDebuggerBackendSwitchHandler] extension whitelists it.
  */
-internal fun isDebugpyAvailableForSdk(sdk: Sdk, project: Project): Boolean {
-  return PyDebuggerBackendSwitchHandler.EP_NAME.extensionList.any { it.isDebugpyAvailableForSdk(project, sdk) }
+internal fun isDebugpyAvailable(interpreter: PythonInterpreter): Boolean {
+  return PyDebuggerBackendSwitchHandler.EP_NAME.extensionList.any { it.isDebugpyAvailable(interpreter) }
 }
 
 /**
@@ -462,8 +467,8 @@ fun debugpyDisabledMessage(project: Project): @Nls String = when {
   isPythonDapPluginInstalledButDisabled() -> PyBundle.message("debugger.backend.debugpy.disabled.not.enabled.tooltip")
   !isPythonDapPluginInstalledAndEnabled() -> PyBundle.message("debugger.backend.debugpy.disabled.not.installed.tooltip")
   else -> {
-    val sdk = getEffectiveSdk(project)
-    if (sdk != null && PythonSdkUtil.isRemote(sdk)) PyBundle.message("debugger.backend.debugpy.disabled.remote.tooltip")
+    val interpreter = getEffectiveInterpreter(project)
+    if (interpreter != null && interpreter.isOnTarget) PyBundle.message("debugger.backend.debugpy.disabled.remote.tooltip")
     else PyBundle.message("debugger.backend.debugpy.disabled.tooltip")
   }
 }
@@ -525,16 +530,12 @@ internal object PyDebuggerBackendSwitcherVisibilityPin {
 
 @ApiStatus.Internal
 fun isDebugpyAvailableInProject(project: Project): Boolean {
-  val configSdk = (RunManager.getInstance(project).selectedConfiguration?.configuration as? AbstractPythonRunConfiguration<*>)?.sdk
-  if (configSdk != null) return isDebugpyAvailableForSdk(configSdk, project)
+  val configLibrary = (RunManager.getInstance(project).selectedConfiguration?.configuration as? AbstractPythonRunConfiguration<*>)
+    ?.pythonInterpreter
+  if (configLibrary != null) return isDebugpyAvailable(configLibrary)
 
-  val supportingModuleExists = runBlockingCancellable {
-    ModuleManager.getInstance(project).modules.any {
-      it.findPythonSdk()?.let { sdk -> isDebugpyAvailableForSdk(sdk, project) } ?: false
-    }
+  // Every interpreter belongs to a Python project, so the interpreters of the snapshot cover them all.
+  return runBlockingCancellable {
+    project.evoPyProjects().any { it.interpreter?.let(::isDebugpyAvailable) ?: false }
   }
-  if (supportingModuleExists) return true
-
-  val projectInterpreter = ProjectRootManager.getInstance(project).projectSdk
-  return projectInterpreter != null && isDebugpyAvailableForSdk(projectInterpreter, project)
 }

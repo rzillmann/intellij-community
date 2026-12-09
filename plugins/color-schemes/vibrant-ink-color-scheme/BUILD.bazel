@@ -1,16 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.color.scheme.vibrant_ink` start
-dev_dist_plugin(
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/color-scheme-vibrant_ink.jar": ["intellij.color.scheme.vibrant_ink"],
-    },
-    main_module = "intellij.color.scheme.vibrant_ink",
-)
-### auto-generated section `dev intellij.color.scheme.vibrant_ink` end
 
 ### auto-generated section `build intellij.color.scheme.vibrant_ink` start
 jvm_library(
@@ -27,37 +17,22 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//platform/projectModel-impl"],
 )
+### auto-generated section `build intellij.color.scheme.vibrant_ink` end
 
-jvm_library(
-    name = "color-scheme-vibrant_ink_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.color.scheme.vibrant_ink",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":color-scheme-vibrant_ink",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-    ],
-)
-
+### auto-generated section `plugin intellij.color.scheme.vibrant_ink` start
 ij_plugin(
     name = "color-scheme-vibrant_ink_plugin",
     descriptor_module = ":color-scheme-vibrant_ink",
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.color.scheme.vibrant_ink` end
+### auto-generated section `plugin intellij.color.scheme.vibrant_ink` end
 
 ### auto-generated section `iml intellij.color.scheme.vibrant_ink` start
-exports_files(
-    [
-        "intellij.color.scheme.vibrant_ink.iml",
-        "resources/META-INF/plugin.xml",
-        "resources/colorSchemes/vibrant_ink.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.color.scheme.vibrant_ink",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "color-scheme-vibrant_ink",
+    exports = ["resources/colorSchemes/vibrant_ink.xml"],
 )
 ### auto-generated section `iml intellij.color.scheme.vibrant_ink` end

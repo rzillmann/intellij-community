@@ -10,7 +10,9 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.project.DumbAwareToggleAction;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.MessageType;
 import com.intellij.openapi.util.Key;
+import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowId;
 import com.intellij.openapi.wm.ToolWindowManager;
@@ -29,8 +31,11 @@ import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import kotlin.Unit;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
+import javax.swing.Icon;
 import javax.swing.JComponent;
+import javax.swing.event.HyperlinkListener;
 import java.util.Arrays;
 import java.util.List;
 
@@ -40,6 +45,7 @@ public final class UsageViewContentManagerImpl extends UsageViewContentManager {
   //todo[myakovlev] dont use it
   private final Key<Boolean> NOT_REUSABLE_CONTENT_KEY = Key.create("UsageTreeManager.NOT_REUSABLE_CONTENT_KEY");
   private final Key<UsageView> NEW_USAGE_VIEW_KEY = Key.create("NEW_USAGE_VIEW_KEY");
+  private final @NotNull ToolWindow myToolWindow;
   private final @NotNull ContentManager myFindContentManager;
 
   @SuppressWarnings("unused") // instantiated reflectively
@@ -53,6 +59,8 @@ public final class UsageViewContentManagerImpl extends UsageViewContentManager {
   public UsageViewContentManagerImpl(@NotNull Project project,
                                      @NotNull ToolWindowManager toolWindowManager) {
     ToolWindow toolWindow = getOrRegisterFindToolWindow(toolWindowManager);
+    myToolWindow = toolWindow;
+    myFindContentManager = toolWindow.getContentManager();
     toolWindow.setHelpId(UsageViewImpl.HELP_ID);
     toolWindow.setToHideOnEmptyContent(true);
 
@@ -114,8 +122,6 @@ public final class UsageViewContentManagerImpl extends UsageViewContentManager {
     DefaultActionGroup gearActions = DefaultActionGroup.createPopupGroup(IdeBundle.messagePointer("group.view.options"));
     gearActions.addAll(toggleAutoscrollAction, toggleSortAction, toggleNewTabAction);
     toolWindow.setAdditionalGearActions(gearActions);
-
-    myFindContentManager = toolWindow.getContentManager();
   }
 
   private static @NotNull ToolWindow getOrRegisterFindToolWindow(@NotNull ToolWindowManager toolWindowManager) {
@@ -218,5 +224,19 @@ public final class UsageViewContentManagerImpl extends UsageViewContentManager {
   public void closeContent(@NotNull Content content) {
     myFindContentManager.removeContent(content, true);
     content.release();
+  }
+
+  @Override
+  public @NotNull ToolWindow getToolWindow() {
+    return myToolWindow;
+  }
+
+  @Override
+  public void notifyByBalloon(@NotNull MessageType type,
+                              @NlsContexts.PopupContent @NotNull String html,
+                              @Nullable Icon icon,
+                              @Nullable HyperlinkListener listener) {
+    //noinspection SSBasedInspection
+    ToolWindowManager.getInstance(myToolWindow.getProject()).notifyByBalloon(myToolWindow.getId(), type, html, icon, listener);
   }
 }

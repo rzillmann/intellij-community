@@ -19,6 +19,7 @@ import com.intellij.openapi.vfs.newvfs.CacheAvoidingVirtualFile
 import com.intellij.openapi.vfs.newvfs.NewVirtualFile
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.ide.productMode.IdeProductMode
+import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.ModuleId
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.GlobalSearchScopeUtil
@@ -29,6 +30,7 @@ import com.intellij.util.indexing.FileBasedIndex
 import com.intellij.util.indexing.FileBasedIndexEx
 import com.intellij.util.indexing.roots.IndexableEntityProviderMethods
 import com.intellij.util.indexing.roots.kind.ContentOrigin
+import java.util.function.BooleanSupplier
 
 private val LOG = logger<ScopeWalker>()
 
@@ -43,9 +45,17 @@ internal class ScopeWalker(
   private val project: Project,
   private val candidateFilter: CandidateFilter,
   private val moduleToSearchIn: Module?,
-  private val directoryToSearchIn: VirtualFile?,
+  /** The directories of the model: one named directory, or the directories a [FindInProjectDirectoriesProvider] gives for the project. */
+  private val directoriesToSearchIn: List<VirtualFile>,
   private val withSubdirectories: Boolean,
+  /** True when [directoriesToSearchIn] stand for the whole project, whose files are then all non-indexable, as in JetBrains Light. */
+  private val directoryStandsForProject: Boolean,
   private val customScope: GlobalSearchScope?,
+  /**
+   * Tells whether the one named directory of [directoriesToSearchIn] lies in a directory of a [FindInProjectDirectoriesProvider],
+   * so it holds only non-indexable files too. [roots] asks only when a reliable searcher covered all candidates.
+   */
+  private val namedDirectoryIsNonIndexable: BooleanSupplier = BooleanSupplier { false },
 ) {
   /**
    * Receives what [expand] finds. Both methods return false when the search stopped; [isStopped] tells it before a lookup.
@@ -66,7 +76,9 @@ internal class ScopeWalker(
    * What [roots] decided for one search; [expand] reads it on the workers.
    *
    * @param items        the root walk items
-   * @param searchInLibs true when the custom scope searches in libraries, so a library iterator is walked too
+   * @param searchInLibs true when the custom scope searches in libraries, so a library iterator is walked too; the directories
+   *                     that stand for the project hold no library, so their plan gets the library iterators and the external
+   *                     non-indexable roots as items
    * @param engines      the [DirectorySearchEngine]s whose [DirectorySearchEngine.canSearch] accepted the model
    */
   data class WalkPlan(
@@ -75,15 +87,18 @@ internal class ScopeWalker(
     val engines: List<DirectorySearchEngine>,
     /**
      * False when a project search skips the walk of the non-indexable files: the registry key is off, or a reliable
-     * searcher reported [com.intellij.find.FindInProjectSearchEngine.Coverage.ALL_CANDIDATES]; true in every other branch.
+     * searcher reported [com.intellij.find.FindInProjectSearchEngine.Coverage.ALL_CANDIDATES], also for the directory
+     * that stands for the project and for a named directory in it; true in every other branch.
      * Only a walked plan earns [com.intellij.find.FindInProjectSearchEngine.ScanObserver.nonIndexedScanCompleted].
      */
     val nonIndexableWalked: Boolean,
   )
 
   /**
-   * Builds the walk items from _one of_ {custom scope | directory | module | indexable providers}, plus the
-   * [FindModelExtension]s. Runs on the producer coroutine, once per search and only when the walk phase runs; asks
+   * Builds the walk items from _one of_ {custom scope | directories | module | indexable providers}, plus the
+   * [FindModelExtension]s. The directories that stand for the project also get the library iterators and the external
+   * non-indexable roots when the custom scope searches in libraries. Runs on the producer coroutine, once per search and only
+   * when the walk phase runs; asks
    * [DirectorySearchEngine.canSearch] here, outside a read action.
    *
    * @param skipNonIndexableRoots true when a reliable searcher reported
@@ -110,18 +125,33 @@ internal class ScopeWalker(
         items.add(WorkItem.Walk.File(NewVirtualFile.asCacheAvoiding(file)))
       }
     }
-    else if (directoryToSearchIn != null) {
-      //Directory could be anywhere outside the project, hence it is worth wrapping it into a cache-avoiding wrapper,
-      // so walking through its children won't trash VFS cache with new entries from some rarely used file-tree:
-      val cacheAvoidingDirectory = NewVirtualFile.asCacheAvoiding(directoryToSearchIn)
-      if (withSubdirectories) {
-        items.add(WorkItem.Walk.File(cacheAvoidingDirectory))
-
-        // DirectorySearchEngine is not obliged to add unsaved documents to the search queue - do it now.
-        getUnsavedDocumentsUnderDirectory(directoryToSearchIn).mapTo(items) { WorkItem.Walk.File(it) }
+    else if (directoriesToSearchIn.isNotEmpty()) {
+      // the directories that stand for the project hold only non-indexable files, and so does a named directory in them,
+      // so a reliable searcher covers their walk too
+      val skipDirectories = skipNonIndexableRoots && (directoryStandsForProject || namedDirectoryIsNonIndexable.asBoolean)
+      if (skipDirectories) nonIndexableWalked = false
+      for (directory in directoriesToSearchIn) {
+        // The directory can lie outside the project. Wrap a persistent VFS directory so the walk does not fill the VFS cache
+        // with entries from a rarely used file tree. An LSP virtual file is not persistent and is walked as is.
+        val cacheAvoidingDirectory = (directory as? NewVirtualFile)?.asCacheAvoiding() ?: directory
+        if (withSubdirectories) {
+          if (!skipDirectories) items.add(WorkItem.Walk.File(cacheAvoidingDirectory))
+          // DirectorySearchEngine is not obliged to add unsaved documents to the search queue - do it now.
+          getUnsavedDocumentsUnderDirectory(directory).mapTo(items) { WorkItem.Walk.File(it) }
+        }
+        else {
+          cacheAvoidingDirectory.children.mapTo(items) { WorkItem.Walk.File(it) }
+        }
       }
-      else {
-        cacheAvoidingDirectory.children.mapTo(items) { WorkItem.Walk.File(it) }
+      if (directoryStandsForProject && searchInLibs) {
+        // the libraries lie outside the directories of the project, so a custom scope that searches in them walks their iterators
+        val indexes = FileBasedIndex.getInstance() as? FileBasedIndexEx
+        indexes?.getIndexableFilesProviders(project)?.filter { it.origin !is ContentOrigin }?.mapTo(items) { WorkItem.Walk.Indexable(it) }
+        if (Registry.`is`("find.in.files.in.non.indexable.enable") && !skipNonIndexableRoots) {
+          // the external non-indexable roots are libraries too, and no iterator covers them
+          val traversalRoots = readAction { ConcurrentFileTraversal.externalNonIndexableTraversal(project).roots }
+          traversalRoots.mapTo(items) { WorkItem.Walk.Traversal(it) }
+        }
       }
       //MAYBE RC: should we return early here? Should FindModelExtension be added if user explicitly
       //          request a search in a specific directory _only_?
@@ -134,6 +164,14 @@ internal class ScopeWalker(
       //MAYBE RC: wrap files into a cache-avoiding wrappers?
       //          It seems useless, since files are all indexable, so they are already scanned and cached in VFS -- but is it true?
       IndexableEntityProviderMethods.createIterators(moduleEntity, storage, project).mapTo(items) { WorkItem.Walk.Indexable(it) }
+    }
+    else if (FileBasedIndex.getInstance() !is FileBasedIndexEx) {
+      // A host can implement FileBasedIndex without FileBasedIndexEx. Then walk the workspace model modules.
+      val storage = WorkspaceModel.getInstance(project).currentSnapshot
+      for (moduleEntity in storage.entities(ModuleEntity::class.java)) {
+        IndexableEntityProviderMethods.createIterators(moduleEntity, storage, project).mapTo(items) { WorkItem.Walk.Indexable(it) }
+      }
+      nonIndexableWalked = false
     }
     else {
       LOG.assertTrue(!IdeProductMode.isLight, "Search in project should not happen in ijLight. Please use search in directory instead.")
@@ -213,7 +251,7 @@ internal class ScopeWalker(
 
   private fun expandDirectory(plan: WalkPlan, item: WorkItem.Walk.File, directory: VirtualFile, sink: Sink) {
     if (!candidateFilter.claimDirectory(item, directory)) return
-    if (directoryToSearchIn != null && withSubdirectories) {
+    if (directoriesToSearchIn.isNotEmpty() && withSubdirectories) {
       // note that search engine may unfold more than one level and eventually visit already indexed, excluded or ignored
       // files or directories. This might be a performance problem, but does not affect correctness: all the files
       // will be checked against the WSM and requested scope later when this search task deals with individual files.

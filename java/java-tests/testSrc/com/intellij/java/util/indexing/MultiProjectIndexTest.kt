@@ -2,6 +2,8 @@
 package com.intellij.java.util.indexing
 
 import com.intellij.find.ngrams.TrigramIndex
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.extensions.InternalIgnoreDependencyViolation
 import com.intellij.openapi.module.JavaModuleType
 import com.intellij.openapi.project.DumbService
@@ -13,13 +15,12 @@ import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.testFramework.loadExtensionWithText
 import com.intellij.psi.stubs.StubIndexKey
 import com.intellij.psi.stubs.StubUpdatingIndex
-import com.intellij.testFramework.ApplicationRule
-import com.intellij.testFramework.DisposableRule
-import com.intellij.testFramework.EdtRule
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.PsiTestUtil
-import com.intellij.testFramework.RunsInEdt
-import com.intellij.testFramework.rules.TempDirectory
+import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
+import com.intellij.testFramework.junit5.TestDisposable
 import com.intellij.util.indexing.FileBasedIndexExtension
 import com.intellij.util.indexing.FileBasedIndexInfrastructureExtension
 import com.intellij.util.indexing.FileContent
@@ -27,43 +28,36 @@ import com.intellij.util.indexing.ID
 import com.intellij.util.indexing.IndexedFile
 import com.intellij.util.indexing.UpdatableIndex
 import com.intellij.util.ui.UIUtil
-import junit.framework.TestCase
-import org.junit.Rule
-import org.junit.Test
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.junit.jupiter.api.Test
 import java.nio.file.Path
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.io.path.createDirectory
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 const val fileNameMarkerPrefix: String = "TestFoo"
 
-@RunsInEdt
+@TestApplication
 class MultiProjectIndexTest {
-  @Rule
-  @JvmField
-  val tempDir: TempDirectory = TempDirectory()
+  private val tempDir = tempPathFixture()
 
-  @Rule
-  @JvmField
-  val disposable: DisposableRule = DisposableRule()
-
-  @Rule
-  @JvmField
-  val appRule: ApplicationRule = ApplicationRule()
-
-  @Rule
-  @JvmField
-  val runInEdt: EdtRule = EdtRule()
+  @TestDisposable
+  lateinit var disposable: Disposable
 
   @Test
-  fun `test index extension process files intersection`() {
+  fun `test index extension process files intersection`(): Unit = timeoutRunBlocking {
     val text = "<fileBasedIndexInfrastructureExtension implementation=\"" + CountingTestExtension::class.java.name + "\"/>"
-    Disposer.register(disposable.disposable, loadExtensionWithText(text))
+    withContext(Dispatchers.EDT) {
+      Disposer.register(disposable, loadExtensionWithText(text))
+    }
     val ext = FileBasedIndexInfrastructureExtension.EP_NAME.findExtension(CountingTestExtension::class.java)!!
 
-    val projectPath1 = tempDir.newDirectory("project1").toPath()
-    val projectPath2 = tempDir.newDirectory("project2").toPath()
-    val commonContentRoot = tempDir.newDirectory("common-content-root").toPath()
+    val projectPath1 = tempDir.get().resolve("project1").createDirectory()
+    val projectPath2 = tempDir.get().resolve("project2").createDirectory()
+    val commonContentRoot = tempDir.get().resolve("common-content-root").createDirectory()
 
     commonContentRoot.resolve("${fileNameMarkerPrefix}1.txt").writeText("hidden gem")
     commonContentRoot.resolve("${fileNameMarkerPrefix}2.txt").writeText("foobar")
@@ -75,53 +69,64 @@ class MultiProjectIndexTest {
     val module2 = PsiTestUtil.addModule(project2, JavaModuleType.getModuleType(), "module2", projectPath1.toVirtualFile())
 
     PsiTestUtil.addContentRoot(module1, commonContentRoot.toVirtualFile())
-    assertEquals(0, ext.trigramCounter.get())
-    assertEquals(2, ext.stubCounter.get()) // stubs should not be build for txt files
-    val commonBundledFileCount = ext.commonBundledFileCounter.get()
+    assertEquals(0, ext.trigramCount)
+    assertEquals(2, ext.stubCount) // stubs should not be build for txt files
+    val commonBundledFileCount = ext.commonBundledFileCount
     PsiTestUtil.addContentRoot(module2, commonContentRoot.toVirtualFile())
-    assertEquals(2, ext.trigramCounter.get())
-    assertEquals(4, ext.stubCounter.get())
-    assertEquals(commonBundledFileCount, ext.commonBundledFileCounter.get())
+    assertEquals(2, ext.trigramCount)
+    assertEquals(4, ext.stubCount)
+    assertEquals(commonBundledFileCount, ext.commonBundledFileCount)
 
-    ProjectManagerEx.getInstanceEx().forceCloseProject(project1)
-    ProjectManagerEx.getInstanceEx().forceCloseProject(project2)
-    TestCase.assertTrue(project1.isDisposed)
-    TestCase.assertTrue(project2.isDisposed)
+    withContext(Dispatchers.EDT) {
+      ProjectManagerEx.getInstanceEx().forceCloseProject(project1)
+      ProjectManagerEx.getInstanceEx().forceCloseProject(project2)
+    }
+    assertTrue(project1.isDisposed)
+    assertTrue(project2.isDisposed)
   }
 
-  private fun openProject(path: Path): Project {
-    val project = PlatformTestUtil.loadAndOpenProject(path, disposable.disposable)
+  private suspend fun openProject(path: Path): Project = withContext(Dispatchers.EDT) {
+    val project = PlatformTestUtil.loadAndOpenProject(path, disposable)
     do {
       UIUtil.dispatchAllInvocationEvents() // for post-startup activities
     }
     while (DumbService.getInstance(project).isDumb)
-    return project
+    project
   }
 
   private fun Path.toVirtualFile(): VirtualFile = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(this)!!
 }
 
+/** Counts the up-to-date files of each index. Each file counts once for each project. */
 @InternalIgnoreDependencyViolation
 internal class CountingTestExtension : FileBasedIndexInfrastructureExtension {
-  val stubCounter: AtomicInteger = AtomicInteger()
-  val trigramCounter: AtomicInteger = AtomicInteger()
-  val commonBundledFileCounter: AtomicInteger = AtomicInteger()
+  private val stubFiles: MutableSet<ProcessedFile> = ConcurrentHashMap.newKeySet()
+  private val trigramFiles: MutableSet<ProcessedFile> = ConcurrentHashMap.newKeySet()
+  private val commonBundledFiles: MutableSet<ProcessedFile> = ConcurrentHashMap.newKeySet()
+
+  val stubCount: Int get() = stubFiles.size
+  val trigramCount: Int get() = trigramFiles.size
+  val commonBundledFileCount: Int get() = commonBundledFiles.size
+
+  /** The project is kept as its location hash, so that the extension does not keep a closed project. */
+  private data class ProcessedFile(val projectLocationHash: String, val inputId: Int)
 
   override fun createFileIndexingStatusProcessor(project: Project): FileBasedIndexInfrastructureExtension.FileIndexingStatusProcessor {
     return object : FileBasedIndexInfrastructureExtension.FileIndexingStatusProcessor {
       override fun shouldProcessUpToDateFiles(): Boolean = true
 
       override fun processUpToDateFile(file: IndexedFile, inputId: Int, indexId: ID<*, *>): Boolean {
+        val processedFile = ProcessedFile(project.locationHash, inputId)
         if (file.fileName.startsWith(fileNameMarkerPrefix)) {
           if (indexId == TrigramIndex.INDEX_ID) {
-            trigramCounter.incrementAndGet()
+            trigramFiles.add(processedFile)
           }
           else if (indexId == StubUpdatingIndex.INDEX_ID) {
-            stubCounter.incrementAndGet()
+            stubFiles.add(processedFile)
           }
         }
         if (file.fileName == "svg20.rnc" && indexId == TrigramIndex.INDEX_ID) {
-          commonBundledFileCounter.incrementAndGet()
+          commonBundledFiles.add(processedFile)
         }
         return true
       }

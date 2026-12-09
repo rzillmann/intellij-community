@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+
 IdeBuildNumberProvider = provider(fields = ["build_number"])
 PluginVersionProvider = provider(fields = ["plugin_version"])
 IdeStabilityLevelProvider = provider(fields = ["stability_level"])
@@ -42,3 +44,99 @@ ide_stability_level = rule(
     implementation = _ide_stability_level,
     build_setting = config.string(flag = True),
 )
+
+def _ide_build_number_file_impl(ctx):
+    build_number = ctx.attr._ide_build_number[IdeBuildNumberProvider].build_number
+    if not build_number:
+        # The file itself, not a copy, so a build without the flag keeps the action keys of its readers.
+        return [DefaultInfo(files = depset([ctx.file._default_build_number_file]))]
+    file = ctx.actions.declare_file(ctx.label.name + "/build.txt")
+    ctx.actions.write(file, build_number)
+    return [DefaultInfo(files = depset([file]))]
+
+ide_build_number_file = rule(
+    doc = """The file whose text is the build number of the IDE: the value of `ide_build_number`, else `build.txt`.
+
+`build.txt` holds the snapshot number without a line end, and the file of the flag holds the value the same way.""",
+    implementation = _ide_build_number_file_impl,
+    attrs = {
+        "_ide_build_number": attr.label(default = ":ide_build_number", providers = [IdeBuildNumberProvider]),
+        "_default_build_number_file": attr.label(allow_single_file = True, default = Label("@community//:build.txt")),
+    },
+)
+
+def _ide_build_marker_impl(ctx):
+    build_number = ctx.attr._ide_build_number[IdeBuildNumberProvider].build_number
+    if not build_number:
+        return [DefaultInfo(files = depset())]
+    full_build_number = "%s-%s" % (ctx.attr.product_code, build_number)
+    file = ctx.actions.declare_file("%s/build-marker-%s" % (ctx.label.name, full_build_number))
+    ctx.actions.write(file, full_build_number)
+    return [DefaultInfo(files = depset([file]))]
+
+ide_build_marker = rule(
+    doc = """`lib/build-marker-<product code>-<build number>` of a Linux distribution, whose text is its full build number.
+
+`LinuxDistributionBuilder.generateVersionMarker` writes it. The name holds the build number, so the target gives the file
+only with the `ide_build_number` flag. Without the flag, it gives no file: the build number of `build.txt` is unknown at
+analysis, when the placement of a distribution names its files.""",
+    implementation = _ide_build_marker_impl,
+    attrs = {
+        "product_code": attr.string(mandatory = True, doc = "The product code of the application info, such as `IU`."),
+        "_ide_build_number": attr.label(default = ":ide_build_number", providers = [IdeBuildNumberProvider]),
+    },
+)
+
+InstallerStampsInfo = provider(
+    doc = "Whether a build sets a flag of an installer build, see `ide_installer_stamps`.",
+    fields = {"stamped": "True when the build sets at least one of the flags."},
+)
+
+def _ide_installer_stamps_impl(ctx):
+    values = [ctx.attr._ide_build_number[IdeBuildNumberProvider].build_number] + [flag[BuildSettingInfo].value for flag in ctx.attr._flags]
+    return [InstallerStampsInfo(stamped = any(values))]
+
+ide_installer_stamps = rule(
+    doc = """Whether a build sets a flag of an installer build: `ide_build_number`, `ide_build_date_in_seconds`,
+`ide_git_revision` or `ide_plugin_repository_artifacts_url`.
+
+Each installer build gives these flags new values. So an action whose key depends on one of them gets a new key in each
+build, and its result in the remote cache never gets a hit. `installer_stamps_execution_requirements` keeps such an
+action out of the remote cache.""",
+    implementation = _ide_installer_stamps_impl,
+    attrs = {
+        "_ide_build_number": attr.label(default = ":ide_build_number", providers = [IdeBuildNumberProvider]),
+        "_flags": attr.label_list(
+            default = [":ide_build_date_in_seconds", ":ide_git_revision", ":ide_plugin_repository_artifacts_url"],
+            providers = [BuildSettingInfo],
+        ),
+    },
+)
+
+# The attribute of a rule whose action reads a flag of an installer build, or a file that such a flag changes.
+INSTALLER_STAMPS_ATTRS = {
+    "_installer_stamps": attr.label(
+        default = Label("//platform/build-scripts/bazel-rules/ij-ide-build-settings:installer_stamps"),
+        providers = [InstallerStampsInfo],
+    ),
+}
+
+def installer_stamps_execution_requirements(ctx, requirements = {}):
+    """`requirements` with `no-remote-cache` when the build sets a flag of an installer build.
+
+    The rule of `ctx` declares `INSTALLER_STAMPS_ATTRS`. Use it for an action whose key depends on such a flag, also
+    through an input. Its result then stays in the disk cache, and the build reads and writes no remote cache entry. A
+    build without the flags keeps the requirements and the action key.
+
+    Args:
+        ctx: the rule context.
+        requirements: the other execution requirements of the action.
+
+    Returns:
+        The execution requirements of the action.
+    """
+    if not ctx.attr._installer_stamps[InstallerStampsInfo].stamped:
+        return requirements
+    result = dict(requirements)
+    result["no-remote-cache"] = "1"
+    return result

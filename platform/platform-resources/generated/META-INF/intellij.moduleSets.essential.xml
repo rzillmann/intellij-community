@@ -37,6 +37,7 @@
     <module name="intellij.libraries.ktor.network.tls" loading="embedded"/>
     <module name="intellij.libraries.ktor.client" loading="embedded"/>
     <module name="intellij.libraries.ktor.client.cio"/>
+    <module name="intellij.libraries.ktor.server.core"/>
     <module name="intellij.libraries.ktor.server.cio"/>
     <!-- endregion -->
 
@@ -146,15 +147,10 @@
     <!-- region nested: core.lang > core.ide > core.platform > rpc.minimal > fleet -->
     <module name="fleet.bifurcan" loading="embedded"/>
     <module name="fleet.fastutil" loading="embedded"/>
-    <module name="fleet.kernel" loading="embedded"/>
     <module name="fleet.multiplatform.shims" loading="embedded"/>
     <module name="fleet.openmap" loading="embedded"/>
-    <module name="fleet.radixTrie" loading="embedded"/>
     <module name="fleet.reporting.api" loading="embedded"/>
     <module name="fleet.reporting.shared" loading="embedded"/>
-    <module name="fleet.rhizomedb" loading="embedded"/>
-    <module name="fleet.rhizomedb.transactor" loading="embedded"/>
-    <module name="fleet.rhizomedb.transactor.rebase" loading="embedded"/>
     <module name="fleet.rpc" loading="embedded"/>
     <module name="fleet.util.codepoints" loading="embedded"/>
     <module name="fleet.util.core" loading="embedded"/>
@@ -167,7 +163,6 @@
     <module name="intellij.platform.klogger" loading="embedded"/>
     <module name="intellij.platform.rpc"/>
     <module name="intellij.platform.rpc.lite" loading="embedded"/>
-    <module name="intellij.platform.kernel" loading="embedded"/>
     <!-- endregion -->
     <!-- endregion -->
 
@@ -222,6 +217,8 @@
     <module name="intellij.platform.ide.core" loading="embedded"/>
     <module name="intellij.platform.ide.core.impl" loading="embedded"/>
     <module name="intellij.platform.ide.core.plugins" loading="embedded"/>
+    <module name="intellij.platform.settings.v2" loading="embedded"/>
+    <module name="intellij.platform.settings.v2.shared"/>
     <!-- endregion -->
     <!-- endregion -->
 
@@ -279,6 +276,7 @@
     <module name="intellij.platform.icons.impl.intellij" loading="embedded"/>
     <module name="intellij.platform.consoleView" loading="embedded"/>
     <module name="intellij.platform.consoleView.impl" loading="embedded"/>
+    <module name="intellij.platform.terminal"/>
     <module name="intellij.platform.execution"/>
     <module name="intellij.platform.execution.impl"/>
     <module name="intellij.platform.lvcs" loading="embedded"/>
@@ -322,6 +320,7 @@
     <module name="intellij.platform.ide.playback"/>
     <module name="intellij.platform.ide.fileChooser.universal"/>
     <module name="intellij.platform.ide.tabInEditor"/>
+    <module name="intellij.platform.ide.tabInEditor.frontend"/>
     <module name="intellij.platform.threadDumpParser"/>
     <module name="intellij.platform.ide.favoritesTreeView"/>
     <module name="intellij.platform.ide.designer"/>
@@ -340,7 +339,6 @@
     <module name="intellij.platform.ijent.community.impl" loading="embedded"/>
     <module name="intellij.platform.wsl.impl"/>
     <module name="intellij.platform.ide.bootstrap.eel" loading="embedded"/>
-    <module name="intellij.platform.ide.bootstrap.kernel" loading="embedded"/>
     <module name="intellij.platform.diff" loading="embedded"/>
     <module name="intellij.platform.diff.impl" loading="embedded"/>
     <module name="intellij.platform.util.diff" loading="embedded"/>
@@ -351,9 +349,6 @@
     <!-- region nested: split.core -->
     <!-- region nested: split.core > rpc.backend.extended -->
     <module name="intellij.platform.rpc.backend"/>
-    <module name="intellij.platform.kernel.backend.baseline"/>
-    <module name="intellij.platform.kernel.backend"/>
-    <module name="intellij.platform.kernel.impl"/>
     <module name="intellij.platform.rpc.topics"/>
     <module name="intellij.platform.rpc.topics.backend"/>
     <module name="intellij.platform.rpc.topics.frontend"/>
@@ -395,6 +390,7 @@
     <!-- region nested: execution.split -->
     <module name="intellij.platform.execution.impl.frontend"/>
     <module name="intellij.platform.execution.impl.backend"/>
+    <module name="intellij.platform.execution.impl.rpc.backend"/>
     <module name="intellij.platform.execution.rpc"/>
     <!-- endregion -->
 
@@ -415,6 +411,10 @@
     <module name="intellij.remoteDev.frontendProcessLauncher"/>
     <module name="intellij.platform.buildScripts.downloader"/>
     <module name="intellij.platform.indexing.impl.backend"/>
+    <module name="intellij.platform.settings.v2.shared.essential"/>
+    <module name="intellij.platform.settings.v2.backend.baseline"/>
+    <module name="intellij.platform.settings.v2.backend"/>
+    <module name="intellij.platform.settings.v2.vcs"/>
     <module name="intellij.platform.inline.completion"/>
     <module name="intellij.platform.ml"/>
     <module name="intellij.platform.managed.cache"/>

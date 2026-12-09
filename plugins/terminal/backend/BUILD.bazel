@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/pty4j"],
     deps = [
         # do not sort,
         "//platform/core-api:core",
@@ -33,13 +35,10 @@ jvm_library(
         "//plugins/terminal",
         "//libraries/jediterm-core",
         "//libraries/jediterm-ui",
-        "//libraries/pty4j",
         "//libraries/fastutil",
         "//platform/util/coroutines",
-        "//platform/kernel/backend",
         "//platform/kernel/rpc.backend",
         "//platform/project/shared:project",
-        "//platform/execution-impl",
         "//platform/core-impl",
         "//platform/statistics",
         "//platform/core-ui",
@@ -50,61 +49,18 @@ jvm_library(
         "//platform/execution",
         "//platform/consoleView",
         "//platform/consoleView/impl",
-        "//fleet/rhizomedb",
         "//platform/util/annotations",
-    ],
-)
-
-jvm_library(
-    name = "backend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.terminal.backend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":backend",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core-impl:ide-core-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//plugins/terminal:terminal_test_lib",
-        "//libraries/jediterm-core:jediterm-core_test_lib",
-        "//libraries/jediterm-ui:jediterm-ui_test_lib",
-        "//libraries/pty4j:pty4j_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/kernel/backend:backend_test_lib",
-        "//platform/kernel/rpc.backend:rpc.backend_test_lib",
-        "//platform/project/shared:project_test_lib",
-        "//platform/execution-impl:execution-impl_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/statistics:statistics_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/eel:eel_test_lib",
-        "//platform/eel-provider:eel-provider_test_lib",
-        "//platform/execution:execution_test_lib",
-        "//platform/consoleView:consoleView_test_lib",
-        "//platform/consoleView/impl:impl_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
-        "//platform/util/annotations:annotations_test_lib",
+        "//plugins/terminal/emulator",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/progress/shared:ide-progress",
     ],
 )
 ### auto-generated section `build intellij.terminal.backend` end
 
 ### auto-generated section `iml intellij.terminal.backend` start
-exports_files(
-    [
-        "intellij.terminal.backend.iml",
-        "resources/intellij.terminal.backend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.terminal.backend",
+    descriptors = ["resources/intellij.terminal.backend.xml"],
+    target = "backend",
 )
 ### auto-generated section `iml intellij.terminal.backend` end

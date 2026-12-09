@@ -4,8 +4,10 @@ package com.intellij.openapi.project.impl
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.impl.ProjectUtilCore
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.module.Module
+import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
@@ -18,13 +20,14 @@ import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
 import com.intellij.openapi.wm.ex.ProjectFrameCapability
 import com.intellij.openapi.wm.ex.ProjectFrameUiPolicy
 import com.intellij.platform.DirectoryProjectConfigurator
+import com.intellij.platform.PlatformProjectOpenProcessor
 import com.intellij.testFramework.ExtensionTestUtil
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.assertions.Assertions.assertThat
 import com.intellij.testFramework.createTestOpenProjectOptions
-import com.intellij.testFramework.fixtures.BareTestFixtureTestCase
-import com.intellij.testFramework.rules.InMemoryFsRule
-import com.intellij.testFramework.rules.TempDirectory
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.testFramework.rules.InMemoryFsExtension
 import com.intellij.testFramework.useProject
 import com.intellij.util.indexing.UnindexedFilesScanner
 import com.intellij.util.application
@@ -33,24 +36,33 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import org.junit.After
-import org.junit.Assert
-import org.junit.Rule
-import org.junit.Test
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.RegisterExtension
+import org.junit.jupiter.api.fail
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.invariantSeparatorsPathString
 
-class ProjectOpeningTest : BareTestFixtureTestCase() {
-  @Rule @JvmField val inMemoryFs = InMemoryFsRule()
-  @Rule @JvmField val tempDir = TempDirectory()
+@TestApplication
+class ProjectOpeningTest {
+  @RegisterExtension @JvmField val inMemoryFs = InMemoryFsExtension()
+  @TempDir lateinit var tempDir: Path
+  @TestDisposable lateinit var testRootDisposable: Disposable
 
-  @After fun cleanup() {
+  @BeforeEach fun setUp() {
+    tempDir = tempDir.toRealPath()
+  }
+
+  @AfterEach fun cleanup() {
     val projects = ProjectUtilCore.getOpenProjects()
     if (projects.isNotEmpty()) {
       val message = "Leaked projects: ${projects.toList()}"
       projects.forEach(PlatformTestUtil::forceCloseProjectWithoutSaving)
-      Assert.fail(message)
+      fail(message)
     }
   }
 
@@ -97,7 +109,7 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
       fireEvents = false,
     )
 
-    val baselineProjectDir = tempDir.root.toPath().resolve("baseline-configurators").createDirectories()
+    val baselineProjectDir = tempDir.resolve("baseline-configurators").createDirectories()
     val baselineProject = runBlocking {
       ProjectManagerEx.getInstanceEx().openProjectAsync(
         baselineProjectDir,
@@ -127,7 +139,7 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
       fireEvents = false,
     )
 
-    val suppressedProjectDir = tempDir.root.toPath().resolve("suppressed-configurators").createDirectories()
+    val suppressedProjectDir = tempDir.resolve("suppressed-configurators").createDirectories()
     val suppressedProject = runBlocking {
       ProjectManagerEx.getInstanceEx().openProjectAsync(
         suppressedProjectDir,
@@ -140,6 +152,61 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
     assertThat(suppressedProject).isNotNull()
     suppressedProject!!.useProject { }
     assertThat(configuratorInvoked.get()).isFalse()
+  }
+
+  @Test
+  fun runDirectoryProjectConfiguratorsCreatesANonPersistentModule() {
+    val configuratorModule = Ref<Module>()
+    val configurator = object : DirectoryProjectConfigurator {
+      override fun configureProject(project: Project, baseDir: VirtualFile, moduleRef: Ref<Module>, isProjectCreatedWithWizard: Boolean) {
+        configuratorModule.set(moduleRef.get())
+      }
+    }
+    ExtensionTestUtil.maskExtensions(
+      ExtensionPointName.create<DirectoryProjectConfigurator>("com.intellij.directoryProjectConfigurator"),
+      listOf(configurator),
+      testRootDisposable,
+      fireEvents = false,
+    )
+
+    val projectDir = tempDir.resolve("non-persistent-module").createDirectories()
+    val project = runBlocking {
+      ProjectManagerEx.getInstanceEx().openProjectAsync(projectDir, OpenProjectTask { isNewProject = true })
+    }
+    assertThat(project).isNotNull()
+    project!!.useProject {
+      val module = runBlocking {
+        PlatformProjectOpenProcessor.runDirectoryProjectConfigurators(
+          projectFile = projectDir,
+          project = it,
+          newProject = false,
+          createModule = true,
+          persistentModule = false,
+        )
+      }
+      assertThat(module).isNotNull()
+      assertThat(module!!.canStoreSettings()).isFalse()
+      assertThat(configuratorModule.get()).isSameAs(module)
+      assertThat(ModuleManager.getInstance(it).modules).containsExactly(module)
+    }
+  }
+
+  @Test
+  fun newProjectWithEarlyFrameInitializationOpens() {
+    val projectDir = tempDir.resolve("early-frame-new-project").createDirectories()
+    val project = runBlocking {
+      ProjectManagerEx.getInstanceEx().openProjectAsync(
+        projectDir,
+        OpenProjectTask {
+          isNewProject = true
+          initFrameEarlyForNewProject = true
+        }
+      )
+    }
+    assertThat(project).isNotNull()
+    project!!.useProject {
+      assertThat(it.isOpen).isTrue()
+    }
   }
 
   @Test
@@ -159,7 +226,7 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
       fireEvents = false,
     )
 
-    val projectDir = tempDir.root.toPath().resolve("suppressed-indexing-scanning").createDirectories()
+    val projectDir = tempDir.resolve("suppressed-indexing-scanning").createDirectories()
     val project = runBlocking {
       ProjectManagerEx.getInstanceEx().openProjectAsync(
         projectDir,
@@ -211,7 +278,7 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
   }
 
   @Test fun projectFileLookup() {
-    val projectDir = tempDir.root.toPath()
+    val projectDir = tempDir
     val projectFile = Files.writeString(projectDir.resolve("project.ipr"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project version=\"4\"/>")
     val project = runBlocking {
       ProjectUtil.openOrImportAsync(projectDir, OpenProjectTask())
@@ -222,7 +289,7 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
   }
 
   @Test fun projectFileLookupSync() {
-    val projectDir = tempDir.root.toPath()
+    val projectDir = tempDir
     val projectFile = Files.writeString(projectDir.resolve("project.ipr"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project version=\"4\"/>")
     val project = ProjectUtil.openOrImport(projectDir, OpenProjectTask())
     assertThat(project).isNotNull()
@@ -234,7 +301,7 @@ class ProjectOpeningTest : BareTestFixtureTestCase() {
   @Test
   fun `project listener is called under write-intent lock`() {
     val listenerRunsUnderWriteIntent = AtomicBoolean(false)
-    val projectDir = tempDir.root.toPath()
+    val projectDir = tempDir
     application.messageBus.connect(testRootDisposable).subscribe(ProjectManager.TOPIC, object : ProjectManagerListener {
       override fun projectOpened(project: Project) {
         listenerRunsUnderWriteIntent.set(application.isWriteIntentLockAcquired)

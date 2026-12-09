@@ -2,40 +2,58 @@
 package com.intellij.java.codeInsight.daemon.impl.quickfix;
 
 import com.intellij.JavaTestUtil;
-import com.intellij.codeInsight.daemon.quickFix.LightQuickFixParameterizedTestCase;
+import com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixture;
 import com.intellij.codeInspection.ComparatorResultComparisonInspection;
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.codeInspection.LocalInspectionTool;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.LightJavaInspectionFixture;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.List;
 
-public class ComparatorResultComparisonInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixFixture;
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixTestFiles;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaTestDescriptor;
+import static com.siyeh.ig.LightJavaInspectionFixtureKt.lightJavaInspectionFixture;
+
+@TestApplication
+public class ComparatorResultComparisonInspectionTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture();
+  private final TestFixture<LightJavaInspectionFixture> inspectionFixture =
+    lightJavaInspectionFixture(projectFixture, () -> new ComparatorResultComparisonInspection());
+
+  @BeforeEach
+  void setUpTestDataPath() {
+    inspectionFixture.get().getFixture().setTestDataPath(JavaTestUtil.getJavaTestDataPath() + TEST_DATA_DIR);
+  }
+
   static final String TEST_DATA_DIR = "/codeInsight/daemonCodeAnalyzer/quickFix/comparatorResultComparison/";
 
+  @Test
   public void testComparatorResultComparison() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new ComparatorResultComparisonInspection();
-  }
+  @TestApplication
+  public static class ComparatorResultComparisonInspectionFixTest {
+    private static final String TEST_DATA_PATH = JavaTestUtil.getJavaTestDataPath() + TEST_DATA_DIR;
+    private static final TestFixture<LightJavaProject> fixProjectFixture = lightJavaProjectFixture(lightJavaTestDescriptor());
+    private final TestFixture<LightQuickFixFixture> quickFixFixture =
+      lightQuickFixFixture(fixProjectFixture, TEST_DATA_PATH, () -> List.of(new ComparatorResultComparisonInspection()));
 
-  @Override
-  protected String getBasePath() {
-    return JavaTestUtil.getRelativeJavaTestDataPath() + TEST_DATA_DIR;
-  }
-
-  public static class ComparatorResultComparisonInspectionFixTest extends LightQuickFixParameterizedTestCase {
-    @Override
-    protected LocalInspectionTool @NotNull [] configureLocalInspectionTools() {
-      return new LocalInspectionTool[]{new ComparatorResultComparisonInspection()};
+    static List<String> files() {
+      return lightQuickFixTestFiles(TEST_DATA_PATH);
     }
 
-    @Override
-    protected String getBasePath() {
-      return TEST_DATA_DIR;
+    @ParameterizedTest(name = "{argumentSetNameOrArgumentsWithNames}")
+    @MethodSource("files")
+    void parameterized(String fileName) {
+      quickFixFixture.get().doTest(fileName);
     }
   }
 }

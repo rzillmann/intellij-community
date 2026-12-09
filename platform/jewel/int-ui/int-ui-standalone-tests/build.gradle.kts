@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 plugins {
     jewel
     alias(libs.plugins.composeDesktop)
@@ -9,6 +11,7 @@ val spectreTest = sourceSets.create("spectreTest") { java.srcDir("src/spectreTes
 dependencies {
     api(projects.intUi.intUiStandalone)
 
+    testImplementation(projects.bazelRunfiles)
     testImplementation(projects.foundation)
     testImplementation(projects.ui)
     testImplementation(kotlin("test"))
@@ -18,7 +21,6 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(compose.desktop.currentOs) { exclude(group = "org.jetbrains.compose.material") }
-    testImplementation(libs.jna.core)
 
     "spectreTestImplementation"(projects.foundation)
     "spectreTestImplementation"(projects.ui)
@@ -31,11 +33,21 @@ dependencies {
     "spectreTestImplementation"(libs.kotlinx.coroutines.core)
     "spectreTestRuntimeOnly"(libs.junit.platform.engine)
     "spectreTestRuntimeOnly"(libs.junit.platform.launcher)
+    "spectreTestRuntimeOnly"(libs.spectre.recording.linux)
 }
 
 val jdkLevel = project.property("jdk.level") as String
 
 tasks {
+    named<KotlinCompile>("compileTestKotlin") {
+        friendPaths.from(
+            project(":int-ui:int-ui-standalone").tasks.named("jar"),
+            project(":int-ui:int-ui-standalone").layout.buildDirectory.dir("classes/kotlin/main"),
+        )
+    }
+
+    withType<Test>().configureEach { jvmArgs("--enable-native-access=ALL-UNNAMED") }
+
     named<Test>("test") { useJUnitPlatform() }
 
     register<Test>("spectreTest") {
@@ -49,5 +61,6 @@ tasks {
         systemProperty("apple.awt.UIElement", "true")
         systemProperty("java.awt.headless", "false")
         systemProperty("jewel.customPopupRender", "true")
+        systemProperty("compose.interop.blending", "true")
     }
 }

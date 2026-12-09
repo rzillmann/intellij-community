@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.groovy.constants.rt` start
+content_module_jar(module = ":constants-rt")
+### auto-generated section `dev intellij.groovy.constants.rt` end
 
 ### auto-generated section `build intellij.groovy.constants.rt` start
 jvm_library(
@@ -13,28 +19,18 @@ jvm_library(
     ),
     kotlinc_opts = "@community//:k8",
     module_name = "intellij.groovy.constants.rt",
-    visibility = ["//visibility:public"],
-)
-
-jvm_library(
-    name = "constants-rt_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
     ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.groovy.constants.rt",
     visibility = ["//visibility:public"],
-    runtime_deps = [":constants-rt"],
 )
 ### auto-generated section `build intellij.groovy.constants.rt` end
 
 ### auto-generated section `iml intellij.groovy.constants.rt` start
-exports_files(
-    [
-        "intellij.groovy.constants.rt.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.groovy.constants.rt",
+    descriptors = ["resources/intellij.groovy.constants.rt.xml"],
+    target = "constants-rt",
 )
 ### auto-generated section `iml intellij.groovy.constants.rt` end

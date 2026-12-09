@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.mcp.environment
 
+import com.intellij.python.sdk.backend.detectedEnvironment
+import com.intellij.python.sdk.backend.detectedHomePath
 import com.intellij.python.pyproject.model.evolution.findEvoPyProject
 import com.intellij.mcpserver.McpExpectedError
 import com.intellij.mcpserver.McpToolset
@@ -19,6 +21,7 @@ import com.intellij.python.pyproject.model.api.getModuleSdkState
 import com.intellij.python.pyproject.model.api.getPyProjectManager
 import com.intellij.python.pyproject.model.evolution.getInterpreter
 import com.intellij.python.sdk.backend.PythonInterpreter
+import com.jetbrains.python.project.name
 import com.jetbrains.python.sdk.configuration.CreateInterpreterInfo
 import com.intellij.python.sdk.backend.getPythonInfo
 import com.intellij.python.sdk.backend.kindId
@@ -27,13 +30,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import org.jetbrains.annotations.ApiStatus
 import kotlin.io.path.pathString
 
-const val GET_PYTHON_ENVIRONMENT_TOOL: String = "get_python_environment"
-const val CONFIGURE_PYTHON_INTERPRETER_TOOL: String = "configure_python_interpreter"
+@ApiStatus.Internal const val GET_PYTHON_ENVIRONMENT_TOOL: String = "get_python_environment"
+@ApiStatus.Internal const val CONFIGURE_PYTHON_INTERPRETER_TOOL: String = "configure_python_interpreter"
 
 /** Tool names contributed by [PythonEnvironmentMcpToolset]; imported by the PyCharm bundled-skills provider. */
-val PYTHON_ENVIRONMENT_TOOLS: Set<String> = setOf(GET_PYTHON_ENVIRONMENT_TOOL, CONFIGURE_PYTHON_INTERPRETER_TOOL)
+@ApiStatus.Internal val PYTHON_ENVIRONMENT_TOOLS: Set<String> = setOf(GET_PYTHON_ENVIRONMENT_TOOL, CONFIGURE_PYTHON_INTERPRETER_TOOL)
 
 /**
  * Suffix that tells the agent the configure tool can resolve the missing interpreter; the SKILL branches on it.
@@ -81,24 +85,31 @@ class PythonEnvironmentMcpToolset : McpToolset {
   private suspend fun describeInterpreterSetupHint(pyProject: PyProject): String? =
     when (val moduleInfo = pyProject.getModuleSdkState()) {
       is ModuleSdkState.HasSdk -> null
-      is ModuleSdkState.NoSdk -> when (val r = moduleInfo.sdkConfigInstruction) {
-        is SdkForModuleConfigInstruction.CreateSdkInfoWrapper -> {
-          when (val createSdkInfo = r.createSdkInfoWithTool.createSdkInfo) {
-            is CreateInterpreterInfo.ExistingEnv ->
-              "PyCharm can attach the existing virtual environment detected for this module — $CONFIGURE_PYTHON_INTERPRETER_SUFFIX"
-            is CreateInterpreterInfo.WillCreateEnv ->
-              "PyCharm can create a new ${r.toolId.id} environment — $CONFIGURE_PYTHON_INTERPRETER_SUFFIX"
-            is CreateInterpreterInfo.WillInstallTool ->
-              "PyCharm expects this project to use ${createSdkInfo.toolToInstall}, but ${createSdkInfo.toolToInstall} is not installed."
-          }
+      is ModuleSdkState.NoSdk -> describeInstruction(moduleInfo.sdkConfigInstruction)
+      is ModuleSdkState.Unavailable ->
+        "The interpreter that this module names is unavailable" +
+        (moduleInfo.reason?.let { ": ${it.message}" } ?: "") + ". " +
+        (describeInstruction(moduleInfo.sdkConfigInstruction) ?: "")
+    }
+
+  private suspend fun describeInstruction(instruction: SdkForModuleConfigInstruction?): String? =
+    when (val r = instruction) {
+      is SdkForModuleConfigInstruction.CreateSdkInfoWrapper -> {
+        when (val createSdkInfo = r.createSdkInfoWithTool.createSdkInfo) {
+          is CreateInterpreterInfo.ExistingEnv ->
+            "PyCharm can attach the existing virtual environment detected for this module — $CONFIGURE_PYTHON_INTERPRETER_SUFFIX"
+          is CreateInterpreterInfo.WillCreateEnv ->
+            "PyCharm can create a new ${r.toolId.id} environment — $CONFIGURE_PYTHON_INTERPRETER_SUFFIX"
+          is CreateInterpreterInfo.WillInstallTool ->
+            "PyCharm expects this project to use ${createSdkInfo.toolToInstall}, but ${createSdkInfo.toolToInstall} is not installed."
         }
-        is SdkForModuleConfigInstruction.SameAs -> {
-          if (r.parent.getInterpreter() != null)
-            "PyCharm can inherit the interpreter from parent module '${r.parent.residesOnModule.name}' — $CONFIGURE_PYTHON_INTERPRETER_SUFFIX"
-          else null
-        }
-        null -> null
       }
+      is SdkForModuleConfigInstruction.SameAs -> {
+        if (r.parent.getInterpreter() != null)
+          "PyCharm can inherit the interpreter from parent module '${r.parent.name}' — $CONFIGURE_PYTHON_INTERPRETER_SUFFIX"
+        else null
+      }
+      null -> null
     }
 
   @McpTool(name = CONFIGURE_PYTHON_INTERPRETER_TOOL)
@@ -126,7 +137,7 @@ class PythonEnvironmentMcpToolset : McpToolset {
         throw McpExpectedError("Failed to configure Python interpreter for '$filePath': ${r.reason.message}")
       }
       is InterpreterConfigurationResult.ParentHasNoInterpreter -> {
-        val parentModuleName = r.parent.residesOnModule.name
+        val parentModuleName = r.parent.name
         throw McpExpectedError(
           "'$filePath' is in a module that inherits its interpreter from '$parentModuleName', " +
           "which is not yet configured. Configure the parent module first by calling configure_python_interpreter " +
@@ -153,12 +164,12 @@ class PythonEnvironmentMcpToolset : McpToolset {
   }
 
   private fun buildResult(interpreter: PythonInterpreter, filePath: String): GetPythonEnvironmentResult {
-    val env = interpreter.pythonEnvironment
+    val env = interpreter.detectedEnvironment
               ?: throw McpExpectedError("$filePath is broken")
 
     // The kind is named once, by the `id` of the provider that detected it. See `PythonEnvironmentProvider`.
     val environmentType = env.kindId ?: "unknown"
-    val environmentPath = interpreter.pythonHomePath
+    val environmentPath = interpreter.detectedHomePath
 
 
     val packageManager = interpreter.getPyProjectManager().id.id

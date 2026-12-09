@@ -51,13 +51,14 @@ import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestDetails
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestFullDetails
 import org.jetbrains.plugins.gitlab.mergerequest.data.GitLabMergeRequestState
 import org.jetbrains.plugins.gitlab.mergerequest.diff.GitLabMergeRequestDiffViewModel
+import org.jetbrains.plugins.gitlab.mergerequest.file.GitLabMergeRequestsFilesController
+import org.jetbrains.plugins.gitlab.mergerequest.file.GitLabMergeRequestsFilesControllerImpl
 import org.jetbrains.plugins.gitlab.mergerequest.ui.details.model.GitLabMergeRequestDetailsViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.editor.GitLabMergeRequestEditorReviewViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.filters.GitLabMergeRequestsFiltersHistoryModel
-import org.jetbrains.plugins.gitlab.mergerequest.ui.filters.GitLabMergeRequestsFiltersViewModelImpl
+import org.jetbrains.plugins.gitlab.mergerequest.ui.filters.GitLabMergeRequestsFiltersViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.ui.filters.GitLabMergeRequestsPersistentFiltersHistory
 import org.jetbrains.plugins.gitlab.mergerequest.ui.list.GitLabMergeRequestsListViewModel
-import org.jetbrains.plugins.gitlab.mergerequest.ui.list.GitLabMergeRequestsListViewModelImpl
 import org.jetbrains.plugins.gitlab.mergerequest.ui.timeline.GitLabMergeRequestTimelineViewModel
 import org.jetbrains.plugins.gitlab.mergerequest.util.GitLabMergeRequestBranchUtil
 import org.jetbrains.plugins.gitlab.util.GitLabStatistics
@@ -80,7 +81,7 @@ interface GitLabConnectedProjectViewModel {
   fun viewMergeRequestList()
   fun closeNewMergeRequestDetails()
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun openMergeRequestTimeline(mrIid: String, focus: Boolean)
 
   /**
@@ -119,6 +120,8 @@ abstract class GitLabConnectedProjectViewModelBase(
 ) : GitLabConnectedProjectViewModel {
   protected val cs: CoroutineScope = parentCs.childScope(javaClass.name)
 
+  internal val filesController: GitLabMergeRequestsFilesController = GitLabMergeRequestsFilesControllerImpl(project, connection)
+
   override val connectionId: String = connection.id
   override val projectCoordinates: GitLabProjectCoordinates = connection.repo.repository
 
@@ -131,7 +134,7 @@ abstract class GitLabConnectedProjectViewModelBase(
   private val projectName: @Nls String = connection.repo.repository.projectPath.name
 
   override val listVm: GitLabMergeRequestsListViewModel = run {
-    val filterVm = GitLabMergeRequestsFiltersViewModelImpl(
+    val filterVm = GitLabMergeRequestsFiltersViewModel.create(
       cs,
       project,
       currentUser = connection.currentUser,
@@ -140,7 +143,7 @@ abstract class GitLabConnectedProjectViewModelBase(
       projectData = connection.projectData
     )
 
-    GitLabMergeRequestsListViewModelImpl(
+    GitLabMergeRequestsListViewModel.create(
       cs,
       filterVm = filterVm,
       repository = projectName,
@@ -155,9 +158,9 @@ abstract class GitLabConnectedProjectViewModelBase(
     connection.projectData.mergeRequests.getShared(iid)
       .transformConsecutiveSuccesses {
         mapScoped {
-          GitLabMergeRequestViewModels(project, this, connection.projectData, avatarIconProvider,
+          GitLabMergeRequestViewModels(project, this, connection.projectData, connection.repo.remote, avatarIconProvider,
                                        connection.imageLoader, it, connection.currentUser, preferredProjectAndAccount,
-                                       ::openMergeRequestDetails, ::openMergeRequestTimeline, ::openMergeRequestDiff)
+                                       ::openMergeRequestDetails, filesController::openTimeline, filesController::openDiff)
         }
       }
       .shareIn(cs, SharingStarted.WhileSubscribed(0, 0), 1)
@@ -262,7 +265,7 @@ abstract class GitLabConnectedProjectViewModelBase(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   abstract fun openMergeRequestDiff(mrIid: String, focus: Boolean)
 
   companion object {

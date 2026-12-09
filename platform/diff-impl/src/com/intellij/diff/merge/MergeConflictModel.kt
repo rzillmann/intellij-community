@@ -15,7 +15,6 @@ import com.intellij.diff.util.Side
 import com.intellij.diff.util.ThreeSide
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.UiWithModelAccess
 import com.intellij.openapi.command.UndoConfirmationPolicy
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diff.DiffBundle
@@ -28,6 +27,7 @@ import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.text.LineTokenizer
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.util.EventDispatcher
+import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.concurrency.annotations.RequiresBlockingContext
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.concurrency.annotations.RequiresWriteLock
@@ -86,7 +86,7 @@ class MergeConflictModel(
   suspend fun rediff(
     ignorePolicy: IgnorePolicy,
     isAutoResolveImportConflicts: Boolean,
-  ): MergeDiffData = withContext(Dispatchers.UiWithModelAccess) {
+  ): MergeDiffData = withContext(Dispatchers.EDT) {
     val precalculated = precalculatedData
     if (precalculated != null &&
         precalculated.ignorePolicy == ignorePolicy &&
@@ -112,7 +112,7 @@ class MergeConflictModel(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private suspend fun setInitialOutputContent(document: Document, content: CharSequence): Boolean = withContext(Dispatchers.EDT) {
     DiffUtil.executeWriteCommand(document, project, DiffBundle.message("message.init.merge.content.command")) {
       document.setText(content)
@@ -151,7 +151,7 @@ class MergeConflictModel(
     canResolveChangeAutomatically(change.index, ThreeSide.BASE)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun ignoreChange(index: Int, side: Side, resolveChange: Boolean) {
     val change = getByIndex(index)
     if (!change.isConflict || resolveChange) {
@@ -165,11 +165,9 @@ class MergeConflictModel(
   /**
    * Applies every auto-resolvable change to the output document.
    *
-   * @return true when it changed the output document, false when there was nothing to auto-resolve. A caller that persists
-   * the output, for example the multi-file merge dialog, must save only when this returns true. Otherwise it would write the
-   * seeded merge base back to the file. See `MultipleFileMergeDialog.resolveAutomatically`.
+   * @return true when it changed the output document, false when there was nothing to auto-resolve.
    */
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun resolveAllChangesAutomatically(): Boolean {
     val autoResolvableChanges = getAutoResolvableChanges()
     if (autoResolvableChanges.isEmpty()) return false
@@ -207,7 +205,7 @@ class MergeConflictModel(
     wasReviewed = true
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun resolveChangeAutomatically(index: Int, side: ThreeSide): LineRange? {
     val change = getByIndex(index)
 
@@ -232,7 +230,7 @@ class MergeConflictModel(
     }
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun replaceChangeWithAi(index: Int, newContentLines: List<String>): LineRange? {
     val change = getByIndex(index)
     if (change.isResolved) return null
@@ -252,7 +250,7 @@ class MergeConflictModel(
    * @param force If true, resets the change regardless of its resolved state. If false,
    *              only resets the change if it is already marked as resolved.
    */
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun resetResolvedChange(index: Int, force: Boolean = false) {
     val change = getByIndex(index)
     if (!force && !change.isResolved) return
@@ -269,7 +267,7 @@ class MergeConflictModel(
     resultModel.invalidateChange(change.index)
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   private fun replaceWithNewContent(index: Int, newContent: CharSequence): LineRange {
     val change = getByIndex(index)
     val newContentLines: Array<String> = LineTokenizer.tokenize(newContent, false)
@@ -278,7 +276,7 @@ class MergeConflictModel(
     return LineRange(resultModel.getLineStart(change.index), resultModel.getLineEnd(change.index))
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun replaceChange(index: Int, side: Side, resolveChange: Boolean): LineRange? {
     val change = getByIndex(index)
     if (change.isResolved(side)) return null
@@ -324,24 +322,24 @@ class MergeConflictModel(
     return LineRange(newLineStart, newLineEnd)
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun resetAllChanges() {
     getAllChanges().forEach { change: TextMergeChange -> resetResolvedChange(change.index, force = true) }
     mergeRequest.resetOutputContent()
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   private fun replaceAllChanges(side: Side) {
     getAllChanges().forEach { change: TextMergeChange -> replaceChange(change.index, side, true) }
     chosenSide = side
   }
 
-  @RequiresWriteLock(generateAssertion = false /* IJPL-115548 */)
+  @RequiresWriteLock
   fun markAllChangesResolved() {
     getAllChanges().forEach { change: TextMergeChange -> markChangeResolved(change.index) }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun markChangeResolved(change: TextMergeChange, side: Side) {
     if (change.isResolved) return
     change.setResolved(side, true)
@@ -352,7 +350,7 @@ class MergeConflictModel(
     resultModel.invalidateChange(change.index)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun markChangeResolved(changeIndex: Int) {
     val change = getByIndex(changeIndex)
     if (change.isResolved) return
@@ -509,6 +507,7 @@ sealed class MergeEvent {
 
 private class TextAutoResolver(private val mergeRequest: TextMergeRequest) {
 
+  @RequiresBackgroundThread(generateAssertion = false /* Still used from EDT */)
   fun resolve(change: TextMergeChange): CharSequence? {
     assert(change.conflictType.resolutionStrategy === MergeConflictResolutionStrategy.TEXT)
 

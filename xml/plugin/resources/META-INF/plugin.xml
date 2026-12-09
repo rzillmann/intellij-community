@@ -1,4 +1,5 @@
-<!--suppress PluginXmlPluginLogo -->
+<!-- BUILD_USING_BAZEL_MARKER: this plugin is also packaged by the `ij_plugin` Bazel rule, and IjPluginDistributionEquivalenceTest
+     checks that the result matches the distribution produced by the build scripts. See MRI-4743. -->
 <idea-plugin allow-bundled-update="true">
   <id>com.intellij.xml</id>
   <name>XML and HTML</name>
@@ -36,5 +37,7 @@
     <module name="intellij.xml.analysis.impl"/>
     <module name="intellij.xml.langInjection"/>
     <module name="intellij.xml.vcs"/>
+    <module name="intellij.spellchecker.xml"/>
+    <module name="intellij.spellchecker.xml.backend"/>
   </content>
 </idea-plugin>

@@ -3,37 +3,64 @@
   <dependencies>
     <module name="intellij.platform.frontend"/>
     <module name="intellij.markdown"/>
-    <module name="fleet.rhizomedb"/>
+    <module name="fleet.rpc"/>
     <module name="intellij.libraries.miglayout.swing"/>
     <module name="intellij.platform.analysis"/>
     <module name="intellij.platform.codeStyle"/>
     <module name="intellij.platform.core"/>
     <module name="intellij.platform.core.impl"/>
     <module name="intellij.platform.core.ui"/>
+    <module name="intellij.platform.diff"/>
+    <module name="intellij.platform.diff.impl"/>
     <module name="intellij.platform.editor.ex"/>
     <module name="intellij.platform.editor.ui"/>
-    <module name="intellij.platform.execution"/>
     <module name="intellij.platform.ide"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.core.impl"/>
     <module name="intellij.platform.ide.impl"/>
     <module name="intellij.platform.ide.rpc"/>
     <module name="intellij.platform.ide.util.netty"/>
-    <module name="intellij.platform.kernel"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.impl"/>
+    <module name="intellij.platform.productMode"/>
     <module name="intellij.platform.project"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.util.ui"/>
   </dependencies>
   <!-- endregion -->
+  <extensionPoints>
+    <extensionPoint qualifiedName="org.intellij.markdown.codeFenceRenderingService"
+                    interface="com.intellij.markdown.frontend.editor.livepreview.CodeFenceRenderingService"
+                    dynamic="true"/>
+  </extensionPoints>
   <extensions defaultExtensionNs="com.intellij">
-    <postStartupActivity implementation="com.intellij.markdown.frontend.runner.MarkdownFrontendRunnerFlowService$StartupActivity"/>
+    <!--suppress SplitModeXmlApiUsage -->
+    <runLineMarkerContributor language="Markdown"
+                              implementationClass="com.intellij.markdown.frontend.highlighting.MarkdownLocalRunLineMarkerContributor"/>
     <editorFactoryListener implementation="com.intellij.markdown.frontend.editor.tables.ui.alignment.MarkdownTableAlignmentController$Listener"/>
     <editorFactoryListener implementation="com.intellij.markdown.frontend.editor.livepreview.MarkdownLivePreviewEditorListener"/>
-    <fileEditorProvider id="markdown-preview-editor" implementation="com.intellij.markdown.frontend.preview.MarkdownSplitEditorProvider"/>
+    <editorActionHandler action="EditorBackSpace"
+                         implementationClass="com.intellij.markdown.frontend.editor.livepreview.MarkdownLivePreviewHeadingBackspaceHandler"/>
+    <editorActionHandler action="EditorBackSpace"
+                         implementationClass="com.intellij.markdown.frontend.editor.livepreview.MarkdownLivePreviewTableBackspaceHandler"
+                         order="first"/>
+    <editorActionHandler action="EditorDelete"
+                         implementationClass="com.intellij.markdown.frontend.editor.livepreview.MarkdownLivePreviewTableDeleteHandler"
+                         order="first"/>
+    <editorActionHandler action="EditorLineEnd"
+                         implementationClass="com.intellij.markdown.frontend.editor.livepreview.MarkdownLivePreviewTableLineEndHandler"
+                         order="first"/>
+    <editorActionHandler action="EditorLineEndWithSelection"
+                         implementationClass="com.intellij.markdown.frontend.editor.livepreview.MarkdownLivePreviewTableLineEndWithSelectionHandler"
+                         order="first"/>
+    <annotator language="Markdown" implementationClass="com.intellij.markdown.frontend.highlighting.MarkdownHighlightingAnnotator"/>
+    <fileEditorProvider id="split-provider[text-editor;markdown-preview-editor]" implementation="com.intellij.markdown.frontend.preview.MarkdownSplitEditorProvider"/>
+    <diff.frontendDiffExtension implementation="com.intellij.markdown.frontend.diff.MarkdownDiffLivePreviewExtension"/>
+    <projectService serviceInterface="org.intellij.plugins.markdown.ui.preview.MarkdownPreviewZoomIndicator"
+                    serviceImplementation="com.intellij.markdown.frontend.preview.jcef.zoomIndicator.MarkdownPreviewZoomIndicatorImpl"/>
     <applicationService serviceInterface="org.intellij.plugins.markdown.ui.preview.accessor.MarkdownLinkOpener"
                         serviceImplementation="com.intellij.markdown.frontend.preview.accessor.impl.MarkdownLinkOpenerImpl"/>
+    <editorNotificationProvider implementation="com.intellij.markdown.frontend.preview.MarkdownPreviewUnavailableBannerProvider"/>
     <registryKey key="markdown.live.preview.opening.timeout.ms"
                  defaultValue="300"
                  description="Time in milliseconds that an opening Markdown editor waits for live preview before it shows the source."/>
@@ -57,6 +84,8 @@
   </extensions>
 
   <actions resource-bundle="messages.MarkdownBundle">
+    <action id="Markdown.RunCodeFence" class="com.intellij.markdown.frontend.actions.MarkdownRunCodeFenceAction"
+            icon="AllIcons.RunConfigurations.TestState.Run_run" use-shortcut-of="RunClass"/>
     <action id="Markdown.Preview.AdjustFontSize"
             class="com.intellij.markdown.frontend.actions.AdjustFontSizeAction">
       <add-to-group group-id="Markdown.PreviewGroup"/>
@@ -83,14 +112,14 @@
 
     <action id="Markdown.Insert"
             class="org.intellij.plugins.markdown.ui.actions.InsertAction"
-            use-shortcut-of="Generate">
-      <add-to-group group-id="Markdown.EditorContextMenuGroup"/>
-    </action>
+            use-shortcut-of="Generate"/>
 
     <action id="Markdown.Layout.EditorOnly"
             class="com.intellij.markdown.frontend.actions.MarkdownEditorOnlyLayoutAction"/>
-    <action id="Markdown.Layout.LivePreview"
-            class="com.intellij.markdown.frontend.actions.MarkdownLivePreviewLayoutAction"
-            icon="AllIcons.Actions.Edit"/>
+    <action id="Markdown.Diff.LivePreview"
+            class="com.intellij.markdown.frontend.actions.MarkdownDiffLivePreviewAction"
+            icon="AllIcons.Actions.RealIntentionBulb">
+      <add-to-group group-id="Diff.ViewerToolbarRight"/>
+    </action>
   </actions>
 </idea-plugin>

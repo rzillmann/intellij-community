@@ -4,6 +4,8 @@ package com.intellij.platform.debugger.impl.backend
 import com.intellij.ide.ui.colors.rpcId
 import com.intellij.ide.ui.icons.rpcId
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NlsContexts
 import com.intellij.platform.debugger.impl.rpc.PreloadChildrenEvent
 import com.intellij.platform.debugger.impl.rpc.XContainerId
@@ -21,6 +23,7 @@ import com.intellij.platform.debugger.impl.rpc.XValueGroupId
 import com.intellij.platform.debugger.impl.rpc.XValueId
 import com.intellij.platform.debugger.impl.rpc.XValuePresentationDataDto
 import com.intellij.platform.debugger.impl.rpc.toRpc
+import com.intellij.platform.debugger.impl.shared.hasCustomDebuggerHint
 import com.intellij.platform.util.coroutines.childScope
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.util.awaitCancellationAndInvoke
@@ -64,12 +67,13 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.concurrency.asCompletableFuture
+import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.concurrency.await
 import java.awt.Font
 import java.awt.event.MouseEvent
 import javax.swing.Icon
@@ -138,7 +142,8 @@ internal class BackendXValueApi : XValueApi {
 
   override suspend fun computeExpression(xValueId: XValueId): XExpressionDto? {
     val xValueModel = BackendXValueModel.findById(xValueId) ?: return null
-    val xExpression = xValueModel.xValue.calculateEvaluationExpression().asCompletableFuture().await() ?: return null
+    // null means the value has no expression (e.g. Kotlin `<set-?>`)
+    val xExpression = xValueModel.xValue.calculateEvaluationExpression().await() ?: return null
     return xExpression.toRpc()
   }
 
@@ -164,14 +169,25 @@ internal class BackendXValueApi : XValueApi {
 
   override suspend fun computeInlineData(xValueId: XValueId): XInlineDebuggerDataDto? {
     val xValueModel = BackendXValueModel.findById(xValueId) ?: return null
-    val channel = Channel<suspend () -> XSourcePositionDto>(Channel.UNLIMITED)
+    val project = xValueModel.session.project
+    val channel = Channel<XSourcePosition>(Channel.UNLIMITED)
     val state = xValueModel.xValue.computeInlineDebuggerData(object : XInlineDebuggerDataCallback() {
       override fun computed(position: XSourcePosition?) {
         if (position == null) return
-        channel.trySend { position.toRpc() }
+        channel.trySend(position)
       }
     })
-    return XInlineDebuggerDataDto(state, channel.asColdFlow().map { it() }.toRpc())
+    val positions = channel.asColdFlow()
+      .filter { position -> !isOnCustomDebuggerHintLine(project, position) }
+      .map { position -> position.toRpc() }
+    return XInlineDebuggerDataDto(state, positions.toRpc())
+  }
+
+  private suspend fun isOnCustomDebuggerHintLine(project: Project, position: XSourcePosition): Boolean {
+    return withContext(Dispatchers.EDT) {
+      val document = FileDocumentManager.getInstance().getCachedDocument(position.file) ?: return@withContext false
+      hasCustomDebuggerHint(project, document, position.line)
+    }
   }
 
   override suspend fun nodeLinkClicked(linkId: XDebuggerHyperlinkId) {
@@ -378,6 +394,15 @@ private sealed interface RawComputeChildrenEvent {
       return XValueComputeChildrenEvent.TooManyChildren(remaining, addNextChildrenCallbackHandler.setAddNextChildrenCallback(addNextChildren))
     }
   }
+}
+
+/**
+ * Computes the children of [container] in the scope of this value, so the value APIs know their ids. Used for a part of
+ * this value's children, e.g. array elements from an index.
+ */
+@ApiStatus.Internal
+fun BackendXValueModel.computeChildrenOf(container: XValueContainer): Flow<XValueComputeChildrenEvent> {
+  return computeContainerChildren(cs, container, session)
 }
 
 private fun computeChildrenInternal(containerId: XContainerId): Flow<XValueComputeChildrenEvent> {

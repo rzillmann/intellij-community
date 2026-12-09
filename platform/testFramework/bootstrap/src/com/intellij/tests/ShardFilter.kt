@@ -16,32 +16,30 @@ private val excluded = FilterResult.excluded(null)
 
 /**
  * A filter that implements Bazel sharding support.
+ *
+ * The unit of a shard is a top-level class (a child of the engine root). All tests of a class, its nested classes
+ * included, run in one shard, so only one JVM pays the class setup, such as a `@BeforeAll`. Each class goes to the shard
+ * of the hash of its unique id, so each shard computes the same partition.
  */
-class ShardFilter private constructor(
-  private val totalShards: Int,
-  private val shardIndex: Int
-) : PostDiscoveryFilter {
+class ShardFilter private constructor(private val shardCount: Int, private val shardIndex: Int) : PostDiscoveryFilter {
+  private var excludedTests = false
+
+  /**
+   * Whether the filter excluded a test. Then a shard without tests is a valid shard of a target that has tests.
+   */
+  fun hasExcludedTests(): Boolean = excludedTests
+
   override fun apply(testDescriptor: TestDescriptor): FilterResult {
-    return when {
-      // a simple test
-      testDescriptor.isTest -> testDescriptor.shardDecision()
-      // parametrized test
-      testDescriptor.isDynamicTestMethod() -> testDescriptor.shardDecision()
-      // classes, nested classes, engine root, etc.
-      else -> included
+    // classes, nested classes, engine root, etc.
+    if (!testDescriptor.isShardItem()) {
+      return included
     }
+    if (abs(testDescriptor.unit().uniqueId.toString().hashCode() % shardCount) == shardIndex) {
+      return included
+    }
+    excludedTests = true
+    return excluded
   }
-
-  private fun TestDescriptor.shardDecision(): FilterResult =
-    if (isInShard()) included else excluded
-
-  private fun TestDescriptor.isInShard() =
-    abs(uniqueId.toString().hashCode() % totalShards) == shardIndex
-
-  // method-backed container (e.g., @ParameterizedTest, @TestFactory, @RepeatedTest)
-  // goes into 1 shard because the invocations are produced dynamically at execution time
-  private fun TestDescriptor.isDynamicTestMethod(): Boolean =
-    isContainer && !isTest && source.orElse(null) is MethodSource
 
   companion object {
     @JvmStatic
@@ -49,21 +47,47 @@ class ShardFilter private constructor(
       val totalShards = System.getenv("TEST_TOTAL_SHARDS") ?: return null
       val shardIndex = System.getenv("TEST_SHARD_INDEX") ?: return null
       try {
-        println("Configuring shard $shardIndex of $totalShards")
+        println("Configuring shard $shardIndex of $totalShards, by class")
         return ShardFilter(totalShards.toInt(), shardIndex.toInt())
-      } catch (e: NumberFormatException) {
+      }
+      catch (e: NumberFormatException) {
         throw RuntimeException("Failed to parse sharding environment variables", e)
       }
     }
+
+    /** A filter for one of [totalShards] shards. */
+    @JvmStatic
+    fun create(totalShards: Int, shardIndex: Int): ShardFilter = ShardFilter(totalShards, shardIndex)
 
     @JvmStatic
     fun writeShardStatus() {
       val file = System.getenv("TEST_SHARD_STATUS_FILE") ?: return
       try {
         Path.of(file).writeText("")
-      } catch (e: IOException) {
+      }
+      catch (e: IOException) {
         throw RuntimeException("Failed to write Shard Status File '$file'", e)
       }
     }
+  }
+}
+
+/**
+ * A test, or a method-backed container (e.g., @ParameterizedTest, @TestFactory, @RepeatedTest). Such a container goes
+ * into one shard because the invocations are produced dynamically at execution time.
+ */
+private fun TestDescriptor.isShardItem(): Boolean = isTest || (isContainer && source.orElse(null) is MethodSource)
+
+/**
+ * The child of the engine root that holds this descriptor: a top-level class for Jupiter, a runner for Vintage.
+ */
+private fun TestDescriptor.unit(): TestDescriptor {
+  var unit = this
+  while (true) {
+    val parent = unit.parent.orElse(null) ?: return unit
+    if (parent.parent.isEmpty) {
+      return unit
+    }
+    unit = parent
   }
 }

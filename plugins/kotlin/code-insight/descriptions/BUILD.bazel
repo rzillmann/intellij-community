@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -38,31 +39,12 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//platform/platform-impl:ide-impl"],
 )
-
-jvm_library(
-    name = "descriptions_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_descriptions",
-    module_name = "intellij.kotlin.codeInsight.descriptions",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":descriptions",
-        "//platform/platform-impl:ide-impl_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.kotlin.codeInsight.descriptions` end
 
 ### auto-generated section `iml intellij.kotlin.codeInsight.descriptions` start
-exports_files(
-    [
-        "intellij.kotlin.codeInsight.descriptions.iml",
-        "resources-en/intellij.kotlin.codeInsight.descriptions.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.codeInsight.descriptions",
+    descriptors = ["resources-en/intellij.kotlin.codeInsight.descriptions.xml"],
+    target = "descriptions",
 )
 ### auto-generated section `iml intellij.kotlin.codeInsight.descriptions` end

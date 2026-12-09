@@ -10,6 +10,7 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressIndicatorProvider;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.impl.CoreProgressManager;
+import com.intellij.openapi.util.RecursionManager;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.Processor;
 import com.intellij.util.ThrowableConsumer;
@@ -43,10 +44,17 @@ public final class JobLauncherImpl extends JobLauncher {
   private static final Logger LOG = Logger.getInstance(JobLauncher.class);
   private final boolean logAllExceptions = System.getProperty("idea.job.launcher.log.all.exceptions", "false").equals("true");
   private final ForkJoinPool myForkJoinPool;
+  private final int myParallelism;
 
   @VisibleForTesting
   public JobLauncherImpl(@NotNull ForkJoinPool pool) {
+    this(pool, pool.getParallelism());
+  }
+
+  @VisibleForTesting
+  JobLauncherImpl(@NotNull ForkJoinPool pool, int parallelism) {
     myForkJoinPool = pool;
+    myParallelism = parallelism;
   }
 
   JobLauncherImpl() {
@@ -70,7 +78,7 @@ public final class JobLauncherImpl extends JobLauncher {
     ProgressIndicator progress = assertUnderProgressIndicator();
     ApplicationEx app = ApplicationManagerEx.getApplicationEx();
 
-    Boolean result = processImmediatelyIfTooFew(things, app.isWriteAccessAllowed(), thingProcessor, runWhileForking);
+    Boolean result = processImmediatelyIfTooFew(things, app.isWriteAccessAllowed(), myParallelism, thingProcessor, runWhileForking);
     if (result != null) {
       return result;
     }
@@ -79,11 +87,14 @@ public final class JobLauncherImpl extends JobLauncher {
     Processor<? super T> processor = ((CoreProgressManager)pm).isCurrentThreadPrioritized()
                                      ? t -> pm.computePrioritized(() -> thingProcessor.process(t))
                                      : thingProcessor;
-    processor = FileBasedIndex.getInstance().inheritCurrentDumbAccessType(processor);
+    FileBasedIndex fileBasedIndex = FileBasedIndex.getInstanceIfDefined();
+    if (fileBasedIndex != null) {
+      processor = fileBasedIndex.inheritCurrentDumbAccessType(processor);
+    }
 
     List<ApplierCompleter<T>> failedSubTasks = Collections.synchronizedList(new ArrayList<>());
 
-    int availableParallelism = JobSchedulerImpl.getJobPoolParallelism();
+    int availableParallelism = myParallelism;
     // fork off several subtasks at once to reduce ramp-up
     int chunk = Math.max(1, things.size() / availableParallelism);
     //noinspection unchecked
@@ -104,8 +115,14 @@ public final class JobLauncherImpl extends JobLauncher {
 
     // start only after all are initialised, because each is passed the globalCompleters array which must be inited
     for (ApplierCompleter<T> completer : globalCompleters) {
-      completer.fork();
+      if (myForkJoinPool == ForkJoinPool.commonPool()) {
+        completer.fork();
+      }
+      else {
+        myForkJoinPool.execute(completer);
+      }
     }
+    boolean allTasksFinished = false;
     try {
       runWhileForking.run();
 
@@ -118,7 +135,9 @@ public final class JobLauncherImpl extends JobLauncher {
         });
 
         // all work is done or distributed; wait for in-flight appliers and manifest exceptions
-        safeIterate(globalCompleters, thrown, completer -> {
+        // FJP can run a task of another computation on this thread during the wait.
+        // That task must not see the recursion guards of this computation.
+        RecursionManager.runInNewContext(() -> safeIterate(globalCompleters, thrown, completer -> {
           while (true) {
             // while waiting for completion, check for cancellation, except when some applier returned false and the wrapper was canceled because of that
             if (wrapper.isCanceled() && !(thrown.get() instanceof ApplierCompleter.ComputationAbortedException)) {
@@ -130,12 +149,13 @@ public final class JobLauncherImpl extends JobLauncher {
               break;
             }
           }
-        });
+        }));
       }
 
       if (thrown.get() != null) {
         throw thrown.get();
       }
+      allTasksFinished = true;
     }
     catch (ApplierCompleter.ComputationAbortedException e) {
       // one of the processors returned false
@@ -162,6 +182,12 @@ public final class JobLauncherImpl extends JobLauncher {
     }
     catch (Throwable e) {
       throw new RuntimeException(e);
+    }
+    finally {
+      if (!allTasksFinished) {
+        // tasks can still be in flight, and after this method returns the caller has no means to stop them
+        wrapper.cancel();
+      }
     }
     return ApplierCompleter.completeTaskWhichFailToAcquireReadAction(failedSubTasks);
   }
@@ -204,10 +230,11 @@ public final class JobLauncherImpl extends JobLauncher {
   // returns null if things need to be processed in the real pool
   private static <T> Boolean processImmediatelyIfTooFew(@NotNull List<? extends T> things,
                                                         boolean isWriteAccessAllowed,
+                                                        int parallelism,
                                                         @NotNull Processor<? super T> thingProcessor,
                                                         @NotNull Runnable runWhileForking) {
     if (things.size() <= 1 ||
-        JobSchedulerImpl.getJobPoolParallelism() <= CORES_FORK_THRESHOLD ||
+        parallelism <= CORES_FORK_THRESHOLD ||
         isWriteAccessAllowed) {
       runWhileForking.run();
       boolean result = true;
@@ -222,6 +249,11 @@ public final class JobLauncherImpl extends JobLauncher {
       return result;
     }
     return null;
+  }
+
+  @Override
+  public void execute(@NotNull Runnable command) {
+    submitToJobThread(command, null);
   }
 
   public @NotNull Job submitToJobThread(@NotNull Runnable action, @Nullable Consumer<? super Future<?>> onDoneCallback) {
@@ -424,7 +456,7 @@ public final class JobLauncherImpl extends JobLauncher {
     boolean isQueueBounded = things.contains(tombStone);
     int remainingSize = things.size() + failedToProcess.size() - (isQueueBounded ? 1 : 0);
     // start up (CPU cores) parallel tasks but no more than (queue size)
-    int n = Math.clamp(isQueueBounded ? remainingSize : Integer.MAX_VALUE, 1, Math.max(1, myForkJoinPool.getParallelism() - 1));
+    int n = Math.clamp(isQueueBounded ? remainingSize : Integer.MAX_VALUE, 1, Math.max(1, myParallelism - 1));
     List<ForkJoinTask<Boolean>> tasks = new ArrayList<>(n-1);
     List<T> firstElements = new ArrayList<>(n);
     things.drainTo(firstElements, n);

@@ -23,7 +23,7 @@ import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.python.pyproject.model.internal.startPyProjectModelSyncIfNeeded
 import com.intellij.python.sdk.backend.getPythonInfo
-import com.intellij.python.sdk.backend.getSdkAPI
+import com.intellij.python.sdk.backend.refreshPaths
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.jetbrains.python.DEFAULT_EEL_FOR_NEW_PROJECTS
 import com.jetbrains.python.PyBundle
@@ -36,8 +36,6 @@ import com.jetbrains.python.newProjectWizard.impl.PyV3GeneratorPeer
 import com.jetbrains.python.newProjectWizard.impl.PyV3UIServicesProd
 import com.jetbrains.python.newProjectWizard.projectPath.ProjectPathFlows.Companion.validatePath
 import com.jetbrains.python.onFailure
-import com.jetbrains.python.sdk.refreshPaths
-import com.jetbrains.python.statistics.version
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,7 +87,7 @@ abstract class PyV3ProjectBaseGenerator<TYPE_SPECIFIC_SETTINGS : PyV3ProjectType
   }
 
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   override fun generateProject(project: Project, baseDir: VirtualFile, settings: PyV3BaseProjectSettings, module: Module) {
     val coroutineScope = project.service<MyService>().coroutineScope
     coroutineScope.launch(TraceContext(PyBundle.message("trace.context.new.project.wizard"), coroutineScope)) {
@@ -142,10 +140,10 @@ abstract class PyV3ProjectBaseGenerator<TYPE_SPECIFIC_SETTINGS : PyV3ProjectType
     // So we expand it right after SDK generation, but if there are no files yet, we do it again after project generation
     uiServices.expandProjectTreeView(project)
     withBackgroundProgress(project, PyBundle.message("python.project.model.progress.title.generating"), cancellable = true) {
-      typeSpecificSettings.generateProject(module, baseDir, interpreter.getSdkAPI()).onFailure {
+      typeSpecificSettings.generateProject(module, baseDir, interpreter).onFailure {
         uiServices.errorSink.emit(it, project)
       }
-      refreshPaths(project, interpreter.getSdkAPI())
+      refreshPaths(interpreter)
     }
     uiServices.expandProjectTreeView(project)
   }
@@ -187,12 +185,12 @@ abstract class PyV3ProjectBaseGenerator<TYPE_SPECIFIC_SETTINGS : PyV3ProjectType
 /**
  * "Click here to switch from Local to WSL" button for example.
  */
-private class ChangeEelFix(private val newEel: EelDescriptor, private val onEelChaned: suspend (EelApi) -> Unit) :
+private class ChangeEelFix(private val newEel: EelDescriptor, private val onEelChanged: suspend (EelApi) -> Unit) :
   FacetConfigurationQuickFix(PyBundle.message("new.project.switch.eel", newEel.name)) {
   @RequiresEdt
   override fun run(place: JComponent?) {
     runWithModalProgressBlocking(ModalTaskOwner.guess(), PyBundle.message("new.project.switch.eel", newEel.name)) {
-      onEelChaned(newEel.toEelApi())
+      onEelChanged(newEel.toEelApi())
     }
   }
 }

@@ -40,7 +40,7 @@ class Bar extends Foo {
 
   @Override
   void test2(Point[] points) {
-    for (<error descr="Pattern 'Point' is not exhaustive on 'Point'">Point(int x, int y)</error> : points) {}
+    for (Point(<error descr="Primitive types in patterns, instanceof and switch are not supported at language level '29'">int x</error>, <error descr="Primitive types in patterns, instanceof and switch are not supported at language level '29'">int y</error>) : points) {}
   }
 
   @Override

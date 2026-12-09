@@ -1,4 +1,13 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin` start
+content_module_jar(
+    libraries = ["@lib//:libraries-kotlinc-kotlin-dataframe-compiler-plugin-kotlinc-kotlin-dataframe-compiler-plugin"],
+    module = ":libraries-kotlinc-kotlin-dataframe-compiler-plugin",
+)
+### auto-generated section `dev intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin` end
 
 ### auto-generated section `build intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin` start
 jvm_library(
@@ -17,38 +26,15 @@ jvm_library(
     runtime_deps = [
         # do not sort,
         "@lib//:libraries-kotlinc-kotlin-dataframe-compiler-plugin-kotlinc-kotlin-dataframe-compiler-plugin",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir",
-        "//libraries/kotlinc/kotlin-compiler-ir:libraries-kotlinc-kotlin-compiler-ir",
-    ],
-)
-
-jvm_library(
-    name = "libraries-kotlinc-kotlin-dataframe-compiler-plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-kotlinc-kotlin-dataframe-compiler-plugin-kotlinc-kotlin-dataframe-compiler-plugin"],
-    runtime_deps = [
-        # do not sort,
-        ":libraries-kotlinc-kotlin-dataframe-compiler-plugin",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-fir:libraries-kotlinc-kotlin-compiler-fir_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-ir:libraries-kotlinc-kotlin-compiler-ir_test_lib",
+        "//libraries/kotlinc/kotlin-analysis-api-implementation:libraries-kotlinc-kotlin-analysis-api-implementation",
     ],
 )
 ### auto-generated section `build intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin` end
 
 ### auto-generated section `iml intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin` start
-exports_files(
-    [
-        "intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin.iml",
-        "resources/intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin",
+    descriptors = ["resources/intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin.xml"],
+    target = "libraries-kotlinc-kotlin-dataframe-compiler-plugin",
 )
 ### auto-generated section `iml intellij.libraries.kotlinc.kotlin.dataframe.compiler.plugin` end

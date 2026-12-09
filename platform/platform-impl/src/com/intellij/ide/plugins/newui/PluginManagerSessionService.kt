@@ -10,6 +10,7 @@ import com.intellij.ide.plugins.PluginEnabledState
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.updateSettings.impl.PluginUpdateExclusionService.Exclusion
 import com.intellij.openapi.updateSettings.impl.PluginUpdateSource
 import com.intellij.openapi.util.Pair
 import kotlinx.serialization.Serializable
@@ -62,6 +63,7 @@ class PluginManagerSession(val sessionId: String) {
   val dynamicPluginsToInstall: MutableMap<PluginId, PendingDynamicPluginInstall> = ConcurrentHashMap()
   val pluginsToRemoveOnCancel: MutableSet<IdeaPluginDescriptorImpl> = ConcurrentCollectionFactory.createConcurrentSet()
   val dynamicPluginsToUninstall: MutableSet<IdeaPluginDescriptor> = ConcurrentCollectionFactory.createConcurrentSet()
+  @Volatile internal var bundleRestartStaging: MutableSet<PluginId>? = null
   val dependentToRequiredListMap: MutableMap<PluginId, MutableSet<PluginId>> = ConcurrentHashMap()
   val installsInProgress:  MutableMap<PluginId, PluginUiModel> = ConcurrentHashMap()
   val updatesInProgress:  MutableMap<PluginId, PluginUiModel> = ConcurrentHashMap()
@@ -69,6 +71,13 @@ class PluginManagerSession(val sessionId: String) {
   var isUiDisposedWithApply: Boolean = false
 
   val errorPluginsToDisable: MutableSet<PluginId> = ConcurrentCollectionFactory.createConcurrentSet()
+
+  /**
+   * Implementation-detail plugins that the user disables directly.
+   * Apply disables only these implementation-detail plugins.
+   * An implementation-detail plugin that a dependency change disables stays enabled.
+   */
+  val implementationDetailsToDisable: MutableSet<PluginId> = ConcurrentCollectionFactory.createConcurrentSet()
   val uninstalledPlugins: MutableSet<PluginId> = ConcurrentCollectionFactory.createConcurrentSet()
   val pluginStates: MutableMap<PluginId, PluginEnabledState?> = mutableMapOf()
   val statesDiff: MutableMap<IdeaPluginDescriptor, Pair<PluginEnableDisableAction, PluginEnabledState>> = ConcurrentHashMap()
@@ -76,6 +85,7 @@ class PluginManagerSession(val sessionId: String) {
 
   val pluginUpdateSourceStates: MutableMap<PluginId, PluginUpdateSourceState> = ConcurrentHashMap()
   val pluginUpdateSourceStatesDiff: MutableMap<PluginId, PluginUpdateSourceChangedState> = ConcurrentHashMap()
+  val pluginUpdateExclusionStates: MutableMap<PluginId, PluginUpdateExclusionState> = ConcurrentHashMap()
 
   fun isPluginDisabled(pluginId: PluginId): Boolean = !isPluginEnabled(pluginId)
   
@@ -94,3 +104,7 @@ class PluginUpdateSourceChangedState(val initialValue: PluginUpdateSourceState, 
     return initialValue != newValue
   }
 }
+
+@Serializable
+@ApiStatus.Internal
+data class PluginUpdateExclusionState(val value: Exclusion?)

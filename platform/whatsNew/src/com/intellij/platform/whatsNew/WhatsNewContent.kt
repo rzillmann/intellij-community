@@ -1,14 +1,24 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.platform.whatsNew
 
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.IdeBundle
+import com.intellij.ide.Region
+import com.intellij.ide.RegionSettingsService
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.ide.whatsNew.AIR_PROMO_REQUEST
+import com.intellij.ide.whatsNew.AIR_PROMO_ACTION_ID
+import com.intellij.ide.whatsNew.DefaultWhatsNewQueryHandler
+import com.intellij.ide.whatsNew.WhatsNewAirPromoPage
+import com.intellij.ide.whatsNew.WhatsNewAirPromoQueryHandler
+import com.intellij.ide.whatsNew.WhatsNewUtil
 import com.intellij.l10n.LocalizationStateService
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationNamesInfo
 import com.intellij.openapi.application.EDT
@@ -17,6 +27,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.diagnostic.trace
+import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.impl.HTMLEditorProvider
@@ -27,8 +38,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Version
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider
 import com.intellij.platform.ide.customization.ExternalProductResourceUrls
-import com.intellij.platform.whatsNew.WhatsNewAction.Companion.PLACE
 import com.intellij.platform.whatsNew.collectors.WhatsNewCounterUsageCollector
 import com.intellij.platform.whatsNew.reaction.FUSReactionChecker
 import com.intellij.platform.whatsNew.reaction.ReactionsPanel
@@ -168,10 +179,14 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
     private const val DARK_THEME = "dark"
     private const val LIGHT_THEME = "light"
 
-    private const val LANG_KEY = "\$__VISION_PAGE_SETTINGS_LANGUAGE_CODE__$"
-    private const val ZOOM_KEY = "\$__VISION_PAGE_SETTINGS_ZOOM_IN_ACTION__$"
-    private const val GIF_KEY = "\$__VISION_PAGE_SETTINGS_GIF_PLAYER_ACTION__$"
-    private const val MEDIA_BASE_PATH_KEY = "\$__VISION_PAGE_SETTINGS_MEDIA_BASE_PATH__$"
+    private const val LANG_KEY = $$"$__VISION_PAGE_SETTINGS_LANGUAGE_CODE__$"
+    private const val ZOOM_KEY = $$"$__VISION_PAGE_SETTINGS_ZOOM_IN_ACTION__$"
+    private const val GIF_KEY = $$"$__VISION_PAGE_SETTINGS_GIF_PLAYER_ACTION__$"
+    private const val MEDIA_BASE_PATH_KEY = $$"$__VISION_PAGE_SETTINGS_MEDIA_BASE_PATH__$"
+    private const val AIR_BUTTON_ALT_TEXT_KEY = $$"$__VISION_PAGE_SETTINGS_IS_AIR_BUTTON_ALT_TEXT_ENABLED__$"
+    private const val IS_CHINESE_KEY = $$"$__VISION_PAGE_SETTINGS_IS_CHINESE__$"
+    private const val IS_AI_NOT_ALLOWED_KEY = $$"$__VISION_PAGE_SETTINGS_IS_AI_NOT_ALLOWED__$"
+    private val AIR_PLUGIN_ID = PluginId.getId("com.intellij.air")
 
     private const val ZOOM_VALUE = "whatsnew.vision.zoom"
     private const val GIF_VALUE = "whatsnew.vision.gif"
@@ -183,6 +198,8 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
   private val myActionWhiteList: Set<String>
   private val visionActionIds = setOf(GIF_VALUE, ZOOM_VALUE)
   internal val multipageIds: List<String>
+  private val tabGroups: List<WhatsNewInVisionContentProvider.TabGroup> = page.tabIds
+  private val anchorIds: Set<String> = page.anchorIds.toSet()
 
   init {
     var html = page.html
@@ -209,6 +226,18 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
     contentHash = DigestUtil.sha1Hex(page.html)
   }
 
+  /**
+   * Returns [content] with the variables replaced that can change between two openings of the page.
+   * On the welcome screen, the Vision page shows the alternative label and action of the Air button.
+   * The China flag marks the IDE region, not the IDE language.
+   * The AI flag tells the page to hide the Air block when the Air plugin is not loaded.
+   */
+  internal fun getContent(isWelcomeScreenProject: Boolean, isChinaRegion: Boolean, isAiNotAllowed: Boolean): String =
+    content
+      .replace(AIR_BUTTON_ALT_TEXT_KEY, isWelcomeScreenProject.toString())
+      .replace(IS_CHINESE_KEY, isChinaRegion.toString())
+      .replace(IS_AI_NOT_ALLOWED_KEY, isAiNotAllowed.toString())
+
   @OptIn(DelicateCoroutinesApi::class)
   private fun getRequestHandler(dataContext: DataContext?): HTMLEditorProvider.ResourceHandler? {
     if (dataContext == null) return logger.error("dataContext is null").let { null }
@@ -226,14 +255,17 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
     )
   }
 
-  override suspend fun isAvailable(): Boolean {
-    return true
-  }
+  override suspend fun isAvailable(): Boolean = true
 
-  private fun getHandler(dataContext: DataContext?): JsQueryHandler? {
-    dataContext ?: return null
+  internal fun showsAirPromo(isChinaRegion: Boolean, airPluginLoaded: Boolean): Boolean =
+    !isChinaRegion && airPluginLoaded && (AIR_PROMO_REQUEST in myActionWhiteList || AIR_PROMO_ACTION_ID in myActionWhiteList)
 
-    return object : JsQueryHandler {
+  private fun getQueryHandler(dataContext: DataContext?, project: Project, airPromoEnabled: Boolean): JsQueryHandler? {
+    val page = WhatsNewAirPromoPage(project)
+    val actionContext = SimpleDataContext.getSimpleContext(WhatsNewAirPromoPage.DATA_KEY, page, dataContext ?: DataContext.EMPTY_CONTEXT)
+    val actionHandler = if (dataContext == null) null else object : JsQueryHandler {
+      private val delegate = DefaultWhatsNewQueryHandler(project, page)
+
       override suspend fun query(id: Long, request: String): String {
         val contains = myActionWhiteList.contains(request)
         if (!contains) {
@@ -248,30 +280,30 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
         }
 
         if (request.isNotEmpty()) {
-          service<ActionManager>().getAction(request)?.let {
+          val action = service<ActionManager>().getAction(request)
+          if (action != null) {
             withContext(Dispatchers.EDT) {
-              it.actionPerformed(
-                AnActionEvent.createEvent(
-                  it,
-                  dataContext,
-                  /*presentation =*/ null,
-                  PLACE,
-                  ActionUiKind.NONE,
-                  /*event =*/ null
-                )
+              action.actionPerformed(
+                AnActionEvent.createEvent(action, actionContext, /*presentation =*/ null, WhatsNewUtil.PLACE, ActionUiKind.NONE, /*event =*/ null)
               )
               logger.trace { "EapWhatsNew action $request performed" }
               WhatsNewCounterUsageCollector.actionPerformed(dataContext.project, request)
             }
             return "true"
-          } ?: run {
+          }
+
+          val result = delegate.query(id, request)
+          if (result != "true") {
             logger.trace { "EapWhatsNew action $request not found" }
             WhatsNewCounterUsageCollector.actionNotFound(dataContext.project, request)
           }
+          return result
         }
+
         return "false"
       }
     }
+    return WhatsNewAirPromoQueryHandler.create(page, airPromoEnabled, actionHandler)
   }
 
   override suspend fun show(project: Project, dataContext: DataContext?, triggeredByUser: Boolean, reactionChecker: FUSReactionChecker) {
@@ -280,15 +312,16 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
     }
 
     val title = IdeBundle.message("update.whats.new", ApplicationNamesInfo.getInstance().fullProductName)
+    val isChinaRegion = RegionSettingsService.getInstanceAsync().getCurrentRegion() == Region.CHINA
     withContext(Dispatchers.EDT) {
       logger.info("Opening What's New in editor.")
       val disposable = Disposer.newDisposable(project)
       val startPageId = WhatsNewMultipageStartIdProvider.getInstance(project).getId()
-      val request = getRequest(startPageId, dataContext)
+      val request = getRequest(startPageId, dataContext, project, isChinaRegion)
       val editor = openEditorAsync(project, title, request)
 
       editor?.let {
-        project.serviceAsync<FileEditorManager>().addTopComponent(it, ReactionsPanel.createPanel(PLACE, reactionChecker))
+        project.serviceAsync<FileEditorManager>().addTopComponent(it, ReactionsPanel.createPanel(WhatsNewUtil.PLACE, reactionChecker))
         val startTime = System.currentTimeMillis()
         WhatsNewCounterUsageCollector.openedPerformed(project, startPageId, triggeredByUser)
 
@@ -310,23 +343,33 @@ internal class WhatsNewVisionContent(val contentProvider: WhatsNewInVisionConten
     }
   }
 
-  private fun getRequest(
-    startPageId: String,
-    dataContext: DataContext?,
-  ): HTMLEditorProvider.Request {
-    // One-page case
-    val request = if (startPageId == WhatsNewInVisionContentProvider.DEFAULT_MULTIPAGE_ID || multipageIds.size == 1) {
-      html(content)
-    }
-    // Multipage case
-    else {
-      html(content, "file:///jbcefbrowser#/$startPageId").withOnUrlChanged { oldUrl, newUrl ->
-        WhatsNewCounterUsageCollector.multipageIdChanged(dataContext?.project, oldUrl?.substringAfter("#/"), newUrl.substringAfter("#/"))
+  private fun getRequest(startPageId: String, dataContext: DataContext?, project: Project, isChinaRegion: Boolean): HTMLEditorProvider.Request {
+    val airPluginLoaded = PluginManagerCore.isLoaded(AIR_PLUGIN_ID)
+    val pageContent = getContent(
+      isWelcomeScreenProject = WelcomeScreenProjectProvider.isWelcomeScreenProject(project),
+      isChinaRegion = isChinaRegion,
+      isAiNotAllowed = !airPluginLoaded,
+    )
+    val isOnePage = startPageId == WhatsNewInVisionContentProvider.DEFAULT_MULTIPAGE_ID || multipageIds.size == 1
+    val request = if (isOnePage) html(pageContent) else html(pageContent, "file:///jbcefbrowser#/$startPageId")
+    val fallbackPageId = if (isOnePage) WhatsNewInVisionContentProvider.DEFAULT_MULTIPAGE_ID else startPageId
+    return request
+      .withOnUrlChanged { oldUrl, newUrl -> logUrlChanges(project, oldUrl, newUrl, fallbackPageId) }
+      .withQueryHandler(getQueryHandler(dataContext, project, showsAirPromo(isChinaRegion, airPluginLoaded)))
+      .withResourceHandler(getRequestHandler(dataContext))
+  }
+
+  private fun logUrlChanges(project: Project, oldUrl: String?, newUrl: String, fallbackPageId: String) {
+    for (change in findUrlChanges(oldUrl, newUrl, fallbackPageId, tabGroups, anchorIds)) {
+      when (change) {
+        is WhatsNewUrlChange.PageChanged ->
+          WhatsNewCounterUsageCollector.multipageIdChanged(project, change.oldPageId, change.newPageId)
+        is WhatsNewUrlChange.TabSelected ->
+          WhatsNewCounterUsageCollector.pageTabSelected(project, change.pageId, change.tabsGroupId, change.tabId)
+        is WhatsNewUrlChange.AnchorNavigated ->
+          WhatsNewCounterUsageCollector.anchorNavigated(project, change.pageId, change.anchorId)
       }
     }
-    return request
-      .withQueryHandler(getHandler(dataContext))
-      .withResourceHandler(getRequestHandler(dataContext))
   }
 }
 

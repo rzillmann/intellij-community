@@ -1,28 +1,22 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 
+jps_test(
+    name = "junit4_test",
+    sandbox = True,
+    tags = ["community-aggregator"],
+    runtime_deps = [":junit4_test_lib"],
+)
+### skip generation section `test intellij.python.test.env.junit4` end
+
 ### auto-generated section `build intellij.python.test.env.junit4` start
 create_kotlinc_options(
     name = "custom_junit4",
+    opt_in = ["com.jetbrains.python.PyInternalExecApi"],
     warn = "error",
     x_warning_level = ["DEPRECATION:warning"],
-)
-
-jvm_library(
-    name = "junit4",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.python.test.env.junit4",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "//libraries/jetbrains/annotations",
-        "//python/python-test-env/core",
-        "@lib//:kotlin-stdlib",
-    ],
 )
 
 jvm_library(
@@ -43,32 +37,60 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":junit4"],
     deps = [
         # do not sort,
         "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
         "//python/python-test-env/core",
-        "//python/python-test-env/core:core_test_lib",
         "@lib//:kotlin-stdlib",
-        "//python/python-test-env/common",
-        "//python/python-test-env/common:common_test_lib",
+        "//platform/execution",
+        "//platform/util",
+        "//platform/core-api:core",
+        "//platform/projectModel-api:projectModel",
+        "//python/python-sdk/backend",
+        "//platform/testFramework/core",
+        "//platform/util/base",
+        "//python:python-community-impl",
+        "//platform/execution-impl",
+        "//platform/ide-core",
+        "//libraries/kotlinx/coroutines/core",
+        "//commandInterface",
+        "//platform/consoleView/impl",
+        "//platform/testRunner",
+        "//python/testFramework",
+        "//platform/smRunner/testFramework",
+        "//platform/smRunner",
+        "//platform/lang-api:lang",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/editor-ui-ex:editor-ex",
+        "//platform/vfs-impl",
+        "//platform/testFramework/common",
+        "//platform/testFramework",
+        "//platform/testFramework/extensions:testExtensions",
+        "//platform/util:util-ui",
+        "//platform/analysis-api:analysis",
+        "//platform/consoleView",
+        "//platform/core-ui",
+        "//platform/core-impl",
+        "//platform/util/jdom",
+        "//libraries/assertj-core",
+        "//platform/code-style-api:codeStyle",
+        "//platform/util-ex",
+        "//python/junit5Tests-framework:community-junit5Tests-testFramework",
+        "//platform/testFramework/junit5",
+        "//platform/projectModel-impl",
+        "//platform/xdebugger-testFramework:debugger-testFramework",
+        "//platform/xdebugger-api:debugger",
+        "//python/classic",
+        "//python/python-psi-api:psi",
+        "//python/python-test-env/junit5:junit5_test_lib",
+        "//libraries/junit6",
     ],
 )
 ### auto-generated section `build intellij.python.test.env.junit4` end
 
 ### auto-generated section `iml intellij.python.test.env.junit4` start
-exports_files(
-    [
-        "intellij.python.test.env.junit4.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.test.env.junit4",
+    target = "junit4_test_lib",
 )
 ### auto-generated section `iml intellij.python.test.env.junit4` end
-
-### auto-generated section `test intellij.python.test.env.junit4` start
-jps_test(
-    name = "junit4_test",
-    runtime_deps = [":junit4_test_lib"],
-)
-### auto-generated section `test intellij.python.test.env.junit4` end

@@ -12,13 +12,10 @@ internal interface IconClassSpecificsGenerator {
   fun appendTopLevelStatements(generator: IconsClassGenerator, result: StringBuilder, info: IconClassInfo, images: Collection<ImageInfo>)
   fun appendCustomImports(generator: IconsClassGenerator, result: StringBuilder)
   fun appendDeprecatedIconPropertyMapping(generator: IconsClassGenerator, result: StringBuilder, javaDoc: String, oldName: String, iconName: CharSequence, level: Int)
-  fun appendIconProperty(generator: IconsClassGenerator, result: StringBuilder, topLevelClass: String, javaDoc: String, image: ImageInfo, iconName: CharSequence, key: Int, mappings: Map<String, String>?, level: Int)
+  // `expUIData` is null if the image has no New UI image with a known cache key and flags
+  fun appendIconProperty(generator: IconsClassGenerator, result: StringBuilder, topLevelClass: String, javaDoc: String, image: ImageInfo, iconName: CharSequence, key: Int, flags: Int, mappings: Map<String, String>?, expUIData: ExpUIImageData?, level: Int)
   fun appendDeprecationReplacementClass(generator: IconsClassGenerator, result: StringBuilder, iconName: CharSequence, deprecation: DeprecationData, level: Int)
   fun appendDeprecationReplacementReferenceClass(generator: IconsClassGenerator, result: StringBuilder, iconName: CharSequence, deprecation: DeprecationData, level: Int)
-
-  // Whether to emit the given image. Java generators keep every image.
-  // A Kotlin generator drops deprecated icons.
-  fun includeImage(image: ImageInfo): Boolean = true
 
   // The default methods below emit Java syntax. A Kotlin generator overrides them.
   fun appendPackageStatement(generator: IconsClassGenerator, result: StringBuilder, packageName: String?) {

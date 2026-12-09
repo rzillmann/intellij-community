@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -29,39 +30,19 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["@lib//:kotlin-stdlib"],
     deps = [
         # do not sort,
-        "@lib//:kotlin-stdlib",
         "//libraries/jetbrains/annotations",
         "//platform/util",
-    ],
-)
-
-jvm_library(
-    name = "common_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_common",
-    module_name = "intellij.python.community.impl.pipenv.common",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":common",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util:util_test_lib",
     ],
 )
 ### auto-generated section `build intellij.python.community.impl.pipenv.common` end
 
 ### auto-generated section `iml intellij.python.community.impl.pipenv.common` start
-exports_files(
-    [
-        "intellij.python.community.impl.pipenv.common.iml",
-        "resources/intellij.python.community.impl.pipenv.common.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.community.impl.pipenv.common",
+    descriptors = ["resources/intellij.python.community.impl.pipenv.common.xml"],
+    target = "common",
 )
 ### auto-generated section `iml intellij.python.community.impl.pipenv.common` end

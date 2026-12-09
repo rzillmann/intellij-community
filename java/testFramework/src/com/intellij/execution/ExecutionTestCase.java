@@ -10,6 +10,7 @@ import com.intellij.openapi.compiler.CompilerMessage;
 import com.intellij.openapi.compiler.CompilerMessageCategory;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleManager;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.projectRoots.Sdk;
 import com.intellij.openapi.projectRoots.impl.JavaAwareProjectJdkTableImpl;
 import com.intellij.openapi.roots.ModuleRootManager;
@@ -27,6 +28,7 @@ import com.intellij.testFramework.IdeaTestUtil;
 import com.intellij.testFramework.JavaProjectTestCase;
 import com.intellij.testFramework.PsiTestUtil;
 import com.intellij.testFramework.TestLoggerFactory;
+import com.intellij.testFramework.common.BazelTestUtil;
 import com.intellij.util.Alarm;
 import com.intellij.util.PathUtil;
 import com.intellij.util.ThrowableRunnable;
@@ -48,7 +50,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * and at the end of the test, it can be validated against prerecorded output files, as described in {@link OutputChecker}.
  * This validation needs to be triggered explicitly using {@link #getChecker()} and {@link OutputChecker#checkValid(Sdk)};
  * by default, the output is discarded.
+ *
+ * @deprecated Use {@link ExecutionTestFixtureKt#executionTestFixture} in a JUnit 6 test.
  */
+@Deprecated
 public abstract class ExecutionTestCase extends JavaProjectTestCase {
   private OutputChecker myChecker;
   private int myTimeoutMillis = 300_000;
@@ -181,6 +186,9 @@ public abstract class ExecutionTestCase extends JavaProjectTestCase {
 
   protected final void setupModuleRoots(Module module) {
     final String modulePath = getTestAppPath();
+    if (BazelTestUtil.isUnderBazelTest()) {
+      BazelTestUtil.allowVfsAccessToCanonicalRunfilesRoot(Path.of(modulePath));
+    }
     final String srcPath = getSrcPath(modulePath);
     VirtualFile moduleDir = StandardFileSystems.local().findFileByPath(modulePath.replace(File.separatorChar, '/'));
     VirtualFile srcDir = StandardFileSystems.local().findFileByPath(srcPath.replace(File.separatorChar, '/'));
@@ -221,9 +229,23 @@ public abstract class ExecutionTestCase extends JavaProjectTestCase {
         LOG.error("process was running over " + myTimeoutMillis / 1000 + " seconds. Interrupted. ");
       }
     }, myTimeoutMillis);
-    processHandler.waitFor();
-    isRunning.set(false);
-    Disposer.dispose(alarm);
+    try {
+      while (!processHandler.waitFor(100)) {
+        ProgressManager.checkCanceled();
+        if (!areLogErrorsIgnored() && TestLoggerFactory.getRethrowErrorNumber() != 0) {
+          processHandler.destroyProcess();
+          if (!processHandler.waitFor(1_000) && processHandler instanceof KillableProcess killable && killable.canKillProcess()) {
+            killable.killProcess();
+          }
+          assertTrue("The process did not stop after a logged error. See the test log.", processHandler.waitFor(10_000));
+          fail("An error was logged during process execution. See the test log.");
+        }
+      }
+    }
+    finally {
+      isRunning.set(false);
+      Disposer.dispose(alarm);
+    }
   }
 
   public void waitFor(Runnable r) {

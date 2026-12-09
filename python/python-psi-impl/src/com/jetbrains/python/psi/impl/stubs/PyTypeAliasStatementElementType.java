@@ -2,16 +2,14 @@
 package com.jetbrains.python.psi.impl.stubs;
 
 import com.google.common.collect.RangeSet;
-import com.intellij.lang.ASTNode;
 import com.intellij.openapi.util.Version;
 import com.intellij.psi.PsiElement;
-import com.intellij.psi.stubs.IStubElementType;
+import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.stubs.IndexSink;
 import com.intellij.psi.stubs.StubElement;
 import com.intellij.psi.stubs.StubInputStream;
 import com.intellij.psi.stubs.StubOutputStream;
-import com.jetbrains.python.PyStubElementTypes;
-import com.jetbrains.python.psi.PyStubElementType;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.psi.PyTypeAliasStatement;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.impl.PyTypeAliasStatementImpl;
@@ -19,20 +17,13 @@ import com.jetbrains.python.psi.stubs.PyExportedModuleAttributeIndex;
 import com.jetbrains.python.psi.stubs.PyFileStub;
 import com.jetbrains.python.psi.stubs.PyTypeAliasNameIndex;
 import com.jetbrains.python.psi.stubs.PyTypeAliasStatementStub;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
 
-public class PyTypeAliasStatementElementType extends PyStubElementType<PyTypeAliasStatementStub, PyTypeAliasStatement> {
-
-  public PyTypeAliasStatementElementType() {
-    super("TYPE_ALIAS_STATEMENT");
-  }
-
-  @Override
-  public @NotNull PsiElement createElement(@NotNull ASTNode node) {
-    return new PyTypeAliasStatementImpl(node);
-  }
+@ApiStatus.Internal
+public class PyTypeAliasStatementElementType extends PyStubElementFactory<PyTypeAliasStatementStub, PyTypeAliasStatement> {
 
   @Override
   public PyTypeAliasStatement createPsi(@NotNull PyTypeAliasStatementStub stub) {
@@ -70,7 +61,8 @@ public class PyTypeAliasStatementElementType extends PyStubElementType<PyTypeAli
     return new PyTypeAliasStatementStubImpl(name, typeExpressionText, parentStub, getStubElementType(), versions);
   }
 
-  protected @NotNull IStubElementType getStubElementType() {
-    return PyStubElementTypes.TYPE_ALIAS_STATEMENT;
+  @Override
+  protected @NotNull IElementType getStubElementType() {
+    return PyElementTypes.TYPE_ALIAS_STATEMENT;
   }
 }

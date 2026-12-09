@@ -2,168 +2,156 @@
 package org.jetbrains.plugins.gradle.execution.build.output
 
 import com.intellij.build.FilePosition
-import com.intellij.build.events.BuildEvent
-import com.intellij.build.events.DuplicateMessageAware
 import com.intellij.build.events.MessageEvent
-import com.intellij.build.events.impl.BuildIssueEventImpl
-import com.intellij.build.events.impl.FileMessageEventImpl
-import com.intellij.build.events.impl.MessageEventImpl
-import com.intellij.build.output.BuildOutputInstantReader
-import com.intellij.build.output.BuildOutputParser
-import com.intellij.openapi.util.NlsSafe
-import org.jetbrains.plugins.gradle.execution.GradleConsoleFilter
-import org.jetbrains.plugins.gradle.issue.GradleIssueChecker
-import org.jetbrains.plugins.gradle.issue.UnresolvedDependencyBuildIssue
-import java.io.File
-import java.util.function.Consumer
+import com.intellij.build.events.StartId
+import com.intellij.build.output.BuildOutputInstantReaderImpl.BuildOutputLineParserBridge
+import com.intellij.build.output.BuildOutputMulticaster
+import com.intellij.build.output.BuildOutputReplayableLineReader
+import com.intellij.build.output.BuildOutputText
+import com.intellij.build.output.withDescription
+import java.nio.file.Path
+
+private const val SINGLE_FAILURE_HEADER = "FAILURE: Build failed with an exception."
+private const val WHERE = "* Where:"
+private const val WHAT_WENT_WRONG = "* What went wrong:"
+private const val BUILD_FAILED = "BUILD FAILED"
+private const val CONFIGURE_FAILED = "CONFIGURE FAILED"
+private const val MULTIPLE_FAILURES_SEPARATOR = "====="
+private const val GET_MORE_HELP = "> Get more help at https://help.gradle.org"
+private const val LEGACY_GET_MORE_HELP = "* Get more help at https://help.gradle.org"
+private const val EXCEPTION_IS = "* Exception is:"
+
+private val MULTIPLE_FAILURES_HEADER_REGEX = Regex("^FAILURE: Build completed with (\\d+) failures")
+private val SCRIPT_LOCATION_REGEX = Regex(
+  "(?:[Bb]uild file|[Ss]ettings file|Initialization script|Script) " +
+  "(^|[\\W])(?<file>(?:\\p{Alpha}:|/)[0-9 a-z_A-Z\\-\\\\./]+)'(?: line)?: (?<line>[0-9]+)"
+)
 
 /**
  * @author Vladislav.Soroka
  */
-class GradleBuildScriptErrorParser : BuildOutputParser {
+class GradleBuildScriptErrorParser : BuildOutputLineParserBridge() {
 
-  override fun parse(line: String, reader: BuildOutputInstantReader, messageConsumer: Consumer<in BuildEvent>): Boolean {
-    if (!line.startsWith("FAILURE: Build failed with an exception.")) return false
-    if (!reader.readLine().isNullOrBlank()) return false
+  private class Failure(val lines: List<BuildOutputText>, val filePosition: FilePosition?) {
+    fun getTitle() = lines.first().text
+  }
 
-    val location: String?
-    val filter: GradleConsoleFilter?
-    var whereOrWhatLine = reader.readLine()
-    if (whereOrWhatLine == "* Where:") {
-      location = reader.readLine() ?: return false
-      filter = GradleConsoleFilter(null)
-      filter.applyFilter(location, location.length) ?: return false
-      if (!reader.readLine().isNullOrBlank()) return false
-      whereOrWhatLine = reader.readLine()
+  override suspend fun parse(
+    line: BuildOutputText,
+    reader: BuildOutputReplayableLineReader,
+    taskId: StartId,
+    multicaster: BuildOutputMulticaster,
+    isSingleFlow: Boolean,
+  ): Boolean {
+    if (!isReportStart(line.text)) {
+      return false
     }
-    else {
-      location = null
-      filter = null
-    }
-
-    if (whereOrWhatLine != "* What went wrong:") return false
-
-    val description = StringBuilder()
-    if (location != null) {
-      description.appendLine(location).appendLine()
-    }
-    @NlsSafe var reason = reader.readLine() ?: return false
-    val parentId: Any
-    if (reason.startsWith("Execution failed for task '")) {
-      val taskName = reason.substringAfter("Execution failed for task '").substringBefore("'.")
-        .substringBefore("' (registered in build file")
-        .substringBefore("' (registered by plugin class")
-      parentId = GradleOutputDispatcherFactory.TaskNameId(taskName)
-    }
-    else {
-      parentId = reader.parentEventId
-    }
-
-    description.appendLine(reason)
-    loop@ while (true) {
-      val nextLine = reader.readLine() ?: return false
-      if (nextLine.isBlank()) break
-      description.appendLine(nextLine)
-      val trimStart = nextLine.trimStart()
-      if (trimStart.startsWith("> ")) {
-        reason = trimStart.substringAfter("> ").trimEnd('.') //NON-NLS
-      }
-      when {
-        nextLine.isEmpty() -> break@loop
-        nextLine == "* Try:" -> {
-          reader.pushBack()
-          break@loop
-        }
-      }
-    }
-
-    var trySuggestions: StringBuilder? = null
-    var exception: StringBuilder? = null
-    while (true) {
-      val nextLine = reader.readLine() ?: break
-      if (nextLine == "BUILD FAILED" || nextLine == "* Get more help at https://help.gradle.org" || nextLine.startsWith(
-          "CONFIGURE FAILED")) break
-      if (nextLine == "* Exception is:") {
-        exception = StringBuilder()
-      }
-      else if (nextLine == "* Try:") {
-        trySuggestions = StringBuilder()
-      }
-      else {
-        if (exception != null) {
-          exception.appendLine(nextLine)
-        }
-        else if (trySuggestions != null && nextLine.isNotBlank()) {
-          trySuggestions.appendLine(nextLine)
-        }
-      }
-    }
-
-    // compilation errors should be added by the respective compiler output parser
-    if (reason.startsWith("Compilation failed") ||
-        reason == "Compilation error. See log for more details" ||
-        reason == "Script compilation error:" ||
-        reason.contains("compiler failed")) return false
-
-    val filePosition: FilePosition?
-    if (filter != null) {
-      filePosition = FilePosition(File(filter.filteredFileName), filter.filteredLineNumber - 1, 0)
-    }
-    else {
-      filePosition = null
-    }
-
-    val errorText = description.toString()
-    for (issueChecker in GradleIssueChecker.getKnownIssuesCheckList()) {
-      if (issueChecker.consumeBuildOutputFailureMessage(errorText, reason, exception.toString(), filePosition, parentId, messageConsumer)) {
-        return true
-      }
-    }
-
-    val detailedMessage = StringBuilder(errorText)
-
-    if (!trySuggestions.isNullOrBlank()) {
-      detailedMessage.append("\n* Try:\n$trySuggestions")
-    }
-    if (!exception.isNullOrBlank()) {
-      detailedMessage.append("\n* Exception is:\n$exception")
-    }
-    if (filePosition != null) {
-      //TODO: Used english suggestions and exceptions:
-      messageConsumer.accept(object : FileMessageEventImpl(
-        parentId, MessageEvent.Kind.ERROR, null, reason, detailedMessage.toString(), filePosition), DuplicateMessageAware {} //NON-NLS
-      )
-    }
-    else {
-      val unresolvedMessageEvent = checkUnresolvedDependencyError(reason, errorText, parentId)
-      if (unresolvedMessageEvent != null) {
-        messageConsumer.accept(unresolvedMessageEvent)
-      }
-      else {
-        //TODO: Used english suggestions and exceptions:
-        messageConsumer.accept(object : MessageEventImpl(parentId, MessageEvent.Kind.ERROR, null, reason,
-                                                         detailedMessage.toString()), DuplicateMessageAware {}) //NON-NLS
-      }
-    }
+    val reportLines = readEntireReport(line, reader)
+    val failures = parseFailures(reportLines)
+    report(reportLines, failures, taskId, multicaster, isSingleFlow)
     return true
   }
 
-  private fun checkUnresolvedDependencyError(reason: String, description: String, parentId: Any): BuildEvent? {
-    val noCachedVersionPrefix = "No cached version of "
-    val couldNotFindPrefix = "Could not find "
-    val cannotResolvePrefix = "Cannot resolve external dependency "
-    val cannotDownloadPrefix = "Could not download "
-    val prefix = when {
-                   reason.startsWith(noCachedVersionPrefix) -> noCachedVersionPrefix
-                   reason.startsWith(couldNotFindPrefix) -> couldNotFindPrefix
-                   reason.startsWith(cannotResolvePrefix) -> cannotResolvePrefix
-                   reason.startsWith(cannotDownloadPrefix) -> cannotDownloadPrefix
-                   else -> null
-                 } ?: return null
-    val indexOfSuffix = reason.indexOf(" available for offline mode")
-    val dependencyName = if (indexOfSuffix > 0) reason.substring(prefix.length, indexOfSuffix) else reason.substring(prefix.length)
-    val unresolvedDependencyIssue = UnresolvedDependencyBuildIssue(dependencyName, description, indexOfSuffix > 0)
-    return BuildIssueEventImpl(parentId, unresolvedDependencyIssue, MessageEvent.Kind.ERROR)
+  private fun isReportStart(text: String): Boolean =
+    text.startsWith(SINGLE_FAILURE_HEADER) || MULTIPLE_FAILURES_HEADER_REGEX.containsMatchIn(text)
+
+  private suspend fun readEntireReport(header: BuildOutputText, reader: BuildOutputReplayableLineReader): List<BuildOutputText> {
+    val multipleFailuresCountValue = MULTIPLE_FAILURES_HEADER_REGEX.find(header.text)?.groupValues?.get(1)?.toInt()
+    val multipleFailures = multipleFailuresCountValue != null
+    val failureCount = multipleFailuresCountValue ?: 1
+
+    val lines = mutableListOf(header)
+    repeat(failureCount) {
+      while (true) {
+        val line = reader.readLine() ?: return lines
+        if (line.text.startsWith(BUILD_FAILED) || line.text.startsWith(CONFIGURE_FAILED)) {
+          return lines
+        }
+        lines.add(line)
+        if (isFailureEnd(line.text, multipleFailures)) {
+          break
+        }
+      }
+    }
+    if (!multipleFailures) {
+      lines.addAll(readExceptionIfPresent(reader))
+    }
+    return lines
+  }
+
+  private suspend fun readExceptionIfPresent(reader: BuildOutputReplayableLineReader): List<BuildOutputText> {
+    val blankLine = reader.readLine() ?: return emptyList()
+    val exceptionStart = reader.readLine()
+    if (blankLine.text.isNotBlank() || exceptionStart?.text != EXCEPTION_IS) {
+      val pushBack = if (exceptionStart == null) 1 else 2
+      reader.pushBack(pushBack)
+      return emptyList()
+    }
+    val lines = mutableListOf(blankLine, exceptionStart)
+    while (true) {
+      val line = reader.readLine() ?: break
+      if (line.text.isBlank()) {
+        reader.pushBack(1)
+        break
+      }
+      lines.add(line)
+    }
+    return lines
+  }
+
+  private fun isFailureEnd(text: String, multipleFailures: Boolean): Boolean = when (multipleFailures) {
+    true -> text.startsWith(MULTIPLE_FAILURES_SEPARATOR)
+    else -> text.startsWith(GET_MORE_HELP) || text.startsWith(LEGACY_GET_MORE_HELP)
+  }
+
+  private fun parseFailures(lines: List<BuildOutputText>): List<Failure> {
+    val failures = mutableListOf<Failure>()
+    var filePosition: FilePosition? = null
+    for ((index, line) in lines.withIndex()) {
+      if (line.text == WHERE) {
+        filePosition = lines.getOrNull(index + 1)?.let { parseScriptLocation(it.text) }
+      }
+      if (line.text == WHAT_WENT_WRONG) {
+        val failureLines = lines.drop(index + 1).takeWhile { it.text.isNotBlank() }
+        if (failureLines.isNotEmpty()) {
+          failures.add(Failure(failureLines, filePosition))
+        }
+        filePosition = null
+      }
+    }
+    return failures
+  }
+
+  private fun parseScriptLocation(location: String): FilePosition? {
+    val match = SCRIPT_LOCATION_REGEX.find(location) ?: return null
+    val path = match.groups["file"]?.value ?: return null
+    val line = match.groups["line"]?.value?.toIntOrNull() ?: return null
+    return FilePosition(Path.of(path), line - 1, 0)
+  }
+
+  private fun report(
+    reportLines: List<BuildOutputText>,
+    failures: List<Failure>,
+    taskId: StartId,
+    multicaster: BuildOutputMulticaster,
+    isSingleFlow: Boolean,
+  ) {
+    val reportId = Any()
+    multicaster.notifyBuildEvent(
+      MessageEvent.builder(reportLines.first().text, MessageEvent.Kind.ERROR)
+        .withId(reportId)
+        .withParentId(taskId)
+        .withDescription(reportLines, isSingleFlow)
+        .build()
+    )
+    for (failure in failures) {
+      multicaster.notifyBuildEvent(
+        MessageEvent.builder(failure.getTitle(), MessageEvent.Kind.ERROR)
+          .withParentId(reportId)
+          .withFilePosition(failure.filePosition)
+          .withDescription(failure.lines, isSingleFlow)
+          .build()
+      )
+    }
   }
 }
-

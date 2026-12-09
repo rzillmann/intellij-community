@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,28 +25,12 @@ jvm_library(
     exports = ["@lib//:libraries-snakeyaml-snakeyaml"],
     runtime_deps = ["@lib//:libraries-snakeyaml-snakeyaml"],
 )
-
-jvm_library(
-    name = "snakeyaml_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.snakeyaml",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-snakeyaml-snakeyaml"],
-    runtime_deps = [":snakeyaml"],
-)
 ### auto-generated section `build intellij.libraries.snakeyaml` end
 
 ### auto-generated section `iml intellij.libraries.snakeyaml` start
-exports_files(
-    [
-        "intellij.libraries.snakeyaml.iml",
-        "resources/intellij.libraries.snakeyaml.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.snakeyaml",
+    descriptors = ["resources/intellij.libraries.snakeyaml.xml"],
+    target = "snakeyaml",
 )
 ### auto-generated section `iml intellij.libraries.snakeyaml` end

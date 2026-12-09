@@ -1,6 +1,13 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+filegroup(
+    name = "testData",
+    srcs = glob(["testData/**"]),
+    visibility = ["//visibility:public"],
+)
 
 jps_test(
     name = "structuralSearch-tests_test",
@@ -32,13 +39,17 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//jps/model-api:model",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+    ],
     deps = [
         # do not sort,
         "//platform/analysis-api:analysis",
         "//platform/core-api:core",
         "//platform/editor-ui-api:editor-ui",
         "//platform/indexing-api:indexing",
-        "//jps/model-api:model",
         "//platform/lvcs-api:lvcs",
         "//platform/projectModel-api:projectModel",
         "//platform/util",
@@ -58,85 +69,21 @@ jvm_library(
         "//xml/xml-psi-api:psi",
         "//libraries/fastutil",
         "//platform/core-impl",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//platform/util/concurrency",
         "//platform/util:util-ui",
-    ],
-)
-
-jvm_library(
-    name = "structuralSearch_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.structuralSearch",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":structuralSearch",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//platform/lvcs-api:lvcs_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//xml/impl:impl_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/usageView:usageView_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//xml/xml-parser:parser_test_lib",
-        "//RegExpSupport:regexp_test_lib",
-        "//platform/refactoring:refactoring_test_lib",
-        "//platform/duplicates-analysis:duplicates-analysis_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//xml/xml-psi-api:psi_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//platform/util:util-ui_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.structuralSearch` end
 
 ### auto-generated section `iml intellij.platform.structuralSearch` start
-exports_files(
-    [
-        "intellij.platform.structuralSearch.iml",
-        "resources/intellij.platform.structuralSearch.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.structuralSearch",
+    descriptors = ["resources/intellij.platform.structuralSearch.xml"],
+    target = "structuralSearch",
 )
 ### auto-generated section `iml intellij.platform.structuralSearch` end
 
 ### auto-generated section `build intellij.platform.structuralSearch.tests` start
-jvm_library(
-    name = "structuralSearch-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.structuralSearch.tests",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "//platform/platform-impl/internal",
-        "//platform/vcs/plugin",
-        "//platform/structuralsearch:structuralSearch",
-        "//platform/structuralsearch/plugin",
-        "//xml/impl",
-        "//xml/plugin",
-    ],
-)
-
 jvm_library(
     name = "structuralSearch-tests_test_lib",
     testonly = True,
@@ -152,57 +99,44 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":structuralSearch-tests",
-        "//platform/platform-impl/internal:internal_test_lib",
-        "//platform/vcs/plugin:plugin_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//xml/plugin:plugin_test_lib",
+        "//platform/vcs/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
+        "//xml/plugin",
     ],
     deps = [
         # do not sort,
         "//platform/platform-impl/internal",
         "//platform/analysis-api:analysis",
-        "//platform/analysis-api:analysis_test_lib",
         "//platform/code-style-api:codeStyle",
-        "//platform/code-style-api:codeStyle_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
         "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//platform/structuralsearch:structuralSearch",
-        "//platform/structuralsearch:structuralSearch_test_lib",
         "//platform/structuralsearch/plugin",
-        "//platform/structuralsearch/plugin:plugin_test_lib",
         "//xml/impl",
-        "//xml/impl:impl_test_lib",
         "//platform/util/jdom",
-        "//platform/util/jdom:jdom_test_lib",
         "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark",
-        "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark_test_lib",
         "//platform/testRunner",
-        "//platform/testRunner:testRunner_test_lib",
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
         "//platform/lang-api:lang",
-        "//platform/lang-api:lang_test_lib",
         "//platform/ide-core",
         "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//platform/testFramework/junit5",
+        "//platform/testFramework/junit5/codeInsight",
+        "//libraries/junit6",
+        "@lib//:kotlin-stdlib",
+        "//platform/structuralsearch/testFramework",
     ],
 )
 ### auto-generated section `build intellij.platform.structuralSearch.tests` end
 
 ### auto-generated section `iml intellij.platform.structuralSearch.tests` start
-exports_files(
-    [
-        "intellij.platform.structuralSearch.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.structuralSearch.tests",
+    resources = False,
+    target = "structuralSearch-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.structuralSearch.tests` end

@@ -4,7 +4,6 @@ package com.intellij.python.sdk.frontend.evolution.components
 
 import com.intellij.icons.AllIcons
 import com.intellij.python.sdk.common.evolution.EvoNodeStats
-import com.intellij.openapi.actionSystem.KeepPopupOnPerform
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.Utils
 import com.intellij.openapi.ui.popup.ListSeparator
@@ -69,9 +68,6 @@ class EvoTreeItem(
   val showsLoader: Boolean
     get() = element.state == State.LOADING && element !is EvoTreeLazyNodeElement
 
-  val keepPopupOnPerform: KeepPopupOnPerform
-    get() = element.presentation.getKeepPopupOnPerform()
-
   val tooltip: @NlsContexts.Tooltip String?
     get() = element.presentation.getClientProperty(ActionUtil.TOOLTIP_TEXT)
 
@@ -105,7 +101,7 @@ class EvoTreeItem(
     // a whole class of interpreters — a remote one, one no tool owns — and that is a fact about the environment rather
     // than something wrong. Disabled, with the reason on hover, says it without an alarm.
     State.NOT_AVAILABLE -> AllIcons.General.Warning.takeIf { (element as? EvoTreeLazyNodeElement)?.signsUnavailable != false }
-      State.CREATED, State.LOADING, State.DONE -> null
+      State.CREATED, State.LOADING, State.DONE -> element.presentation.getClientProperty(ActionUtil.SECONDARY_ICON)
     }
 
 }

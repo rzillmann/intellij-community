@@ -62,9 +62,29 @@ public abstract class K2CodeFragmentCompletionTestGenerated extends AbstractK2Co
                 runTest("../../completion/testData/basic/codeFragments/runtimeType/k2/argumentType.kt");
             }
 
+            @TestMetadata("inferredTypeArgument.kt")
+            public void testInferredTypeArgument() throws Exception {
+                runTest("../../completion/testData/basic/codeFragments/runtimeType/k2/inferredTypeArgument.kt");
+            }
+
             @TestMetadata("notImportedExtension.kt")
             public void testNotImportedExtension() throws Exception {
                 runTest("../../completion/testData/basic/codeFragments/runtimeType/k2/notImportedExtension.kt");
+            }
+
+            @TestMetadata("overrideForTypeParameterReceiver.kt")
+            public void testOverrideForTypeParameterReceiver() throws Exception {
+                runTest("../../completion/testData/basic/codeFragments/runtimeType/k2/overrideForTypeParameterReceiver.kt");
+            }
+
+            @TestMetadata("overrideInGenericClass.kt")
+            public void testOverrideInGenericClass() throws Exception {
+                runTest("../../completion/testData/basic/codeFragments/runtimeType/k2/overrideInGenericClass.kt");
+            }
+
+            @TestMetadata("overrideOfSuperMember.kt")
+            public void testOverrideOfSuperMember() throws Exception {
+                runTest("../../completion/testData/basic/codeFragments/runtimeType/k2/overrideOfSuperMember.kt");
             }
 
             @TestMetadata("runtimeCast.kt")

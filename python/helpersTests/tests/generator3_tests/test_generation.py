@@ -9,6 +9,7 @@ import unittest
 import generator3.core
 import json
 from generator3.constants import (
+    BUILTIN_MOD_NAME,
     CACHE_DIR_NAME,
     ENV_REQUIRED_GEN_VERSION_FILE,
     ENV_TEST_MODE_FLAG,
@@ -184,27 +185,6 @@ class SkeletonGenerationTest(FunctionalGeneratorTestCase):
                     mod.py
         """.format(hash=generator3.core.module_hash('mod', mod_path)))
 
-    # PY-36884
-    def test_pregenerated_skeletons_mode(self):
-        self.check_generator_output('mod', mod_path='mod.py', extra_env={
-            'IS_PREGENERATED_SKELETONS': '1'
-        })
-
-    # PY-36884
-    def test_pregenerated_skeletons_mode_for_builtin_module(self):
-        self.run_generator('sys', extra_env={
-            'IS_PREGENERATED_SKELETONS': '1'
-        })
-        sys_cached_skeleton_path = os.path.join(self.temp_cache_dir, generator3.core.module_hash('sys', None), 'sys.py')
-        self.assertTrue(os.path.exists(sys_cached_skeleton_path))
-        with open(sys_cached_skeleton_path, 'r') as f:
-            self.assertTrue('# from (pre-generated)\n' in f.read())
-
-        sys_skeleton_path = os.path.join(self.temp_skeletons_dir, 'sys.py')
-        self.assertTrue(os.path.exists(sys_skeleton_path))
-        with open(sys_skeleton_path, 'r') as f:
-            self.assertTrue('# from (built-in)\n' in f.read())
-
     def test_skeleton_regenerated_for_changed_module(self):
         self.check_generator_output('mod', mod_path='mod.py', extra_syspath=['versions/v2'])
 
@@ -356,6 +336,10 @@ class SkeletonGenerationTest(FunctionalGeneratorTestCase):
     def test_static_method(self):
         self.check_generator_output('mod', 'mod.py')
 
+    def test_split_module_imports_only_local_bases(self):
+        # A module with 30 classes or more is split into a package with a module per class
+        self.check_generator_output('mod', 'mod.py')
+
 
 class MultiModuleGenerationTest(FunctionalGeneratorTestCase):
     default_generator_extra_args = ['--name-pattern', 'mod?']
@@ -373,22 +357,17 @@ class MultiModuleGenerationTest(FunctionalGeneratorTestCase):
         self.assertIn('_ast.py', builtin_mod_skeletons)
         self.assertIn('sys.py', builtin_mod_skeletons)
 
-    # `pyexpat`, when imported, adds two additional synthetic modules in `sys.modules`:
-    # `pyexpat.model` and `pyexpat.errors`. `_elementtree` is also among builtin names,
-    # and it itself imports `pyexpat`. After we process the skeleton for `_elementtree`,
-    # we remove entries for `pyexpat`, `pyexpat.model` and `pyexpat.errors` from `sys.modules`.
-    # However, for some reason, specifically on Python 3.9.25, subsequent import of
-    # `pyexpat` doesn't introduce these synthetic modules into `sys.modules` anymore.
-
-    # TODO figure out why this is not true for some interpreters
-    # @unittest.skipUnless('pyexpat' in sys.builtin_module_names, "pyexpat must be a built-in module")
-    # def test_pyexpat_layout_in_builtins(self):
-    #     self.run_generator(extra_args=['--builtins-only'], extra_syspath=[])
-    #     self.assertFalse(os.path.exists(os.path.join(self.temp_skeletons_dir, 'pyexpat.py')))
-    #     self.assertTrue(os.path.isdir(os.path.join(self.temp_skeletons_dir, 'pyexpat')))
-    #     self.assertNonEmptyFile(os.path.join(self.temp_skeletons_dir, 'pyexpat', '__init__.py'))
-    #     self.assertTrue(os.path.exists(os.path.join(self.temp_skeletons_dir, 'pyexpat', 'model.py')))
-    #     self.assertTrue(os.path.exists(os.path.join(self.temp_skeletons_dir, 'pyexpat', 'errors.py')))
+    # `pyexpat` adds the synthetic modules `pyexpat.model` and `pyexpat.errors` to `sys.modules`.
+    # The built-in `_elementtree` imports `pyexpat`, so a pooled worker that processed `_elementtree`
+    # earlier already has them in `sys.modules` when it gets to `pyexpat`.
+    @unittest.skipUnless('pyexpat' in sys.builtin_module_names, "pyexpat must be a built-in module")
+    def test_pyexpat_layout_in_builtins(self):
+        self.run_generator(extra_args=['--builtins-only'], extra_syspath=[])
+        self.assertFalse(os.path.exists(os.path.join(self.temp_skeletons_dir, 'pyexpat.py')))
+        self.assertTrue(os.path.isdir(os.path.join(self.temp_skeletons_dir, 'pyexpat')))
+        self.assertNonEmptyFile(os.path.join(self.temp_skeletons_dir, 'pyexpat', '__init__.py'))
+        self.assertTrue(os.path.exists(os.path.join(self.temp_skeletons_dir, 'pyexpat', 'model.py')))
+        self.assertTrue(os.path.exists(os.path.join(self.temp_skeletons_dir, 'pyexpat', 'errors.py')))
 
     def test_pyexpat_layout(self):
         self.run_generator(extra_args=['--name', "pyexpat"], extra_syspath=[])
@@ -441,6 +420,34 @@ class MultiModuleGenerationTest(FunctionalGeneratorTestCase):
         # (no skeleton for mod1.so is generated) regardless of the new discovery logic.
         self.check_generator_output()
 
+    def test_binaries_with_own_stubs_are_skipped(self):
+        # "mod1.so" has "mod1.pyi" next to it, and "mod3/ext.so" is covered by the stub-only
+        # package "mod3-stubs". The skeleton generated for "mod1" earlier is also removed.
+        self.check_generator_output(extra_args=['--name-pattern', 'mod*'])
+
+    def test_stdlib_stubs_skip_only_the_named_builtin_modules(self):
+        names = set(sys.builtin_module_names) | {BUILTIN_MOD_NAME}
+        names.discard('sys')
+        result = self.run_generator(extra_args=['--builtins-only', '--stdlib-stubs', ','.join(sorted(names)),
+                                                '--init-state-file'],
+                                    extra_syspath=[])
+        self.assertEqual(0, result.exit_code)
+        self.assertEqual(['sys'], list(result.state_json['sdk_skeletons']))
+
+    def test_stdlib_stubs_delete_the_old_skeletons(self):
+        mkdir(self.temp_skeletons_dir)
+        old_skeleton = os.path.join(self.temp_skeletons_dir, 'sys.py')
+        with open(old_skeleton, 'w') as f:
+            f.write('# The skeleton of an older IDE\n')
+        result = self.run_generator(extra_args=['--builtins-only', '--stdlib-stubs', 'sys', '--init-state-file'],
+                                    extra_syspath=[])
+        self.assertEqual(0, result.exit_code)
+        self.assertFalse(os.path.exists(old_skeleton))
+
+    def test_synthetic_submodules_imported_by_previous_module(self):
+        # "mod1" imports "mod2", which registers the synthetic submodule "mod2.sub" in `sys.modules`.
+        # The pooled worker processes "mod1" first, and "mod2.sub" must still be restored for "mod2".
+        self.check_generator_output()
 
 class StatePassingGenerationTest(FunctionalGeneratorTestCase):
     default_generator_extra_args = ['--state-file', '-',

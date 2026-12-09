@@ -4,14 +4,17 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder
 import com.intellij.ide.actions.searcheverywhere.SearchEverywhereManager
 import com.intellij.ide.actions.searcheverywhere.SearchEverywhereUI
 import com.intellij.ide.scratch.ScratchFileCreationHelper
+import com.intellij.ide.scratch.ScratchFileCreator
 import com.intellij.ide.scratch.ScratchFileService
-import com.intellij.ide.scratch.ScratchRootType
+import com.intellij.ide.scratch.ScratchUtil
 import com.intellij.json.JsonFileType
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.fileEditor.FileEditorComposite
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.searchEverywhereMl.SearchEverywhereMlExperiment
@@ -20,6 +23,7 @@ import com.intellij.searchEverywhereMl.ranking.core.adapters.SearchResultAdapter
 import com.intellij.searchEverywhereMl.ranking.core.adapters.SearchResultProviderAdapter
 import com.intellij.searchEverywhereMl.ranking.core.features.SearchEverywhereContributorFeaturesProvider
 import tools.jackson.module.kotlin.jacksonObjectMapper
+import java.util.concurrent.CompletableFuture
 
 /**
  * This action will open a scratch file with a feature dump.
@@ -38,6 +42,8 @@ class OpenFeaturesInScratchFileAction : AnAction() {
 
   override fun update(e: AnActionEvent) {
     e.presentation.isEnabled = shouldActionBeEnabled(e)
+    // the features open in a scratch file
+    e.presentation.isVisible = ScratchUtil.findScratchesRootType() != null
   }
 
   override fun getActionUpdateThread(): ActionUpdateThread {
@@ -47,6 +53,7 @@ class OpenFeaturesInScratchFileAction : AnAction() {
   private fun shouldActionBeEnabled(e: AnActionEvent): Boolean {
     // Disable in Search, as otherwise we cannot run it because the session is over. See IDEA-321125
     if (e.place == ActionPlaces.ACTION_SEARCH) return false
+    if (ScratchUtil.findScratchesRootType() == null) return false
 
     val seManager = SearchEverywhereManager.getInstance(e.project)
     val session = SearchEverywhereMlFacade.activeSession
@@ -67,7 +74,7 @@ class OpenFeaturesInScratchFileAction : AnAction() {
 
     val context = createScratchFileContext(json)
     val scratchFile = createNewJsonScratchFile(e.project!!, context)
-    openScratchFile(scratchFile, e.project!!)
+    requestOpenScratchFile(scratchFile, e.project!!)
   }
 
   private fun getFeaturesReport(searchEverywhereUI: SearchEverywhereUI): Map<String, Any> {
@@ -123,11 +130,11 @@ class OpenFeaturesInScratchFileAction : AnAction() {
 
   private fun createNewJsonScratchFile(project: Project, context: ScratchFileCreationHelper.Context): VirtualFile {
     val fileName = "search-everywhere-features.${context.fileExtension}"
-    return ScratchRootType.getInstance().createScratchFile(project, fileName, context.language, context.text, context.createOption)!!
+    return ScratchFileCreator.createScratchFile(project, fileName, context.language, context.text, context.createOption)!!
   }
 
-  private fun openScratchFile(file: VirtualFile, project: Project) {
-    FileEditorManager.getInstance(project).openFile(file, true)
+  private fun requestOpenScratchFile(file: VirtualFile, project: Project): CompletableFuture<FileEditorComposite> {
+    return FileEditorManager.getInstance(project).requestOpenFile(file, FileEditorOpenRequest.withFocus(true))
   }
 
   @JsonPropertyOrder("id", "name", "mlWeight", "rankingWeight", "contributor", "features")

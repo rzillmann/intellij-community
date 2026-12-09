@@ -17,7 +17,6 @@ import org.jetbrains.intellij.build.impl.plugins.PluginAutoPublishList
 import org.jetbrains.intellij.build.io.DEFAULT_TIMEOUT
 import org.jetbrains.intellij.build.productRunner.IntellijProductRunner
 import org.jetbrains.intellij.build.telemetry.use
-import org.jetbrains.jps.model.module.JpsModule
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.nio.file.Files
@@ -35,20 +34,13 @@ interface BuildContext : CompilationContext {
   val windowsDistributionCustomizer: WindowsDistributionCustomizer?
   val macDistributionCustomizer: MacDistributionCustomizer?
   val linuxDistributionCustomizer: LinuxDistributionCustomizer?
+  val ohosDistributionCustomizer: OhosDistributionCustomizer?
   val proprietaryBuildTools: ProprietaryBuildTools
 
   val applicationInfo: ApplicationInfoProperties
 
   val isMacCodeSignEnabled: Boolean
     get() = !isStepSkipped(BuildOptions.MAC_SIGN_STEP) && proprietaryBuildTools.signTool.signNativeFileMode != SignNativeFileMode.DISABLED
-
-  /**
-   * Relative paths to files in distribution which should take 'executable' permissions.
-   * No need to add *.sh.
-   */
-  fun addExtraExecutablePattern(os: OsFamily, pattern: String)
-
-  fun getExtraExecutablePattern(os: OsFamily): List<String>
 
   /**
    * IDE build number without product code (e.g. '251.500.10').
@@ -142,6 +134,13 @@ interface BuildContext : CompilationContext {
    */
   fun getDistFiles(os: OsFamily?, arch: JvmArchitecture?, libcImpl: LibcImpl?): Collection<DistFile>
 
+  /**
+   * Returns `true` when the distribution has [file]: the file exists, or the packer planned the jar under
+   * [BuildOptions.planOnlyPackaging]. Call it instead of [Files.exists] for a jar that the packer writes.
+   */
+  @Internal
+  fun hasDistributionFile(file: Path): Boolean = Files.exists(file)
+
   fun patchInspectScript(path: Path)
 
   /**
@@ -156,13 +155,9 @@ interface BuildContext : CompilationContext {
     isQodana: Boolean = false,
   ): List<String>
 
-  fun findApplicationInfoModule(): JpsModule
-
   fun signFiles(files: List<Path>, options: PersistentMap<String, String> = persistentMapOf()) {
     proprietaryBuildTools.signTool.signFiles(files = files, context = this, options = options)
   }
-
-  fun getFrontendModuleFilter(): FrontendModuleFilter
 
   /**
    * Creates a copy of this context with [org.jetbrains.intellij.build.ProductProperties] changed to a frontend variant (JetBrains Client) properties.

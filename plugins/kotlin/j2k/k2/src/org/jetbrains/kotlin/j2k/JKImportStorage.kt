@@ -8,7 +8,8 @@ import org.jetbrains.kotlin.analysis.api.imports.getDefaultImports
 import org.jetbrains.kotlin.idea.base.psi.kotlinFqName
 import org.jetbrains.kotlin.idea.base.util.isImported
 import org.jetbrains.kotlin.idea.references.mainReference
-import org.jetbrains.kotlin.load.java.NULLABILITY_ANNOTATIONS
+import org.jetbrains.kotlin.load.java.NOT_NULL_ANNOTATIONS
+import org.jetbrains.kotlin.load.java.NULLABLE_ANNOTATIONS
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -18,8 +19,10 @@ import org.jetbrains.kotlin.resolve.calls.util.getCalleeExpressionIfAny
 class JKImportStorage(targetPlatform: TargetPlatform, project: Project) {
     private val imports = mutableSetOf<FqName>()
 
+    private val kaDefaultImports = targetPlatform.getDefaultImports(project)
+
     private val defaultImports: Set<ImportPath> =
-        targetPlatform.getDefaultImports(project).defaultImports.mapTo(mutableSetOf()) { it.importPath }
+        kaDefaultImports.defaultImports.mapTo(mutableSetOf()) { it.importPath }
 
     fun addImport(import: FqName) {
         if (isImportNeeded(import, allowSingleIdentifierImport = false)) {
@@ -36,7 +39,8 @@ class JKImportStorage(targetPlatform: TargetPlatform, project: Project) {
     private fun isImportNeeded(fqName: FqName, allowSingleIdentifierImport: Boolean = false): Boolean {
         val fqNameString = fqName.asString()
         if (!allowSingleIdentifierImport && fqNameString.count { it == '.' } < 1) return false
-        if (fqName in NULLABILITY_ANNOTATIONS) return false
+        // NullabilityAnnotationsConversion removes only these annotations
+        if (fqName in NULLABLE_ANNOTATIONS || fqName in NOT_NULL_ANNOTATIONS) return false
         if (defaultImports.any { fqName.isImported(it) }) return false
         if (PLATFORM_CLASSES_MAPPED_TO_KOTLIN.any { it.matches(fqNameString) }) return false
         return true
@@ -44,6 +48,11 @@ class JKImportStorage(targetPlatform: TargetPlatform, project: Project) {
 
     fun isImportNeeded(fqName: String, allowSingleIdentifierImport: Boolean = false): Boolean =
         isImportNeeded(FqName(fqName), allowSingleIdentifierImport)
+
+    fun isDefaultImport(fqName: String): Boolean {
+        val name = FqName(fqName)
+        return defaultImports.any { name.isImported(it) } && kaDefaultImports.excludedFromDefaultImports.none { name.isImported(it) }
+    }
 
     companion object {
         internal val PLATFORM_CLASSES_MAPPED_TO_KOTLIN: Set<Regex> = setOf(

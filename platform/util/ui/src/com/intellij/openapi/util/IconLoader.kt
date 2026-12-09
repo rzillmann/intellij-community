@@ -19,6 +19,7 @@ import com.intellij.ui.icons.FilteredIcon
 import com.intellij.ui.icons.HiDPIImage
 import com.intellij.ui.icons.IconLoadMeasurer
 import com.intellij.ui.icons.IconReplacer
+import com.intellij.ui.icons.ImageCustomVersion
 import com.intellij.ui.icons.ImageDataByPathResourceLoader
 import com.intellij.ui.icons.ImageDataLoader
 import com.intellij.ui.icons.RgbImageFilterSupplier
@@ -26,6 +27,7 @@ import com.intellij.ui.icons.checkIconSize
 import com.intellij.ui.icons.clearCacheOnUpdateTransform
 import com.intellij.ui.icons.copyIcon
 import com.intellij.ui.icons.findIconByPath
+import com.intellij.ui.icons.getCustomVersionPath
 import com.intellij.ui.icons.getDisabledIcon
 import com.intellij.ui.icons.getOriginIcon
 import com.intellij.ui.icons.getReflectiveIcon
@@ -215,7 +217,17 @@ object IconLoader {
 
   @JvmOverloads
   @JvmStatic
-  fun toImage(icon: Icon, scaleContext: ScaleContext? = null): Image? {
+  fun toImage(icon: Icon, scaleContext: ScaleContext? = null): Image? = toImage(icon, scaleContext, component = null)
+
+  /**
+   * Same as [toImage], but passes [component] to [Icon.paintIcon] when the icon has to be painted to get its image.
+   *
+   * Use it when the target component is known: some icons read its properties (e.g. whether it is enabled), and some
+   * fail when it is `null`.
+   */
+  @Internal
+  @JvmStatic
+  fun toImage(icon: Icon, scaleContext: ScaleContext?, component: Component? = null): Image? {
     var effectiveIcon = icon
     if (effectiveIcon is RetrievableIcon) {
       effectiveIcon = getOriginIcon(effectiveIcon)
@@ -259,7 +271,7 @@ object IconLoader {
 
     val g = image.createGraphics()
     try {
-      effectiveIcon.paintIcon(null, g, 0, 0)
+      effectiveIcon.paintIcon(component, g, 0, 0)
     }
     finally {
       g.dispose()
@@ -337,6 +349,8 @@ object IconLoader {
   }
 
   /**
+   * Removes the icons of [classLoader] from the icon cache and clears the caches of derived icons, such as disabled icons.
+   *
    * Used from java in MPS.
    */
   @JvmStatic
@@ -344,6 +358,7 @@ object IconLoader {
     iconCache.asMap().entries.removeIf { (key, icon) ->
       icon.detachClassLoader(classLoader) || key.second === classLoader
     }
+    clearCacheOnUpdateTransform()
   }
 
   @JvmStatic
@@ -366,6 +381,35 @@ fun findUserIconByPath(file: Path): CachedImageIcon {
 @Internal
 fun findIconUsingNewImplementation(path: String, classLoader: ClassLoader, toolTip: Supplier<String?>? = null): Icon? {
   return findIconByPath(path = path, classLoader = classLoader, cache = iconCache, toolTip = toolTip)
+}
+
+/**
+ * Finds the custom version of [icon] with the [width] and the [height], such as `name@20x20.svg` for `name.svg`.
+ * If the image flags tell that the version does not exist, the function returns `null` and reads no resource.
+ * A path patcher can still give such a version, for example the one of a theme.
+ */
+@Internal
+fun findIconCustomVersion(icon: CachedImageIcon, width: Int, height: Int): Icon? {
+  val version = icon.getCustomVersion(width = width, height = height)
+  val [path, classLoader] = icon.getCoords() ?: return null
+  if (!path.endsWith(".svg")) {
+    return null
+  }
+
+  val versionPath = getCustomVersionPath(path = path, width = width, height = height)
+  return when (version) {
+    // the key of findIconUsingNewImplementation, so both give the same icon for the path of the version
+    is ImageCustomVersion.Found -> iconCache.get(Pair(versionPath, classLoader)) { CachedImageIcon(loader = version.loader) }
+    ImageCustomVersion.Missing -> {
+      if (patchIconPath(originalPath = versionPath, classLoader = classLoader) == null) {
+        null
+      }
+      else {
+        findIconUsingNewImplementation(path = versionPath, classLoader = classLoader)
+      }
+    }
+    ImageCustomVersion.Unknown -> findIconUsingNewImplementation(path = versionPath, classLoader = classLoader)
+  }
 }
 
 @Internal

@@ -1,28 +1,39 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.idea.devkit.documentation
 
 import com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.project.IntelliJProjectUtil
 import com.intellij.platform.backend.documentation.DocumentationData
 import com.intellij.platform.backend.documentation.PsiDocumentationTargetProvider
 import com.intellij.platform.backend.documentation.impl.computeDocumentationBlocking
+import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
+import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightProjectFixture
 import com.intellij.psi.PsiElement
-import com.intellij.testFramework.builders.ModuleFixtureBuilder
-import com.intellij.testFramework.fixtures.CodeInsightFixtureTestCase
-import com.intellij.testFramework.fixtures.ModuleFixture
+import com.intellij.testFramework.junit5.TestApplication
 import org.intellij.lang.annotations.Language
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
 
 private const val TEST_XML_FILE_NAME = "xml-plugin-descriptor-documentation-provider-test.xml"
 
-class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<ModuleFixtureBuilder<ModuleFixture>>() {
+@TestApplication
+class XmlDescriptorDocumentationProviderTest {
+  private val projectFixture = codeInsightProjectFixture()
+  private val myFixture by codeInsightFixture(projectFixture)
+  private val project get() = myFixture.project
 
-  override fun setUp() {
-    super.setUp()
+  @BeforeEach
+  fun setUp() {
     ApplicationManager.getApplication().extensionArea.getExtensionPoint(PsiDocumentationTargetProvider.EP_NAME)
       .registerExtension(TestXmlDescriptorDocumentationTargetProvider(), project)
   }
 
+  @Test
   fun `test root element doc`() {
     doTestDocContains(
       "<ro<caret>ot></root>",
@@ -39,18 +50,20 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
       "<ul>" +
       "<li><a href=\"psi_element://#element:root__first-level-child-1\"><code>&lt;first-level-child-1&gt;</code></a></li>" +
       "<li><a href=\"psi_element://#element:root__firstLevelChild2\"><code>&lt;firstLevelChild2&gt;</code></a></li>" +
-      "<li><a href=\"psi_element://#element:root__deprecatedElement\"><code>&lt;deprecatedElement&gt;</code></a></li>" +
+      "<li><a href=\"psi_element://#element:root__deprecatedElement\"><code>&lt;deprecatedElement&gt;</code></a> <i>deprecated</i></li>" +
       "<li><a href=\"psi_element://#element:root__elementWithDeprecatedAttribute\"><code>&lt;elementWithDeprecatedAttribute&gt;</code></a></li>" +
       "<li><a href=\"psi_element://#element:root__elementWithCallouts\"><code>&lt;elementWithCallouts&gt;</code></a></li>" +
       "<li><a href=\"psi_element://#element:root__elementWithNotIncludedAttribute\"><code>&lt;elementWithNotIncludedAttribute&gt;</code></a></li>" +
       "<li><a href=\"psi_element://#element:root__elementWithChildrenDescription\"><code>&lt;elementWithChildrenDescription&gt;</code></a></li>" +
       "<li><a href=\"psi_element://#element:root__internalElement\"><code>&lt;internalElement&gt;</code></a> <i>internal</i></li>" +
       "<li><a href=\"psi_element://#element:root__elementWithInternalLinks\"><code>&lt;elementWithInternalLinks&gt;</code></a> <i>internal</i></li>" +
+      "<li><a href=\"psi_element://#element:root__experimentalElement\"><code>&lt;experimentalElement&gt;</code></a> <i>experimental</i></li>" +
       "<li><a href=\"psi_element://#element:root__xi:include\"><code>&lt;xi:include&gt;</code></a></li>" +
       "</ul>"
     )
   }
 
+  @Test
   fun `test child element doc`() {
     doTestDocContains(
       """
@@ -85,6 +98,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test child element attribute doc`() {
     doTestDocContains(
       """
@@ -103,6 +117,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test element with explicit, referenced and itself children`() {
     doTestDocContains(
       """
@@ -138,6 +153,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test deep self-containing element doc`() {
     doTestDocContains(
       """
@@ -186,6 +202,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test deprecated element`() {
     doTestDocContains(
       """
@@ -195,16 +212,40 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
           <deprecated<caret>Element/>
         </root>
       """.trimIndent(),
-      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <b><code>&lt;deprecatedElement&gt;</code></b><hr/>\n" +
-      "<b><i>Deprecated since 2020.1</i></b><br/>" +
-      "<i>Do not use it in new plugins.</i>\n" +
-      "<i>See <a href=\"https://example.com\">Components</a> for the migration guide.</i>" +
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <b><code>&lt;deprecatedElement&gt;</code></b><hr/>" +
+      "<blockquote>" +
+      "<p><icon src=\"AllIcons.General.Warning\"/> <b>Deprecated since 2020.1</b><br>\n" +
+      " Do not use it in new plugins.\n" +
+      " See <a href=\"https://example.com\">Components</a> for the migration guide." +
+      "</blockquote>" +
       "<p>The <code>deprecatedElement</code> description." +
       "<h5>Requirement</h5>" +
       "<p>Required: no"
     )
   }
 
+  @Test
+  fun `test element with deprecated attributes`() {
+    doTestDocContains(
+      """
+        <root>
+          <elementWith<caret>DeprecatedAttribute/>
+        </root>
+      """.trimIndent(),
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <b><code>&lt;elementWithDeprecatedAttribute&gt;</code></b><hr/>\n" +
+      "The <code>elementWithDeprecatedAttribute</code> description." +
+      "<h5>Requirement</h5>" +
+      "<p>Required: no" +
+      "<h5>Attributes</h5>" +
+      "<ul>" +
+      "<li><a href=\"psi_element://#attribute:root__elementWithDeprecatedAttribute__deprecated-attribute\"><code>deprecated-attribute</code></a> <i>deprecated</i></li>" +
+      "<li><a href=\"psi_element://#attribute:root__elementWithDeprecatedAttribute__deprecated-attribute-without-note\"><code>deprecated-attribute-without-note</code></a> <i>deprecated</i></li>" +
+      "<li><a href=\"psi_element://#attribute:root__elementWithDeprecatedAttribute__new-attribute\"><code>new-attribute</code></a></li>" +
+      "</ul>"
+    )
+  }
+
+  @Test
   fun `test deprecated attribute`() {
     doTestDocContains(
       """
@@ -212,12 +253,30 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
           <elementWithDeprecatedAttribute deprecated-<caret>attribute=""/>
         </root>
       """.trimIndent(),
-      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <a href=\"psi_element://#element:root__elementWithDeprecatedAttribute\"><code>&lt;elementWithDeprecatedAttribute&gt;</code></a> / <b><code>@deprecated-attribute</code></b><hr/>\n" +
-      "<b><i>Deprecated since 2005.1</i></b><br/><i>Use <a href=\"psi_element://#attribute:root__elementWithDeprecatedAttribute__new-attribute\"><code>new-attribute</code></a> instead.</i>" +
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <a href=\"psi_element://#element:root__elementWithDeprecatedAttribute\"><code>&lt;elementWithDeprecatedAttribute&gt;</code></a> / <b><code>@deprecated-attribute</code></b><hr/>" +
+      "<blockquote>" +
+      "<p><icon src=\"AllIcons.General.Warning\"/> <b>Deprecated since 2005.1</b><br>\n" +
+      " Use <a href=\"psi_element://#attribute:root__elementWithDeprecatedAttribute__new-attribute\"><code>new-attribute</code></a> instead." +
+      "</blockquote>" +
       "<p>The <code>deprecated-attribute</code> description."
     )
   }
 
+  @Test
+  fun `test deprecated attribute without a deprecation note`() {
+    doTestDocContains(
+      """
+        <root>
+          <elementWithDeprecatedAttribute deprecated-attribute-without-<caret>note=""/>
+        </root>
+      """.trimIndent(),
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <a href=\"psi_element://#element:root__elementWithDeprecatedAttribute\"><code>&lt;elementWithDeprecatedAttribute&gt;</code></a> / <b><code>@deprecated-attribute-without-note</code></b><hr/>\n" +
+      "<b><i>Deprecated since 2010.1</i></b>" +
+      "<p>The <code>deprecated-attribute-without-note</code> description."
+    )
+  }
+
+  @Test
   fun `test element with callouts`() {
     doTestDocContains(
       """
@@ -265,6 +324,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test element with children description`() {
     doTestDocContains(
       """
@@ -279,6 +339,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test attribute of a wildcard element`() {
     doTestDocContains(
       """
@@ -291,6 +352,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test element under wildcard element`() {
     doTestDocContains(
       """
@@ -309,6 +371,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test attribute of element under wildcard element`() {
     doTestDocContains(
       """
@@ -323,6 +386,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test an internal element`() {
     doTestDocContains(
       """
@@ -345,6 +409,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test an internal attribute`() {
     doTestDocContains(
       """
@@ -359,6 +424,70 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
+  fun `test an experimental element`() {
+    doTestDocContains(
+      """
+        <root>
+          <experimental<caret>Element/>
+        </root>
+      """.trimIndent(),
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <b><code>&lt;experimentalElement&gt;</code></b><hr/>" +
+      "<blockquote>" +
+      "<p><icon src=\"AllIcons.General.Information\"/> <b>Experimental</b><br>\n" +
+      " An experimental note for the element.\n" +
+      " It can <a href=\"https://example.com\">change</a>." +
+      "</blockquote>" +
+      "<p>An experimental element description." +
+      "<h5>Attributes</h5>" +
+      "<ul>" +
+      "<li><a href=\"psi_element://#attribute:root__experimentalElement__inheritedExperimentalAttribute\"><code>inheritedExperimentalAttribute</code></a> <i>experimental</i></li>" +
+      "<li><a href=\"psi_element://#attribute:root__experimentalElement__experimentalAttribute\"><code>experimentalAttribute</code></a> <i>experimental</i></li>" +
+      "<li><a href=\"psi_element://#attribute:root__experimentalElement__requiredExperimentalDeprecatedAttribute\"><code>requiredExperimentalDeprecatedAttribute</code></a> <i><b>required</b></i>; <i>experimental</i>; <i>deprecated</i></li>" +
+      "</ul>" +
+      "<h5>Children</h5>" +
+      "<ul>" +
+      "<li><a href=\"psi_element://#element:root__experimentalElement__experimentalChildElement\"><code>&lt;experimentalChildElement&gt;</code></a> <i>experimental</i></li>" +
+      "</ul>"
+    )
+  }
+
+  @Test
+  fun `test an attribute inheriting the experimental note`() {
+    doTestDocContains(
+      """
+        <root>
+          <experimentalElement inheritedExperimental<caret>Attribute="any"/>
+        </root>
+      """.trimIndent(),
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <a href=\"psi_element://#element:root__experimentalElement\"><code>&lt;experimentalElement&gt;</code></a> / <b><code>@inheritedExperimentalAttribute</code></b><hr/>" +
+      "<blockquote>" +
+      "<p><icon src=\"AllIcons.General.Information\"/> <b>Experimental</b><br>\n" +
+      " An experimental note for the element.\n" +
+      " It can <a href=\"https://example.com\">change</a>." +
+      "</blockquote>" +
+      "<p>Description of <code>inheritedExperimentalAttribute</code>."
+    )
+  }
+
+  @Test
+  fun `test an attribute with its own experimental note`() {
+    doTestDocContains(
+      """
+        <root>
+          <experimentalElement experimental<caret>Attribute="any"/>
+        </root>
+      """.trimIndent(),
+      "<p><a href=\"psi_element://#element:root\"><code>&lt;root&gt;</code></a> / <a href=\"psi_element://#element:root__experimentalElement\"><code>&lt;experimentalElement&gt;</code></a> / <b><code>@experimentalAttribute</code></b><hr/>" +
+      "<blockquote>" +
+      "<p><icon src=\"AllIcons.General.Information\"/> <b>Experimental</b><br>\n" +
+      " An experimental note for the attribute." +
+      "</blockquote>" +
+      "<p>Description of <code>experimentalAttribute</code>."
+    )
+  }
+
+  @Test
   fun `test element with internal links in IntelliJ Platform project should be preserved`() {
     IntelliJProjectUtil.markAsIntelliJPlatformProject(project, true)
     doTestDocContains(
@@ -382,6 +511,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test element with internal links in a not IntelliJ Platform project should be cleared`() {
     IntelliJProjectUtil.markAsIntelliJPlatformProject(project, false)
     doTestDocContains(
@@ -405,6 +535,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test attribute with internal links in IntelliJ Platform project should be preserved`() {
     IntelliJProjectUtil.markAsIntelliJPlatformProject(project, true)
     doTestDocContains(
@@ -420,6 +551,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test attribute with internal links in a not IntelliJ Platform project should be cleared`() {
     IntelliJProjectUtil.markAsIntelliJPlatformProject(project, false)
     doTestDocContains(
@@ -435,6 +567,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test element with namespace`() {
     doTestDocContains(
       """
@@ -455,6 +588,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test attribute of element with namespace`() {
     doTestDocContains(
       """
@@ -467,6 +601,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test element not included in the doc_provider context should not be documented`() {
     doTestDoesNotProvideDoc(
       """
@@ -477,6 +612,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test child of an element not included in the doc_provider context should not be documented`() {
     doTestDoesNotProvideDoc(
       """
@@ -489,6 +625,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test child included in doc_provider, but under an element not enabled in the doc_provider context should not be documented`() {
     doTestDoesNotProvideDoc(
       """
@@ -501,6 +638,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test not included attribute should not be documented`() {
     doTestDoesNotProvideDoc(
       """
@@ -511,6 +649,7 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
     )
   }
 
+  @Test
   fun `test included attribute, but under an element not enabled in the doc_provider context should not be documented`() {
     doTestDoesNotProvideDoc(
       """
@@ -534,9 +673,11 @@ class XmlDescriptorDocumentationProviderTest : CodeInsightFixtureTestCase<Module
 
   private fun findDocumentationData(fileText: String): DocumentationData? {
     myFixture.configureByText(TEST_XML_FILE_NAME, fileText)
-    val targets = IdeDocumentationTargetProvider.getInstance(project)
-      .documentationTargets(myFixture.editor, myFixture.file, myFixture.caretOffset)
-    assertSize(1, targets)
+    val targets = runReadActionBlocking {
+      IdeDocumentationTargetProvider.getInstance(project)
+        .documentationTargets(myFixture.editor, myFixture.file, myFixture.caretOffset)
+    }
+    assertEquals(1, targets.size)
     val target = targets.single()
     val data = computeDocumentationBlocking(target.createPointer())
     return data

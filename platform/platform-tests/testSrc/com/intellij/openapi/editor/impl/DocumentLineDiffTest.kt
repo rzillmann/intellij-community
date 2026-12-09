@@ -3,11 +3,9 @@ package com.intellij.openapi.editor.impl
 
 import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.impl.event.DocumentEventImpl
-import com.intellij.openapi.editor.impl.marker.MarkerSpec
-import com.intellij.openapi.editor.impl.marker.PersistentMarkerPolicy
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
+import com.intellij.openapi.editor.impl.marker.PMarkerResolution
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
-import com.intellij.openapi.editor.impl.marker.UsePMarkerImplementation
+import com.intellij.testFramework.junit5.UsePMarkerImplementation
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -15,6 +13,7 @@ import org.junit.jupiter.api.Timeout
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+
 @UsePMarkerImplementation
 internal class DocumentLineDiffTest {
   @Test
@@ -62,17 +61,7 @@ internal class DocumentLineDiffTest {
     val document = DocumentImpl(OLD_TEXT, true)
     val initialSnapshot = document.core.snapshot()
     val markerStart = OLD_TEXT.indexOf("target") + 1
-    val marker = SnapshotMarkerEngineImpl.createRangeMarker(
-      document,
-      initialSnapshot,
-      markerStart,
-      markerStart + 3,
-      MarkerSpec(
-        isGreedyToLeft = false,
-        isGreedyToRight = false,
-        policy = PersistentMarkerPolicy,
-      ),
-    ) as SnapshotRangeMarkerImpl
+    val marker = document.createRangeMarker(markerStart, markerStart + 3, true) as SnapshotRangeMarkerImpl
     val patch = DocumentPatch.simple(
       startOffset = 0,
       endOffset = OLD_TEXT.length,
@@ -86,9 +75,9 @@ internal class DocumentLineDiffTest {
 
     runConcurrently {
       val snapshot = markerStores.applyPatch(initialSnapshot, patch)
-      val resolution = SnapshotMarkerEngineImpl.resolveRangeMarker(marker, rootStore.rootReference(snapshot).get())
-      assertEquals(expectedStart, resolution.startOffset)
-      assertEquals(expectedStart + 3, resolution.endOffset)
+      val resolution = marker.resolve(rootStore.rootReference(snapshot).get())
+      assertEquals(expectedStart, PMarkerResolution.startOffset(resolution))
+      assertEquals(expectedStart + 3, PMarkerResolution.endOffset(resolution))
     }
   }
 
@@ -110,22 +99,12 @@ internal class DocumentLineDiffTest {
       val document = DocumentImpl(oldText, true, true)
       val initialSnapshot = document.core.snapshot()
       val markerStart = oldText.indexOf("target") + 1
-      val marker = SnapshotMarkerEngineImpl.createRangeMarker(
-        document,
-        initialSnapshot,
-        markerStart,
-        markerStart + 3,
-        MarkerSpec(
-          isGreedyToLeft = false,
-          isGreedyToRight = false,
-          policy = PersistentMarkerPolicy,
-        ),
-      ) as SnapshotRangeMarkerImpl
+      val marker = document.createRangeMarker(markerStart, markerStart + 3, true) as SnapshotRangeMarkerImpl
 
       val snapshot = document.snapshotMarkerStores.applyPatch(initialSnapshot, patch)
       val root = document.rangeMarkers.rootStore().rootReference(snapshot).get()
-      val resolution = SnapshotMarkerEngineImpl.resolveRangeMarker(marker, root)
-      return resolution.startOffset to resolution.endOffset
+      val resolution = marker.resolve(root)
+      return PMarkerResolution.startOffset(resolution) to PMarkerResolution.endOffset(resolution)
     }
 
     val sharedPatch = createPatch()

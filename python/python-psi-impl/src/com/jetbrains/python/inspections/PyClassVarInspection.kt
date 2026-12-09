@@ -31,26 +31,21 @@ import com.jetbrains.python.psi.types.PySelfType
 import com.jetbrains.python.psi.types.PyTypeChecker
 import com.jetbrains.python.psi.types.PyTypeParameterType
 import com.jetbrains.python.psi.types.TypeEvalContext
+import org.jetbrains.annotations.ApiStatus
 
+@ApiStatus.Internal
 class PyClassVarInspection : PyInspection() {
   override fun buildVisitor(
     holder: ProblemsHolder,
     isOnTheFly: Boolean,
     session: LocalInspectionToolSession,
-  ): PsiElementVisitor {
-    val context = PyInspectionVisitor.getContext(session)
-    if (context.usesExternalTypeEngine) {
-      return PsiElementVisitor.EMPTY_VISITOR
-    }
-    return Visitor(holder, context)
-  }
+  ): PsiElementVisitor = Visitor(holder, PyInspectionVisitor.getContext(session))
 
   private class Visitor(holder: ProblemsHolder, context: TypeEvalContext) : PyInspectionVisitor(holder, context) {
 
     override fun visitPyTargetExpression(node: PyTargetExpression) {
       checkClassVarReassignment(node)
       checkClassVarDeclaration(node)
-      checkAssignedValue(node)
     }
 
     override fun visitPyReferenceExpression(node: PyReferenceExpression) {
@@ -113,25 +108,6 @@ class PyClassVarInspection : PyInspection() {
                                 PyPsiBundle.message("INSP.class.var.can.not.include.type.variables"))
               }
             }
-          }
-        }
-      }
-    }
-
-    private fun checkAssignedValue(node: PyTargetExpression) {
-      if (!node.hasAssignedValue()) return
-      node.annotation?.value?.let { annotationValue ->
-        if (annotationValue is PySubscriptionExpression && resolvesToClassVar(annotationValue.operand)) {
-          val expectedType = myTypeEvalContext.getType(node)
-          val actualType = node.findAssignedValue()?.let { myTypeEvalContext.getType(it) }
-          if (expectedType != null && actualType != null &&
-              !PyTypeChecker.match(expectedType, actualType, myTypeEvalContext)
-          ) {
-            val expectedName = PythonDocumentationProvider.getTypeName(expectedType, myTypeEvalContext)
-            val actualName = PythonDocumentationProvider.getTypeName(actualType, myTypeEvalContext)
-            registerProblem(node.findAssignedValue(),
-                            PyPsiBundle.problemMessage("INSP.type.checker.expected.type.got.type.instead",
-                                                       expectedName, actualName))
           }
         }
       }

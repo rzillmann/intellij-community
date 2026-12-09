@@ -5,6 +5,7 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.module.Module
 import com.intellij.platform.eel.provider.asEelPath
+import com.intellij.platform.util.annotations.paths.OsPath
 import com.intellij.python.community.execService.Args
 import com.intellij.python.community.execService.BinaryToExec
 import com.intellij.python.community.execService.ExecOptions
@@ -24,7 +25,6 @@ import com.jetbrains.python.sdk.PySdkSettings
 import com.jetbrains.python.sdk.PythonSdkAdditionalData
 import com.jetbrains.python.sdk.flavors.PyFlavorAndData
 import com.jetbrains.python.sdk.flavors.PyFlavorData
-import com.jetbrains.python.sdk.flavors.PythonSdkFlavor
 import com.intellij.python.sdk.backend.PySdkBundle
 import com.jetbrains.python.sdk.workingDirectory
 import com.jetbrains.python.venvReader.Directory
@@ -61,8 +61,6 @@ suspend fun createVenv(
   withContext(Dispatchers.EDT) {
     PySdkSettings.instance.preferredVirtualEnvBaseSdk = python.pathString
   }
-  // A new venv was just created, we need to clear cache to make sure it isn't marked as "broken" to prevent inspections
-  PythonSdkFlavor.clearExecutablesCache()
   return Result.success(venvPython)
 }
 
@@ -70,7 +68,7 @@ suspend fun createVenv(
 @CheckReturnValue
 suspend fun createVenv(
   python: BinaryToExec,
-  venvDir: String,
+  venvDir: @OsPath String,
   inheritSitePackages: Boolean = false,
 ): PyResult<Unit> {
   val execService = ExecService()

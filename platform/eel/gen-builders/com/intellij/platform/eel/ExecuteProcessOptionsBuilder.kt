@@ -5,6 +5,7 @@
 package com.intellij.platform.eel
 
 import com.intellij.platform.eel.EelExecApi.ExecuteProcessOptions
+import com.intellij.platform.eel.EelExecApi.Pty
 import com.intellij.platform.eel.path.EelPath
 import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.annotations.ApiStatus
@@ -16,7 +17,10 @@ class ExecuteProcessOptionsBuilder(
   /**
    * Either an *absolute* path to the executable file or a binary name.
    *
-   * When it's a binary name, the corresponginf executable is searched in the environment variable `PATH`.
+   * When it's a binary name, the corresponding executable is searched in the environment variable `PATH`.
+   *
+   * The Windows options that need `CreateProcessW` are the one exception: the implementation passes this value as
+   * `lpApplicationName`, which searches nothing. See [EelExecWindowsApi.ExecuteProcessWindowsOptions].
    */
   private var exe: String,
 ) {
@@ -26,9 +30,15 @@ class ExecuteProcessOptionsBuilder(
 
   private var interactionOptions: EelExecApi.InteractionOptions? = null
 
-  private var ptyOrStdErrSettings: EelExecApi.InteractionOptions? = interactionOptions
+  private var ptyOrStdErrSettings: EelExecApi.PtyOrStdErrSettings? = interactionOptions
 
   private var scope: CoroutineScope? = null
+
+  private var stdErr: EelExecApi.RedirectStdErrTo = EelExecApi.RedirectStdErrTo.Pipe
+
+  private var stdIn: EelExecApi.Redirect = EelExecApi.Redirect.Pipe
+
+  private var stdOut: EelExecApi.Redirect = EelExecApi.Redirect.Pipe
 
   private var workingDirectory: EelPath? = null
 
@@ -60,7 +70,10 @@ class ExecuteProcessOptionsBuilder(
   /**
    * Either an *absolute* path to the executable file or a binary name.
    *
-   * When it's a binary name, the corresponginf executable is searched in the environment variable `PATH`.
+   * When it's a binary name, the corresponding executable is searched in the environment variable `PATH`.
+   *
+   * The Windows options that need `CreateProcessW` are the one exception: the implementation passes this value as
+   * `lpApplicationName`, which searches nothing. See [EelExecWindowsApi.ExecuteProcessWindowsOptions].
    */
   @ApiStatus.Experimental
   fun exe(arg: String): ExecuteProcessOptionsBuilder = apply {
@@ -72,6 +85,10 @@ class ExecuteProcessOptionsBuilder(
    * This terminal should also be set in `TERM` environment variable, so setting it in [env] worth doing.
    * If not set, `xterm` will be used as a most popular one.
    *
+   * A pty owns all three standard streams, so it merges `stderr` into `stdout` and it ignores no redirection.
+   * Keep [stdIn], [stdOut] and [stdErr] at their default `Pipe` value together with [Pty].
+   * An implementation rejects any other combination with an [ExecuteProcessException].
+   *
    * See `termcap(2)`, `terminfo(2)`, `ncurses(3X)` and ISBN `0937175226`.
    */
   @ApiStatus.Experimental
@@ -81,7 +98,7 @@ class ExecuteProcessOptionsBuilder(
 
   @Deprecated("Switch to interactionOptions", replaceWith = ReplaceWith("interactionOptions"))
   @ApiStatus.Internal
-  fun ptyOrStdErrSettings(arg: EelExecApi.InteractionOptions?): ExecuteProcessOptionsBuilder = apply {
+  fun ptyOrStdErrSettings(arg: EelExecApi.PtyOrStdErrSettings?): ExecuteProcessOptionsBuilder = apply {
     this.ptyOrStdErrSettings = arg
   }
 
@@ -90,6 +107,37 @@ class ExecuteProcessOptionsBuilder(
    */
   fun scope(arg: CoroutineScope?): ExecuteProcessOptionsBuilder = apply {
     this.scope = arg
+  }
+
+  /**
+   * Where the process writes its standard error to. [RedirectStdErrTo.Pipe] by default, which makes [EelProcess.stderr] usable.
+   *
+   * IJent honours every value but [RedirectStdErrTo.File]. An implementation throws an [ExecuteProcessException] for a value it
+   * cannot honour.
+   */
+  @ApiStatus.Experimental
+  fun stdErr(arg: EelExecApi.RedirectStdErrTo): ExecuteProcessOptionsBuilder = apply {
+    this.stdErr = arg
+  }
+
+  /**
+   * Where the process reads its standard input from. [Redirect.Pipe] by default, which makes [EelProcess.stdin] usable.
+   *
+   * Only [Redirect.Pipe] works over IJent. An implementation throws an [ExecuteProcessException] for a value it cannot honour.
+   */
+  @ApiStatus.Experimental
+  fun stdIn(arg: EelExecApi.Redirect): ExecuteProcessOptionsBuilder = apply {
+    this.stdIn = arg
+  }
+
+  /**
+   * Where the process writes its standard output to. [Redirect.Pipe] by default, which makes [EelProcess.stdout] usable.
+   *
+   * Only [Redirect.Pipe] works over IJent. An implementation throws an [ExecuteProcessException] for a value it cannot honour.
+   */
+  @ApiStatus.Experimental
+  fun stdOut(arg: EelExecApi.Redirect): ExecuteProcessOptionsBuilder = apply {
+    this.stdOut = arg
   }
 
   /**
@@ -109,6 +157,9 @@ class ExecuteProcessOptionsBuilder(
       interactionOptions = interactionOptions,
       ptyOrStdErrSettings = ptyOrStdErrSettings,
       scope = scope,
+      stdErr = stdErr,
+      stdIn = stdIn,
+      stdOut = stdOut,
       workingDirectory = workingDirectory,
     )
 }
@@ -119,7 +170,10 @@ internal class ExecuteProcessOptionsImpl(
   override val env: Map<String, String>,
   override val exe: String,
   override val interactionOptions: EelExecApi.InteractionOptions?,
-  override val ptyOrStdErrSettings: EelExecApi.InteractionOptions?,
+  override val ptyOrStdErrSettings: EelExecApi.PtyOrStdErrSettings?,
   override val scope: CoroutineScope?,
+  override val stdErr: EelExecApi.RedirectStdErrTo,
+  override val stdIn: EelExecApi.Redirect,
+  override val stdOut: EelExecApi.Redirect,
   override val workingDirectory: EelPath?,
 ) : ExecuteProcessOptions

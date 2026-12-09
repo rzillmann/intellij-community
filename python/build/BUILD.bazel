@@ -1,9 +1,30 @@
+load("@community//build:community_build_target.bzl", "community_build_target")
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
-load("@intellij_add_opens//:intellij_add_opens.bzl", "INTELLIJ_ADD_OPENS")
-load("@jps_dynamic_deps_community//:targets.bzl", "ALL_COMMUNITY_TARGETS", "BAZEL_TARGETS_JSON_COMMUNITY")
-load("@rules_java//java:defs.bzl", "java_binary")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
+
+# The files of the home of a split distribution that the product files action renders or copies: the icons and the
+# templates (`dist_product_files`). The plan generator names each file.
+exports_files(
+    [
+        "images/linux/product_128.png",
+        "images/linux/product_128_EAP.png",
+        "images/win/product.ico",
+        "images/win/product_EAP.ico",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The macOS app icons that the `platform_resources` component of a split dev distribution places in
+# `Contents/Resources`. The plan generator names each file. The export precedes every rule that names the files.
+exports_files(
+    [
+        "images/mac/product.icns",
+        "images/mac/product_EAP.icns",
+    ],
+    visibility = ["//visibility:public"],
+)
 
 # The product images directory of PyCharm Community. The split platform set of the ultimate checkout reads it as an
 # extra project file.
@@ -20,13 +41,19 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Can't name the target 'installers' since it triggers elevation in Windows
-java_binary(
-    name = "i_build_target",
-    add_opens = INTELLIJ_ADD_OPENS,
-    data = ALL_COMMUNITY_TARGETS + [BAZEL_TARGETS_JSON_COMMUNITY],
+community_build_target(
+    name = "pycharm_community_installers",
+    main_class = "PyCharmCommunityInstallersBuildTarget",
+    runtime_deps = [":build"],
+)
+
+# Use this target for local development only. Do not use it for CI builds.
+community_build_target(
+    name = "pycharm_community_installers_local",
     jvm_flags = [
-        "-Dintellij.build.bazel.targets.json.file=$(rlocationpath %s)" % BAZEL_TARGETS_JSON_COMMUNITY,
+        "-Dintellij.build.target.os=current",
+        "-Dintellij.build.target.arch=current",
+        "-Dintellij.build.skip.build.steps=search_index,sources_archive,scramble,maven_artifacts,mac_dmg,windows_exe_installer,linux_tar_gz_without_jre,repair_utility_bundle_step",
     ],
     main_class = "PyCharmCommunityInstallersBuildTarget",
     runtime_deps = [":build"],
@@ -52,6 +79,7 @@ jvm_library(
     kotlinc_opts = ":custom_build",
     module_name = "intellij.pycharm.community.build",
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/opentelemetry-semconv"],
     deps = [
         # do not sort,
         "//build",
@@ -62,59 +90,29 @@ jvm_library(
         "//platform/build-scripts/downloader",
         "//build/tasks",
         "//libraries/opentelemetry",
-        "//libraries/opentelemetry-semconv",
         "//libraries/opentelemetry-extension-kotlin",
         "//platform/core-api:core",
         "//platform/platform-util-io:ide-util-io",
         "//platform/ide-core",
         "//python/python-sdk/backend",
+        "//python/python-pixi/common",
         "//python/python-parser:parser",
         "//jps/model-api:model",
         "//libraries/jsoup",
+        "//libraries/jackson/annotations",
+        "//libraries/jackson3/jackson:libraries-jackson3",
+        "//libraries/jackson3/databind",
+        "//libraries/jackson3/module-kotlin:libraries-jackson3-module-kotlin",
         "//platform/eel",
-    ],
-)
-
-jvm_library(
-    name = "build_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_build",
-    module_name = "intellij.pycharm.community.build",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":build",
-        "//build:build_test_lib",
-        "//platform/util:util_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/build-scripts/downloader:downloader_test_lib",
-        "//build/tasks:tasks_test_lib",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/opentelemetry-semconv:opentelemetry-semconv_test_lib",
-        "//libraries/opentelemetry-extension-kotlin:opentelemetry-extension-kotlin_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//python/python-sdk/backend:backend_test_lib",
-        "//python/python-parser:parser_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//libraries/jsoup:jsoup_test_lib",
-        "//platform/eel:eel_test_lib",
     ],
 )
 ### auto-generated section `build intellij.pycharm.community.build` end
 
 ### auto-generated section `iml intellij.pycharm.community.build` start
-exports_files(
-    [
-        "intellij.pycharm.community.build.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.pycharm.community.build",
+    resources = False,
+    target = "build",
 )
 ### auto-generated section `iml intellij.pycharm.community.build` end
 
@@ -123,16 +121,6 @@ create_kotlinc_options(
     name = "custom_pycharm-community-build-tests",
     warn = "error",
     x_warning_level = ["DEPRECATION:warning"],
-)
-
-jvm_library(
-    name = "pycharm-community-build-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.pycharm.community.build.tests",
-    visibility = ["//visibility:public"],
 )
 
 jvm_library(
@@ -146,71 +134,36 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//python/build",
-        "//python/build:build_test_lib",
-    ],
+    associates = ["//python/build"],
     kotlinc_opts = ":custom_pycharm-community-build-tests",
+    resource_strip_prefix = "testResources",
+    resources = glob(
+        ["testResources/**/*"],
+    ),
     visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":pycharm-community-build-tests",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-    ],
+    runtime_deps = ["//libraries/byte-buddy"],
     deps = [
         # do not sort,
         "//build",
-        "//build:build_test_lib",
         "//platform/build-scripts/testFramework",
-        "//platform/build-scripts/testFramework:testFramework_test_lib",
         "@lib//:kotlin-stdlib",
         "//platform/util",
-        "//platform/util:util_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
         "//platform/build-scripts/downloader",
-        "//platform/build-scripts/downloader:downloader_test_lib",
         "//build/tasks",
-        "//build/tasks:tasks_test_lib",
-        "//libraries/opentelemetry",
-        "//libraries/opentelemetry:opentelemetry_test_lib",
-        "//libraries/opentelemetry-semconv",
-        "//libraries/opentelemetry-semconv:opentelemetry-semconv_test_lib",
-        "//libraries/opentelemetry-extension-kotlin",
-        "//libraries/opentelemetry-extension-kotlin:opentelemetry-extension-kotlin_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
+        "//libraries/assertj-core",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/platform-util-io:ide-util-io",
         "//platform/ide-core",
         "//python/python-sdk/backend",
-        "//python/python-sdk/backend:backend_test_lib",
-        "//python/python-parser:parser",
-        "//python/python-parser:parser_test_lib",
-        "//jps/model-api:model",
-        "//jps/model-api:model_test_lib",
-        "//libraries/jsoup",
-        "//libraries/jsoup:jsoup_test_lib",
-        "//images:images-tests",
-        "//images:images-tests_test_lib",
-        "//RegExpSupport:regexp-tests",
-        "//RegExpSupport:regexp-tests_test_lib",
-        "//platform/xdebugger-impl:debugger-impl-tests",
-        "//platform/xdebugger-impl:debugger-impl-tests_test_lib",
     ],
 )
 ### auto-generated section `build intellij.pycharm.community.build.tests` end
 
 ### auto-generated section `iml intellij.pycharm.community.build.tests` start
-exports_files(
-    [
-        "intellij.pycharm.community.build.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.pycharm.community.build.tests",
+    target = "pycharm-community-build-tests_test_lib",
 )
 ### auto-generated section `iml intellij.pycharm.community.build.tests` end
 

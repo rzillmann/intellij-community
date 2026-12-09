@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.devIdeConfig` start
@@ -14,25 +15,12 @@ jvm_library(
     module_name = "intellij.platform.devIdeConfig",
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "devIdeConfig_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.devIdeConfig",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":devIdeConfig"],
-)
 ### auto-generated section `build intellij.platform.devIdeConfig` end
 
 ### auto-generated section `iml intellij.platform.devIdeConfig` start
-exports_files(
-    [
-        "intellij.platform.devIdeConfig.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.devIdeConfig",
+    resources = False,
+    target = "devIdeConfig",
 )
 ### auto-generated section `iml intellij.platform.devIdeConfig` end

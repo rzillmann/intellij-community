@@ -37,6 +37,8 @@ import com.intellij.xdebugger.impl.frame.XFramesView;
 import com.intellij.xdebugger.settings.XDebuggerSettingsManager;
 import com.jetbrains.jdi.ThreadGroupReferenceImpl;
 import com.jetbrains.jdi.ThreadReferenceImpl;
+import com.sun.jdi.IncompatibleThreadStateException;
+import com.sun.jdi.InvalidStackFrameException;
 import com.sun.jdi.Method;
 import com.sun.jdi.ObjectCollectedException;
 import com.sun.jdi.ThreadReference;
@@ -80,17 +82,12 @@ public class JavaExecutionStack extends XExecutionStack {
                                                                        boolean current) {
     return calcRepresentationAsync(threadProxy)
       .thenCombine(calcIconAsync(threadProxy, current),
-                   (@NlsContexts.ListItem var text, var icon) -> {
-                     return new JavaExecutionStack(text, icon, threadProxy, debugProcess);
-                   })
-      .handle((stack, throwable) -> {
-        if (throwable instanceof ObjectCollectedException) {
+                   (@NlsContexts.ListItem var text, var icon) -> new JavaExecutionStack(text, icon, threadProxy, debugProcess))
+      .exceptionally(throwable -> {
+        if (DebuggerUtilsAsync.unwrap(throwable) instanceof ObjectCollectedException) {
           return null;
         }
-        if (throwable != null) {
-          throw new CompletionException(throwable);
-        }
-        return stack;
+        throw new CompletionException(throwable);
       });
   }
 
@@ -142,9 +139,11 @@ public class JavaExecutionStack extends XExecutionStack {
   }
 
   private static CompletableFuture<ThreadOverlay> computeThreadOverlayAsync(ThreadReferenceProxyImpl threadProxy) {
-    if (threadProxy.getThreadReference().isVirtual()) return CompletableFuture.completedFuture(ThreadOverlay.VIRTUAL);
-    return isDaemonAsync(threadProxy)
-      .thenApply(daemon -> daemon ? ThreadOverlay.DAEMON : ThreadOverlay.NONE);
+    return DebuggerUtilsAsync.isVirtual(threadProxy.getThreadReference())
+      .thenCompose(virtual -> {
+        if (virtual) return CompletableFuture.completedFuture(ThreadOverlay.VIRTUAL);
+        return isDaemonAsync(threadProxy).thenApply(daemon -> daemon ? ThreadOverlay.DAEMON : ThreadOverlay.NONE);
+      });
   }
 
   private static Icon applyThreadOverlay(Icon baseIcon, ThreadOverlay overlay) {
@@ -462,7 +461,17 @@ public class JavaExecutionStack extends XExecutionStack {
           }
 
           schedule(suspendContext, myStackFramesIterator, relatedStack, creationStack, false);
-        }).exceptionally(throwable -> DebuggerUtilsAsync.logError(throwable));
+        }).exceptionally(error -> {
+          var cause = DebuggerUtilsAsync.unwrap(error);
+          if (framesAsync.isCompletedExceptionally() &&
+              (cause instanceof IncompatibleThreadStateException || cause instanceof InvalidStackFrameException)) {
+            if (!suspendContext.isResumed() && !myContainer.isObsolete()) {
+              myContainer.errorOccurred(JavaDebuggerBundle.message("frame.panel.frames.not.available"));
+            }
+            return null;
+          }
+          return DebuggerUtilsAsync.logError(error);
+        });
       }
       else if (myAsyncStack != null && myAddedAsync < myAsyncStack.size()) {
         appendRelatedStack(suspendContext, myAsyncStack.subList(myAddedAsync, myAsyncStack.size()));

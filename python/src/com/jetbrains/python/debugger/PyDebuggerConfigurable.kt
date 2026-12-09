@@ -34,6 +34,7 @@ import javax.swing.JComponent
 
 private const val EVALUATION_TIMEOUT_STEP_MS = 500
 
+@ApiStatus.Internal
 class PyDebuggerConfigurable(private val myProject: Project) : SearchableConfigurable, Configurable.NoScroll, BackedByPersistentState {
 
   @ApiStatus.Internal
@@ -166,8 +167,8 @@ class PyDebuggerConfigurable(private val myProject: Project) : SearchableConfigu
    */
   private fun isDebugpyAvailable(): Boolean {
     if (!isPythonDapPluginInstalledAndEnabled()) return false
-    val sdk = getEffectiveSdk(myProject) ?: return true
-    return isDebugpyAvailableForSdk(sdk, myProject)
+    val interpreter = getEffectiveInterpreter(myProject) ?: return true
+    return isDebugpyAvailable(interpreter)
   }
 
   override fun isModified(): Boolean = myMainPanel?.isModified() == true

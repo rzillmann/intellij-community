@@ -1,9 +1,9 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.intellij.plugins.markdown.editor
 
-import com.intellij.application.options.CodeStyle
 import com.intellij.codeInsight.editorActions.enter.EnterHandlerDelegate
 import com.intellij.codeInsight.editorActions.enter.EnterHandlerDelegate.Result
+import com.intellij.injected.editor.EditorWindow
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataContext
@@ -16,7 +16,6 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.impl.source.tree.injected.InjectedLanguageEditorUtil
 import com.intellij.psi.util.PsiTreeUtil
 import org.intellij.plugins.markdown.injection.MarkdownCodeFenceUtils
-import org.intellij.plugins.markdown.lang.formatter.settings.MarkdownCustomCodeStyleSettings
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownBlockQuote
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownCodeFence
 import org.intellij.plugins.markdown.lang.supportsMarkdown
@@ -56,6 +55,7 @@ internal class MarkdownEnterHandler : EnterHandlerDelegate {
   override fun postProcessEnter(file: PsiFile, editor: Editor, dataContext: DataContext): Result {
     val injectionHost = InjectedLanguageManager.getInstance(file.project).getInjectionHost(file)
     if (!file.isValid && injectionHost?.isValid != true) return Result.Continue
+    if (injectionHost != null && editor !is EditorWindow) return Result.Continue
 
     val element = findPostProcessElement(file, editor, injectionHost) ?: return Result.Continue
     if (injectionHost == null && !shouldHandle(editor, dataContext, element)) return Result.Continue
@@ -66,7 +66,7 @@ internal class MarkdownEnterHandler : EnterHandlerDelegate {
       return Result.Continue
     }
 
-    val indent = MarkdownCodeFenceUtils.getIndent(fence) ?: ""
+    val indent = MarkdownCodeFenceUtils.getContentIndent(fence)
     val topLevelEditor = InjectedLanguageEditorUtil.getTopLevelEditor(editor)
     val caretOffset = topLevelEditor.caretModel.offset
     val document = topLevelEditor.document
@@ -97,21 +97,15 @@ internal class MarkdownEnterHandler : EnterHandlerDelegate {
 
   private fun processBlockQuote(editor: Editor, element: PsiElement) {
     val quote = PsiTreeUtil.getParentOfType(element, MarkdownBlockQuote::class.java) ?: return
-    val markdown = CodeStyle.getCustomSettings(quote.containingFile, MarkdownCustomCodeStyleSettings::class.java)
-
     val document = editor.document
-    val offset = editor.caretModel.offset
-    val column = quote.textRange.startOffset - document.getLineStartOffset(document.getLineNumber(quote.textRange.startOffset))
-    val missingIndent = column - (offset - document.getLineStartOffset(document.getLineNumber(offset)))
-    if (missingIndent > 0) {
-      EditorModificationUtil.insertStringAtCaret(editor, " ".repeat(missingIndent))
-    }
+    val indent = MarkdownPsiUtil.getBlockQuoteIndent(quote, document)
 
-    var toAdd = ">"
-    if (markdown.FORCE_ONE_SPACE_AFTER_BLOCKQUOTE_SYMBOL) {
-      toAdd += " "
+    val offset = editor.caretModel.offset
+    val lineStart = document.getLineStartOffset(document.getLineNumber(offset))
+    if (document.charsSequence.subSequence(lineStart, offset).isBlank()) {
+      document.deleteString(lineStart, offset)
     }
-    EditorModificationUtil.insertStringAtCaret(editor, toAdd)
+    EditorModificationUtil.insertStringAtCaret(editor, indent)
   }
 
   /**

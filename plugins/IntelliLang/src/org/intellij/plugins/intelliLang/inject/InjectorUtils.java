@@ -34,6 +34,12 @@ import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.text.CharArrayUtil;
 import com.intellij.util.text.StringSearcher;
 import org.intellij.plugins.intelliLang.Configuration;
+import java.util.Set;
+import java.util.HashSet;
+import org.jetbrains.annotations.ApiStatus;
+import com.intellij.patterns.ElementPattern;
+import com.intellij.util.PatternValuesIndex;
+import org.intellij.plugins.intelliLang.inject.config.InjectionPlace;
 import org.intellij.plugins.intelliLang.inject.config.BaseInjection;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -140,6 +146,19 @@ public final class InjectorUtils {
                                        @NotNull List<InjectionInfo> list,
                                        @NotNull MultiHostRegistrar registrar,
                                        @Nullable Consumer<MultiHostRegistrar> customizeInjection) {
+    registerInjection(language, containingFile, list, registrar, null, customizeInjection);
+  }
+
+  /**
+   * @param fileExtension extension of the injected file, which some languages use to choose how the fragment is parsed.
+   *                      When {@code null}, the injected file keeps the host file name.
+   */
+  public static void registerInjection(@Nullable Language language,
+                                       @NotNull PsiFile containingFile,
+                                       @NotNull List<InjectionInfo> list,
+                                       @NotNull MultiHostRegistrar registrar,
+                                       @Nullable String fileExtension,
+                                       @Nullable Consumer<MultiHostRegistrar> customizeInjection) {
     // if language isn't injected when length == 0, subsequent edits will not cause the language to be injected as well.
     // Maybe IDEA core is caching a bit too aggressively here?
     if (language == null/* && (pair.second.getLength() > 0*/) {
@@ -167,8 +186,11 @@ public final class InjectorUtils {
       InjectedLanguage injectedLanguage = t.language();
 
       if (!injectionStarted) {
+        if (fileExtension != null) {
+          registrar.startInjecting(language, fileExtension);
+        }
         // TextMate language requires file extension
-        if (!StringUtil.equalsIgnoreCase(language.getID(), t.language().getID())) {
+        else if (!StringUtil.equalsIgnoreCase(language.getID(), t.language().getID())) {
           registrar.startInjecting(language, StringUtil.toLowerCase(t.language().getID()));
         }
         else {
@@ -471,5 +493,21 @@ public final class InjectorUtils {
     public @NotNull Map<String, String> getValues() {
       return myMap;
     }
+  }
+
+  /**
+   * Gives the strings that the enabled places of the injections of {@code injectorId} name.
+   * An injector checks a name against these strings before it matches the places.
+   */
+  @ApiStatus.Internal
+  public static @NotNull Set<String> buildPlaceStringIndex(@NotNull Configuration configuration, @NotNull String injectorId) {
+    Set<ElementPattern<?>> patterns = new HashSet<>();
+    for (BaseInjection injection : configuration.getInjections(injectorId)) {
+      for (InjectionPlace place : injection.getInjectionPlaces()) {
+        ElementPattern<?> pattern = place.getElementPattern();
+        if (place.isEnabled() && pattern != null) patterns.add(pattern);
+      }
+    }
+    return PatternValuesIndex.buildStringIndex(patterns);
   }
 }

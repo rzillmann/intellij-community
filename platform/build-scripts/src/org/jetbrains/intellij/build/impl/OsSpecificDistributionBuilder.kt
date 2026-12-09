@@ -3,6 +3,7 @@ package org.jetbrains.intellij.build.impl
 
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.io.FileUtilRt
+import com.intellij.openapi.util.io.NioFiles
 import com.intellij.util.io.PosixFilePermissionsUtil
 import com.intellij.util.text.nullize
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -16,16 +17,24 @@ import org.jetbrains.intellij.build.LibcImpl
 import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.dependencies.TeamCityHelper
 import org.jetbrains.intellij.build.executeStep
+import org.jetbrains.intellij.build.impl.productInfo.productInfoJsonWithoutRuntime
 import org.jetbrains.intellij.build.io.copyFileToDir
 import org.jetbrains.intellij.build.io.runProcess
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
 import org.jetbrains.intellij.build.telemetry.use
 import java.io.BufferedInputStream
+import java.nio.file.FileSystemException
 import java.nio.file.FileSystems
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.PathMatcher
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE
+import java.util.concurrent.TimeUnit
 import java.util.function.Predicate
 import kotlin.io.path.isDirectory
 import kotlin.io.path.name
@@ -37,11 +46,26 @@ internal fun copyNativeBinFileToDir(file: Path, binDir: Path): Path {
 }
 
 /**
+ * The executable patterns that the customizer of [os] applies to every product, without the launcher of the product. A
+ * pattern is a `java.nio` glob relative to the distribution root. A Windows archive keeps no executable bit, so Windows
+ * has no pattern.
+ */
+@Internal
+fun commonExecutableFilePatterns(os: OsFamily): List<String> {
+  return when (os) {
+    OsFamily.MACOS -> listOf("bin/*.sh", "bin/fsnotifier", "bin/printenv", "bin/restarter", "MacOS/*")
+    OsFamily.LINUX -> listOf("bin/*.sh", "bin/fsnotifier", "bin/restarter")
+    OsFamily.WINDOWS -> emptyList()
+    OsFamily.OHOS -> emptyList()
+  }
+}
+
+/**
  * The native files of `community/bin` that the `bin` directory of a distribution for [os] and [arch] takes, sorted by
  * name within each directory.
  *
- * [OsSpecificDistributionBuilder.copyNativeBinFiles] copies them. The dev distribution plan names the same files, so a
- * split dev distribution places them without build code. [macFileFilter] is `MacDistributionCustomizer.binFilesFilter`.
+ * [OsSpecificDistributionBuilder.copyNativeBinFiles] copies them. The distribution plan names the same files, so a
+ * split distribution places them without build code. [macFileFilter] is `MacDistributionCustomizer.binFilesFilter`.
  * A file whose name starts with a dot is no native file.
  */
 @Internal
@@ -57,6 +81,7 @@ fun nativeBinFiles(
     OsFamily.LINUX -> listOf(binDir.resolve("linux/${arch.dirName}/fsnotifier"))
     // the architecture directory, then the top-level files of `bin/win`: the other architecture's directory is not ours
     OsFamily.WINDOWS -> listNativeBinDir(binDir.resolve("win/${arch.dirName}")) + listNativeBinDir(binDir.resolve("win"))
+    OsFamily.OHOS -> emptyList()
   }
 }
 
@@ -106,6 +131,21 @@ interface OsSpecificDistributionBuilder {
 
   fun buildArtifacts(osAndArchSpecificDistPath: Path, arch: JvmArchitecture)
 
+  /**
+   * Writes the artifacts of this OS and [arch] from [home], as [buildArtifacts] does: the same files, checksums and signatures.
+   * macOS and Windows implement it. Bazel writes the Linux archive, see [LinuxDistributionBuilder.publishBazelArchive].
+   *
+   * [home] is a staged IDE home with the final content. It holds the launcher, `product-info.json` and the runtime in
+   * [HOME_RUNTIME_DIR_NAME]. On macOS, it is the content of `Contents`. The method does not call [copyFilesForOsDistribution],
+   * and it reads neither [org.jetbrains.intellij.build.BuildPaths.distAllDir] nor the bundled runtime of the build.
+   *
+   * `dist stage-home` gives [home] the modes of the export, and [home] keeps every runtime file. The method changes [home] in
+   * place: it sets the file times. A Windows or a macOS build also signs the binaries of [home].
+   */
+  fun buildArtifactsFromHome(home: Path, arch: JvmArchitecture) {
+    throw UnsupportedOperationException("${targetOs.osName} has no artifacts from an IDE home")
+  }
+
   fun writeProductInfoFile(targetDir: Path, arch: JvmArchitecture): Path
 
   fun generateExecutableFilesPatterns(includeRuntime: Boolean, arch: JvmArchitecture, libc: LibcImpl): Sequence<String> = emptySequence()
@@ -152,6 +192,12 @@ interface OsSpecificDistributionBuilder {
   fun writeVmOptions(distBinDir: Path): Path
 
   /**
+   * Writes the vmoptions file of the embedded frontend into [distBinDir], as [copyFilesForOsDistribution] does, and
+   * returns it. The result is `null` when the product has no embedded frontend.
+   */
+  fun writeEmbeddedFrontendVmOptions(distBinDir: Path): Path?
+
+  /**
    * @return .dmg, .tag.gz, .exe or other distribution files built
    */
   fun distributionFilesBuilt(arch: JvmArchitecture): List<Path>
@@ -177,6 +223,60 @@ interface OsSpecificDistributionBuilder {
         listOf(hashFile), context,
       )
     }
+  }
+}
+
+/** The directory of the bundled runtime in an IDE home, for [OsSpecificDistributionBuilder.buildArtifactsFromHome]. */
+internal const val HOME_RUNTIME_DIR_NAME: String = "jbr"
+
+/**
+ * Stages [home] without the runtime into [targetDir], for an artifact without a runtime, and returns [targetDir].
+ *
+ * The stage holds a hard link to each file of [home], or a copy when the file system cannot link. It keeps each symbolic link.
+ * It has no [HOME_RUNTIME_DIR_NAME] directory. In place of the file [productInfoPath] of [home], the stage gets a new file with
+ * the content of [productInfoJsonWithoutRuntime]. Thus, a change in the stage does not change [home].
+ *
+ * Call it after the last change of [home]: a file that a later step replaces keeps its old content in the stage.
+ */
+internal fun stageHomeWithoutRuntime(home: Path, productInfoPath: String, targetDir: Path, buildDateInSeconds: Long): Path {
+  val runtimeDir = home.resolve(HOME_RUNTIME_DIR_NAME)
+  val productInfoFile = home.resolve(productInfoPath)
+  NioFiles.deleteRecursively(targetDir)
+  Files.walkFileTree(home, object : SimpleFileVisitor<Path>() {
+    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+      if (dir == runtimeDir) {
+        return FileVisitResult.SKIP_SUBTREE
+      }
+      Files.createDirectories(targetDir.resolve(home.relativize(dir).toString()))
+      return FileVisitResult.CONTINUE
+    }
+
+    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+      val target = targetDir.resolve(home.relativize(file).toString())
+      when {
+        file == productInfoFile -> {}
+        attrs.isSymbolicLink -> Files.createSymbolicLink(target, Files.readSymbolicLink(file))
+        else -> linkOrCopyFile(file, target)
+      }
+      return FileVisitResult.CONTINUE
+    }
+  })
+  val productInfoCopy = targetDir.resolve(productInfoPath)
+  Files.createDirectories(productInfoCopy.parent)
+  Files.writeString(productInfoCopy, productInfoJsonWithoutRuntime(Files.readString(productInfoFile)))
+  Files.setLastModifiedTime(productInfoCopy, FileTime.from(buildDateInSeconds, TimeUnit.SECONDS))
+  return targetDir
+}
+
+private fun linkOrCopyFile(file: Path, target: Path) {
+  try {
+    Files.createLink(target, file)
+  }
+  catch (_: UnsupportedOperationException) {
+    Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES)
+  }
+  catch (_: FileSystemException) {
+    Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES)
   }
 }
 

@@ -13,6 +13,7 @@ import com.intellij.codeInsight.intention.impl.EnableDisableIntentionAction;
 import com.intellij.codeInsight.intention.impl.IntentionShortcutManager;
 import com.intellij.codeInsight.intention.impl.RemoveIntentionActionShortcut;
 import com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler;
+import com.intellij.codeInsight.intention.impl.config.IntentionActionWrapper;
 import com.intellij.codeInsight.intention.impl.preview.IntentionPreviewUnsupportedOperationException;
 import com.intellij.codeInsight.multiverse.CodeInsightContext;
 import com.intellij.codeInsight.multiverse.EditorContextManager;
@@ -25,16 +26,20 @@ import com.intellij.lang.Language;
 import com.intellij.lang.annotation.HighlightSeverity;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
 import com.intellij.openapi.editor.impl.DocumentMarkupModel;
+import com.intellij.openapi.extensions.TechnologyAwareExtensionPointName;
+import com.intellij.openapi.extensions.TechnologyFilter;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressIndicatorProvider;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.IndexNotReadyException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.Pair;
@@ -59,7 +64,13 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
+import static com.intellij.diagnostic.ControlFlowExceptionsKt.rethrowControlFlowException;
+
 public final class ShowIntentionsPass extends TextEditorHighlightingPass implements DumbAware {
+  private static final Logger LOG = Logger.getInstance(ShowIntentionsPass.class);
+  private static final TechnologyAwareExtensionPointName<IntentionMenuContributor> MENU_CONTRIBUTORS =
+    new TechnologyAwareExtensionPointName<>(IntentionMenuContributor.EP_NAME);
+
   private final Editor myEditor;
 
   private final PsiFile myPsiFile;
@@ -120,6 +131,21 @@ public final class ShowIntentionsPass extends TextEditorHighlightingPass impleme
                                                 int group,
                                                 int offset,
                                                 boolean checkOffset) {
+    addAvailableFixesForGroups(info, editor, psiFile, outList, group, offset, checkOffset, false);
+  }
+
+  /**
+   * @param fileLevelFixesAtEachOffset whether a fix of a file-level highlight is available outside its fix range.
+   *                                   The intention menu sets it. A tooltip lookup does not set it.
+   */
+  private static void addAvailableFixesForGroups(@NotNull HighlightInfo info,
+                                                 @NotNull Editor editor,
+                                                 @NotNull PsiFile psiFile,
+                                                 @NotNull List<? super HighlightInfo.IntentionActionDescriptor> outList,
+                                                 int group,
+                                                 int offset,
+                                                 boolean checkOffset,
+                                                 boolean fileLevelFixesAtEachOffset) {
     if (group != -1 && group != info.getGroup()) return;
     Editor[] injectedEditor = {null};
     PsiFile[] injectedFile = {null};
@@ -132,7 +158,7 @@ public final class ShowIntentionsPass extends TextEditorHighlightingPass impleme
         return null;
       }
 
-      if (checkOffset && !fixRange.contains(offset) && offset != fixRange.getEndOffset()) {
+      if (checkOffset && !(fileLevelFixesAtEachOffset && info.isFileLevelAnnotation()) && !fixRange.contains(offset) && offset != fixRange.getEndOffset()) {
         return null;
       }
       Editor editorToUse;
@@ -330,7 +356,7 @@ public final class ShowIntentionsPass extends TextEditorHighlightingPass impleme
       return true;
     });
     for (HighlightInfo info : infos) {
-      addAvailableFixesForGroups(info, hostEditor, hostFile, fixes, passIdToShowIntentionsFor, offset, true);
+      addAvailableFixesForGroups(info, hostEditor, hostFile, fixes, passIdToShowIntentionsFor, offset, true, true);
       highestPriorityInfoFinder.process(info);
     }
     if (!ContainerUtil.exists(infos, info -> info.getSeverity().equals(HighlightSeverity.ERROR))) {
@@ -378,10 +404,16 @@ public final class ShowIntentionsPass extends TextEditorHighlightingPass impleme
     Collection<String> languages = getLanguagesForIntentions(hostFile, psiElement, injectedFile);
     List<IntentionAction> availableIntentions = IntentionManager.getInstance().getAvailableIntentions(languages);
 
-    DumbService dumbService = DumbService.getInstance(hostFile.getProject());
+    Project project = hostFile.getProject();
+    DumbService dumbService = DumbService.getInstance(project);
+    TechnologyFilter technologyFilter = TechnologyFilter.getInstance();
+    boolean restricted = technologyFilter.isRestricted(project);
     for (IntentionAction action : availableIntentions) {
       ProgressManager.checkCanceled();
       if (!dumbService.isUsableInCurrentContext(action, hostFile.getVirtualFile())) {
+        continue;
+      }
+      if (restricted && !IntentionActionWrapper.isApplicableToProject(technologyFilter, action, project)) {
         continue;
       }
 
@@ -414,7 +446,7 @@ public final class ShowIntentionsPass extends TextEditorHighlightingPass impleme
     if (indicator != null) {
       indicator.setText(CodeInsightBundle.message("progress.text.searching.for.additional.intention.actions.quick.fixes"));
     }
-    for (IntentionMenuContributor extension : IntentionMenuContributor.EP_NAME.getExtensionList()) {
+    for (IntentionMenuContributor extension : MENU_CONTRIBUTORS.extensionList(project)) {
       ProgressManager.checkCanceled();
       try {
         if (dumbService.isUsableInCurrentContext(extension, hostFile.getVirtualFile())) {
@@ -423,6 +455,12 @@ public final class ShowIntentionsPass extends TextEditorHighlightingPass impleme
       }
       catch (IntentionPreviewUnsupportedOperationException e) {
         //can collect action on a mock memory editor and produce exceptions - ignore
+      }
+      catch (IndexNotReadyException _) {
+      }
+      catch (Throwable e) {
+        rethrowControlFlowException(e);
+        LOG.error(e);
       }
     }
   }

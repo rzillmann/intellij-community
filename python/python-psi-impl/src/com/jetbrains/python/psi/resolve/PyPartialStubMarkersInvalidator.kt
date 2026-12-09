@@ -7,12 +7,8 @@ import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
-import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.roots.ProjectFileIndex
-import com.intellij.python.pyproject.model.evolution.findMainPythonInterpreter
-import com.intellij.python.sdk.backend.getSdkAPI
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -21,7 +17,6 @@ import com.intellij.openapi.vfs.newvfs.events.VFileCopyEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.intellij.util.asDisposable
-import com.jetbrains.python.sdk.legacy.PythonSdkUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.BufferOverflow
@@ -29,10 +24,12 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import org.jetbrains.annotations.ApiStatus
 import kotlin.time.Duration.Companion.milliseconds
 
 @OptIn(FlowPreview::class)
 @Service(Service.Level.PROJECT)
+@ApiStatus.Internal
 class PyPartialStubMarkersInvalidator(
   private val project: Project,
   private val coroutineScope: CoroutineScope,
@@ -40,12 +37,13 @@ class PyPartialStubMarkersInvalidator(
   fun subscribe() {
     val invalidationRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val parentDisposable = coroutineScope.asDisposable()
+    val resolveCachesInvalidator = PyResolveCachesInvalidator.getInstance(project)
 
     coroutineScope.launch {
       invalidationRequests
         .debounce(INVALIDATION_DELAY)
         .collectLatest {
-          clearPathCaches(project)
+          resolveCachesInvalidator.dropPathCaches()
         }
     }
 
@@ -65,24 +63,6 @@ class PyPartialStubMarkersInvalidator(
         }
       }
     }, parentDisposable)
-  }
-
-  private suspend fun clearPathCaches(project: Project) {
-    if (project.isDisposed) return
-    val sdks = linkedSetOf<Sdk>()
-
-    for (module in ModuleManager.getInstance(project).modules) {
-      PythonModulePathCache.getInstance(module).clearCache()
-      PythonSdkUtil.findPythonSdk(module)?.let(sdks::add)
-    }
-
-    // Debounced on a coroutine, so it can await the structure rather than miss the main interpreter.
-    @Suppress("DEPRECATION")
-    project.findMainPythonInterpreter()?.getSdkAPI()?.let(sdks::add)
-
-    for (sdk in sdks) {
-      PythonSdkPathCache.getInstance(project, sdk).clearCache()
-    }
   }
 
   private fun isPartialStubMarkerFileName(fileName: String?): Boolean {

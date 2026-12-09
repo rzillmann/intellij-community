@@ -91,6 +91,7 @@
                     interface="com.intellij.debugger.impl.hotswap.HotSwapSourceChangeCompatibilityCheckerProvider" dynamic="true"/>
     <extensionPoint qualifiedName="com.intellij.debugger.jvmHotSwapListener"
                     interface="com.intellij.debugger.impl.hotswap.JvmHotSwapListener" dynamic="true"/>
+    <extensionPoint qualifiedName="com.intellij.debugger.bytecodeInspector" interface="com.intellij.debugger.BytecodeInspector" dynamic="true"/>
   </extensionPoints>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -150,6 +151,8 @@
     <xdebugger.controlExceptionBreakpointSupport implementation="com.intellij.debugger.codeinsight.ControlExceptionBreakpointJVMSupport"/>
     <iconProvider implementation="com.intellij.debugger.engine.evaluation.AdditionalContextIconProvider"/>
 
+    <debugger.bytecodeInspector implementation="com.intellij.debugger.impl.BytecodeInspectorImpl"/>
+
     <debugger.compoundRendererProvider implementation="com.intellij.debugger.ui.tree.render.UnboxableTypeRenderer$BooleanRenderer"/>
     <debugger.compoundRendererProvider implementation="com.intellij.debugger.ui.tree.render.UnboxableTypeRenderer$ByteRenderer"/>
     <debugger.compoundRendererProvider implementation="com.intellij.debugger.ui.tree.render.UnboxableTypeRenderer$CharacterRenderer"/>
@@ -193,6 +196,9 @@
 
     <registryKey key="debugger.evaluate.method.helper" defaultValue="[off|auto*|always]"
                  description="Use helper to invoke methods avoiding the immediate return value collection"/>
+    <registryKey key="debugger.show.return.values.watcher" defaultValue="[emulated*|auto|native]"
+                 description="Select the watcher for Show Method Return Values. 'emulated' uses bytecode breakpoints and requires JVM bytecode access; on VMs without it (such as Android), the feature is off. 'auto' uses 'emulated' when supported and 'native' otherwise. 'native' always uses the JDI watcher, which slows stepping. Takes effect on the next debug session."
+                 restartRequired="false"/>
     <registryKey key="debugger.jdwp.include.virtual.threads" defaultValue="false"
                  description="JDWP setting to include virtual threads in the list of all threads (might lead to problems in case of a huge number of virtual threads)"/>
     <registryKey key="debugger.thread.dump.extended" defaultValue="true"
@@ -446,7 +452,6 @@
               icon="AllIcons.Debugger.Db_set_breakpoint">
         <add-to-group group-id="XDebugger.ToolWindow.TopToolbar"/>
       </action>
-      <action id="Debugger.ReloadFile" class="com.intellij.debugger.actions.ReloadFileAction"/>
     </group>
 
     <action class="com.intellij.debugger.memory.action.tracking.JumpToAllocationSourceAction"

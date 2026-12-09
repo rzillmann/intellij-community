@@ -2,40 +2,38 @@
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <module name="intellij.pycharm.community.ide.impl"/>
-    <module name="intellij.libraries.guava"/>
+    <module name="intellij.libraries.assertj.core"/>
     <module name="intellij.libraries.jetbrains.annotations"/>
     <module name="intellij.libraries.jna"/>
     <module name="intellij.libraries.junit6"/>
-    <module name="intellij.libraries.kotlinx.collections.immutable"/>
     <module name="intellij.libraries.kotlinx.coroutines.core"/>
-    <module name="intellij.libraries.semver"/>
-    <module name="intellij.libraries.stream"/>
-    <module name="intellij.platform.analysis"/>
-    <module name="intellij.platform.codeStyle"/>
-    <module name="intellij.platform.concurrency"/>
     <module name="intellij.platform.core"/>
-    <module name="intellij.platform.core.impl"/>
-    <module name="intellij.platform.core.ui"/>
-    <module name="intellij.platform.debugger"/>
     <module name="intellij.platform.editor.ui"/>
     <module name="intellij.platform.eel.provider"/>
     <module name="intellij.platform.execution"/>
     <module name="intellij.platform.execution.impl"/>
-    <module name="intellij.platform.experiment"/>
     <module name="intellij.platform.ide.core"/>
     <module name="intellij.platform.ide.impl"/>
-    <module name="intellij.platform.indexing"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.lang.core"/>
     <module name="intellij.platform.lang.impl"/>
     <module name="intellij.platform.projectModel"/>
-    <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.projectModel.impl"/>
+    <module name="intellij.platform.testFramework"/>
+    <module name="intellij.platform.testFramework.common"/>
+    <module name="intellij.platform.testFramework.core"/>
     <module name="intellij.platform.testFramework.junit5"/>
-    <module name="intellij.platform.usageView"/>
-    <module name="intellij.platform.usageView.impl"/>
-    <module name="intellij.platform.util.coroutines"/>
-    <module name="intellij.platform.util.progress"/>
+    <module name="intellij.platform.util.ui"/>
     <module name="intellij.platform.vcs"/>
+    <module name="intellij.python.community.impl.classic"/>
+    <module name="intellij.python.community.impl.pipenv"/>
+    <module name="intellij.python.community.junit5Tests.testFramework"/>
+    <module name="intellij.python.community.services.shared"/>
+    <module name="intellij.python.community.services.systemPython"/>
+    <module name="intellij.python.pyproject"/>
+    <module name="intellij.python.sdk.common"/>
+    <module name="intellij.python.sourceRoots"/>
+    <module name="intellij.python.venv"/>
   </dependencies>
   <!-- endregion -->
 </idea-plugin>

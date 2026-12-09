@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -57,51 +58,17 @@ jvm_library(
         ":platform_multiplatformSupport_provided",
     ],
 )
-
-jvm_library(
-    name = "syntax_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_syntax",
-    module_name = "intellij.platform.syntax",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":syntax",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/multiplatformSupport",
-        "//platform/multiplatformSupport:multiplatformSupport_test_lib",
-        "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.syntax` end
 
 ### auto-generated section `iml intellij.platform.syntax` start
-exports_files(
-    [
-        "intellij.platform.syntax.iml",
-        "resources/intellij.platform.syntax.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.syntax",
+    descriptors = ["resources/intellij.platform.syntax.xml"],
+    target = "syntax",
 )
 ### auto-generated section `iml intellij.platform.syntax` end
 
 ### auto-generated section `build intellij.platform.syntax.tests` start
-jvm_library(
-    name = "tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.syntax.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "tests_test_lib",
     testonly = True,
@@ -113,34 +80,22 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/syntax/syntax-api:syntax",
-        "//platform/syntax/syntax-api:syntax_test_lib",
-    ],
+    associates = ["//platform/syntax/syntax-api:syntax"],
     visibility = ["//visibility:public"],
-    runtime_deps = [":tests"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
-        "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util/multiplatform",
-        "//platform/util/multiplatform:multiplatform_test_lib",
         "//platform/multiplatformSupport",
-        "//platform/multiplatformSupport:multiplatformSupport_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
         "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.syntax.tests` end
 
 ### auto-generated section `iml intellij.platform.syntax.tests` start
-exports_files(
-    [
-        "intellij.platform.syntax.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.syntax.tests",
+    resources = False,
+    target = "tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.syntax.tests` end

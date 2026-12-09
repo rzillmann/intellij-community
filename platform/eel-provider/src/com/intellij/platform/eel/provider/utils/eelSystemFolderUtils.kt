@@ -47,6 +47,33 @@ object EelSystemFolderUtils {
     return EelPath.parse(remotePath, eel.descriptor).asNioPath()
   }
 
+  /**
+   * Returns the default settings directory that an IDE with the path selector of this process uses on the machine of [eel].
+   * An IDE that started with a custom config path writes elsewhere.
+   */
+  @JvmStatic
+  suspend fun getConfigFolder(eel: EelApi): Path {
+    if (eel.descriptor === LocalEelDescriptor) return PathManager.getOriginalConfigDir()
+
+    val selector = PathManager.getPathsSelector() ?: "IJ-Platform"
+    // Compose the path in the host's own form: `getDefaultCommonDataPathFor` may return a raw environment value
+    // (XDG_DATA_HOME, APPDATA), which is a host-native string that `Path.of` would misroute to the local file system.
+    val optionsBuilder = EnvironmentVariablesOptionsBuilder().apply {
+      if (eel.platform.isPosix) {
+        loginInteractiveViaShell()
+      }
+    }
+    val options = optionsBuilder.build()
+    val envs = withContext(Dispatchers.IO) { eel.exec.environmentVariables(options).await() }
+    val configPath = PathManager.getDefaultConfigPathFor(
+      eel.platform.toOs(),
+      eel.userInfo.home.toString(),
+      selector,
+      envs,
+    )
+    return EelPath.parse(configPath, eel.descriptor).asNioPath()
+  }
+
   @JvmStatic
   @RequiresBackgroundThread(generateAssertion = false)
   fun getSystemFolder(project: Project): Path = getSystemFolder(project.getEelDescriptor().toEelApiBlocking())
@@ -68,5 +95,35 @@ object EelSystemFolderUtils {
       eel.exec.fetchLoginShellEnvVariablesBlocking()
     )
     return EelPath.parse(systemPath, eel.descriptor).asNioPath()
+  }
+
+  /**
+   * Creates an [EelPathUtils.TransferTarget] that stages transferred content under
+   * `<systemFolder>/[relativeDirectory]/<source.fileName>` on [descriptor], or returns the original local source path
+   * when [descriptor] is [LocalEelDescriptor].
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun createTransferTarget(
+    descriptor: EelDescriptor,
+    relativeDirectory: Path,
+    resyncOnEachCall: Boolean = false,
+  ): EelPathUtils.TransferTarget {
+    require(!relativeDirectory.isAbsolute) { "relativeDirectory must be relative: $relativeDirectory" }
+    return EelPathUtils.TransferTarget.Explicit(descriptor, resyncOnEachCall) { source: Path ->
+      if (descriptor === LocalEelDescriptor) {
+        // Staging into the local system folder would only copy content that is already on this machine.
+        return@Explicit source
+      }
+      val fileName = source.fileName?.toString() ?: error("Source path must have a file or directory name: $source")
+      var targetDir = getSystemFolder(descriptor)
+      for (part in relativeDirectory) {
+        val partName = part.toString()
+        if (partName.isNotEmpty()) {
+          targetDir = targetDir.resolve(partName)
+        }
+      }
+      targetDir.resolve(fileName)
+    }
   }
 }

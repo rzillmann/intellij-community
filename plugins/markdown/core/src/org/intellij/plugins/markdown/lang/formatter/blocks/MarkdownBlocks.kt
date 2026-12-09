@@ -12,6 +12,8 @@ import com.intellij.psi.tree.TokenSet
 import org.intellij.plugins.markdown.lang.MarkdownElementTypes
 import org.intellij.plugins.markdown.lang.MarkdownTokenTypeSets
 import org.intellij.plugins.markdown.lang.MarkdownTokenTypes
+import org.intellij.plugins.markdown.lang.formatter.blocks.MarkdownTextUtil.isCjk
+import org.intellij.plugins.markdown.lang.formatter.blocks.MarkdownTextUtil.isFormatterWhitespace
 import org.intellij.plugins.markdown.lang.formatter.blocks.special.EmphasisFormattingBlock
 import org.intellij.plugins.markdown.lang.formatter.blocks.special.MarkdownRangedFormattingBlock
 import org.intellij.plugins.markdown.lang.formatter.blocks.special.MarkdownWrappingFormattingBlock
@@ -30,32 +32,50 @@ internal object MarkdownBlocks {
     nodes: Sequence<ASTNode>,
     settings: CodeStyleSettings,
     spacing: SpacingBuilder,
+    quoteMarkerAlignment: Alignment? = null,
     align: (ASTNode) -> Alignment?
   ): Sequence<MarkdownFormattingBlock> {
-    return filterFromWhitespaces(nodes).map { create(it, settings, spacing, null, align) }
+    return filterFromWhitespaces(nodes).map { create(it, settings, spacing, null, quoteMarkerAlignment, align) }
   }
 
   /**
    * Create formatting block from node.
    * Would not ignore real whitespace blocks
+   *
+   * @param quoteMarkerAlignment the alignment of a `>` marker in [node], see [MarkdownFormattingBlock]
    */
   @JvmOverloads
-  fun create(node: ASTNode, settings: CodeStyleSettings, spacing: SpacingBuilder, wrap: Wrap? = null, align: (ASTNode) -> Alignment?): MarkdownFormattingBlock {
+  fun create(
+    node: ASTNode,
+    settings: CodeStyleSettings,
+    spacing: SpacingBuilder,
+    wrap: Wrap? = null,
+    quoteMarkerAlignment: Alignment? = null,
+    align: (ASTNode) -> Alignment?
+  ): MarkdownFormattingBlock {
     return when (node.elementType) {
-      in MarkdownTokenTypeSets.LIST_MARKERS, in MarkdownTokenTypeSets.WHITE_SPACES, MarkdownTokenTypes.BLOCK_QUOTE -> {
+      in MarkdownTokenTypeSets.LIST_MARKERS, in MarkdownTokenTypeSets.WHITE_SPACES -> {
         MarkdownRangedFormattingBlock.trimmed(node, settings, spacing, align(node), wrap)
+      }
+      MarkdownTokenTypes.BLOCK_QUOTE -> {
+        MarkdownRangedFormattingBlock.trimmed(node, settings, spacing, quoteMarkerAlignment ?: align(node), wrap)
       }
       MarkdownTokenTypes.TABLE_SEPARATOR -> TableSeparatorFormattingBlock(node, settings, spacing, align(node), wrap)
       MarkdownElementTypes.CODE_SPAN -> MarkdownFormattingBlock(
         node, settings, spacing, align(node),
         wrap ?: Wrap.createWrap(if (shouldWrapText(node, settings)) WrapType.NORMAL else WrapType.NONE, false)
       )
-      in emphasisLikeElements -> EmphasisFormattingBlock(settings, spacing, node, align(node), wrap)
+      in linkLikeElements -> MarkdownFormattingBlock(
+        node, settings, spacing, align(node),
+        wrap ?: if (shouldWrapLinkLikeElement(node, settings)) Wrap.createWrap(WrapType.NORMAL, false) else null,
+        quoteMarkerAlignment
+      )
+      in MarkdownTokenTypeSets.EMPHASIS_LIKE_ELEMENTS -> EmphasisFormattingBlock(settings, spacing, node, align(node), wrap, quoteMarkerAlignment)
       MarkdownElementTypes.PARAGRAPH -> when {
         isInsideBlockquote(node) && !shouldWrapText(node, settings) -> MarkdownFormattingBlock(node, settings, spacing, align(node), wrap)
         else -> MarkdownWrappingFormattingBlock(settings, spacing, node, align(node), wrap)
       }
-      else -> MarkdownFormattingBlock(node, settings, spacing, align(node), wrap)
+      else -> MarkdownFormattingBlock(node, settings, spacing, align(node), wrap, quoteMarkerAlignment)
     }
   }
 
@@ -70,6 +90,22 @@ internal object MarkdownBlocks {
            && (customSettings.WRAP_TEXT_INSIDE_BLOCKQUOTES || !isInsideBlockquote(node))
   }
 
+  /**
+   * A link-like element gets a wrap only inside a paragraph, after a whitespace or a CJK character of the same paragraph.
+   * A link-like element inside another one gets no wrap.
+   * In a paragraph of a list item, it also needs at least two words before it in the same paragraph.
+   */
+  private fun shouldWrapLinkLikeElement(node: ASTNode, settings: CodeStyleSettings): Boolean {
+    if (!shouldWrapText(node, settings)) return false
+    if (node.parents(withSelf = false).any { it.elementType in linkLikeElements }) return false
+    val paragraph = node.parents(withSelf = false).firstOrNull { it.elementType == MarkdownElementTypes.PARAGRAPH } ?: return false
+    if (!node.canBreakBeforeInside(paragraph)) return false
+    if (paragraph.parents(withSelf = false).none { it.elementType == MarkdownElementTypes.LIST_ITEM }) return true
+
+    val textBefore = paragraph.chars.subSequence(0, node.startOffset - paragraph.startOffset).trim()
+    return textBefore.any { it.isFormatterWhitespace() }
+  }
+
   /** Filter out real whitespace blocks from sequence */
   fun filterFromWhitespaces(sequence: Sequence<ASTNode>) = sequence.filter {
     it.elementType !in MarkdownTokenTypeSets.WHITE_SPACES
@@ -77,10 +113,26 @@ internal object MarkdownBlocks {
     || (it.elementType in MarkdownTokenTypeSets.WHITE_SPACES && it.text.any { char -> !StringUtil.isWhiteSpace(char) })
   }
 
-  private val emphasisLikeElements = TokenSet.create(
-    MarkdownElementTypes.EMPH,
-    MarkdownElementTypes.STRONG,
-    MarkdownElementTypes.STRIKETHROUGH,
-    MarkdownElementTypes.HIGHLIGHT
+  private val linkLikeElements = TokenSet.orSet(
+    MarkdownTokenTypeSets.LINKS,
+    MarkdownTokenTypeSets.REFERENCE_LINK_SET,
+    TokenSet.create(MarkdownElementTypes.IMAGE)
   )
+}
+
+private fun ASTNode.canBreakBeforeInside(ancestor: ASTNode): Boolean {
+  var current = this
+  while (current.treePrev == null) {
+    current = current.treeParent ?: return false
+    if (current == ancestor) return false
+  }
+  var previous = current.treePrev
+  while (previous.lastChildNode != null) {
+    previous = previous.lastChildNode
+  }
+  val text = previous.chars
+  if (text.isEmpty()) return false
+  if (text.last().isFormatterWhitespace()) return true
+  val last = Character.codePointBefore(text, text.length)
+  return last.isCjk() && Character.getType(last) != Character.START_PUNCTUATION.toInt()
 }

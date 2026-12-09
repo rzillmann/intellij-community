@@ -6,6 +6,8 @@
  */
 package com.intellij.tests.bazel;
 
+import com.intellij.diagnostic.ThreadDumper;
+import com.intellij.tests.ClassTemplateInvocations;
 import com.intellij.tests.IgnoreException;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.UniqueId;
@@ -25,7 +27,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +39,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.platform.launcher.LauncherConstants.STDERR_REPORT_ENTRY_KEY;
 
 public class BazelJUnitOutputListener implements TestExecutionListener, Closeable {
   public static final Logger LOG = Logger.getLogger(BazelJUnitOutputListener.class.getName());
@@ -80,15 +82,24 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
     }
   }
 
-  private final Set<TestIdentifier> testsWithThrowableResult = new HashSet<>();
+  // the tests of a parallel run end on several threads at once
+  private final Set<UniqueId> testsWithThrowableResult = ConcurrentHashMap.newKeySet();
+  private boolean hasTestSuitesElement;
 
+  /**
+   * The first test plan opens the {@code testsuites} element, and {@link #close} ends it. A later test plan, such as the
+   * rerun of the failed tests, writes its suites into the same element.
+   */
   @Override
   public void testPlanExecutionStarted(TestPlan testPlan) {
     this.testPlan = testPlan;
+    if (hasTestSuitesElement) {
+      return;
+    }
 
     try {
-      // Closed when we call `testPlanExecutionFinished`
       xml.writeStartElement("testsuites");
+      hasTestSuitesElement = true;
     } catch (XMLStreamException e) {
       throw new RuntimeException(e);
     }
@@ -98,13 +109,6 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
   public void testPlanExecutionFinished(TestPlan testPlan) {
     if (this.testPlan == null) {
       throw new IllegalStateException("Test plan is not currently executing");
-    }
-
-    try {
-      // Closing `testsuites` element
-      xml.writeEndElement();
-    } catch (XMLStreamException e) {
-      throw new RuntimeException(e);
     }
 
     this.testPlan = null;
@@ -137,9 +141,12 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
       // closest parent that is either a class or nested class when nested classes are involved.
       // Vintage descriptors use "test" segments for both suites and test cases, so if no class
       // parent exists we keep the nearest suite parent instead of reporting each test as a suite.
+      // The tests of all invocations of a class template go to the suite of the template class:
+      // the test case name holds the invocation, see TeamCityTestNames.
       List<UniqueId.Segment> segments = testCase.getId().getUniqueIdObject().getSegments();
       for (int i = segments.size() - 2; i >= 0; i--) {
-        if (SegmentClassTypes.contains(segments.get(i).getType())) {
+        String segmentType = segments.get(i).getType();
+        if (SegmentClassTypes.contains(segmentType)) {
           foundClassSegment = true;
           break;
         }
@@ -148,6 +155,10 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
         }
 
         parent = parent.get().getId().getParentIdObject().map(results::get);
+        if (ClassTemplateInvocations.SEGMENT_TYPE.equals(segmentType)) {
+          foundClassSegment = parent.isPresent();
+          break;
+        }
       }
 
       TestData suite = foundClassSegment ? parent.orElse(testCase) : directParent.orElse(testCase);
@@ -200,7 +211,7 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
 
   @Override
   public void dynamicTestRegistered(TestIdentifier testIdentifier) {
-    getResult(testIdentifier).setDynamic(true);
+    getResult(testIdentifier);
   }
 
   @Override
@@ -216,11 +227,14 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
 
   @Override
   public void executionFinished(TestIdentifier testIdentifier, TestExecutionResult testExecutionResult) {
-    testExecutionResult.getThrowable().ifPresent(testThrowable -> {
-      if (!IgnoreException.isIgnoringThrowable(testThrowable)) {
-        testsWithThrowableResult.add(testIdentifier);
-      }
-    });
+    Throwable testThrowable = testExecutionResult.getThrowable().orElse(null);
+    if (testThrowable != null && !IgnoreException.isIgnoringThrowable(testThrowable)) {
+      testsWithThrowableResult.add(testIdentifier.getUniqueIdObject());
+    }
+    else if (testExecutionResult.getStatus() == TestExecutionResult.Status.SUCCESSFUL) {
+      // a pass of a rerun ends the failure of the earlier attempt
+      testsWithThrowableResult.remove(testIdentifier.getUniqueIdObject());
+    }
 
     getResult(testIdentifier).mark(testExecutionResult);
     outputIfTestRootIsComplete(testIdentifier);
@@ -228,6 +242,11 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
 
   public Boolean hasTestsWithThrowableResults() {
     return !testsWithThrowableResult.isEmpty();
+  }
+
+  /** The tests and containers whose last result has a throwable that does not ignore the test. */
+  public Set<UniqueId> getFailedIds() {
+    return Set.copyOf(testsWithThrowableResult);
   }
 
   private void outputIfTestRootIsComplete(TestIdentifier testIdentifier) {
@@ -292,8 +311,10 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
       // (because tests and containers are arranged in a hierarchy --- the
       // containers only complete when all the things they contain are
       // finished. We are leaving all the test data that we have _not_ written
-      // to the XML file.
-      Stream.concat(testCases.stream(), testSuites.keySet().stream())
+      // to the XML file. The written tests include the descendants added for a
+      // suite that did not succeed, so an interrupted run does not write them again.
+      Stream.of(testCases.stream(), testSuites.keySet().stream(), testSuites.values().stream().flatMap(List::stream))
+        .flatMap(data -> data)
         .forEach(data -> results.remove(data.getId().getUniqueIdObject()));
     }
   }
@@ -303,7 +324,7 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
       .flatMap(
         testIdentifier -> {
           if (testIdentifier.isContainer()) {
-            return getTestsFromSuite(testIdentifier).stream();
+            return Stream.concat(Stream.of(testIdentifier), getTestsFromSuite(testIdentifier).stream());
           }
           return Stream.of(testIdentifier);
         })
@@ -323,7 +344,41 @@ public class BazelJUnitOutputListener implements TestExecutionListener, Closeabl
 
   public void closeForInterrupt() {
     wasInterrupted.set(true);
+    if (!hasClosed.get()) {
+      attachThreadDumpToRunningTests();
+    }
     close();
+  }
+
+  /**
+   * Gives each test that has not ended a thread dump as its standard error, and writes the dump to the log directory.
+   * <p>
+   * Bazel stops a test target that runs past its timeout with SIGTERM. The dump shows where each thread was then.
+   */
+  private void attachThreadDumpToRunningTests() {
+    List<TestData> running;
+    synchronized (resultsLock) {
+      running = results.values().stream().filter(test -> test.getId().isTest() && test.getDuration() == null).toList();
+    }
+    if (running.isEmpty()) {
+      return;
+    }
+    try {
+      String dump = ThreadDumper.getThreadDumpInfo(ThreadDumper.getThreadInfos(), false).getRawDump();
+      ReportEntry entry = ReportEntry.from(STDERR_REPORT_ENTRY_KEY, dump);
+      running.forEach(test -> test.addReportEntry(entry));
+      System.err.println("The run was interrupted while a test had not ended. Thread dump:\n" + dump);
+      String logDir = System.getProperty("idea.log.path");
+      if (logDir != null) {
+        Path dumpFile = Path.of(logDir).resolve("threadDump-bazelInterrupt-" + System.currentTimeMillis() + ".log");
+        Files.createDirectories(dumpFile.getParent());
+        Files.writeString(dumpFile, dump);
+        System.err.println("Captured thread dump: file:" + dumpFile.toAbsolutePath());
+      }
+    }
+    catch (Throwable e) {
+      LOG.log(Level.WARNING, "Unable to capture a thread dump of the interrupted run", e);
+    }
   }
 
   @Override

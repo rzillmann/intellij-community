@@ -1,7 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.fileEditor;
 
-import com.intellij.openapi.extensions.ExtensionPointName;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.PossiblyDumbAware;
 import com.intellij.openapi.project.Project;
@@ -16,7 +15,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Should be registered via {@link #EP_FILE_EDITOR_PROVIDER}.
+ * Register an implementation as the {@code com.intellij.fileEditorProvider} extension.
  * <p>
  * Synchronous providers are queried and constructed on the UI thread, so {@link #accept(Project, VirtualFile)} and
  * {@link #createEditor(Project, VirtualFile)} must remain lightweight. If editor creation needs indexing, PSI, or other
@@ -31,7 +30,6 @@ import org.jetbrains.annotations.Nullable;
  * @see DumbAware
  */
 public interface FileEditorProvider extends PossiblyDumbAware {
-  ExtensionPointName<FileEditorProvider> EP_FILE_EDITOR_PROVIDER = new ExtensionPointName<>("com.intellij.fileEditorProvider");
   Key<FileEditorProvider> KEY = Key.create("com.intellij.fileEditorProvider");
 
   FileEditorProvider[] EMPTY_ARRAY = {};

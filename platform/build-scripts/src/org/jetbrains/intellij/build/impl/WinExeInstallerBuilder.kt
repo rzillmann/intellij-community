@@ -26,13 +26,15 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.setLastModifiedTime
 import kotlin.time.Duration.Companion.hours
 
+/**
+ * Writes the `.exe` installer with the files of [installationDirectories], in order. [productInfoJsonFile] is the
+ * `product-info.json` file that the installer holds.
+ */
 internal fun buildNsisInstaller(
-  winDistPath: Path,
+  installationDirectories: List<Path>,
   productInfoJsonFile: Path,
-  additionalDirectoryToInclude: Path,
   suffix: String,
   customizer: WindowsDistributionCustomizer,
-  runtimeDir: Path,
   context: BuildContext,
   arch: JvmArchitecture,
 ): Path? {
@@ -66,10 +68,9 @@ internal fun buildNsisInstaller(
   }
 
   val generator = NsisFileListGenerator()
-  generator.addDirectory(context.paths.distAllDir)
-  generator.addDirectory(winDistPath)
-  generator.addDirectory(additionalDirectoryToInclude)
-  generator.addDirectory(runtimeDir)
+  for (directory in installationDirectories) {
+    generator.addDirectory(directory)
+  }
   generator.generateInstallerFile(nsiConfDir.resolve("idea_win.nsh"))
   generator.generateUninstallerFile(nsiConfDir.resolve("un_idea_win.nsh"))
 
@@ -147,7 +148,7 @@ private fun prepareNsis(context: BuildContext, tempDir: Path, useBig: Boolean): 
     // NSISBI ships the same layout as stock NSIS, so only the name and version differ.
     val artifact = if (useBig) "NSISBI" else "NSIS"
     val nsisVersion = context.dependenciesProperties.property(if (useBig) "nsisbiBuild" else "nsisBuild")
-    val nsisUrl = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/org/jetbrains/intellij/deps/${artifact.lowercase()}/${artifact}-${nsisVersion}.zip"
+    val nsisUrl = "https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies/org/jetbrains/intellij/deps/${artifact.lowercase()}/${artifact}-${nsisVersion}.zip"
     val nsisZip = downloadFileToCacheLocation(nsisUrl, context.paths.communityHomeDirRoot, context.httpSession)
     Decompressor.Zip(nsisZip).withZipExtensions().extract(tempDir)
     val nsisDir = tempDir.resolve("NSIS")

@@ -1,14 +1,15 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.maven.testFramework.fixtures
 
-import com.intellij.openapi.application.runWriteAction
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.module.Module
-import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.modules
+import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture
 import com.intellij.testFramework.fixtures.IdeaProjectTestFixture
+import com.intellij.testFramework.fixtures.IdeaTestFixturePathProvider
 import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl
 import com.intellij.testFramework.fixtures.impl.TempDirTestFixtureImpl
 import com.intellij.testFramework.junit5.fixture.TestFixture
@@ -16,6 +17,7 @@ import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import com.intellij.testFramework.junit5.fixture.testFixture
 import org.intellij.lang.annotations.Language
+import org.jetbrains.idea.maven.internal.MavenPluginDisposable
 import org.jetbrains.idea.maven.model.MavenConstants
 import org.jetbrains.idea.maven.utils.MavenLog
 import java.nio.file.Path
@@ -58,14 +60,26 @@ private class MavenBaseTestFixtureImpl(
  * ```
  *
  * @param initialPom the pom imported during fixture set-up; pass `null` to skip the initial import.
+ * @param useCleanLocalRepository when `true`, Maven uses an empty local repository. The fixture creates it before the
+ *   initial import and deletes it after the test. When `false`, Maven uses the default local repository.
+ * @param withJdkSources whether to attach JDK sources to the project SDK.
  */
 fun mavenImportingFixture(
   mavenVersion: String = "bundled",
   modelVersion: String = MavenConstants.MODEL_VERSION_4_0_0,
   skipPluginResolution: Boolean = true,
   @Language(value = "XML", prefix = "<project>", suffix = "</project>") initialPom: String? = null,
+  useCleanLocalRepository: Boolean = false,
+  withJdkSources: Boolean = true,
 ): TestFixture<MavenImportingTestFixture> {
-  return mavenFixtureImpl(mavenVersion, modelVersion, skipPluginResolution, initialPom, false, null)
+  return mavenFixtureImpl(
+    mavenVersion = mavenVersion,
+    modelVersion = modelVersion,
+    skipPluginResolution = skipPluginResolution,
+    initialPom = initialPom,
+    useCleanLocalRepository = useCleanLocalRepository,
+    withJdkSources = withJdkSources,
+  )
 }
 
 /**
@@ -98,8 +112,11 @@ private fun mavenFixtureImpl(
   @Language(value = "XML", prefix = "<project>", suffix = "</project>") initialPom: String? = null,
   useCodeInsight: Boolean = false,
   indices: MavenDomTestFixtureIndices? = null,
+  useCleanLocalRepository: Boolean = false,
+  withJdkSources: Boolean = true,
 ): TestFixture<MavenDomTestFixture> {
-  val dirFixture = tempPathFixture(subdirName = "project")
+  val projectRoot = getTestProjectRoot()
+  val dirFixture = tempPathFixture(root = projectRoot, subdirName = "project")
   // The project must be opened so that the hosted CodeInsightTestFixture can commit documents and run
   // completion / highlighting against it.
   // Put the project base in its own per-run sub-directory so the directory ABOVE the project pom is a fresh, per-run
@@ -107,6 +124,12 @@ private fun mavenFixtureImpl(
   // `createPomFile(projectRoot.parent, ...)` to test parent resolution by relativePath); without this, that write
   // lands in the shared temp root and leaks across runs (poisoning Maven 4's default `../pom.xml` parent inheritance).
   val projectFixture = projectFixture(pathFixture = dirFixture, openAfterCreation = true)
+  val localRepositoryFixture = if (useCleanLocalRepository) tempPathFixture(root = projectRoot, prefix = "repo") else null
+  if (localRepositoryFixture != null) {
+    // An open project keeps JAR files of the local repository open. The project must close before the framework deletes
+    // the repository.
+    projectFixture.dependsOn(localRepositoryFixture)
+  }
   return testFixture {
     val project = projectFixture.init()
     val dir = dirFixture.get().parent
@@ -116,7 +139,9 @@ private fun mavenFixtureImpl(
       mavenVersion,
       modelVersion,
       skipPluginResolution,
-      indices
+      indices,
+      localRepositoryFixture?.init(),
+      withJdkSources,
     )
     try {
       if (useCodeInsight) {
@@ -138,6 +163,12 @@ private fun mavenFixtureImpl(
       fixture.tearDown()
     }
   }
+}
+
+private fun getTestProjectRoot(): Path? {
+  val fixturePathProvider = ApplicationManager.getApplication().getService(IdeaTestFixturePathProvider::class.java) ?: return null
+  val mavenPluginDisposable = Disposer.newDisposable(MavenPluginDisposable.getInstance())
+  return fixturePathProvider.get("mavenTests", mavenPluginDisposable)
 }
 
 /**

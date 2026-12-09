@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.bootstrap.coroutine` start
@@ -14,40 +15,20 @@ jvm_library(
     kotlinc_opts = "@community//:k8",
     module_name = "intellij.platform.bootstrap.coroutine",
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/kotlinx/coroutines/debug"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/kotlinx/coroutines/core",
-        "//libraries/kotlinx/coroutines/debug",
         "//libraries/jetbrains/annotations",
-    ],
-)
-
-jvm_library(
-    name = "coroutine_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.bootstrap.coroutine",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":coroutine",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//libraries/kotlinx/coroutines/debug:debug_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.bootstrap.coroutine` end
 
 ### auto-generated section `iml intellij.platform.bootstrap.coroutine` start
-exports_files(
-    [
-        "intellij.platform.bootstrap.coroutine.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.bootstrap.coroutine",
+    resources = False,
+    target = "coroutine",
 )
 ### auto-generated section `iml intellij.platform.bootstrap.coroutine` end

@@ -73,6 +73,15 @@ object PluginXmlConst {
 
   const val INCOMPATIBLE_WITH_ELEM: String = "incompatible-with"
 
+  const val TECHNOLOGY_ELEM: String = "technology"
+  const val TECHNOLOGY_ID_ATTR: String = "id"
+  const val TECHNOLOGY_NAME_ATTR: String = "name"
+  const val TECHNOLOGY_DESCRIPTION_ATTR: String = "description"
+  const val TECHNOLOGY_ICON_ATTR: String = "icon"
+  const val TECHNOLOGY_INSTALL_PLUGIN_IDS_ATTR: String = "installPluginIds"
+
+  const val TECHNOLOGY_NEUTRAL_ELEM: String = "technology-neutral"
+
   const val ACTIONS_ELEM: String = "actions"
   const val ACTIONS_RESOURCE_BUNDLE_ATTR: String = "resource-bundle"
   const val ACTION_ELEM: String = "action"
@@ -83,6 +92,7 @@ object PluginXmlConst {
   const val ADD_TO_GROUP_GROUP_ID_ATTR: String = "group-id"
 
   const val APPLICATION_LISTENERS_ELEM: String = "applicationListeners"
+  const val WORKSPACE_LISTENERS_ELEM: String = "workspaceListeners"
   const val PROJECT_LISTENERS_ELEM: String = "projectListeners"
 
   const val LISTENER_ELEM: String = "listener"
@@ -165,6 +175,7 @@ object PluginXmlConst {
   const val XINCLUDE_NAMESPACE_URI: String = "http://www.w3.org/2001/XInclude"
 
   const val FQN_APPLICATION_SERVICE: String = "com.intellij.applicationService"
+  const val FQN_WORKSPACE_SERVICE: String = "com.intellij.workspaceService"
   const val FQN_PROJECT_SERVICE: String = "com.intellij.projectService"
   const val FQN_MODULE_SERVICE: String = "com.intellij.moduleService"
   const val FQN_POST_STARTUP_ACTIVITY: String = "com.intellij.postStartupActivity"

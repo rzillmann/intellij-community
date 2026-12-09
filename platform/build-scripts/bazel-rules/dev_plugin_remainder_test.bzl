@@ -4,31 +4,39 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_java//java:defs.bzl", "JavaInfo", "java_common")
 load("@rules_kotlin//kotlin/internal:defs.bzl", _KtJvmInfo = "KtJvmInfo")
 load(":content_module_jar.bzl", "ContentModuleJarInfo", "content_module_jar", "content_module_jar_target_name")
-load(":dev_dist_content.bzl", "DevDistContentInfo")
-load(":dev_dist_plugin_descriptor.bzl", "DevDistPluginDescriptorInfo", "DevDistProductInfo", "dev_dist_plugin_descriptor", "dev_dist_plugin_descriptor_target_name", "dev_dist_product_info", "dev_dist_product_info_transition")
-load(":dev_plugin.bzl", "DevDistRuntimeLayoutInfo")
-load(":dev_plugin_remainder.bzl", "DevPluginArtifactCatalogueInfo", "DevPluginGraphInfo", "DevPluginRemainderInfo", "dev_dist_complex_plugin", "dev_dist_complex_plugin_variant", "dev_plugin_artifact_catalogue", "dev_plugin_component", "dev_plugin_file_graph", "dev_plugin_remainder_from_plan", "platform_values_error")
-load(":intellij_dev_dist.bzl", "DevDistPlacementInfo", "IntellijDevFragmentInfo")
+load(":dev_plugin.bzl", "DistRuntimeLayoutInfo")
+load(":dev_plugin_remainder.bzl", "DevPluginArtifactCatalogueInfo", "DevPluginGraphInfo", "DevPluginRemainderInfo", "dev_plugin_artifact_catalogue", "dev_plugin_component", "dev_plugin_file_graph", "dev_plugin_remainder_from_plan", "dist_complex_plugin", "dist_complex_plugin_variant", "platform_values_error")
+load(":dist_content.bzl", "DistContentInfo")
+load(
+    ":dist_plugin_descriptor.bzl",
+    "DistPluginClasspathDescriptorInfo",
+    "DistPluginDescriptorInfo",
+    "dist_plugin_descriptor",
+    "dist_plugin_descriptor_target_name",
+    "dist_stamp_class_consumer_transition",
+)
+load(":intellij_dist.bzl", "DistPlacementInfo", "IntellijDevComponentInfo")
 
 # The application info of the fixture product, an EAP product without a release date.
-_FIXTURE_APPLICATION_INFO = Label("//platform/build-scripts/bazel-rules:testdata/ApplicationInfo.xml")
-
 _EMPTY_JAR = "PK\005\006" + ("\000" * 18)
 
 _PACKAGE = "//platform/build-scripts/bazel-rules/dev-plugin-remainder-tests"
 _SUITE = "dev_plugin_remainder_tests"
 
-# A chain states no product, so a test of a remainder or a component sets the product the way a consumer does.
-_PRODUCT_CONFIG = {str(Label("//build:dev_dist_product_info")): str(Label(_PACKAGE + ":" + _SUITE + "_product_info"))}
+_STAMP_CLASS_FLAG = str(Label("//build:dist_stamp_class"))
+
+# A chain states no product, so a test of a remainder or a component sets the mode the way a consumer of a monolith
+# product does.
+_PRODUCT_CONFIG = {_STAMP_CLASS_FLAG: "monolith"}
 
 def _short_paths(files):
     """The configuration-independent paths of [files]. A target under `config_settings` and a target reached through
-    `dev_dist_product_info_transition` state one product in two output roots, so a test compares these."""
+    `dist_stamp_class_consumer_transition` state one mode in two output roots, so a test compares these."""
     return [file.short_path for file in files]
 
-# The attributes of a test that reads a chain target beside the one under test, in the product configuration.
+# The attributes of a test that reads a chain target beside the one under test, in the configuration of the consumer.
 _PRODUCT_ATTRS = {
-    "product_info": attr.label(default = Label(_PACKAGE + ":" + _SUITE + "_product_info"), providers = [DevDistProductInfo]),
+    "stamp_class": attr.string(default = "monolith"),
     "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
 }
 
@@ -59,6 +67,17 @@ _fixture_library = rule(
     doc = "A library container: the shape the library generator emits for a multi-jar library.",
 )
 
+def _jar_file_impl(ctx):
+    jar = ctx.outputs.jar
+    ctx.actions.write(jar, _EMPTY_JAR)
+    return [DefaultInfo(files = depset([jar]))]
+
+_jar_file = rule(
+    implementation = _jar_file_impl,
+    outputs = {"jar": "%{name}.jar"},
+    doc = "One jar file without a provider: the shape of a library jar the library generator copies under its own label.",
+)
+
 def _file_impl(ctx):
     output = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(output, ctx.attr.content)
@@ -69,25 +88,13 @@ _file = rule(
     attrs = {"content": attr.string(default = "{}\n")},
 )
 
-def _product_scoped_file_impl(ctx):
-    product = ctx.attr._product_info[DevDistProductInfo]
-    application_info = str(product.application_info.owner) if product.application_info != None else None
-    if application_info != ctx.attr.application_info:
-        fail("expected product info, got the application info %s" % application_info)
+def _descriptor_source_file_impl(ctx):
     output = ctx.actions.declare_file(ctx.label.name + ".xml")
-    ctx.actions.write(output, application_info + "\n")
+    ctx.actions.write(output, "<idea-plugin/>\n")
     return [DefaultInfo(files = depset([output]))]
 
-_product_scoped_file = rule(
-    implementation = _product_scoped_file_impl,
-    attrs = {
-        "application_info": attr.string(mandatory = True, doc = "The label of the application info that the product states."),
-        "_product_info": attr.label(
-            default = Label("//build:dev_dist_product_info"),
-            providers = [DevDistProductInfo],
-        ),
-    },
-)
+# A descriptor source of the fixture leaves.
+_descriptor_source_file = rule(implementation = _descriptor_source_file_impl)
 
 def _source_files_impl(ctx):
     first = ctx.actions.declare_file(ctx.label.name + ".source-root/first.txt")
@@ -153,7 +160,7 @@ _graph_resolution_test = analysistest.make(
         "platform": attr.string(mandatory = True),
         "platform_values": attr.string_dict(),
         "execution_version": attr.int(mandatory = True),
-        "consumer": attr.label(mandatory = True, cfg = dev_dist_product_info_transition, doc = "The from-plan remainder target of the chain."),
+        "consumer": attr.label(mandatory = True, cfg = dist_stamp_class_consumer_transition, doc = "The from-plan remainder target of the chain."),
     } | _PRODUCT_ATTRS,
 )
 
@@ -284,7 +291,7 @@ def _library_catalogue_test_impl(ctx):
     asserts.equals(env, [catalogue.catalogue], target[DefaultInfo].files.to_list())
 
     # The raw content names each container once, with its jars in container order. A resource is no content.
-    content = target[DevDistContentInfo]
+    content = target[DistContentInfo]
     asserts.equals(env, [], content.module_jars.to_list())
     entries = {entry.label: entry for entry in content.library_jars.to_list()}
     asserts.equals(env, sorted([str(container.label) for container in ctx.attr.containers]), sorted(entries.keys()))
@@ -300,6 +307,47 @@ _library_catalogue_test = analysistest.make(
         "containers": attr.label_list(mandatory = True, providers = [JavaInfo], doc = "The library containers the catalogue expands."),
     },
 )
+
+def _archive_catalogue_test_impl(ctx):
+    """An archive is one artifact under its ID, and one content entry under its own label with its one file. The
+    catalogue reads it in the configuration of a compiled input. A resource stays in the product configuration."""
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    catalogue = target[DevPluginArtifactCatalogueInfo]
+    asserts.equals(env, ctx.attr.artifact_ids, catalogue.artifacts.keys())
+    archive = catalogue.artifacts["archive"]
+    asserts.equals(env, ctx.file.archive.short_path, archive.short_path)
+    asserts.equals(env, catalogue.artifacts["compiled"].root.path, archive.root.path)
+    asserts.false(env, catalogue.artifacts["raw"].root.path == archive.root.path)
+
+    content = target[DistContentInfo]
+    asserts.equals(env, [catalogue.artifacts["compiled"].short_path], _short_paths(content.module_jars.to_list()))
+    entries = content.library_jars.to_list()
+    asserts.equals(env, [str(ctx.attr.archive.label)], [entry.label for entry in entries])
+    if entries:
+        asserts.equals(env, [archive.short_path], _short_paths(entries[0].jars))
+    return analysistest.end(env)
+
+_archive_catalogue_test = analysistest.make(
+    _archive_catalogue_test_impl,
+    config_settings = _PRODUCT_CONFIG,
+    attrs = {
+        "archive": attr.label(mandatory = True, allow_single_file = [".jar"], doc = "The library jar the catalogue names as an archive."),
+        "artifact_ids": attr.string_list(default = ["compiled", "archive", "raw"], doc = "The catalogue IDs in their order."),
+    },
+)
+
+def _resource_jar_catalogue_test_impl(ctx):
+    """A jar among the resource inputs is one artifact under its ID and no content."""
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    asserts.equals(env, ["downloaded"], target[DevPluginArtifactCatalogueInfo].artifacts.keys())
+    content = target[DistContentInfo]
+    asserts.equals(env, [], content.module_jars.to_list())
+    asserts.equals(env, [], content.library_jars.to_list())
+    return analysistest.end(env)
+
+_resource_jar_catalogue_test = analysistest.make(_resource_jar_catalogue_test_impl)
 
 def _expected_failure_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -324,21 +372,21 @@ def _component_test_impl(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
     remainder = ctx.attr.remainder[0][DevPluginRemainderInfo]
-    fragment = target[IntellijDevFragmentInfo]
+    component = target[IntellijDevComponentInfo]
     actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "CollectDevPluginComponent"]
     asserts.equals(env, 1, len(actions))
     action = actions[0]
-    asserts.equals(env, ctx.attr.kind, fragment.name)
-    asserts.equals(env, _short_paths(remainder.outputs.values()), _short_paths(fragment.payload.to_list()))
+    asserts.equals(env, ctx.attr.kind, component.name)
+    asserts.equals(env, _short_paths(remainder.outputs.values()), _short_paths(component.payload.to_list()))
 
     # A remainder without a reused jar places each of its outputs at its own destination.
-    placement = target[DevDistPlacementInfo]
+    placement = target[DistPlacementInfo]
     asserts.equals(env, {"plugins/test/" + key: value.short_path for key, value in remainder.outputs.items()}, {key: value.short_path for key, value in placement.files.items()})
     asserts.equals(env, {}, placement.trees)
-    for input_file in [remainder.metadata, remainder.assets, remainder.classpath]:
+    for input_file in [remainder.metadata, remainder.assets, remainder.classpath_descriptor]:
         asserts.true(env, input_file.short_path in _short_paths(action.inputs.to_list()))
     asserts.true(env, "--kind=" + ctx.attr.kind in action.argv)
-    asserts.true(env, "--platform-prefix=" + ctx.attr.platform_prefix in action.argv)
+    asserts.false(env, [argument for argument in action.argv if argument.startswith("--platform-prefix")])
     platform_arguments = [argument for argument in action.argv if argument.startswith("--os=") or argument.startswith("--arch=")]
     if ctx.attr.neutral:
         asserts.true(env, "--platform-neutral" in action.argv)
@@ -348,8 +396,8 @@ def _component_test_impl(ctx):
         asserts.equals(env, ["--os=linux", "--arch=x64"], platform_arguments)
 
     # The component forwards the raw content of its remainder unchanged.
-    remainder_content = ctx.attr.remainder[0][DevDistContentInfo]
-    content = target[DevDistContentInfo]
+    remainder_content = ctx.attr.remainder[0][DistContentInfo]
+    content = target[DistContentInfo]
     asserts.equals(env, _short_paths(remainder_content.module_jars.to_list()), _short_paths(content.module_jars.to_list()))
     asserts.equals(env, _short_paths(remainder_content.library_jars.to_list()), _short_paths(content.library_jars.to_list()))
     return analysistest.end(env)
@@ -358,23 +406,22 @@ _component_test = analysistest.make(
     _component_test_impl,
     config_settings = _PRODUCT_CONFIG,
     attrs = {
-        "remainder": attr.label(mandatory = True, cfg = dev_dist_product_info_transition, providers = [DevPluginRemainderInfo]),
+        "remainder": attr.label(mandatory = True, cfg = dist_stamp_class_consumer_transition, providers = [DevPluginRemainderInfo]),
         "neutral": attr.bool(doc = "Whether the component states no target platform."),
         "kind": attr.string(default = "plugin-test", doc = "The component name the collector receives as `--kind`."),
-        "platform_prefix": attr.string(default = "idea", doc = "The product's platform prefix the collector receives as `--platform-prefix`."),
     } | _PRODUCT_ATTRS,
 )
 
 def _derived_remainder_test_impl(ctx):
     """The derived form binds the platform-substituted resource, adds the descriptor under the derived ID, and states
-    the plugin directory from the main module."""
+    the plugin directory of the runtime layout part from the main module."""
     env = analysistest.begin(ctx)
     asserts.equals(env, 1, len(ctx.attr.catalogue))
     asserts.equals(env, 1, len(ctx.attr.raw))
     catalogue = ctx.attr.catalogue[0][DevPluginArtifactCatalogueInfo]
     asserts.equals(env, ctx.attr.raw[0][DefaultInfo].files.to_list()[0], catalogue.artifacts["raw"])
     asserts.equals(env, ["raw", ctx.attr.descriptor_id], catalogue.artifacts.keys())
-    actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "PackDevPluginRemainder"]
+    actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "DistRuntimeLayoutPart"]
     asserts.equals(env, 1, len(actions))
     asserts.true(env, "--plugin-directory=" + ctx.attr.plugin_directory in actions[0].argv)
     return analysistest.end(env)
@@ -385,15 +432,15 @@ _derived_remainder_test = analysistest.make(
     attrs = {
         "catalogue": attr.label(
             mandatory = True,
-            cfg = dev_dist_product_info_transition,
+            cfg = dist_stamp_class_consumer_transition,
             providers = [DevPluginArtifactCatalogueInfo],
         ),
         "raw": attr.label(
             mandatory = True,
             allow_single_file = True,
-            cfg = dev_dist_product_info_transition,
+            cfg = dist_stamp_class_consumer_transition,
         ),
-        "product_info": attr.label(mandatory = True, providers = [DevDistProductInfo]),
+        "stamp_class": attr.string(default = "monolith"),
         "descriptor_id": attr.string(mandatory = True),
         "plugin_directory": attr.string(mandatory = True),
         "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
@@ -402,8 +449,8 @@ _derived_remainder_test = analysistest.make(
 
 def _remainder_from_plan_test_impl(ctx):
     """A chain packs the remainder from the plan file in one action. The action reads the plan file, the input
-    catalogue, the classpath descriptor and every catalogue artifact. It writes the remainder, the inventory, the
-    asset table and the classpath record, and the provider hands all four to the component."""
+    catalogue and every catalogue artifact. It writes the remainder, the inventory and the asset table, and the provider
+    hands all three to the component, with the classpath descriptor of the record."""
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
     remainder = target[DevPluginRemainderInfo]
@@ -414,7 +461,7 @@ def _remainder_from_plan_test_impl(ctx):
     asserts.equals(env, 1, len(ctx.attr.raw))
     catalogue = ctx.attr.catalogue[0][DevPluginArtifactCatalogueInfo]
     descriptor_target = ctx.attr.descriptor[0]
-    descriptor_info = descriptor_target[DevDistPluginDescriptorInfo]
+    descriptor_info = descriptor_target[DistPluginDescriptorInfo]
     descriptor = descriptor_info.descriptor
     classpath_descriptor = descriptor_info.classpath_descriptor
     raw = ctx.attr.raw[0][DefaultInfo].files.to_list()[0]
@@ -422,13 +469,23 @@ def _remainder_from_plan_test_impl(ctx):
     asserts.equals(env, descriptor, catalogue.artifacts["descriptor"])
 
     # The classpath descriptor is always a file of its own. An ordinary plugin gets it from the primary action as its
-    # reserialized second output. A plugin that embeds no content module gets it from a second action.
+    # reserialized second output. A plugin that embeds no content module gets it from a neutral target.
     asserts.true(env, descriptor != classpath_descriptor)
     asserts.equals(env, [descriptor], descriptor_target[DefaultInfo].files.to_list())
     descriptor_actions = descriptor_info._declaration.actions
-    asserts.equals(env, 2 if ctx.attr.separate_classpath_descriptor else 1, len(descriptor_actions))
+    asserts.equals(env, 1, len(descriptor_actions))
     primary_actions = [candidate for candidate in descriptor_actions if descriptor in candidate.outputs]
-    classpath_actions = [candidate for candidate in descriptor_actions if classpath_descriptor in candidate.outputs]
+    if ctx.attr.separate_classpath_descriptor:
+        classpath_info = ctx.attr.classpath_descriptor_target[DistPluginClasspathDescriptorInfo]
+        classpath_actions = classpath_info._declaration.actions
+        asserts.equals(env, [_short_paths([classpath_descriptor])[0]], _short_paths([classpath_info.descriptor]))
+        asserts.equals(
+            env,
+            sorted(_short_paths(primary_actions[0].inputs)),
+            sorted(_short_paths(classpath_actions[0].inputs)),
+        )
+    else:
+        classpath_actions = [candidate for candidate in descriptor_actions if classpath_descriptor in candidate.outputs]
     asserts.equals(env, 1, len(primary_actions))
     asserts.equals(env, 1, len(classpath_actions))
     primary_embed = [value for flag, value in primary_actions[0].parameters if flag == "--embed-content-modules"]
@@ -442,7 +499,7 @@ def _remainder_from_plan_test_impl(ctx):
     asserts.equals(env, ["true" if ctx.attr.separate_classpath_descriptor else "false"], classpath_reserialize)
     asserts.equals(env, [] if ctx.attr.separate_classpath_descriptor else [classpath_descriptor], reserialized_output)
     actions = analysistest.target_actions(env)
-    asserts.equals(env, ["PackDevPluginRemainder", "DevDistRuntimeLayoutPart"], [action.mnemonic for action in actions])
+    asserts.equals(env, ["PackDevPluginRemainder", "DistRuntimeLayoutPart"], [action.mnemonic for action in actions])
     action = actions[0]
     asserts.equals(env, ctx.attr.graph[0].label, remainder.graph.label)
     asserts.equals(env, graph.execution_version, remainder.execution_version)
@@ -455,26 +512,24 @@ def _remainder_from_plan_test_impl(ctx):
     asserts.true(env, packer.split("/")[-1].startswith("plugin-remainder-packer"))
 
     # The tool inputs are the packer and its runfiles tree, both below the executable's path.
-    expected_inputs = [graph.projection, catalogue.catalogue, classpath_descriptor, descriptor, raw]
+    expected_inputs = [graph.projection, catalogue.catalogue, descriptor, raw]
     inputs = [file for file in action.inputs.to_list() if not file.path.startswith(packer)]
     asserts.equals(env, sorted(_short_paths(expected_inputs)), sorted(_short_paths(inputs)))
     input_by_short_path = {file.short_path: file for file in inputs}
-    asserts.equals(env, remainder.outputs.values() + [remainder.metadata, remainder.assets, remainder.classpath], action.outputs.to_list())
+    asserts.equals(env, remainder.outputs.values() + [remainder.metadata, remainder.assets], action.outputs.to_list())
+    asserts.equals(env, classpath_descriptor.short_path, remainder.classpath_descriptor.short_path)
     asserts.equals(env, [
         "--projection=" + input_by_short_path[graph.projection.short_path].path,
         "--input-catalogue=" + input_by_short_path[catalogue.catalogue.short_path].path,
-        "--classpath-descriptor=" + input_by_short_path[classpath_descriptor.short_path].path,
-        "--plugin-directory=plugins/test",
         "--execution-version=%d" % graph.execution_version,
         "--output-dir=" + remainder.root,
         "--inventory=" + remainder.metadata.path,
         "--assets=" + remainder.assets.path,
-        "--classpath=" + remainder.classpath.path,
     ], action.argv[1:])
     asserts.equals(env, remainder.outputs.values(), target[DefaultInfo].files.to_list())
 
     # The layout part comes from the same plan file and catalogue, in an action of its own that reads no packed byte.
-    layout = target[DevDistRuntimeLayoutInfo]
+    layout = target[DistRuntimeLayoutInfo]
     layout_action = actions[1]
     asserts.equals(env, [layout.part], layout_action.outputs.to_list())
     asserts.equals(env, classpath_descriptor.short_path, layout.descriptor.short_path)
@@ -493,13 +548,13 @@ def _remainder_from_plan_test_impl(ctx):
     ], layout_action.argv[1:])
 
     groups = target[OutputGroupInfo]
-    asserts.equals(env, remainder.outputs.values(), groups.dev_dist_plugin_remainder.to_list())
+    asserts.equals(env, remainder.outputs.values(), groups.dist_plugin_remainder.to_list())
     asserts.equals(env, [remainder.metadata], groups.file_metadata.to_list())
-    asserts.equals(env, [remainder.assets], groups.dev_dist_plugin_assets.to_list())
-    asserts.equals(env, [remainder.classpath], groups.dev_dist_plugin_classpath.to_list())
+    asserts.equals(env, [remainder.assets], groups.dist_plugin_assets.to_list())
+    asserts.false(env, hasattr(groups, "dist_plugin_classpath"))
 
     # A catalogue of resources alone is empty content, and a remainder without a reused jar adds nothing to it.
-    content = target[DevDistContentInfo]
+    content = target[DistContentInfo]
     asserts.equals(env, [], content.module_jars.to_list())
     asserts.equals(env, [], content.library_jars.to_list())
     return analysistest.end(env)
@@ -508,23 +563,24 @@ _remainder_from_plan_test = analysistest.make(
     _remainder_from_plan_test_impl,
     config_settings = _PRODUCT_CONFIG,
     attrs = {
-        "graph": attr.label(mandatory = True, cfg = dev_dist_product_info_transition, providers = [DevPluginGraphInfo]),
+        "graph": attr.label(mandatory = True, cfg = dist_stamp_class_consumer_transition, providers = [DevPluginGraphInfo]),
         "catalogue": attr.label(
             mandatory = True,
-            cfg = dev_dist_product_info_transition,
+            cfg = dist_stamp_class_consumer_transition,
             providers = [DevPluginArtifactCatalogueInfo],
         ),
         "descriptor": attr.label(
             mandatory = True,
-            cfg = dev_dist_product_info_transition,
-            providers = [DevDistPluginDescriptorInfo],
+            cfg = dist_stamp_class_consumer_transition,
+            providers = [DistPluginDescriptorInfo],
         ),
+        "classpath_descriptor_target": attr.label(providers = [DistPluginClasspathDescriptorInfo]),
         "raw": attr.label(
             mandatory = True,
             allow_single_file = True,
-            cfg = dev_dist_product_info_transition,
+            cfg = dist_stamp_class_consumer_transition,
         ),
-        "product_info": attr.label(mandatory = True, providers = [DevDistProductInfo]),
+        "stamp_class": attr.string(default = "monolith"),
         "separate_classpath_descriptor": attr.bool(),
         "_allowlist_function_transition": attr.label(default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist")),
     },
@@ -557,6 +613,74 @@ def _check_chain_shape(chain, component_visibility = ["//visibility:public"]):
     visibility = ["//" + label.split("//", 1)[1] for label in native.existing_rule(chain + "_component").get("visibility", [])]
     if visibility != component_visibility:
         fail("chain %s declares %s_component with the visibility %s; expected %s" % (chain, chain, visibility, component_visibility))
+
+def _split_part_test_impl(ctx):
+    """One part of a split remainder: its packer action names the part and the descriptor assets, and writes only its
+    own file assets. The neutral part reads no descriptor and writes no asset rows. The descriptor part writes the rows
+    of each mode in `rows`, with the refusals in `refusals`."""
+    env = analysistest.begin(ctx)
+    packs = [action for action in analysistest.target_actions(env) if action.mnemonic == "PackDevPluginRemainder"]
+    asserts.equals(env, 1, len(packs))
+    argv = packs[0].argv
+    asserts.true(env, "--part=" + ctx.attr.part in argv, str(argv))
+    asserts.true(env, "--descriptor-asset=" + ctx.attr.descriptor_asset in argv, str(argv))
+    written = sorted([file.path.split(".plugin/", 1)[1] for file in packs[0].outputs.to_list() if ".plugin/" in file.path])
+    asserts.equals(env, ctx.attr.files, written)
+    asserts.equals(env, [], [argument for argument in argv if argument.startswith("--classpath-descriptor=")])
+    asserts.equals(env, [], [argument for argument in argv if argument.startswith("--assets=") or argument.startswith("--refused-module=")])
+    asserts.equals(env, sorted(ctx.attr.rows), sorted([argument.removeprefix("--rows=").split(":", 1)[0] for argument in argv if argument.startswith("--rows=")]))
+    asserts.equals(env, sorted(ctx.attr.refusals), sorted([argument.removeprefix("--mode-refused-module=") for argument in argv if argument.startswith("--mode-refused-module=")]))
+    return analysistest.end(env)
+
+_SPLIT_PART_ATTRS = {
+    "part": attr.string(mandatory = True),
+    "files": attr.string_list(mandatory = True, doc = "The file assets the part writes, below the plugin directory."),
+    "descriptor_asset": attr.string(default = "lib/test.jar"),
+    "rows": attr.string_list(doc = "The modes whose rows the part writes. The empty text is the default."),
+    "refusals": attr.string_list(doc = "Each `<mode>:<module>` that the part states."),
+}
+
+_split_part_test = analysistest.make(_split_part_test_impl, config_settings = _PRODUCT_CONFIG, attrs = _SPLIT_PART_ATTRS)
+
+def _split_chain_remainder_test_impl(ctx):
+    """The chain of a split remainder packs nothing. It derives only its runtime layout part."""
+    env = analysistest.begin(ctx)
+    asserts.equals(env, ["DistRuntimeLayoutPart"], [action.mnemonic for action in analysistest.target_actions(env)])
+    return analysistest.end(env)
+
+_split_chain_remainder_test = analysistest.make(_split_chain_remainder_test_impl, config_settings = _PRODUCT_CONFIG)
+
+def _split_component_test_impl(ctx):
+    """The component of a split remainder names the neutral part as `remainder` and the other part as
+    `descriptorRemainder`, and places the files of both."""
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    specs = [action for action in analysistest.target_actions(env) if [file for file in action.outputs.to_list() if file.basename.endswith(".collection.json")]]
+    asserts.equals(env, 1, len(specs))
+    spec = json.decode(specs[0].content)
+    asserts.true(env, spec["remainder"]["directory"].endswith("_neutral_remainder.plugin"), spec["remainder"]["directory"])
+    descriptor_part = spec["descriptorRemainder"]["directory"]
+    asserts.true(env, descriptor_part.endswith("_descriptor_remainder.plugin"), descriptor_part)
+    asserts.true(env, spec["descriptorRemainder"]["metadata"].startswith(descriptor_part.rsplit("/", 1)[0] + "/"), str(spec))
+    asserts.true(env, spec["assets"].endswith("_descriptor_remainder" + ctx.attr.rows_suffix + ".assets.json"), spec["assets"])
+    asserts.false(env, "classpath" in spec)
+    asserts.true(env, spec.get("descriptor"), str(spec))
+
+    # The descriptor part runs in the class of the leaf. That is the class of the component, unless the leaf embeds
+    # every content module and the component keeps a mode.
+    configuration = specs[0].outputs.to_list()[0].path.split("/bin/", 1)[0]
+    asserts.equals(env, ctx.attr.own_class, descriptor_part.split("/bin/", 1)[0] == configuration, descriptor_part + " and " + configuration)
+    placed = sorted([file.path.split(".plugin/", 1)[1] for file in target[IntellijDevComponentInfo].payload.to_list() if ".plugin/" in file.path])
+    asserts.equals(env, ctx.attr.placed, placed)
+    return analysistest.end(env)
+
+_SPLIT_COMPONENT_ATTRS = {
+    "rows_suffix": attr.string(doc = "The mode part of the name of the rows the component reads, such as `.frontend`."),
+    "own_class": attr.bool(default = True, doc = "Whether the descriptor part runs in the configuration of the component."),
+    "placed": attr.string_list(default = ["lib/other.jar", "lib/test.jar"]),
+}
+
+_split_component_test = analysistest.make(_split_component_test_impl, config_settings = _PRODUCT_CONFIG, attrs = _SPLIT_COMPONENT_ATTRS)
 
 def _plan(variant, destination):
     """The plan file of a fixture: one jar packed from a layout-assets operation over the raw input. An analysis test
@@ -623,19 +747,19 @@ def _reused_component_test_impl(ctx):
     target = analysistest.target_under_test(env)
     remainder = ctx.attr.remainder[0][DevPluginRemainderInfo]
     content = ctx.attr.content_jar[ContentModuleJarInfo]
-    fragment = target[IntellijDevFragmentInfo]
+    component = target[IntellijDevComponentInfo]
     actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "CollectDevPluginComponent"]
     asserts.equals(env, 1, len(actions))
 
     # The macro derives the remainder and the component from one list of owner targets, so the reused content module
     # jar reaches the payload beside the remainder.
-    payload = fragment.payload.to_list()
+    payload = component.payload.to_list()
     asserts.equals(env, 2, len(payload))
     asserts.true(env, remainder.outputs["lib/test.jar"].short_path in _short_paths(payload))
     asserts.true(env, content.jar.short_path in [file.short_path for file in payload])
 
     # The reused jar is placed at `lib/modules/<module>.jar` beside the remainder output, so no file is cloned.
-    placement = target[DevDistPlacementInfo]
+    placement = target[DistPlacementInfo]
     asserts.equals(
         env,
         {
@@ -656,15 +780,15 @@ def _reused_component_test_impl(ctx):
     asserts.true(env, sources[0].endswith("/" + content.jar.short_path.removeprefix("../")), sources[0])
 
     # The component forwards the layout part of its remainder, and no action of its own writes one.
-    layout = ctx.attr.remainder[0][DevDistRuntimeLayoutInfo]
-    asserts.equals(env, layout.part.short_path, target[DevDistRuntimeLayoutInfo].part.short_path)
+    layout = ctx.attr.remainder[0][DistRuntimeLayoutInfo]
+    asserts.equals(env, layout.part.short_path, target[DistRuntimeLayoutInfo].part.short_path)
     return analysistest.end(env)
 
 _reused_component_test = analysistest.make(
     _reused_component_test_impl,
     config_settings = _PRODUCT_CONFIG,
     attrs = {
-        "remainder": attr.label(mandatory = True, cfg = dev_dist_product_info_transition, providers = [DevPluginRemainderInfo]),
+        "remainder": attr.label(mandatory = True, cfg = dist_stamp_class_consumer_transition, providers = [DevPluginRemainderInfo]),
         "content_jar": attr.label(mandatory = True, providers = [ContentModuleJarInfo]),
     } | _PRODUCT_ATTRS,
 )
@@ -682,7 +806,7 @@ def _reused_remainder_test_impl(ctx):
     asserts.false(env, content.jar.short_path in [file.short_path for file in actions[0].inputs.to_list()])
 
     # The reused jar's members are raw content of the plugin, though the remainder action never reads them.
-    raw_content = target[DevDistContentInfo]
+    raw_content = target[DistContentInfo]
     asserts.equals(env, [jar.short_path for jar in content.member_jars], [file.short_path for file in raw_content.module_jars.to_list()])
     asserts.equals(env, list(content.library_jars), raw_content.library_jars.to_list())
     return analysistest.end(env)
@@ -705,7 +829,7 @@ def _remainder_outputs_test_impl(ctx):
         asserts.equals(env, remainder.root + ("/" + key if key else ""), file.path)
     actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "PackDevPluginRemainder"]
     asserts.equals(env, 1, len(actions))
-    asserts.equals(env, remainder.outputs.values() + [remainder.metadata, remainder.assets, remainder.classpath], actions[0].outputs.to_list())
+    asserts.equals(env, remainder.outputs.values() + [remainder.metadata, remainder.assets], actions[0].outputs.to_list())
     return analysistest.end(env)
 
 _REMAINDER_OUTPUTS_ATTRS = {
@@ -717,20 +841,40 @@ _REMAINDER_OUTPUTS_ATTRS = {
 _remainder_outputs_test = analysistest.make(_remainder_outputs_test_impl, config_settings = _PRODUCT_CONFIG, attrs = _REMAINDER_OUTPUTS_ATTRS)
 
 # The product of the refusal case: its mode is `frontend`, so a descriptor that refuses a module for that mode omits it.
-_FRONTEND_PRODUCT_CONFIG = {str(Label("//build:dev_dist_product_info")): str(Label(_PACKAGE + ":" + _SUITE + "_frontend_product_info"))}
+_FRONTEND_PRODUCT_CONFIG = {
+    str(Label("//build:dist_stamp_class")): "frontend",
+}
 
 _refused_remainder_outputs_test = analysistest.make(_remainder_outputs_test_impl, config_settings = _FRONTEND_PRODUCT_CONFIG, attrs = _REMAINDER_OUTPUTS_ATTRS)
+
+_frontend_split_part_test = analysistest.make(_split_part_test_impl, config_settings = _FRONTEND_PRODUCT_CONFIG, attrs = _SPLIT_PART_ATTRS)
+
+_frontend_split_component_test = analysistest.make(_split_component_test_impl, config_settings = _FRONTEND_PRODUCT_CONFIG, attrs = _SPLIT_COMPONENT_ATTRS)
+
+_expected_frontend_failure_test = analysistest.make(
+    _expected_failure_test_impl,
+    expect_failure = True,
+    config_settings = _FRONTEND_PRODUCT_CONFIG,
+    attrs = {"expected_message": attr.string(mandatory = True)},
+)
 
 def _placement_test_impl(ctx):
     """A component places the remainder outputs and the reused jars at their destinations, or states no placement."""
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
     if not ctx.attr.placed:
-        asserts.false(env, DevDistPlacementInfo in target)
+        asserts.false(env, DistPlacementInfo in target)
         return analysistest.end(env)
-    placement = target[DevDistPlacementInfo]
+    placement = target[DistPlacementInfo]
     asserts.equals(env, sorted(ctx.attr.files), sorted(placement.files.keys()))
     asserts.equals(env, sorted(ctx.attr.trees), sorted(placement.trees.keys()))
+
+    # The collector reads the patterns from the spec. The placement marks the placed files that they match, and no file
+    # below a placed tree.
+    asserts.equals(env, ctx.attr.executables, placement.executables)
+    specs = [action for action in analysistest.target_actions(env) if [file for file in action.outputs.to_list() if file.basename.endswith(".collection.json")]]
+    asserts.equals(env, 1, len(specs))
+    asserts.equals(env, ctx.attr.patterns, json.decode(specs[0].content).get("executables", []))
     return analysistest.end(env)
 
 _placement_test = analysistest.make(
@@ -740,6 +884,8 @@ _placement_test = analysistest.make(
         "placed": attr.bool(default = True, doc = "Whether the component states a placement."),
         "files": attr.string_list(doc = "The placed file destinations."),
         "trees": attr.string_list(doc = "The placed tree destinations."),
+        "executables": attr.string_list(doc = "The placed file destinations with the executable bit."),
+        "patterns": attr.string_list(doc = "The executable patterns of the collector spec."),
     },
 )
 
@@ -757,26 +903,19 @@ def dev_plugin_remainder_test_suite(name):
     raw = name + "_raw"
     for target in [projection, raw]:
         _file(name = target)
-    product_info = name + "_product_info"
-    dev_dist_product_info(
-        name = product_info,
-        application_info = _FIXTURE_APPLICATION_INFO,
-        platform_prefix = "idea",
-    )
-    _product_scoped_file(
+    _descriptor_source_file(
         name = descriptor_source,
-        application_info = str(_FIXTURE_APPLICATION_INFO),
         tags = ["manual"],
     )
     normal_main_module = "test.%s.normal" % name
-    normal_descriptor = dev_dist_plugin_descriptor_target_name(normal_main_module)
-    dev_dist_plugin_descriptor(
+    normal_descriptor = dist_plugin_descriptor_target_name(normal_main_module)
+    dist_plugin_descriptor(
         main_module = normal_main_module,
         descriptor = ":" + descriptor_source,
     )
     scrambled_main_module = "test.%s.scrambled" % name
-    scrambled_descriptor = dev_dist_plugin_descriptor_target_name(scrambled_main_module)
-    dev_dist_plugin_descriptor(
+    scrambled_descriptor = dist_plugin_descriptor_target_name(scrambled_main_module)
+    dist_plugin_descriptor(
         main_module = scrambled_main_module,
         descriptor = ":" + descriptor_source,
         embed_content_modules = False,
@@ -889,6 +1028,37 @@ def dev_plugin_remainder_test_suite(name):
         target_under_test = ":" + library_catalogue,
         jars = [":" + library_second, ":" + library_first],
         containers = [":" + name + "_two_library", ":" + name + "_shared_library"],
+    )
+
+    # A library jar the plan names jar by jar is an archive input. The catalogue binds it under its ID and hands it to
+    # the content boundary under its own label, in the neutral configuration of the compiled inputs. A jar among the
+    # resource inputs is a resource and no content: a downloaded jar arrives that way.
+    archive = name + "_archive"
+    _jar_file(name = archive)
+    archive_compiled = name + "_archive_compiled"
+    _fixture_module(name = archive_compiled, module_name = "test." + archive_compiled)
+    archive_catalogue = name + "_archive_catalogue"
+    dev_plugin_artifact_catalogue(
+        name = archive_catalogue,
+        artifact_inputs = {":" + archive_compiled: "compiled"},
+        archive_inputs = {":" + archive: "archive"},
+        resource_inputs = {":" + raw: "raw"},
+    )
+    archive_catalogue_test = archive_catalogue + "_test"
+    _archive_catalogue_test(
+        name = archive_catalogue_test,
+        target_under_test = ":" + archive_catalogue,
+        archive = ":" + archive,
+    )
+    resource_jar_catalogue = name + "_resource_jar_catalogue"
+    dev_plugin_artifact_catalogue(
+        name = resource_jar_catalogue,
+        resource_inputs = {":" + archive: "downloaded"},
+    )
+    resource_jar_catalogue_test = resource_jar_catalogue + "_test"
+    _resource_jar_catalogue_test(
+        name = resource_jar_catalogue_test,
+        target_under_test = ":" + resource_jar_catalogue,
     )
 
     # An optional source tree: the same target and ID shape as a required tree, present with files below the prefix
@@ -1011,7 +1181,7 @@ def dev_plugin_remainder_test_suite(name):
             graph = ":" + plan_graph,
             catalogue = ":" + catalogue,
             descriptor = ":" + descriptor,
-            product_info = ":" + product_info,
+            classpath_descriptor_target = ":" + descriptor + "_classpath" if separate_classpath_descriptor else None,
             raw = ":" + raw,
             separate_classpath_descriptor = separate_classpath_descriptor,
         )
@@ -1021,19 +1191,20 @@ def dev_plugin_remainder_test_suite(name):
     # The declared outputs. A tree holds the assets below it, so only the outermost tree and the files outside a tree
     # are outputs. A tree at the plugin root is the root itself. A file whose every module the mode refuses is omitted.
     outputs_tests = []
-    frontend_product_info = name + "_frontend_product_info"
-    dev_dist_product_info(
-        name = frontend_product_info,
-        application_info = _FIXTURE_APPLICATION_INFO,
-        platform_prefix = "idea",
-        mode = "frontend",
-    )
     refusing_main_module = "test.%s.refusing" % name
-    refusing_descriptor = dev_dist_plugin_descriptor_target_name(refusing_main_module)
-    dev_dist_plugin_descriptor(
+    refusing_descriptor = dist_plugin_descriptor_target_name(refusing_main_module)
+    dist_plugin_descriptor(
         main_module = refusing_main_module,
         descriptor = ":" + descriptor_source,
         mode_refused_content_modules = {"frontend": ["test.refused"]},
+    )
+    refusing_scrambled_main_module = "test.%s.refusing.scrambled" % name
+    refusing_scrambled_descriptor = dist_plugin_descriptor_target_name(refusing_scrambled_main_module)
+    dist_plugin_descriptor(
+        main_module = refusing_scrambled_main_module,
+        descriptor = ":" + descriptor_source,
+        mode_refused_content_modules = {"frontend": ["test.refused"]},
+        embed_content_modules = False,
     )
     for suffix, test_rule, descriptor, arguments, expected in [
         (
@@ -1157,7 +1328,7 @@ def dev_plugin_remainder_test_suite(name):
     content_module_jar(module = ":" + member)
     content_jar = content_module_jar_target_name(member)
     complex = name + "_complex"
-    dev_dist_complex_plugin_variant(
+    dist_complex_plugin_variant(
         name = complex,
         projection = ":" + projection,
         execution_version = 1,
@@ -1206,12 +1377,21 @@ def dev_plugin_remainder_test_suite(name):
         (
             "moved",
             {"remainder_trees": ["lib/native"], "independent_destinations": {member_module: "lib/member.jar"}},
-            struct(placed = True, files = ["plugins/test/lib/member.jar"], trees = ["plugins/test/lib/native"]),
+            struct(placed = True, files = ["plugins/test/lib/member.jar"], trees = ["plugins/test/lib/native"], executables = []),
         ),
-        ("below_tree", {"remainder_trees": ["lib"]}, struct(placed = False, files = [], trees = [])),
+        (
+            "executable",
+            {
+                "remainder_trees": ["lib/native"],
+                "independent_destinations": {member_module: "lib/member.jar"},
+                "executables": ["lib/*.jar", "lib/native/**"],
+            },
+            struct(placed = True, files = ["plugins/test/lib/member.jar"], trees = ["plugins/test/lib/native"], executables = ["plugins/test/lib/member.jar"]),
+        ),
+        ("below_tree", {"remainder_trees": ["lib"]}, struct(placed = False, files = [], trees = [], executables = [])),
     ]:
         placement_chain = complex + "_" + suffix
-        dev_dist_complex_plugin_variant(
+        dist_complex_plugin_variant(
             name = placement_chain,
             projection = ":" + projection,
             execution_version = 2,
@@ -1234,13 +1414,43 @@ def dev_plugin_remainder_test_suite(name):
             placed = expected.placed,
             files = expected.files,
             trees = expected.trees,
+            executables = expected.executables,
+            patterns = arguments.get("executables", []),
         )
         placement_tests.append(placement_test)
 
+    # The variant sorts a resource whose label names a jar into the archive inputs. So a library jar the plan names
+    # jar by jar reaches the content boundary in the neutral configuration without a generated argument of its own.
+    archive_chain = name + "_archive_chain"
+    dist_complex_plugin_variant(
+        name = archive_chain,
+        projection = ":" + plan_file,
+        execution_version = 1,
+        descriptor = ":" + normal_descriptor,
+        plugin_directory = "plugins/test",
+        component_name = "plugin-test",
+        target_platform = "linux_x64",
+        artifact_inputs = {":" + archive_compiled: "compiled"},
+        resource_inputs = {
+            ":" + normal_descriptor: "descriptor",
+            ":" + archive + ".jar": "archive",
+            ":" + raw: "raw",
+        },
+        remainder_files = {"lib/test.jar": []},
+        tags = ["manual"],
+    )
+    archive_chain_test = archive_chain + "_catalogue_test"
+    _archive_catalogue_test(
+        name = archive_chain_test,
+        target_under_test = ":" + archive_chain + "_catalogue",
+        archive = ":" + archive + ".jar",
+        artifact_ids = ["compiled", "archive", "descriptor", "raw"],
+    )
+
     # A chain over a plan file with a layout-assets operation. The packer executes the operation in the remainder
-    # action. The same action writes the asset table and the classpath record the component reads.
+    # action. The same action writes the asset table that the component reads.
     plan_chain = name + "_plan_chain"
-    dev_dist_complex_plugin_variant(
+    dist_complex_plugin_variant(
         name = plan_chain,
         projection = ":" + plan_file,
         execution_version = 1,
@@ -1273,7 +1483,6 @@ def dev_plugin_remainder_test_suite(name):
         catalogue = ":" + plan_chain + "_catalogue",
         descriptor = ":" + normal_descriptor,
         raw = ":" + raw,
-        product_info = ":" + product_info,
     )
     plan_chain_component_test = plan_chain + "_component_test"
     _component_test(
@@ -1282,33 +1491,134 @@ def dev_plugin_remainder_test_suite(name):
         remainder = ":" + plan_chain + "_remainder",
     )
 
+    # A split remainder: the jar of the main module reads the descriptor, so the chain packs every other asset in a
+    # neutral part. The descriptor part packs the main jar and writes the rows.
+    split_chain = name + "_split_chain"
+    dist_complex_plugin_variant(
+        name = split_chain,
+        projection = ":" + plan_file,
+        execution_version = 1,
+        descriptor = ":" + normal_descriptor,
+        plugin_directory = "plugins/test",
+        component_name = "plugin-test",
+        target_platform = "linux_x64",
+        resource_inputs = {
+            ":" + normal_descriptor: "descriptor",
+            ":" + raw: "raw",
+        },
+        remainder_files = {"lib/test.jar": ["plugin-test"], "lib/other.jar": []},
+        tags = ["manual"],
+    )
+    split_tests = [split_chain + "_neutral_test", split_chain + "_descriptor_test", split_chain + "_chain_test", split_chain + "_component_test"]
+    _split_part_test(name = split_tests[0], target_under_test = ":" + split_chain + "_neutral_remainder", part = "neutral", files = ["lib/other.jar"])
+    _split_part_test(name = split_tests[1], target_under_test = ":" + split_chain + "_descriptor_remainder", part = "descriptor", files = ["lib/test.jar"], rows = [""])
+    _split_chain_remainder_test(name = split_tests[2], target_under_test = ":" + split_chain + "_remainder")
+    _split_component_test(name = split_tests[3], target_under_test = ":" + split_chain + "_component")
+
+    # A split remainder of a leaf that refuses a module for `frontend`. A leaf that embeds every content module reads
+    # no mode, so its descriptor part packs the main jar once, without a mode, and writes the rows of both modes. A
+    # frontend component reads the frontend rows from there. A leaf that embeds no content module reads the mode, so
+    # its descriptor part runs in the frontend class and writes the frontend rows alone.
+    refusing_remainder_files = {
+        "lib/test.jar": ["plugin-test"],
+        "lib/other.jar": [],
+        "lib/modules/test.refused.jar": ["test.refused"],
+    }
+    for case, descriptor, embed, rows, own_class in [
+        ("embedding", refusing_descriptor, True, ["", "frontend"], False),
+        ("scrambled", refusing_scrambled_descriptor, False, ["frontend"], True),
+    ]:
+        refusing_chain = name + "_refusing_" + case + "_chain"
+        dist_complex_plugin_variant(
+            name = refusing_chain,
+            projection = ":" + plan_file,
+            execution_version = 1,
+            descriptor = ":" + descriptor,
+            plugin_directory = "plugins/test",
+            component_name = "plugin-test",
+            target_platform = "linux_x64",
+            resource_inputs = {
+                ":" + descriptor: "descriptor",
+                ":" + raw: "raw",
+            },
+            remainder_files = refusing_remainder_files,
+            stamp_class_modes = ["frontend"],
+            embed_content_modules = embed,
+            tags = ["manual"],
+        )
+        split_tests.append(refusing_chain + "_descriptor_test")
+        _frontend_split_part_test(
+            name = split_tests[-1],
+            target_under_test = ":" + refusing_chain + "_descriptor_remainder",
+            part = "descriptor",
+            files = ["lib/test.jar"],
+            rows = rows,
+            refusals = ["frontend:test.refused"],
+        )
+        split_tests.append(refusing_chain + "_component_test")
+        _frontend_split_component_test(
+            name = split_tests[-1],
+            target_under_test = ":" + refusing_chain + "_component",
+            rows_suffix = ".frontend",
+            own_class = own_class,
+        )
+
+    # No mode may refuse every module of a descriptor asset, because the collector places every one.
+    omitting_chain = name + "_omitting_chain"
+    dist_complex_plugin_variant(
+        name = omitting_chain,
+        projection = ":" + plan_file,
+        execution_version = 1,
+        descriptor = ":" + refusing_descriptor,
+        plugin_directory = "plugins/test",
+        component_name = "test.refused",
+        target_platform = "linux_x64",
+        resource_inputs = {
+            ":" + refusing_descriptor: "descriptor",
+            ":" + raw: "raw",
+        },
+        remainder_files = {"lib/test.jar": ["test.refused"], "lib/other.jar": []},
+        stamp_class_modes = ["frontend"],
+        tags = ["manual"],
+    )
+    split_tests.append(omitting_chain + "_test")
+    _expected_frontend_failure_test(
+        name = split_tests[-1],
+        target_under_test = ":" + omitting_chain + "_descriptor_remainder",
+        expected_message = "the mode 'frontend' refuses every module of the descriptor asset 'lib/test.jar'",
+    )
+
     # The derived form: one call, one chain per platform, the plan label `<main module>.<platform>.dev-plan.json` in
     # the package of the call and the descriptor entry derived, and the platform token substituted in a label.
-    # `platform_plans` states that the call keeps a plan file per platform.
+    # `platform_plans` states that the call keeps a plan file per platform. The component of each chain takes the
+    # executable patterns of its platform, and a platform that the dict omits has none.
     derived_module = "test.%s.derived" % name
     derived_platforms = ["linux_x64", "darwin_aarch64"]
     for platform in derived_platforms:
         _file(name = name + "_derived_raw_" + platform)
         _file(name = derived_module + "." + platform + ".dev-plan.json")
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = derived_module,
         descriptor = ":" + normal_descriptor,
         execution_version = 1,
         platforms = derived_platforms,
         platform_plans = True,
         resource_inputs = {":" + name + "_derived_raw_{platform}": "raw"},
+        executables = {"darwin_aarch64": ["bin/tool"]},
     )
     derived_tests = []
     for platform in derived_platforms:
         stem = derived_module + "_" + platform
         _check_chain_shape(stem)
+        executables = native.existing_rule(stem + "_component")["executables"]
+        if list(executables) != ({"darwin_aarch64": ["bin/tool"]}).get(platform, []):
+            fail("chain %s states the executables %s" % (stem, executables))
         derived_test = stem + "_test"
         _derived_remainder_test(
             name = derived_test,
             target_under_test = ":" + stem + "_remainder",
             catalogue = ":" + stem + "_catalogue",
             raw = ":" + name + "_derived_raw_" + platform,
-            product_info = ":" + product_info,
             descriptor_id = "descriptor:" + derived_module,
             plugin_directory = "plugins/" + derived_module.replace(".", "-"),
         )
@@ -1331,7 +1641,7 @@ def dev_plugin_remainder_test_suite(name):
     plan_home_projection = plan_home_package + ":" + plan_home_module + ".linux_x64.dev-plan.json"
     plan_home_raw = name + "_plan_home_raw"
     _file(name = plan_home_raw)
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = plan_home_module,
         plan_package = plan_home_package,
         descriptor = ":" + normal_descriptor,
@@ -1366,7 +1676,7 @@ def dev_plugin_remainder_test_suite(name):
     _file(name = folded_projection, content = _FOLDED_PLAN)
     for platform in folded_platforms:
         _file(name = name + "_folded_raw_" + platform)
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = folded_module,
         descriptor = ":" + normal_descriptor,
         execution_version = 1,
@@ -1398,7 +1708,7 @@ def dev_plugin_remainder_test_suite(name):
     _file(name = zero_slot_projection, content = _ZERO_SLOT_PLAN)
     for platform in folded_platforms:
         _file(name = name + "_zero_slot_raw_" + platform)
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = zero_slot_module,
         descriptor = ":" + normal_descriptor,
         execution_version = 1,
@@ -1428,7 +1738,7 @@ def dev_plugin_remainder_test_suite(name):
     for platform in class_platforms:
         _file(name = name + "_plan_class_raw_" + platform)
         _file(name = class_module + ".Light." + platform + ".dev-plan.json")
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = class_module,
         plan_class = "Light",
         descriptor = ":" + normal_descriptor,
@@ -1458,7 +1768,6 @@ def dev_plugin_remainder_test_suite(name):
             target_under_test = ":" + stem + "_remainder",
             catalogue = ":" + stem + "_catalogue",
             raw = ":" + name + "_plan_class_raw_" + platform,
-            product_info = ":" + product_info,
             descriptor_id = "descriptor:" + class_module,
             plugin_directory = "plugins/" + class_module.replace(".", "-"),
         )
@@ -1468,7 +1777,7 @@ def dev_plugin_remainder_test_suite(name):
     _file(name = class_folded_projection, content = _FOLDED_PLAN)
     for platform in class_platforms:
         _file(name = name + "_plan_class_folded_raw_" + platform)
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = class_folded_module,
         plan_class = "Light",
         descriptor = ":" + normal_descriptor,
@@ -1494,14 +1803,13 @@ def dev_plugin_remainder_test_suite(name):
         class_tests.append(class_folded_test)
 
     # The chain class: `chain_class` keeps the chain stems of a second call of one plugin apart,
-    # `<main module>.<chain_class>[_<platform>]`. The call still reads the baseline plan file, and the collector stamps
-    # the platform prefix of the configured product.
+    # `<main module>.<chain_class>[_<platform>]`. The call still reads the baseline plan file.
     chain_class_module = "test.%s.chain_class" % name
     chain_class_platforms = ["linux_x64"]
     for platform in chain_class_platforms:
         _file(name = name + "_chain_class_raw_" + platform)
         _file(name = chain_class_module + "." + platform + ".dev-plan.json")
-    dev_dist_complex_plugin(
+    dist_complex_plugin(
         main_module = chain_class_module,
         chain_class = "Light",
         descriptor = ":" + normal_descriptor,
@@ -1568,6 +1876,8 @@ def dev_plugin_remainder_test_suite(name):
             source_tree_catalogue_test,
         ] + optional_source_tree_tests + [
             library_catalogue_test,
+            archive_catalogue_test,
+            resource_jar_catalogue_test,
             unsafe_source_tree_graph_test,
         ] + remainder_tests + outputs_tests + placement_tests + [
             component_test,
@@ -1578,6 +1888,8 @@ def dev_plugin_remainder_test_suite(name):
             plan_chain_graph_test,
             plan_chain_remainder_test,
             plan_chain_component_test,
+        ] + split_tests + [
             plan_home_test,
+            archive_chain_test,
         ] + derived_tests + folded_tests + class_tests + refused_graph_tests,
     )

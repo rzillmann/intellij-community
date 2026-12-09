@@ -11,7 +11,7 @@ import com.intellij.codeInspection.LocalQuickFix
 import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.codeInspection.ProblemDescriptor
 import com.intellij.grazie.GrazieBundle
-import com.intellij.grazie.GrazieTestBase
+import com.intellij.grazie.GrazieTestFixture
 import com.intellij.grazie.ide.TextProblemSeverities
 import com.intellij.grazie.ide.inspection.grammar.GrazieInspection
 import com.intellij.grazie.ide.inspection.grammar.quickfix.GrazieReplaceTypoQuickFix
@@ -40,25 +40,32 @@ class ReportingTest : BasePlatformTestCase() {
 
   override fun setUp() {
     super.setUp()
-    GrazieTestBase.maskSaxParserFactory(testRootDisposable)
+    GrazieTestFixture.maskSaxParserFactory(testRootDisposable)
+  }
+
+  fun `test local syntax checks articles and commas by default`() {
+    myFixture.enableInspections(GrazieInspection(), GrazieInspection.Grammar())
+    myFixture.configureByText("a.txt", "This is an mistake. If it does not rain tomorrow we will stay home.")
+    val descriptions = myFixture.doHighlighting().mapNotNull { it.description }
+    assertContainsElements(descriptions, "Grazie.RuleEngine.En.Grammar.ARTICLE_FORM", "Grazie.RuleEngine.En.Punctuation.SUBORDINATION_COMMA")
   }
 
   fun `test tooltip and description texts in inspection`() {
     val inspection = GrazieInspection()
     myFixture.enableInspections(inspection, GrazieInspection.Grammar())
-    myFixture.configureByText("a.txt", "I have an new apple here.")
+    myFixture.configureByText("a.txt", "Hello there! You are best person!")
     val highlightings = myFixture.doHighlighting().filter { it.inspectionToolId == inspection.id }
     val info = assertOneElement(highlightings)
     assertEquals(TextProblemSeverities.GRAMMAR_ERROR_ATTRIBUTES, info.type.attributesKey)
-    val message = "Use 'a' instead of 'an' if the following word doesn't start with a vowel sound, e.g. 'a sentence', 'a university'."
+    val message = "A determiner may be missing."
     assertEquals(message, info.description)
     assertTrue(info.toolTip, info.toolTip!!.matches(Regex(".*" + Regex.escape(message) + ".*Powered by LanguageTool.*")))
   }
 
   fun `test tooltip and description texts in commit annotator`() {
-    configureCommit(myFixture, "I have an new apple here.")
-    val info = assertOneElement(myFixture.doHighlighting().filter { it.description.contains("vowel") })
-    val message = "Use 'a' instead of 'an' if the following word doesn't start with a vowel sound, e.g. 'a sentence', 'a university'."
+    configureCommit(myFixture, "Hello there! You are best person!")
+    val info = assertOneElement(myFixture.doHighlighting().filter { it.description.contains("determiner") })
+    val message = "A determiner may be missing."
     assertEquals(message, info.description)
     assertTrue(info.toolTip, info.toolTip!!.matches(Regex(".*" + Regex.escape(message) + ".*Powered by LanguageTool.*")))
   }

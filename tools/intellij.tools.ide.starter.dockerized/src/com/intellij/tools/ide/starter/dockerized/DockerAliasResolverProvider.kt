@@ -1,0 +1,66 @@
+package com.intellij.tools.ide.starter.dockerized
+
+import java.net.InetAddress
+import java.net.spi.InetAddressResolver
+import java.net.spi.InetAddressResolverProvider
+import java.util.stream.Stream
+
+/**
+ * Makes the docker network aliases `backendAlias` / `frontendAlias` resolvable from the host test JVM.
+ *
+ * Motivation:
+ * Dockerized remote-dev tests run two IDE containers (backend = `serverMode`, frontend = `thinClient` or `ijLight`)
+ * on a shared docker network and drive them over JMX. JMX-over-RMI is a two-hop protocol:
+ *
+ *   1. Client connects to the RMI registry at `<host>:<registryPort>` (taken from the JMX URL).
+ *   2. Registry returns a stub that contains *another* `host:port` — taken from the server JVM's
+ *      `-Djava.rmi.server.hostname` flag at export time. Client opens a second TCP connection
+ *      there to actually invoke JMX methods.
+ *
+ * To make step 2 succeed from the frontend container, [DockerIDEProcess] configures the backend
+ * with `-Djava.rmi.server.hostname=backendAlias` (its docker network alias) instead of `0.0.0.0`. That
+ * string is baked into the stub for every client — including the host test JVM, which also talks
+ * to the backend directly (see `IDEBackendHandler` / `LocalDriverRunner`). The host cannot resolve
+ * `backendAlias` via system DNS, so without help, step 2 fails there with `UnknownHostException`.
+ *
+ * This provider plugs into the JDK 18+ resolver SPI ([InetAddressResolverProvider], JEP 418) and
+ * intercepts only `backendAlias` and `frontendAlias`, pointing both at the loopback address. Everything else
+ * is delegated back to the builtin resolver via `Configuration.builtinResolver()`, so regular DNS
+ * for the test JVM (artifact mirrors, telemetry, arbitrary hosts) continues to work. This is the
+ * reason we use the resolver SPI instead of `-Djdk.net.hosts.file`, which would replace the system
+ * resolver entirely and fail every unlisted name.
+ *
+ * [IdeContainer] publishes each RMI port on the host loopback address with the same port number.
+ * The host test JVM can therefore use the port from the RMI stub.
+ *
+ *     test JVM → connect backendAlias:<rmiPort>
+ *             → resolver (this class) → 127.0.0.1
+ *             → docker port forwarding (1:1) → backend container, 0.0.0.0:<rmiPort> listener
+ *
+ * The JDK loads this provider with `ServiceLoader` in every JVM that has this jar on its classpath.
+ * So the resolver reads no Starter configuration: a DNS lookup must not start the Starter DI.
+ * It answers only for the two aliases, and their names are not names of real hosts.
+ */
+class DockerAliasResolverProvider : InetAddressResolverProvider() {
+  companion object {
+    internal const val backendAlias = "ide-starter-backend"
+    internal const val frontendAlias = "ide-starter-frontend"
+  }
+  override fun name(): String = "ide-starter-docker-aliases"
+
+  override fun get(configuration: Configuration): InetAddressResolver {
+    val builtin = configuration.builtinResolver()
+    val loopback = InetAddress.getByName(IdeContainer.hostLoopbackAddress)
+    val aliases = mapOf(
+      backendAlias to loopback,
+      frontendAlias to loopback,
+    )
+    return object : InetAddressResolver {
+      override fun lookupByName(host: String, lookupPolicy: InetAddressResolver.LookupPolicy): Stream<InetAddress> =
+        aliases[host]?.let { Stream.of(it) } ?: builtin.lookupByName(host, lookupPolicy)
+
+      override fun lookupByAddress(addr: ByteArray): String =
+        builtin.lookupByAddress(addr)
+    }
+  }
+}

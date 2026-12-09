@@ -21,6 +21,7 @@ import io.opentelemetry.context.Context
 import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildLifetime
+import org.jetbrains.intellij.build.BuildOptions
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -37,11 +38,13 @@ import org.jetbrains.intellij.build.impl.SUPPORTED_DISTRIBUTIONS
 import org.jetbrains.intellij.build.impl.buildDistributions
 import org.jetbrains.intellij.build.impl.createBuildContext
 import org.jetbrains.intellij.build.impl.createCompilationContext
+import org.jetbrains.intellij.build.impl.createJarCacheManager
 import org.jetbrains.intellij.build.impl.getOsAndArchSpecificDistDirectory
 import org.jetbrains.intellij.build.impl.sharedLazy
 import org.jetbrains.intellij.build.impl.logging.BuildMessagesImpl
 import org.jetbrains.intellij.build.impl.toArchivedIfNeeded
 import org.jetbrains.intellij.build.impl.toBazelIfNeeded
+import org.jetbrains.intellij.build.jarCache.JarCacheManager
 import org.jetbrains.intellij.build.telemetry.JaegerJsonSpanExporterManager
 import org.jetbrains.intellij.build.telemetry.TraceManager
 import org.jetbrains.intellij.build.telemetry.TraceManager.spanBuilder
@@ -79,7 +82,7 @@ private class SuitePhase(@JvmField val name: String, @JvmField val startNanos: L
  * The recorder does not read the tracer, so the summary is in the log of every run, and a run with the trace off still
  * names its long pole.
  */
-private class SuitePhaseRecorder {
+private class SuitePhaseRecorder(private val onPhaseEnd: () -> Unit) {
   private val suiteStartNanos = System.nanoTime()
   private val phases = ConcurrentLinkedQueue<SuitePhase>()
 
@@ -90,6 +93,7 @@ private class SuitePhaseRecorder {
     }
     finally {
       phases.add(SuitePhase(name = name, startNanos = startNanos, endNanos = System.nanoTime()))
+      onPhaseEnd()
     }
   }
 
@@ -181,6 +185,11 @@ data class PackagingSuiteContext(
   @JvmField val tempDir: Path,
   @JvmField val compilationContext: CompilationContext,
   @JvmField val lifetime: BuildLifetime,
+  /**
+   * The one jar cache manager of every target. The targets share its touch tracker and its cleanup candidates.
+   * It is `null` when the suite packs by plan only, see [PackagingSuiteSpec.planOnlyPackaging]: such a suite writes no jar.
+   */
+  @JvmField val jarCacheManager: JarCacheManager? = createJarCacheManager(compilationContext),
 ) {
   val project: JpsProject
     get() = compilationContext.project
@@ -286,6 +295,14 @@ data class PackagingSuiteSpec(
   @JvmField val validations: List<PackagingSuiteValidationSpec> = emptyList(),
   @JvmField val targetValidations: List<PackagingTargetValidationSpec> = emptyList(),
   @JvmField val taskScheduling: PackagingSuiteTaskScheduling = PackagingSuiteTaskScheduling.LAZY_BY_FACTORY,
+  /**
+   * Whether each target packs by plan only, see [org.jetbrains.intellij.build.BuildOptions.planOnlyPackaging]. The targets
+   * then write no jar, and the suite uses no jar cache. The system property `intellij.build.test.packaging.plan.only`
+   * overrides the value, see [resolvePackagingSuitePlanOnly].
+   *
+   * Turn it on only when no check of the suite reads the bytes of a packed jar.
+   */
+  @JvmField val planOnlyPackaging: Boolean = false,
 )
 
 @Internal
@@ -296,6 +313,7 @@ data class PackagingSuiteTraceSettings(
 
 private const val PACKAGING_SUITE_TELEMETRY_ENABLED_PROPERTY = "intellij.build.test.packaging.telemetry.enabled"
 private const val PACKAGING_SUITE_TRACE_FILE_PROPERTY = "intellij.build.test.packaging.trace.file"
+private const val PACKAGING_SUITE_PLAN_ONLY_PROPERTY = "intellij.build.test.packaging.plan.only"
 private val packagingSuiteNoopTracer = TracerProvider.noop().get("packaging-suite")
 
 @Internal
@@ -307,8 +325,10 @@ class PackagingSuiteFixture private constructor(
   private val tempDir: Path,
   private val telemetry: PackagingSuiteTelemetry?,
   private val phases: SuitePhaseRecorder,
+  private val diskUsage: PackagingSuiteDiskUsage,
   private val tracerOverride: AutoCloseable?,
   private val suiteContextDeferred: PackagingTaskHandle<PackagingSuiteContext>,
+  private val jarCacheCleanup: PackagingTaskHandle<Unit>?,
   private val validationTasks: List<ValidationTask>,
   private val packagingTasks: List<PackagingTask>,
   private val pluginCheckTasks: List<PluginCheckTask>,
@@ -359,26 +379,50 @@ class PackagingSuiteFixture private constructor(
 
     private fun createSharedFixture(spec: PackagingSuiteSpec, tasks: TaskScope, supervisor: Thread): PackagingSuiteFixture {
       val traceSettings = resolvePackagingSuiteTraceSettings(spec)
+      val planOnlyPackaging = resolvePackagingSuitePlanOnly(spec)
+      println("Packaging suite '${spec.name}' packs by plan only: $planOnlyPackaging")
       val telemetry = createSuiteTelemetry(spec = spec, traceSettings = traceSettings)
       val tracerOverride = traceSettings.takeUnless { it.enabled }?.let { TraceManager.pushTracer(packagingSuiteNoopTracer) }
-      val phases = SuitePhaseRecorder()
 
       val diagnostics = PackagingSuiteHangDiagnostics()
       val scope = PackagingTasks(tasks, diagnostics)
       // the module output caches of the shared compilation context live as long as the fixture
       val lifetime = BuildLifetime()
       var tempDirForCleanup: Path? = null
+      var diskUsageForCleanup: PackagingSuiteDiskUsage? = null
       try {
         val tempDir = Files.createTempDirectory("${spec.name}-packaging-suite-").also { tempDirForCleanup = it }
+        val sharedOptions = createBuildOptionsForTest(homeDir = spec.homePath, outDir = tempDir)
+        val diskUsage = PackagingSuiteDiskUsage(tempDir = tempDir, jarCacheDir = sharedOptions.jarCacheDir).also { diskUsageForCleanup = it }
+        val phases = SuitePhaseRecorder(onPhaseEnd = diskUsage::sample)
         val suiteContextDeferred = scope.task(name = "create compilation context") {
           withTelemetrySpan(telemetry = telemetry, phases = phases, name = "create shared compilation context") {
             run {
+              val compilationContext = createSharedCompilationContext(
+                projectHome = spec.homePath,
+                tempDir = tempDir,
+                options = sharedOptions,
+                lifetime = lifetime,
+              )
               PackagingSuiteContext(
                 projectHome = spec.homePath,
                 tempDir = tempDir,
                 lifetime = lifetime,
-                compilationContext = createSharedCompilationContext(projectHome = spec.homePath, tempDir = tempDir, lifetime = lifetime),
+                compilationContext = compilationContext,
+                jarCacheManager = if (planOnlyPackaging) null else createJarCacheManager(compilationContext),
               )
+            }
+          }
+        }
+        // One cleanup for the suite, beside the packaging. The cache locks each entry, so the cleanup and the packaging
+        // can run at once. A suite that packs by plan only uses no jar cache.
+        val jarCacheCleanup = if (planOnlyPackaging) {
+          null
+        }
+        else {
+          scope.task(name = "clean up jar cache", startImmediately = true) {
+            withTelemetrySpan(telemetry = telemetry, phases = phases, name = "clean up jar cache") {
+              checkNotNull(suiteContextDeferred.await().jarCacheManager).cleanup()
             }
           }
         }
@@ -416,6 +460,8 @@ class PackagingSuiteFixture private constructor(
           validationTasks = validationTasks,
           telemetry = telemetry,
           phases = phases,
+          diskUsage = diskUsage,
+          planOnlyPackaging = planOnlyPackaging,
           waitForScheduledStart = optimizedFullSuiteScheduling,
         )
         val pluginCheckTasks = createPluginCheckTasks(scope = scope, packagingTasks = packagingTasks, telemetry = telemetry, phases = phases)
@@ -445,8 +491,10 @@ class PackagingSuiteFixture private constructor(
           tempDir = tempDir,
           telemetry = telemetry,
           phases = phases,
+          diskUsage = diskUsage,
           tracerOverride = tracerOverride,
           suiteContextDeferred = suiteContextDeferred,
+          jarCacheCleanup = jarCacheCleanup,
           validationTasks = validationTasks,
           packagingTasks = packagingTasks,
           pluginCheckTasks = pluginCheckTasks,
@@ -459,6 +507,7 @@ class PackagingSuiteFixture private constructor(
         runCatching { tracerOverride?.close() }
         telemetry?.rootSpan?.end()
         runCatching { TraceManager.flush() }
+        runCatching { diskUsageForCleanup?.close() }
         tempDirForCleanup?.also(NioFiles::deleteRecursively)
         throw t
       }
@@ -600,6 +649,17 @@ class PackagingSuiteFixture private constructor(
       }
     }
     try {
+      // The cleanup is best-effort, so its failure fails no test. The fixture waits for it, because an interrupt would
+      // stop the scan in the middle.
+      val jarCacheCleanup = jarCacheCleanup
+      if (jarCacheCleanup != null) {
+        clean {
+          awaitTask("jar cache cleanup") {
+            val cleanupFailure = runCatching { jarCacheCleanup.await() }.exceptionOrNull()
+            if (cleanupFailure is InterruptedException) throw cleanupFailure
+          }
+        }
+      }
       supervisor.interrupt()
       clean { awaitTask("termination of the fixture") { awaitThreadTermination(supervisor) } }
       clean { lifetime.close() }
@@ -615,6 +675,9 @@ class PackagingSuiteFixture private constructor(
       // The summary names the phase that ended last, which is the one that bounds the suite. It is the first thing
       // to read after a slow run, and it needs no trace file.
       clean { print(phases.summary(spec.name)) }
+      // The disk usage is measured after the jar cache cleanup ends and before the temp dir is deleted.
+      clean { diskUsage.close() }
+      clean { print(diskUsage.summary(spec.name)) }
       clean { tracerOverride?.close() }
       clean { NioFiles.deleteRecursively(tempDir) }
       failure?.let { throw it }
@@ -723,6 +786,8 @@ private fun createPackagingTasks(
   validationTasks: List<ValidationTask>,
   telemetry: PackagingSuiteTelemetry?,
   phases: SuitePhaseRecorder,
+  diskUsage: PackagingSuiteDiskUsage,
+  planOnlyPackaging: Boolean,
   waitForScheduledStart: Boolean,
 ): List<PackagingTask> {
   val blockingTasks = validationTasks.filter { it.spec.isBlocking }
@@ -753,12 +818,14 @@ private fun createPackagingTasks(
                 run {
                   val context = createDerivedBuildContext(
                     sharedCompilationContext = suiteContext.compilationContext,
+                    jarCacheManager = suiteContext.jarCacheManager,
                     lifetime = suiteContext.lifetime,
                     target = target,
                     projectHome = spec.homePath,
                     buildOutputRoot = suiteContext.tempDir.resolve(target.id),
+                    planOnlyPackaging = planOnlyPackaging,
                   )
-                  computePackageResult(context = context, layoutDeferred = layoutDeferred)
+                  computePackageResult(context = context, targetId = target.id, layoutDeferred = layoutDeferred, diskUsage = diskUsage)
                 }
               }
             }
@@ -1018,29 +1085,37 @@ private fun ensureTargetValidationsReferenceExistingTargets(spec: PackagingSuite
   }
 }
 
-private fun createSharedCompilationContext(projectHome: Path, tempDir: Path, lifetime: BuildLifetime): CompilationContext {
+private fun createSharedCompilationContext(projectHome: Path, tempDir: Path, options: BuildOptions, lifetime: BuildLifetime): CompilationContext {
   return createCompilationContext(
     projectHome = projectHome,
     buildOutputRootEvaluator = { tempDir },
-    options = createBuildOptionsForTest(homeDir = projectHome, outDir = tempDir),
+    options = options,
     setupTracer = false,
   ).toBazelIfNeeded(lifetime).toArchivedIfNeeded(lifetime)
 }
 
-private fun createPackagingBuildOptions(projectHome: Path, buildOutputRoot: Path) =
-  createBuildOptionsForTest(homeDir = projectHome, outDir = buildOutputRoot).also {
+private fun createPackagingBuildOptions(projectHome: Path, buildOutputRoot: Path, planOnlyPackaging: Boolean): BuildOptions {
+  return createBuildOptionsForTest(homeDir = projectHome, outDir = buildOutputRoot).also {
     customizeBuildOptionsForPackagingContentTest(it)
+    it.planOnlyPackaging = planOnlyPackaging
   }
+}
 
+/**
+ * Without [jarCacheManager], the context gets a manager of its own. A context that packs by plan only gets one that
+ * caches nothing, see [createJarCacheManager].
+ */
 private fun createDerivedBuildContext(
   sharedCompilationContext: CompilationContext,
+  jarCacheManager: JarCacheManager?,
   lifetime: BuildLifetime,
   target: PackagingTargetSpec,
   projectHome: Path,
   buildOutputRoot: Path,
+  planOnlyPackaging: Boolean,
 ): BuildContext {
   val productProperties = target.createProductProperties(projectHome).also { it.buildDocAuthoringAssets = false }
-  val options = createPackagingBuildOptions(projectHome = projectHome, buildOutputRoot = buildOutputRoot)
+  val options = createPackagingBuildOptions(projectHome = projectHome, buildOutputRoot = buildOutputRoot, planOnlyPackaging = planOnlyPackaging)
   val logDir = buildOutputRoot.resolve("log").createDirectories()
   val tempDir = buildOutputRoot.resolve("temp").createDirectories()
   val paths = BuildPaths(
@@ -1058,16 +1133,24 @@ private fun createDerivedBuildContext(
     productProperties = productProperties,
     proprietaryBuildTools = target.buildTools,
     lifetime = lifetime,
+    jarCacheManager = jarCacheManager,
   )
 }
 
-private fun computePackageResult(context: BuildContext, layoutDeferred: TaskSignal<PackagedLayout>): PackageResult {
+private fun computePackageResult(
+  context: BuildContext,
+  targetId: String,
+  layoutDeferred: TaskSignal<PackagedLayout>,
+  diskUsage: PackagingSuiteDiskUsage,
+): PackageResult {
   return doRunTestBuild(
     context = context,
     closeLifetime = false,
     writeTelemetry = false,
     checkIntegrityOfEmbeddedFrontend = false,
     checkThatBundledPluginInFrontendArePresent = false,
+    // The suite cleans the jar cache once, see `PackagingSuiteFixture`.
+    cleanupJarCache = false,
     traceSpanName = context.productProperties.baseFileName,
     build = { buildContext ->
       val distributionState = spanBuilder("compute distribution state").use { buildContext.distributionState() }
@@ -1075,6 +1158,8 @@ private fun computePackageResult(context: BuildContext, layoutDeferred: TaskSign
       val projectedContentReport = requireNotNull(buildDistributions(buildContext)) {
         "The build of ${buildContext.productProperties.baseFileName} skipped the product distributions, so there is no content to check"
       }
+      // `doRunTestBuild` deletes the build output when the build ends, so the size is measured here.
+      diskUsage.recordTarget(id = targetId, dir = buildContext.paths.buildOutputDir)
       PackageResult(
         content = ParsedContentReport(
           platform = projectedContentReport.platform,
@@ -1113,6 +1198,12 @@ private fun findGeneratedRuntimeModuleRepository(context: BuildContext): Path? {
     return osSpecificFile
   }
   return null
+}
+
+/** [PackagingSuiteSpec.planOnlyPackaging], unless the system property `intellij.build.test.packaging.plan.only` sets a value. */
+@Internal
+fun resolvePackagingSuitePlanOnly(spec: PackagingSuiteSpec): Boolean {
+  return System.getProperty(PACKAGING_SUITE_PLAN_ONLY_PROPERTY)?.takeIf { it.isNotBlank() }?.toBooleanStrict() ?: spec.planOnlyPackaging
 }
 
 @Internal

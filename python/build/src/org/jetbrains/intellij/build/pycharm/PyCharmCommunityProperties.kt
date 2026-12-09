@@ -7,7 +7,6 @@ import kotlinx.collections.immutable.plus
 import org.jetbrains.intellij.build.ApplicationInfoProperties
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.FileAssociation
-import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.LinuxDistributionCustomizer
 import org.jetbrains.intellij.build.MacDistributionCustomizer
 import org.jetbrains.intellij.build.WindowsDistributionCustomizer
@@ -18,6 +17,7 @@ import org.jetbrains.intellij.build.productLayout.CommunityModuleSets
 import org.jetbrains.intellij.build.productLayout.CommunityProductFragments
 import org.jetbrains.intellij.build.productLayout.ProductModulesContentSpec
 import org.jetbrains.intellij.build.productLayout.productModules
+import org.jetbrains.intellij.build.python.PythonCommunityPluginModules
 import org.jetbrains.intellij.build.windowsCustomizer
 import java.nio.file.Files
 import java.nio.file.Path
@@ -42,10 +42,11 @@ class PyCharmCommunityProperties(private val communityHome: Path) : PyCharmPrope
     )
     productLayout.bundledPluginModules +=
       sequenceOf(
-        "intellij.python.community.plugin", // Python language
+        PythonCommunityPluginModules.BASIC_PLUGIN_MAIN_MODULE_NAME, // the Python parser and the AST-only PSI; PythonCore depends on it
+        PythonCommunityPluginModules.MAIN_MODULE_NAME, // Python language
         "intellij.pycharm.community.customization", // Convert Intellij to PyCharm
         "intellij.pycharm.community.customization.shared",
-        "intellij.vcs.github",
+        "intellij.vcs.github.plugin",
         "intellij.vcs.gitlab") +
       Files.readAllLines(communityHome.resolve("python/build/plugin-list.txt"))
 
@@ -62,6 +63,7 @@ class PyCharmCommunityProperties(private val communityHome: Path) : PyCharmPrope
     // Module capability aliases
     alias("com.intellij.modules.pycharm.community")
     alias("com.intellij.modules.python-core-capable")
+    alias("com.intellij.modules.python-classic-capable")
     alias("com.intellij.platform.ide.provisioner")
 
     // Content modules
@@ -108,10 +110,6 @@ class PyCharmCommunityProperties(private val communityHome: Path) : PyCharmPrope
     fullName { "PyCharm Open Source" }
     installDirNameHandler { "PyCharm OSS" }
 
-    copyAdditionalFiles { targetDir, _, context ->
-      PyCharmBuildUtils.copySkeletons(context, targetDir, "skeletons-win*.zip")
-    }
-
     uninstallFeedbackUrl { appInfo ->
       "https://www.jetbrains.com/pycharm/uninstall/?version=${appInfo.productCode}-${appInfo.majorVersion}.${appInfo.minorVersion}"
     }
@@ -126,11 +124,6 @@ class PyCharmCommunityProperties(private val communityHome: Path) : PyCharmPrope
     }
 
     override fun getRootDirectoryName(appInfo: ApplicationInfoProperties, buildNumber: String): String = "PyCharm OSS.app"
-
-    override fun copyAdditionalFiles(context: BuildContext, targetDir: Path, arch: JvmArchitecture) {
-      super.copyAdditionalFiles(context, targetDir, arch)
-      PyCharmBuildUtils.copySkeletons(context, targetDir, "skeletons-mac*.zip")
-    }
 
     override fun getCustomIdeaProperties(appInfo: ApplicationInfoProperties): Map<String, String> = mapOf(
       "ide.mac.useNativeClipboard" to "false"

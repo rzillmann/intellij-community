@@ -14,6 +14,7 @@ import com.intellij.openapi.updateSettings.impl.PluginUpdateSource
 import com.intellij.openapi.util.text.HtmlChunk
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import org.jetbrains.annotations.Nls
 
 internal interface UnifiedPluginLocalDataProvider {
   suspend fun loadInventory(): UnifiedPluginInventory
@@ -47,6 +48,8 @@ internal data class UnifiedPluginLocalSnapshot(
   val installedItems: List<PluginItemState>,
   val bundledItems: List<PluginItemState>,
   val listModelData: PluginListModelData,
+  /** Implementation-detail plugins by their Installed or Bundled section. Only the `/built-in` filter shows them. */
+  val implementationDetailItems: Map<PluginSectionId, List<PluginItemState>> = emptyMap(),
 )
 
 internal data class PluginListModelData(
@@ -54,6 +57,7 @@ internal data class PluginListModelData(
   val errors: Map<PluginId, List<HtmlChunk>>,
   val installationStates: Map<PluginId, PluginInstallationState>,
   val updateSources: Map<PluginId, PluginUpdateSource> = emptyMap(),
+  val expectedExplanations: Map<PluginId, List<@Nls String>> = emptyMap(),
 ) {
   companion object {
     val EMPTY: PluginListModelData = PluginListModelData(emptyMap(), emptyMap(), emptyMap(), emptyMap())
@@ -77,11 +81,10 @@ internal class DefaultUnifiedPluginLocalDataProvider(
       return buildDegradedLocalSnapshot(inventory, updates, contentRevision)
     }
     return coroutineScope {
-      val plugins = inventory.installedPlugins + inventory.bundledPlugins
-      val models = plugins.map(UnifiedPluginInventoryItem::model)
+      val models = inventory.allPlugins.map(UnifiedPluginInventoryItem::model)
       val pluginIds = models.map(PluginUiModel::pluginId)
       val enabledStates = async { host.getPluginEnabledStates(models) }
-      val errors = async { MyPluginModel.getErrors(pluginManager.loadErrors(host.sessionId)) }
+      val problems = async { pluginManager.loadErrors(host.sessionId) }
       val installationStates = async { pluginManager.getInstallationStates() }
       val updateSources = async { pluginManager.getPendingPluginUpdateSourcesSync(host.sessionId, pluginIds) }
       val restrictions = async {
@@ -93,7 +96,8 @@ internal class DefaultUnifiedPluginLocalDataProvider(
         updates = updates,
         contentRevision = contentRevision,
         enabledStates = enabledStates.await(),
-        errors = errors.await(),
+        errors = MyPluginModel.getErrors(problems.await()),
+        expectedExplanations = MyPluginModel.getExpectedExplanations(problems.await()),
         installationStates = installationStates.await(),
         updateSources = updateSources.await(),
         restrictions = resolvedRestrictions,
@@ -110,7 +114,7 @@ internal fun buildDegradedLocalSnapshot(
   updates: PluginUpdatesEvent?,
   contentRevision: Long,
 ): UnifiedPluginLocalSnapshot {
-  val models = (inventory.installedPlugins + inventory.bundledPlugins).map(UnifiedPluginInventoryItem::model)
+  val models = inventory.allPlugins.map(UnifiedPluginInventoryItem::model)
   return buildLocalSnapshot(
     inventory = inventory,
     updates = updates,
@@ -134,8 +138,9 @@ internal fun buildLocalSnapshot(
   updateSources: Map<PluginId, PluginUpdateSource> = emptyMap(),
   restrictions: Map<PluginId, Boolean>,
   tags: Map<PluginId, List<String>> = emptyMap(),
+  expectedExplanations: Map<PluginId, List<@Nls String>> = emptyMap(),
 ): UnifiedPluginLocalSnapshot {
-  val allPlugins = inventory.installedPlugins + inventory.bundledPlugins
+  val allPlugins = inventory.allPlugins
   val updatesById = updates?.all.orEmpty().associateBy(PluginUiModel::pluginId)
   val installedModels = allPlugins.associate { plugin -> plugin.model.pluginId to plugin.model }
   val effectiveStates = allPlugins.associate { plugin ->
@@ -150,6 +155,7 @@ internal fun buildLocalSnapshot(
       installedPlugin = model,
       installationState = effectiveStates.getValue(pluginId),
       errors = errors[pluginId].orEmpty().toList(),
+      expectedExplanations = expectedExplanations[pluginId].orEmpty().toList(),
       updateDescriptor = updatesById[pluginId],
       enabled = checkNotNull(enabledStates[pluginId]) { "Missing enabled state for $pluginId" },
       restrictedByProduct = restrictions[pluginId] == true,
@@ -175,9 +181,13 @@ internal fun buildLocalSnapshot(
   return UnifiedPluginLocalSnapshot(
     installedItems = itemsWithErrorsFirst(inventory.installedPlugins),
     bundledItems = itemsWithErrorsFirst(inventory.bundledPlugins),
+    implementationDetailItems = inventory.implementationDetailPlugins
+      .groupBy { plugin -> if (plugin.bundledOn == null) PluginSectionId.Installed else PluginSectionId.Bundled }
+      .mapValues { (_, plugins) -> itemsWithErrorsFirst(plugins) },
     listModelData = PluginListModelData(
       installedModels = installedModels,
       errors = errors.filterKeys(installedModels::containsKey),
+      expectedExplanations = expectedExplanations.filterKeys(installedModels::containsKey),
       installationStates = effectiveStates,
       updateSources = updateSources.filterKeys(installedModels::containsKey),
     ),

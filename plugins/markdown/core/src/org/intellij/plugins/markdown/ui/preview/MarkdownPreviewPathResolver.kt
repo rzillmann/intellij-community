@@ -5,9 +5,12 @@ import com.intellij.ide.vfs.virtualFile
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.testFramework.LightVirtualFile
+import com.intellij.util.PathUtil
 import com.intellij.util.io.URLUtil
 import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
+import org.intellij.plugins.markdown.lang.references.ReferenceUtil
 import org.intellij.plugins.markdown.service.VirtualFileAccessor
 import org.jetbrains.annotations.ApiStatus
 import java.net.URI
@@ -61,7 +64,7 @@ object MarkdownPreviewPathResolver {
     rawSource: String,
     allowOutsideProjectRoot: Boolean = false,
   ): Resolution {
-    val file = find(document, projectRoot, rawSource) ?: return Resolution.NotFound
+    val file = sourceCandidates(rawSource).firstNotNullOfOrNull { find(document, projectRoot, it) } ?: return Resolution.NotFound
     if (!file.isValid || file.isDirectory) {
       return Resolution.NotFound
     }
@@ -79,9 +82,15 @@ object MarkdownPreviewPathResolver {
     if (rawSource.isEmpty() || isBrowserOwned(rawSource)) {
       return emptySet()
     }
-    val trimmed = trimQueryAndFragment(rawSource)
-    val path = if (trimmed.startsWith("file:", ignoreCase = true)) runCatching { URI(trimmed).path }.getOrNull() else decode(trimmed)
-    return path.orEmpty().split('/').filterTo(LinkedHashSet()) { it.isNotEmpty() && it != "." && it != ".." }
+    return sourceCandidates(rawSource).flatMapTo(LinkedHashSet()) { source ->
+      val trimmed = trimQueryAndFragment(source)
+      val path = if (trimmed.startsWith("file:", ignoreCase = true)) runCatching { URI(trimmed).path }.getOrNull() else decode(trimmed)
+      path.orEmpty().split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+    }
+  }
+
+  private fun sourceCandidates(rawSource: String): List<String> {
+    return listOf(ReferenceUtil.removeBackslashEscapes(rawSource), rawSource).distinct()
   }
 
   private suspend fun find(document: VirtualFile?, projectRoot: VirtualFile?, rawSource: String): VirtualFile? {
@@ -102,8 +111,17 @@ object MarkdownPreviewPathResolver {
       return projectRoot?.findFileByRelativePath(path) ?: findByAbsolutePath(path)
     }
     // The project root is a fallback for a path that names the project, not the document.
-    return document?.parent?.findFileByRelativePath(path)
+    return document?.directory()?.findFileByRelativePath(path)
            ?: projectRoot?.findFileByRelativePath(path)
+  }
+
+  /**
+   * In a diff view, [path] in [LightVirtualFile] matches the path of the actual changed file
+   */
+  private fun VirtualFile.directory(): VirtualFile? {
+    if (parent != null) return parent
+    if (this !is LightVirtualFile) return null
+    return findByAbsolutePath(PathUtil.getParentPath(path))?.takeIf { it.isDirectory }
   }
 
   /** A Remote Development frontend holds no local file, so it asks the backend. See IJPL-253826. */

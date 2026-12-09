@@ -6,4 +6,5 @@ class TestClass{
         const val CONST = "abc"
     }
 }
-// IGNORE_K2
+
+// FUS_QUICKFIX_NAME: com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteFix

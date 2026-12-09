@@ -5,9 +5,7 @@ import com.intellij.ide.rpc.ThrottledAccumulatedItems
 import com.intellij.ide.rpc.ThrottledItems
 import com.intellij.ide.rpc.ThrottledOneItem
 import com.intellij.platform.searchEverywhere.SeItemData
-import com.intellij.platform.searchEverywhere.SeItemDataKeys
 import com.intellij.platform.searchEverywhere.SeResultAddedEvent
-import com.intellij.platform.searchEverywhere.SeResultEndEvent
 import com.intellij.platform.searchEverywhere.SeResultEvent
 import com.intellij.platform.searchEverywhere.SeResultReplacedEvent
 import com.intellij.platform.searchEverywhere.frontend.SeSearchStatePublisher
@@ -32,22 +30,17 @@ class SeResultListModel(private val searchStatePublisher: SeSearchStatePublisher
 
   val pendingReplacementElementUuids: MutableSet<String> = mutableSetOf()
 
-  var isValidAndHasOnlySemantic: Boolean = false
-    private set
-
   fun reset() {
     SeLog.log(SeLog.THROTTLING) { "Will reset result list model" }
     freezer.reset()
     _isValidState.value = true
     pendingReplacementElementUuids.clear()
     removeAllElements()
-    isValidAndHasOnlySemantic = false
   }
 
   fun invalidate() {
     SeLog.log(SeLog.THROTTLING) { "Will invalidate result list model" }
     _isValidState.value = false
-    isValidAndHasOnlySemantic = false
     freezer.reset()
   }
 
@@ -61,6 +54,9 @@ class SeResultListModel(private val searchStatePublisher: SeSearchStatePublisher
     var shouldFreezeImmediately = false
 
     if (!isValid) {
+      // A valid empty list sets shouldLoadMore to false, and the tab stops the load of the results.
+      if (!throttledEvent.hasResultsUpdates()) return
+
       reset()
 
       // For non-all tab right after receiving first accumulated items
@@ -81,13 +77,13 @@ class SeResultListModel(private val searchStatePublisher: SeSearchStatePublisher
       // The list is valid and has rows, so each item must be sorted with the rows that are already in the list.
       throttledEvent is ThrottledOneItem<SeResultEvent> || !wasEmpty -> {
         throttledEvent.items.forEach {
-          resultListAdapter.handleEvent(searchContext, it, isZeroOffset, onAdd, onRemove)
+          resultListAdapter.handleEvent(searchContext.searchPattern, it, isZeroOffset, onAdd, onRemove)
         }
       }
       else -> {
         val accumulatedList = SeResultListCollection(pendingReplacementElementUuids)
         throttledEvent.items.forEach {
-          accumulatedList.handleEvent(searchContext, it, isZeroOffset)
+          accumulatedList.handleEvent(searchContext.searchPattern, it, isZeroOffset)
         }
 
         addAll(accumulatedList.list)
@@ -109,10 +105,6 @@ class SeResultListModel(private val searchStatePublisher: SeSearchStatePublisher
     if (shouldFreezeImmediately) {
       freezer.enable()
       freezer.freezeIfEnabled(size)
-    }
-
-    if (!throttledEvent.isEndEvent()) { // isValidAndHasOnlySemantic does not change if it is an end event
-      isValidAndHasOnlySemantic = (isValidAndHasOnlySemantic || (wasEmpty && !isEmpty)) && throttledEvent.allItemsAreSemantic()
     }
   }
 
@@ -143,27 +135,9 @@ class SeResultListModel(private val searchStatePublisher: SeSearchStatePublisher
   }
 }
 
-private fun <T : SeResultEvent> ThrottledItems<T>.allItemsAreSemantic(): Boolean =
+/** Returns true when the event adds or replaces an item. An end event and a skipped event add no row. */
+internal fun ThrottledItems<SeResultEvent>.hasResultsUpdates(): Boolean =
   when (this) {
-    is ThrottledAccumulatedItems<T> -> items.all { it.isSemantic() }
-    is ThrottledOneItem<T> -> item.isSemantic()
+    is ThrottledOneItem<SeResultEvent> -> item is SeResultAddedEvent || item is SeResultReplacedEvent
+    is ThrottledAccumulatedItems<SeResultEvent> -> items.any { it is SeResultAddedEvent || it is SeResultReplacedEvent }
   }
-
-private fun <T : SeResultEvent> ThrottledItems<T>.isEndEvent(): Boolean =
-  when (this) {
-    is ThrottledAccumulatedItems<T> -> items.size == 1 && items[0] is SeResultEndEvent
-    is ThrottledOneItem<T> -> item is SeResultEndEvent
-  }
-
-private fun SeResultEvent.isSemantic(): Boolean {
-  val itemData = when (this) {
-    is SeResultAddedEvent -> {
-      itemData
-    }
-    is SeResultReplacedEvent -> {
-      newItemData
-    }
-    else -> null
-  }
-  return itemData?.additionalInfo[SeItemDataKeys.IS_SEMANTIC].toBoolean()
-}

@@ -13,15 +13,15 @@ import org.jetbrains.annotations.ApiStatus.Internal
 import org.jetbrains.annotations.ApiStatus.Obsolete
 import org.jetbrains.intellij.build.BuildContext
 import org.jetbrains.intellij.build.BuildOptions
+import org.jetbrains.intellij.build.CompatibleBuildRange
 import org.jetbrains.intellij.build.CustomAssetDescriptor
 import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.LazySource
 import org.jetbrains.intellij.build.OsFamily
 import org.jetbrains.intellij.build.PluginBundlingRestrictions
-import org.jetbrains.intellij.build.CompatibleBuildRange
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetOwner
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSource
-import org.jetbrains.intellij.build.dev.DevPluginLayoutAssetSpec
+import org.jetbrains.intellij.build.dev.LayoutAssetOwner
+import org.jetbrains.intellij.build.dev.LayoutAssetSource
+import org.jetbrains.intellij.build.dev.LayoutAssetSpec
 import org.jetbrains.intellij.build.impl.BuildUtils.checkedReplace
 import java.nio.file.Path
 
@@ -43,7 +43,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
   @JvmField
   internal val excludedModuleLibraries: MutableMap<String, MutableList<String>> = HashMap()
 
-  var directoryName: String = mainJarNameWithoutExtension
+  var directoryName: String = convertModuleNameToPluginDirectoryName(mainModule)
     private set
 
   var versionEvaluator: PluginVersionEvaluator = DEFAULT_PLUGIN_VERSION
@@ -58,7 +58,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
    * Whether the layout replaces the raw descriptor text before the stamps run - see [rawPluginXmlPatcher].
    *
    * A reader cannot compare the field against the default itself, because the default is one shared instance a caller
-   * outside this file cannot name. The dev-distribution descriptor plan needs the answer: a plugin whose raw text is
+   * outside this file cannot name. The distribution descriptor plan needs the answer: a plugin whose raw text is
    * patched by code cannot be produced by an action that reads a plan.
    */
   val hasRawPluginXmlPatcher: Boolean
@@ -71,7 +71,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
   /**
    * The raw text patch as data, or `null` when the layout states it as code - see [DescriptorMarkerPatcher].
    *
-   * The dev-distribution descriptor plan states a marker list and holds a plugin out when this answer is `null`.
+   * The distribution descriptor plan states a marker list and holds a plugin out when this answer is `null`.
    *
    * The empty list for a layout that patches nothing, because that is the table such a layout states.
    */
@@ -117,11 +117,11 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
   var scrambleClasspathFilter: (BuildContext, Path) -> Boolean = { _, _ -> true }
 
   /**
-   * The checkout directories of modules that a dev-distribution target of another layout reads, see
-   * [PluginLayoutSpec.withDevDistSourceTree]. Production packs none of them.
+   * The checkout directories of modules that a distribution target of another layout reads, see
+   * [PluginLayoutSpec.withDistSourceTree]. Production packs none of them.
    */
   @Internal
-  var devDistSourceTrees: PersistentList<DevPluginLayoutAssetSource.ModuleDirectory> = persistentListOf()
+  var distSourceTrees: PersistentList<LayoutAssetSource.ModuleDirectory> = persistentListOf()
     private set
 
   /**
@@ -190,7 +190,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
    *
    * A declared-input question, which is why it is readable from outside. `JarPackager` does not copy these libraries
    * into the module's jar, so nothing about the module's own bytes says they are needed; a custom asset or generator
-   * reads them instead (`layoutDatabaseDialects` zips the dialect jars this way). A dev-distribution action must
+   * reads them instead (`layoutDatabaseDialects` zips the dialect jars this way). A distribution action must
    * therefore still declare them.
    */
   @Internal
@@ -199,7 +199,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
   /**
    * The module libraries `excludeModuleLibrary` takes out of a member's jar, by member module name.
    *
-   * A declared-input question, like [getModulesWithExcludedModuleLibraries]: the dev-distribution layout tables state
+   * A declared-input question, like [getModulesWithExcludedModuleLibraries]: the distribution layout tables state
    * it, so that the JPS-to-Bazel converter derives the library set a member's jar really merges.
    */
   @Internal
@@ -220,7 +220,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
     private set
 
   /**
-   * The platform resource generators. The dev-distribution generator plans each one from its [DevPluginLayoutAssetSpec],
+   * The platform resource generators. The distribution generator plans each one from its [LayoutAssetSpec],
    * and the spec states whether the classic dev build runs it. See [PluginLayoutBuilder.withGeneratedPlatformResources].
    */
   @ApiStatus.Internal
@@ -238,18 +238,16 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
   /** The custom assets that a build packs, see [selectForBuild]. */
   internal fun customAssetsFor(classicDev: Boolean): List<CustomAssetDescriptor> = selectForBuild(customAssets, classicDev)
 
-  @ApiStatus.Internal
-  var executablePatterns: PersistentMap<SupportedDistribution, PersistentList<String>> = persistentMapOf()
+  /** The executable files that [PluginLayoutBuilder.withExecutable] declared, in the order of the declarations. */
+  @Internal
+  var executableDeclarations: PersistentList<ExecutableFileDeclaration> = persistentListOf()
     private set
 
-  /**
-   * The patterns [PluginLayoutBuilder.withPlatformExecutable] registered, one list per distribution it named.
-   *
-   * A plain map, unlike [executablePatterns]: a caller outside the layout builders is not expected to know
-   * `kotlinx.collections.immutable`.
-   */
+  /** The paths, relative to the plugin directory, that [distribution] ships with the executable bit. A path can be a glob. */
   @Internal
-  fun getExecutablePatterns(): Map<SupportedDistribution, List<String>> = executablePatterns
+  fun executableFiles(distribution: SupportedDistribution): List<String> {
+    return executableDeclarations.filter { distribution in it.distributions }.map { it.path }
+  }
 
   val hasPlatformSpecificResources: Boolean
     get() = platformResourceGenerators.isNotEmpty() || customAssets.any { it.platformSpecific != null }
@@ -294,15 +292,16 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
       return layout
     }
 
-    // we cannot break compatibility / risk to change the existing plugin dir name
-    @Deprecated("A new plugin takes the directory name of its main module. Use `pluginAuto`.")
+    /**
+     * Defines layout for a plugin where additional customization are applied
+     */
+    @Deprecated("Use `pluginAuto` instead")
     @Suppress("DEPRECATION")
-    fun pluginAutoWithCustomDirName(mainModuleName: String, body: (PluginLayoutSpec) -> Unit): PluginLayout {
+    fun pluginWithCustomLayout(mainModuleName: String, body: (PluginLayoutSpec) -> Unit): PluginLayout {
       return plugin(mainModuleName = mainModuleName, auto = true, body = body)
     }
 
-    // we cannot break compatibility / risk to change the existing plugin dir name
-    @Deprecated("A new plugin takes the directory name of its main module. Use `pluginAuto`.")
+    @Deprecated("Use `pluginAuto` instead")
     @Suppress("DEPRECATION")
     fun pluginAutoWithCustomDirName(mainModuleName: String, dirName: String, body: (PluginLayoutSpec) -> Unit): PluginLayout {
       return plugin(mainModuleName, auto = true) { spec ->
@@ -314,6 +313,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
 
     fun pluginAuto(moduleName: String, body: (SimplePluginLayoutSpec) -> Unit): PluginLayout = pluginAuto(listOf(moduleName), body)
 
+    @Deprecated("Use pluginAuto(moduleName, body) and register additional modules as content modules")
     fun pluginAuto(moduleNames: List<String>, body: (SimplePluginLayoutSpec) -> Unit): PluginLayout {
       val layout = PluginLayout(mainModule = moduleNames.first(), auto = true)
       layout.withModules(moduleNames)
@@ -334,6 +334,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
      * Direct main module dependencies in the same module group are included automatically.
      * Project-level libraries are not - see the note in [plugin].
      */
+    @Deprecated("Use pluginAuto(moduleName) and register additional modules as content modules")
     fun pluginAuto(moduleNames: List<String>): PluginLayout {
       val layout = PluginLayout(mainModule = moduleNames.first(), auto = true)
       layout.withModules(moduleNames)
@@ -401,7 +402,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
      * @param relativeOutputPath target path relative to the plugin root directory
      *
      * The path stays inside the Bazel package of the module, the directory that holds its `BUILD.bazel`. It uses no `..`
-     * and crosses no nested package. The dev-distribution generator derives `//<package>:dev_dist_resources` from the
+     * and crosses no nested package. The distribution generator derives `//<package>:dist_resources` from the
      * declaration and refuses a layout that breaks the rule. Declare a resource against the module whose package holds it.
      */
     fun withResource(resourcePath: String, relativeOutputPath: String) {
@@ -410,30 +411,30 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
 
     /**
      * A resource generator that states its own development layout, such as `CidrDependencyResource`.
-     * A generator that is code only takes the overload with a [DevPluginLayoutAssetSpec].
+     * A generator that is code only takes the overload with a [LayoutAssetSpec].
      */
-    fun <T> withGeneratedResources(resource: T) where T : ResourceGenerator, T : DevPluginLayoutAssetOwner {
+    fun <T> withGeneratedResources(resource: T) where T : ResourceGenerator, T : LayoutAssetOwner {
       layout.resourceGenerators += resource
     }
 
     /**
-     * A resource generator. The dev-distribution generator plans it from [layoutAssetSpec], and
-     * [DevPluginLayoutAssetSpec.OMITTED] states that the dev distribution leaves its files out.
-     * [DevPluginLayoutAssetSpec.runsInClassicDev] states whether the classic dev build also runs [generator].
+     * A resource generator. The distribution generator plans it from [layoutAssetSpec], and
+     * [LayoutAssetSpec.OMITTED] states that the distribution leaves its files out.
+     * [LayoutAssetSpec.runsInClassicDev] states whether the classic dev build also runs [generator].
      */
-    fun withGeneratedResources(layoutAssetSpec: DevPluginLayoutAssetSpec, generator: ResourceGenerator) {
+    fun withGeneratedResources(layoutAssetSpec: LayoutAssetSpec, generator: ResourceGenerator) {
       layout.resourceGenerators += DeclaredPluginLayoutResourceGenerator(layoutAssetSpec, generator)
     }
 
     /**
-     * Declares the checkout directory [tree] as a source tree that a dev-distribution target of another layout reads.
-     * Its path is relative to the first content root of the module. The dev-distribution generator declares the
+     * Declares the checkout directory [tree] as a source tree that a distribution target of another layout reads.
+     * Its path is relative to the first content root of the module. The distribution generator declares the
      * filegroup of the directory in the package of the module. Production packs nothing for it.
      */
     @Internal
-    fun withDevDistSourceTree(tree: DevPluginLayoutAssetSource.ModuleDirectory) {
-      require(tree.exclusions.isEmpty()) { "A dev-distribution source tree states no exclusions: $tree" }
-      layout.devDistSourceTrees += tree
+    fun withDistSourceTree(tree: LayoutAssetSource.ModuleDirectory) {
+      require(tree.exclusions.isEmpty()) { "A distribution source tree states no exclusions: $tree" }
+      layout.distSourceTrees += tree
     }
 
     /** Copies a module resource tree through the same declaration in production and development. */
@@ -449,19 +450,19 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
 
     /**
      * Unpacks the single jar of the project library [libraryName] into [relativeOutputPath] under the plugin directory.
-     * The dev-distribution generator plans this declaration from the library name.
+     * The distribution generator plans this declaration from the library name.
      */
     fun withLibraryResources(libraryName: String, relativeOutputPath: String) {
       layout.resourceGenerators += LibraryResourceGenerator(libraryName = libraryName, targetPath = relativeOutputPath)
     }
 
-    fun withCustomAsset(layoutAssetSpec: DevPluginLayoutAssetSpec, lazySourceSupplier: (context: BuildContext) -> LazySource?) {
+    fun withCustomAsset(layoutAssetSpec: LayoutAssetSpec, lazySourceSupplier: (context: BuildContext) -> LazySource?) {
       layout.customAssets += DeclaredPluginLayoutCustomAsset(layoutAssetSpec, customAsset(platform = null, lazySourceSupplier))
     }
 
     fun withCustomAsset(
       platform: SupportedDistribution,
-      layoutAssetSpec: DevPluginLayoutAssetSpec,
+      layoutAssetSpec: LayoutAssetSpec,
       lazySourceSupplier: (context: BuildContext) -> LazySource?,
     ) {
       layout.customAssets += DeclaredPluginLayoutCustomAsset(layoutAssetSpec, customAsset(platform, lazySourceSupplier))
@@ -479,14 +480,14 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
     }
 
     /**
-     * A platform resource generator. The dev-distribution generator plans it from [layoutAssetSpec], and
-     * [DevPluginLayoutAssetSpec.OMITTED] states that the dev distribution leaves its files out.
-     * [DevPluginLayoutAssetSpec.runsInClassicDev] states whether the classic dev build also runs [generator].
+     * A platform resource generator. The distribution generator plans it from [layoutAssetSpec], and
+     * [LayoutAssetSpec.OMITTED] states that the distribution leaves its files out.
+     * [LayoutAssetSpec.runsInClassicDev] states whether the classic dev build also runs [generator].
      * See [platformResourceGenerators].
      */
     fun withGeneratedPlatformResources(
       platform: SupportedDistribution,
-      layoutAssetSpec: DevPluginLayoutAssetSpec,
+      layoutAssetSpec: LayoutAssetSpec,
       generator: ResourceGenerator,
     ) {
       val declared = DeclaredPluginLayoutResourceGenerator(layoutAssetSpec, generator)
@@ -494,12 +495,18 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
     }
 
     /**
-     * Add platform-specific executable file pattern.
-     * Pattern is relative to plugin root directory.
+     * Declares that [distributions] ship [path] with the executable bit.
+     * [path] is relative to the plugin directory, and it can be a glob.
      */
-    fun withPlatformExecutable(platform: SupportedDistribution, pattern: String) {
-      val existing = layout.executablePatterns.get(platform) ?: persistentListOf()
-      layout.executablePatterns = layout.executablePatterns.putting(platform, existing.adding(pattern))
+    fun withExecutable(path: String, distributions: Collection<SupportedDistribution> = SUPPORTED_DISTRIBUTIONS) {
+      layout.executableDeclarations = layout.executableDeclarations.adding(ExecutableFileDeclaration(path, distributions.toSet()))
+    }
+
+    /**
+     * Enables support for symlinks and files with a posix executable bit set, such as required by macOS.
+     */
+    fun enableSymlinksAndExecutableResources() {
+      layout.enableSymlinksAndExecutableResources = true
     }
 
     /**
@@ -507,7 +514,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
      * @param relativeOutputPath target path relative to the plugin root directory
      *
      * The path stays inside the Bazel package of the module, the directory that holds its `BUILD.bazel`. It uses no `..`
-     * and crosses no nested package. The dev-distribution generator derives `//<package>:dev_dist_resources` from the
+     * and crosses no nested package. The distribution generator derives `//<package>:dist_resources` from the
      * declaration and refuses a layout that breaks the rule. Declare a resource against the module whose package holds it.
      */
     fun withResourceFromModule(moduleName: String, resourcePath: String, relativeOutputPath: String) {
@@ -519,7 +526,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
     }
 
     fun withDeprecatedPostProcessor(
-      layoutAssetSpec: DevPluginLayoutAssetSpec,
+      layoutAssetSpec: LayoutAssetSpec,
       layoutPatcher: LayoutPatcher,
       pluginXmlPatcher: DeprecatedPostScrambleProcessor,
     ) {
@@ -538,13 +545,12 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
 
   // as a builder for PluginLayout, that ideally should be immutable
   class PluginLayoutSpec(layout: PluginLayout) : PluginLayoutBuilder(layout) {
-    var directoryName: String = convertModuleNameToFileName(layout.mainModule)
+    var directoryName: String = convertModuleNameToPluginDirectoryName(layout.mainModule)
       /**
        * Custom name of the directory (under 'plugins' directory) where the plugin should be placed. By default, the main module name is used
-       * (with stripped `intellij` prefix and dots replaced by dashes).
+       * (with stripped `intellij` prefix and `plugin` suffix, and dots replaced by dashes).
        * **Don't set this property for new plugins**; it is temporarily added to keep the layout of old plugins unchanged.
        */
-      @Deprecated("A new plugin takes the directory name of its main module.")
       set(value) {
         field = value
         directoryNameSetExplicitly = true
@@ -574,6 +580,7 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
        * prefix and dots replaced by dashes).
        * **Don't set this property for new plugins**; it is temporarily added to keep the layout of old plugins unchanged.
        */
+      @Deprecated("Plugins shouldn't specify custom JAR names to simplify build scripts and migration to Bazel")
       set(value) {
         layout.mainJarName = value
       }
@@ -690,13 +697,6 @@ class PluginLayout(val mainModule: String, @Internal @JvmField val auto: Boolean
     fun scrambleSkip(jar: String, classFilter: String) {
       layout.scrambleSkipStatements += Pair(jar, classFilter)
     }
-
-    /**
-     * Enables support for symlinks and files with a posix executable bit set, such as required by macOS.
-     */
-    fun enableSymlinksAndExecutableResources() {
-      layout.enableSymlinksAndExecutableResources = true
-    }
   }
 }
 
@@ -715,7 +715,7 @@ private const val OS_SPECIFIC_DEPENDENCIES_PLUGIN_XML_PLACEHOLDER: String = "<!-
 /**
  * One replacement of the raw descriptor text: the text that must be there, and what takes its place.
  *
- * A pair of strings and not a lambda, so that the dev-distribution descriptor plan can state the replacement as data.
+ * A pair of strings and not a lambda, so that the distribution descriptor plan can state the replacement as data.
  * Both producers of a patched descriptor then apply the same pair, and neither runs the layout's Kotlin.
  */
 class DescriptorMarker(@JvmField val literal: String, @JvmField val replacement: String)
@@ -782,7 +782,7 @@ fun interface PluginVersionEvaluator {
 /**
  * A [PluginVersionEvaluator] whose answer is the IDE build version plus a fixed suffix.
  *
- * The dev-distribution descriptor plan holds no build context and cannot run an evaluator. It reads [versionSuffix]
+ * The distribution descriptor plan holds no build context and cannot run an evaluator. It reads [versionSuffix]
  * instead, and both producers of the patched descriptor append that string to the build number they compute.
  */
 interface DataPluginVersionEvaluator : PluginVersionEvaluator {
@@ -808,3 +808,8 @@ class SuffixedPluginVersion(
 }
 
 internal fun convertModuleNameToFileName(moduleName: String): String = moduleName.removePrefix("intellij.").replace('.', '-')
+
+/** The default plugin directory under `plugins/`. Unlike [convertModuleNameToFileName], it also removes the `.plugin` suffix. */
+internal fun convertModuleNameToPluginDirectoryName(moduleName: String): String {
+  return moduleName.removePrefix("intellij.").removeSuffix(".plugin").replace('.', '-')
+}

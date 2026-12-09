@@ -1,35 +1,40 @@
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
-load("@rules_jvm//:jvm.bzl", "jvm_library")
-load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dev_dist_complex_plugin")
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_module.bzl", "ij_plugin_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin_non_classpath_data.bzl", "ij_plugin_library_entries")
+load("//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl", "dist_complex_plugin")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+load("//platform/build-scripts/bazel-rules/ij-target-platforms:defs.bzl", "select_for_target_platform")
 
 ### auto-generated section `dev intellij.platform.vcs.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.platform.vcs",
-        "intellij.platform.vcs.impl",
-        "intellij.platform.vcs.impl.exec",
-        "intellij.platform.vcs.impl.debugger",
-        "intellij.platform.vcs.impl.lang",
-        "intellij.platform.vcs.impl.lang.actions",
-        "intellij.platform.vcs.log",
-        "intellij.platform.vcs.log.impl",
-        "intellij.platform.sqlite",
-        "intellij.platform.vcs.log.graph",
-        "intellij.platform.vcs.log.graph.impl",
-        "intellij.platform.vcs.dvcs",
-        "intellij.platform.vcs.dvcs.impl",
-        "intellij.platform.vcs.impl.frontend",
-        "intellij.libraries.sqlite.native",
-    ],
+dist_plugin(
+    content_modules = {
+        "intellij.platform.vcs": "//platform/vcs-api:vcs",
+        "intellij.platform.vcs.impl": "//platform/vcs-impl",
+        "intellij.platform.vcs.impl.exec": "//platform/vcs-impl/exec",
+        "intellij.platform.vcs.impl.debugger": "//platform/vcs-impl/debugger",
+        "intellij.platform.vcs.impl.lang": "//platform/vcs-impl/lang",
+        "intellij.platform.vcs.impl.lang.actions": "//platform/vcs-impl/lang/actions",
+        "intellij.platform.vcs.log": "//platform/vcs-log/api:vcs-log",
+        "intellij.platform.vcs.log.impl": "//platform/vcs-log/impl",
+        "intellij.platform.sqlite": "//platform/sqlite",
+        "intellij.platform.vcs.log.graph": "//platform/vcs-log/graph-api:vcs-log-graph",
+        "intellij.platform.vcs.log.graph.impl": "//platform/vcs-log/graph:vcs-log-graph-impl",
+        "intellij.platform.vcs.dvcs": "//platform/dvcs-api:vcs-dvcs",
+        "intellij.platform.vcs.dvcs.impl": "//platform/dvcs-impl:vcs-dvcs-impl",
+        "intellij.platform.vcs.impl.backend": "//platform/vcs-impl/backend",
+        "intellij.platform.vcs.impl.frontend": "//platform/vcs-impl/frontend",
+        "intellij.libraries.sqlite.native": "//libraries/sqlite-native",
+    },
     main_module = "intellij.platform.vcs.plugin",
+    module_labels = {"intellij.platform.vcs.plugin": "//platform/vcs/plugin"},
 )
 
-dev_dist_complex_plugin(
+dist_complex_plugin(
     artifact_inputs = {
         "//platform/vcs/plugin:plugin.jar": "intellij.platform.vcs.plugin",
     },
-    descriptor = "//build/dev-dist-descriptors/intellij.platform.vcs.plugin:intellij.platform.vcs.plugin_dev_descriptor",
+    descriptor = "//build/dist-descriptors/intellij.platform.vcs.plugin:intellij.platform.vcs.plugin_{platform}_dev_descriptor",
     execution_version = 2,
     independent_artifacts = [
         "//platform/vcs-api:vcs_content_module_jar",
@@ -45,6 +50,7 @@ dev_dist_complex_plugin(
         "//platform/vcs-log/graph:vcs-log-graph-impl_content_module_jar",
         "//platform/dvcs-api:vcs-dvcs_content_module_jar",
         "//platform/dvcs-impl:vcs-dvcs-impl_content_module_jar",
+        "//platform/vcs-impl/backend:backend_content_module_jar",
         "//platform/vcs-impl/frontend:frontend_content_module_jar",
         "//libraries/sqlite-native:sqlite-native_content_module_jar",
     ],
@@ -63,43 +69,106 @@ dev_dist_complex_plugin(
     remainder_files = {
         "lib/platform-vcs-plugin.jar": ["intellij.platform.vcs.plugin"],
     },
+    stamp_class_modes = ["frontend"],
 )
 ### auto-generated section `dev intellij.platform.vcs.plugin` end
 
+# The native file of each directory goes to the same directory under `lib/native/`, as the build scripts put the files of the library `native`.
+# `//libraries/sqlite-native` keeps the native entries out of its jar.
+SQLITE_NATIVE_FILES = {
+    "linux-aarch64": "libsqliteij.so",
+    "linux-x86_64": "libsqliteij.so",
+    "mac-aarch64": "libsqliteij.jnilib",
+    "mac-x86_64": "libsqliteij.jnilib",
+    "win-aarch64": "sqliteij.dll",
+    "win-x86_64": "sqliteij.dll",
+}
+
+[
+    ij_plugin_library_entries(
+        name = "sqlite-natives-" + directory,
+        entries = {"sqlite/%s/%s" % (directory, file_name): "lib/native/%s/%s" % (directory, file_name)},
+        jar_name = "native-3.42.0-jb.1.jar",
+        library = "@lib//:libraries-sqlite-native-sqlite-native",
+    )
+    for directory, file_name in SQLITE_NATIVE_FILES.items()
+]
+
+# The native file of the target platform. The cross-platform variant has the files of all platforms, as the build scripts give
+# without a target OS.
+SQLITE_FILES = select_for_target_platform(
+    {
+        "darwin_aarch64": [":sqlite-natives-mac-aarch64"],
+        "darwin_x64": [":sqlite-natives-mac-x86_64"],
+        "linux_aarch64": [":sqlite-natives-linux-aarch64"],
+        "linux_x64": [":sqlite-natives-linux-x86_64"],
+        "windows_aarch64": [":sqlite-natives-win-aarch64"],
+        "windows_x64": [":sqlite-natives-win-x86_64"],
+    },
+    default = [":sqlite-natives-" + directory for directory in SQLITE_NATIVE_FILES],
+)
+
 ### auto-generated section `build intellij.platform.vcs.plugin` start
-jvm_library(
+ij_plugin_module(
     name = "plugin",
     srcs = glob(
         [],
         allow_empty = True,
     ),
     module_name = "intellij.platform.vcs.plugin",
+    # manually written attribute
+    non_classpath_data = SQLITE_FILES,
     resource_strip_prefix = "resources",
     resources = glob(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
 )
-
-jvm_library(
-    name = "plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.vcs.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":plugin"],
-)
 ### auto-generated section `build intellij.platform.vcs.plugin` end
 
-### auto-generated section `iml intellij.platform.vcs.plugin` start
-exports_files(
-    [
-        "intellij.platform.vcs.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
+### auto-generated section `plugin intellij.platform.vcs.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin_plugin_module",
+    content_modules = [
+        # do not sort,
+        "//platform/vcs-api:vcs",
+        "//platform/vcs-impl",
+        "//platform/vcs-impl/exec",
+        "//platform/vcs-impl/debugger",
+        "//platform/vcs-impl/lang",
+        "//platform/vcs-impl/lang/actions",
+        "//platform/vcs-log/api:vcs-log",
+        "//platform/vcs-log/impl",
+        "//platform/sqlite",
+        "//platform/vcs-log/graph-api:vcs-log-graph",
+        "//platform/vcs-log/graph:vcs-log-graph-impl",
+        "//platform/dvcs-api:vcs-dvcs",
+        "//platform/dvcs-impl:vcs-dvcs-impl",
+        "//platform/vcs-impl/backend",
+        "//platform/vcs-impl/frontend",
+        "//libraries/sqlite-native:sqlite-native_plugin_module",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            # do not sort,
+            "@@//remote-dev/vcs/intellij.platform.vcs.common.split:common-split",
+            "@@//remote-dev/vcs/intellij.platform.vcs.backend.split:backend-split",
+            "@@//remote-dev/vcs/intellij.platform.vcs.frontend.split:frontend-split",
+            "@@//remote-dev/vcs/intellij.platform.vcs.protocol.split.generated:protocol-split-generated",
+        ],
+        "//conditions:default": [],
+    }),
+    # manually written attribute
+    platform_specific = True,
     visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.platform.vcs.plugin` end
+
+### auto-generated section `iml intellij.platform.vcs.plugin` start
+jps_module(
+    name = "intellij.platform.vcs.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
 )
 ### auto-generated section `iml intellij.platform.vcs.plugin` end

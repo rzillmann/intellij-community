@@ -18,6 +18,8 @@ import org.jetbrains.intellij.build.DistFile
 import org.jetbrains.intellij.build.JvmArchitecture
 import org.jetbrains.intellij.build.LocalDistFileContent
 import org.jetbrains.intellij.build.OsFamily
+import org.jetbrains.intellij.build.PluginBundlingRestrictions
+import org.jetbrains.intellij.build.PluginDistribution
 import org.jetbrains.intellij.build.SignNativeFileMode
 import org.jetbrains.intellij.build.SignTool
 import org.jetbrains.intellij.build.ZipSource
@@ -43,6 +45,18 @@ private val nonSignFiles = java.util.Set.of(
   // Native file used by skiko (Compose backend) for Windows.
   // It cannot be signed.
   "icudtl.dat"
+)
+
+/**
+ * The libraries whose native files are never presigned. Their macOS and Windows files go to the distribution unsigned.
+ * The OS-specific builders sign them in the OS-specific directory, as the `ij_plugin` Bazel rule gives them unsigned too.
+ * So the files must be in the OS-specific directory. Thus, only a plugin with a [PluginNativeFilesTarget] can contain such a library.
+ */
+private val NATIVE_LIBS_SIGNED_IN_DISTRIBUTION = java.util.Set.of(
+  "jna",
+  "pty4j",
+  "native", // sqlite-native
+  "skiko-awt-runtime-all",
 )
 
 @VisibleForTesting
@@ -142,10 +156,18 @@ private val posixExecutableFileAttribute = PosixFilePermissions.asFileAttribute(
  * `ProductProperties.presignedNativeLibs` for the library. [libDirPrefix] is relative to the distribution root.
  * For a plugin, it is `plugins/<plugin directory>/lib`, so the tree is next to the jar that owns it.
  * For platform content, it is `lib`.
+ *
+ * When [pluginLibDir] is set, some files go to `<pluginLibDir>/<dir>/` and the distribution gets no file for them:
+ * - With [pluginTarget], the files of its platforms go there.
+ * - Without it, only a library that keeps the files of all platforms goes there.
+ *   A non-bundled plugin sets [pluginLibDir] to its `lib` directory, because its archive holds only that plugin directory.
+ *   The archive serves all platforms. The files of another library go to the distribution, as for a bundled plugin.
  */
 internal fun TaskScope.packNativePresignedFiles(
   nativeFiles: Map<ZipSource, List<String>>,
   libDirPrefix: String,
+  pluginLibDir: Path?,
+  pluginTarget: PluginNativeFilesTarget?,
   dryRun: Boolean,
   context: BuildContext,
 ) {
@@ -156,9 +178,37 @@ internal fun TaskScope.packNativePresignedFiles(
         sourceFile = sourceFile,
         paths = paths,
         libDirPrefix = libDirPrefix,
+        pluginLibDir = pluginLibDir,
+        pluginTarget = pluginTarget,
         dryRun = dryRun,
         context = context,
       )
+    }
+  }
+}
+
+/**
+ * The platforms whose native files a plugin keeps in its own directory. A `null` [os] or [arch] means all of them.
+ *
+ * An OS-specific plugin layout has its own directory for each platform, so the native files of that platform go there.
+ * Several layouts of one plugin then do not register the same files in the distribution.
+ * A [PluginDistribution.CROSS_PLATFORM_DIST_ONLY] layout keeps the files of all platforms.
+ */
+@ApiStatus.Internal
+class PluginNativeFilesTarget(@JvmField val os: List<OsFamily>?, @JvmField val arch: JvmArchitecture?) {
+  companion object {
+    /** Returns the target of [layout], built for [os] and [arch], or `null` if the native files go to the distribution. */
+    internal fun of(layout: PluginLayout, os: OsFamily?, arch: JvmArchitecture?): PluginNativeFilesTarget? {
+      val restrictions = layout.bundlingRestrictions
+      return when {
+        restrictions == PluginBundlingRestrictions.MARKETPLACE -> null
+        restrictions.includeInDistribution == PluginDistribution.CROSS_PLATFORM_DIST_ONLY -> PluginNativeFilesTarget(os = null, arch = null)
+        restrictions.supportedOs != OsFamily.ALL || restrictions.supportedArch != JvmArchitecture.ALL -> PluginNativeFilesTarget(
+          os = os?.let { listOf(it) } ?: restrictions.supportedOs,
+          arch = arch ?: restrictions.supportedArch.singleOrNull(),
+        )
+        else -> null
+      }
     }
   }
 }
@@ -167,6 +217,8 @@ private fun unpackNativeLibraries(
   sourceFile: Path,
   paths: List<String>,
   libDirPrefix: String,
+  pluginLibDir: Path?,
+  pluginTarget: PluginNativeFilesTarget?,
   dryRun: Boolean,
   context: BuildContext,
 ) {
@@ -179,14 +231,21 @@ private fun unpackNativeLibraries(
   val sourceFileName = sourceFile.name
   check(sourceFileName.startsWith("$libName-")) { "Unexpected source file name (should start with '$libName-'): $sourceFileName" }
   val libVersion = sourceFileName.removePrefix("$libName-").substringBeforeLast('.')
-  val libDir = "$libDirPrefix/${context.productProperties.presignedNativeLibs.getOrDefault(libName, libName)}"
+  val libDirName = context.productProperties.presignedNativeLibs.getOrDefault(libName, libName)
+  val libDir = "$libDirPrefix/$libDirName"
+  val isSignedInDistribution = libName in NATIVE_LIBS_SIGNED_IN_DISTRIBUTION
 
   // we need to keep async-profiler agents for all platforms to support remote target profiling,
   // as a suitable agent is copied to a remote machine
   val allPlatformsRequired = libName == "async-profiler"
+  val targetPluginLibDir = pluginLibDir.takeIf { allPlatformsRequired || pluginTarget != null }
   val targetOs: Collection<OsFamily>?
   val targetArch: JvmArchitecture?
-  if (!allPlatformsRequired && signTool.signNativeFileMode != SignNativeFileMode.PREPARE) {
+  if (targetPluginLibDir != null) {
+    targetOs = if (allPlatformsRequired) null else pluginTarget!!.os
+    targetArch = if (allPlatformsRequired) null else pluginTarget!!.arch
+  }
+  else if (!allPlatformsRequired && signTool.signNativeFileMode != SignNativeFileMode.PREPARE) {
     targetOs = context.options.targetOs
     targetArch = context.options.targetArch
   }
@@ -213,7 +272,8 @@ private fun unpackNativeLibraries(
       val os = match.osFamily
       val arch = match.arch
 
-      var file: Path? = if (os == OsFamily.LINUX || fileName in nonSignFiles || signTool.signNativeFileMode != SignNativeFileMode.ENABLED) {
+      val isPresigned = os != OsFamily.LINUX && fileName !in nonSignFiles && !isSignedInDistribution
+      var file: Path? = if (!isPresigned || signTool.signNativeFileMode != SignNativeFileMode.ENABLED) {
         null
       }
       else {
@@ -223,30 +283,42 @@ private fun unpackNativeLibraries(
 
       // add an executable flag for native packaged files without an extension on POSIX OS (as it can be executed directly, opposite to lib)
       val isExecutable = os != OsFamily.WINDOWS && !PathUtilRt.getFileName(path).contains('.')
+      val relativePath = nativeLibraryRelativePath(libName = libName, arch = arch, fileName = fileName, path = path)
+      val pluginFile = targetPluginLibDir?.resolve(libDirName)?.resolve(relativePath)
       if (file == null) {
         @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
-        file = tempDir.resolve(path)!!
+        file = pluginFile ?: tempDir.resolve(path)!!
         if (!dryRun) {
           extractFileToDisk(file = file, zipFile = zipFile, pathWithPackage = pathWithPackage, isExecutable = isExecutable)
         }
 
-        if (os != OsFamily.LINUX && fileName !in nonSignFiles) {
+        if (isPresigned) {
           unsignedFiles.computeIfAbsent(os) { mutableListOf() }.add(file)
         }
       }
+      else if (pluginFile != null && !dryRun) {
+        Files.createDirectories(pluginFile.parent)
+        Files.copy(file, pluginFile)
+        if (isExecutable && !isWindows) {
+          Files.setPosixFilePermissions(pluginFile, posixExecutableFileAttribute.value())
+        }
+      }
 
-      context.addDistFile(
-        DistFile(
-          content = LocalDistFileContent(file = file, isExecutable = isExecutable),
-          relativePath = "$libDir/${nativeLibraryRelativePath(libName = libName, arch = arch, fileName = fileName, path = path)}",
-          os = os.takeUnless { allPlatformsRequired },
-          arch = arch.takeUnless { allPlatformsRequired },
+      if (pluginFile == null) {
+        context.addDistFile(
+          DistFile(
+            content = LocalDistFileContent(file = file, isExecutable = isExecutable),
+            relativePath = "$libDir/$relativePath",
+            os = os.takeUnless { allPlatformsRequired },
+            arch = arch.takeUnless { allPlatformsRequired },
+          )
         )
-      )
+      }
     }
   }
 
-  if (signTool.signNativeFileMode == SignNativeFileMode.PREPARE) {
+  // a dry run extracts no file, so it has nothing to sign
+  if (!dryRun && signTool.signNativeFileMode == SignNativeFileMode.PREPARE) {
     val versionOption = mapOf(SignTool.LIB_VERSION_OPTION_NAME to libVersion)
     taskScope {
       fork("signing macOS binaries") {

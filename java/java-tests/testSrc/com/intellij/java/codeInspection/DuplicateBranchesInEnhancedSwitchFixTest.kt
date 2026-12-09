@@ -1,21 +1,33 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.java.codeInspection
 
-import com.intellij.codeInsight.daemon.quickFix.LightQuickFixParameterizedTestCase
+import com.intellij.JavaTestUtil
+import com.intellij.codeInsight.daemon.quickFix.lightQuickFixFixture
+import com.intellij.codeInsight.daemon.quickFix.lightQuickFixTestFiles
 import com.intellij.codeInspection.DuplicateBranchesInSwitchInspection
-import com.intellij.codeInspection.LocalInspectionTool
-import com.intellij.pom.java.LanguageLevel
-import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors.JAVA_21
+import com.intellij.testFramework.fixtures.lightJavaProjectFixture
+import com.intellij.testFramework.junit5.TestApplication
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
+import java.util.function.Supplier
 
-class DuplicateBranchesInEnhancedSwitchFixTest : LightQuickFixParameterizedTestCase() {
+@TestApplication
+class DuplicateBranchesInEnhancedSwitchFixTest {
+  companion object {
+    private val TEST_DATA_PATH = JavaTestUtil.getJavaTestDataPath() + "/inspection/duplicateBranchesInEnhancedSwitchFix"
+    private val projectFixture = lightJavaProjectFixture(JAVA_21)
 
-  override fun configureLocalInspectionTools(): Array<LocalInspectionTool> = arrayOf(DuplicateBranchesInSwitchInspection())
+    @JvmStatic
+    fun files(): List<String> = lightQuickFixTestFiles(TEST_DATA_PATH)
+  }
 
-  override fun getBasePath() = "/inspection/duplicateBranchesInEnhancedSwitchFix"
+  private val quickFixFixture =
+    lightQuickFixFixture(projectFixture, TEST_DATA_PATH, Supplier { listOf(DuplicateBranchesInSwitchInspection()) })
 
-  override fun getProjectDescriptor() = LightJavaCodeInsightFixtureTestCase.JAVA_21
-
-  override fun getLanguageLevel(): LanguageLevel {
-    return LanguageLevel.JDK_21
+  @ParameterizedTest(name = "{argumentSetNameOrArgumentsWithNames}")
+  @MethodSource("files")
+  fun parameterized(fileName: String) {
+    quickFixFixture.get().doTest(fileName)
   }
 }

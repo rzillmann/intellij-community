@@ -7,6 +7,7 @@ import com.intellij.ide.ui.search.SearchableOptionsRegistrar;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.extensions.TechnologyFilter;
 import com.intellij.openapi.options.Configurable;
 import com.intellij.openapi.options.ConfigurableEP;
 import com.intellij.openapi.options.ConfigurableGroup;
@@ -156,6 +157,18 @@ public final class ConfigurableExtensionPointUtil {
    * @return the root configurable group that represents a tree of settings
    */
   public static @Nullable ConfigurableGroup getConfigurableGroup(@NotNull List<? extends Configurable> configurables, @Nullable Project project) {
+    SortedConfigurableGroup root = buildGroupTree(configurables, project);
+    if (root != null) {
+      compactGroups(root);
+    }
+    return root;
+  }
+
+  /**
+   * The same tree as {@link #getConfigurableGroup(List, Project)}, before {@link #compactGroups}.
+   * No group of the tree has built its children yet, so the caller can change the children of a group.
+   */
+  static @Nullable SortedConfigurableGroup buildGroupTree(@NotNull List<? extends Configurable> configurables, @Nullable Project project) {
     Map<String, List<Configurable>> map = groupConfigurables(configurables);
     Map<String, Node<SortedConfigurableGroup>> tree = new HashMap<>();
     for (Map.Entry<String, List<Configurable>> entry : map.entrySet()) {
@@ -167,12 +180,14 @@ public final class ConfigurableExtensionPointUtil {
       LOG.warn("ignore groups: " + tree.keySet());
     }
 
-    if (root != null && root.myList != null) {
-      if (Registry.is("ide.settings.replace.group.with.single.configurable")) {
-        replaceGroupWithSingleConfigurable(root.myList);
-      }
-    }
     return root;
+  }
+
+  /** Replaces each group of the tree of {@code root} that holds one page with that page, when the registry asks for it. */
+  static void compactGroups(@NotNull SortedConfigurableGroup root) {
+    if (root.myList != null && Registry.is("ide.settings.replace.group.with.single.configurable")) {
+      replaceGroupWithSingleConfigurable(root.myList);
+    }
   }
 
   private static void replaceGroupWithSingleConfigurable(List<Configurable> list) {
@@ -397,16 +412,24 @@ public final class ConfigurableExtensionPointUtil {
   @ApiStatus.Internal
   public static @NotNull List<Configurable> getConfigurables(@Nullable Project project, boolean withIdeSettings, boolean checkNonDefaultProject) {
     List<Configurable> list = new ArrayList<>();
+    // the settings of a tech the project has disabled are not shown for that project, see TechnologyFilter; the application settings
+    // are filtered by the project they are shown for too, and not filtered without a project (the welcome screen)
     if (withIdeSettings) {
       Application application = ApplicationManager.getApplication();
       if (application != null) {
         for (ConfigurableEP<Configurable> extension : Configurable.APPLICATION_CONFIGURABLE.getExtensionList()) {
+          if (project != null && !TechnologyFilter.getInstance().isApplicable(extension.getPluginDescriptor(), project)) {
+            continue;
+          }
           addValid(list, ConfigurableWrapper.wrapConfigurable(extension, true), null, checkNonDefaultProject);
         }
       }
     }
     if (project != null && !project.isDisposed()) {
       for (ConfigurableEP<Configurable> extension : Configurable.PROJECT_CONFIGURABLE.getExtensions(project)) {
+        if (!TechnologyFilter.getInstance().isApplicable(extension.getPluginDescriptor(), project)) {
+          continue;
+        }
         addValid(list, ConfigurableWrapper.wrapConfigurable(extension, true), project, checkNonDefaultProject);
       }
     }

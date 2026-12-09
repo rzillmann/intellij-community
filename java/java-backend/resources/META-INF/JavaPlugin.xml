@@ -41,11 +41,6 @@
 
     <implicitToStringSearch implementation="com.intellij.psi.impl.search.ImplicitToStringSearcher"/>
 
-    <filetype.stubBuilder filetype="CLASS" implementationClass="com.intellij.psi.impl.compiled.ClassFileStubBuilder"/>
-    <filetype.decompiler filetype="CLASS" implementationClass="com.intellij.psi.impl.compiled.ClassFileDecompiler"/>
-    <fileType.fileViewProviderFactory filetype="CLASS" implementationClass="com.intellij.psi.ClassFileViewProviderFactory"/>
-    <psi.classFileDecompiler id="clsStubBuilder" implementation="com.intellij.psi.impl.compiled.ClsDecompilerImpl" order="last"/>
-
     <notificationGroup id="jps configuration error"
                        toolWindowId="Build"
                        displayType="TOOL_WINDOW"
@@ -86,24 +81,29 @@
 
     <applicationService serviceImplementation="com.intellij.codeInsight.generation.EqualsHashCodeTemplatesManager"/>
     <applicationService serviceImplementation="org.jetbrains.java.generate.template.toString.ToStringTemplatesManager"/>
+    <optionController implementation="org.jetbrains.java.generate.template.TemplatesManager$Provider"/>
+    <optionController implementation="com.intellij.refactoring.JavaRefactoringSettings$Provider"/>
+    <optionController implementation="com.intellij.codeInsight.generation.GenerateEqualsHashCodeModCommandAction$SettingsProvider"/>
+    <generation.toStringTemplatesManager language="JAVA"
+                                         implementationClass="org.jetbrains.java.generate.template.toString.JavaToStringTemplatesManagerProvider"/>
     <applicationService serviceImplementation="com.intellij.codeInsight.javadoc.JavaDocInfoGeneratorFactory" open="true"/>
     <applicationService serviceImplementation="com.intellij.pom.java.AcceptedLanguageLevelsSettings"/>
     <applicationService serviceImplementation="com.intellij.refactoring.JavaRefactoringSettings"/>
     <applicationService serviceInterface="com.intellij.refactoring.JavaRefactoringActionHandlerFactory"
                         serviceImplementation="com.intellij.refactoring.openapi.impl.JavaRefactoringActionHandlerFactoryImpl"/>
     <applicationService serviceInterface="com.intellij.psi.JavaDirectoryService"
-                        serviceImplementation="com.intellij.psi.impl.file.JavaDirectoryServiceImpl"/>
+                        serviceImplementation="com.intellij.psi.impl.file.JavaDirectoryServiceImpl" overrides="true"/>
     <applicationService serviceInterface="com.intellij.openapi.projectRoots.JavaVersionService"
-                        serviceImplementation="com.intellij.openapi.projectRoots.JavaVersionServiceImpl"/>
+                        serviceImplementation="com.intellij.openapi.projectRoots.JavaVersionServiceImpl" overrides="true"/>
+    <applicationService serviceInterface="com.intellij.codeInsight.editorActions.JavaTypingSupport"
+                        serviceImplementation="com.intellij.codeInsight.editorActions.JavaTypingSupportImpl" overrides="true"/>
     <applicationService
       serviceInterface="com.intellij.codeInsight.generation.OverrideImplementExploreUtil$MemberImplementorExplorersProvider"
       serviceImplementation="com.intellij.codeInsight.generation.MemberImplementorExplorersProviderImpl"/>
     <applicationService serviceInterface="com.intellij.psi.CommonReferenceProviderTypes"
                         serviceImplementation="com.intellij.psi.impl.CommonReferenceProviderTypesImpl"/>
     <applicationService serviceInterface="com.intellij.psi.impl.file.PsiPackageImplementationHelper"
-                        serviceImplementation="com.intellij.psi.impl.file.PsiPackageImplementationHelperImpl"/>
-    <applicationService serviceInterface="com.intellij.psi.codeStyle.JavaFileCodeStyleFacadeFactory"
-                        serviceImplementation="com.intellij.psi.codeStyle.JavaFileCodeStyleFacadeImpl$Factory"/>
+                        serviceImplementation="com.intellij.psi.impl.file.PsiPackageImplementationHelperImpl" overrides="true"/>
 
     <projectService serviceImplementation="com.intellij.jarRepository.RemoteRepositoriesConfiguration"/>
     <projectService serviceImplementation="com.intellij.jarRepository.services.MavenRepositoryServicesManager"/>
@@ -122,15 +122,13 @@
     <projectService serviceInterface="com.intellij.ide.util.TreeClassChooserFactory"
                     serviceImplementation="com.intellij.ide.util.TreeClassChooserFactoryImpl"/>
     <projectService serviceInterface="com.intellij.psi.impl.JavaPsiImplementationHelper"
-                    serviceImplementation="com.intellij.psi.impl.JavaPsiImplementationHelperImpl"/>
-    <projectService serviceInterface="com.intellij.psi.codeStyle.JavaCodeStyleSettingsFacade"
-                    serviceImplementation="com.intellij.psi.codeStyle.JavaCodeStyleSettingsFacadeImpl"/>
+                    serviceImplementation="com.intellij.psi.impl.JavaPsiImplementationHelperImpl" overrides="true"/>
     <projectService serviceInterface="com.intellij.psi.JavaCodeFragmentFactory"
                     serviceImplementation="com.intellij.psi.impl.JavaCodeFragmentFactoryImpl"/>
     <projectService serviceInterface="com.intellij.openapi.roots.LanguageLevelProjectExtension"
-                    serviceImplementation="com.intellij.openapi.roots.impl.LanguageLevelProjectExtensionImpl"/>
+                    serviceImplementation="com.intellij.openapi.roots.impl.LanguageLevelProjectExtensionImpl" overrides="true"/>
     <projectService serviceInterface="com.intellij.psi.codeStyle.JavaCodeStyleManager"
-                    serviceImplementation="com.intellij.psi.impl.source.codeStyle.JavaCodeStyleManagerImpl"/>
+                    serviceImplementation="com.intellij.psi.impl.source.codeStyle.JavaCodeStyleManagerImpl" overrides="true"/>
     <projectService serviceInterface="com.intellij.codeInsight.NullableNotNullManager" open="true"
                     serviceImplementation="com.intellij.codeInsight.NullableNotNullManagerImpl"/>
     <projectService serviceInterface="com.intellij.codeInsight.ExternalAnnotationsManager" open="true"
@@ -587,19 +585,13 @@
     <renameInputValidator implementation="com.intellij.refactoring.rename.JavaModuleRenameValidator"/>
     <renameInputValidator implementation="com.intellij.refactoring.rename.JavaTypeRenameValidator"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiPackageProcessor"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiPackageProcessor$HeadlessRenamePsiPackageProcessor"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiDirectoryProcessor"/>
     <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenamePsiDirectoryProcessor"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaClassProcessor"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaClassProcessor$HeadlessRenameJavaClassProcessor"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaMethodProcessor" id="javamethod"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaMethodProcessor$HeadlessRenameJavaMethodProcessor" id="javamethod"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaVariableProcessor" id="javaVariable"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaVariableProcessor$HeadlessRenameJavaVariableProcessor" id="javaVariable"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaModuleProcessor"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameJavaModuleProcessor"/>
     <renamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameAliasingPomTargetProcessor" id="aliasingPom"/>
-    <headlessRenamePsiElementProcessor implementation="com.intellij.refactoring.rename.RenameAliasingPomTargetProcessor" id="aliasingPom"/>
     <!-- Temporary. See HeadlessRenameSupportedLanguage. Remove it when every language is converted. -->
     <headlessRenameSupportedLanguage language="JAVA"/>
     <findUsagesHandlerFactory implementation="com.intellij.find.findUsages.JavaFindUsagesHandlerFactory" id="java"
@@ -640,6 +632,7 @@
     <elementDescriptionProvider implementation="com.intellij.refactoring.util.JavaNonCodeSearchElementDescriptionProvider"/>
     <elementDescriptionProvider implementation="com.intellij.refactoring.util.JavaRefactoringElementDescriptionProvider"/>
     <refactoring.helper implementation="com.intellij.refactoring.OptimizeImportsRefactoringHelper"/>
+    <refactoring.modPlanListener implementation="com.intellij.refactoring.ModPlanOptimizeImportsListener"/>
     <refactoring.changeSignatureUsageProcessor implementation="com.intellij.refactoring.changeSignature.JavaChangeSignatureUsageProcessor"
                                                id="javaProcessor"/>
     <changeSignature.usageProvider language="JAVA"
@@ -651,6 +644,24 @@
     <refactoring.safeDelete.JavaSafeDeleteDelegate implementationClass="com.intellij.refactoring.safeDelete.JavaSafeDeleteDelegateImpl"
                                                    language="JAVA"/>
     <refactoring.safeDeleteProcessor implementation="com.intellij.refactoring.safeDelete.JavaSafeDeleteProcessor" id="javaProcessor"/>
+    <refactoring.modPlanSafeDeleteProvider implementation="com.intellij.refactoring.safeDelete.ModPlanJavaSafeDeleteProvider"/>
+    <refactoring.modPlanMoveProvider implementation="com.intellij.refactoring.move.moveClassesOrPackages.ModPlanJavaMoveProvider"
+                                     order="first"/>
+    <refactoring.modPlanCopyProvider implementation="com.intellij.refactoring.copy.ModPlanJavaCopyProvider"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.rename.RenameJavaClassProcessor$ModPlanJavaClassRenameProvider"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.rename.RenameJavaMethodProcessor$ModPlanJavaMethodRenameProvider"/>
+    <refactoring.modPlanRenameProvider id="javaVariable"
+      implementation="com.intellij.refactoring.rename.RenameJavaVariableProcessor$ModPlanJavaVariableRenameProvider"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.rename.ModPlanJavaRenameProvider$ModPlanJavaLabelRenameProvider"/>
+    <refactoring.modPlanRenameProvider implementation="com.intellij.refactoring.rename.ModPlanJavaPackageRenameProvider"/>
+    <refactoring.modPlanRenameProvider
+      implementation="com.intellij.refactoring.rename.RenameJavaModuleProcessor$ModPlanRenameJavaModuleProvider"/>
+    <refactoring.modPlanRenameProvider id="aliasingPom"
+      implementation="com.intellij.refactoring.rename.RenameAliasingPomTargetProcessor$ModPlanRenameAliasingPomTargetProvider"/>
+    <refactoring.modPlanRenameProvider
+      implementation="com.intellij.refactoring.rename.RenamePsiDirectoryProcessor$ModPlanRenamePsiDirectoryProvider"/>
+    <refactoring.modPlanRenameSupportedLanguage language="JAVA"/>
+    <refactoring.modPlanRenameSupportedLanguage language="SPI"/>
     <refactoring.moveInnerHandler language="JAVA" implementationClass="com.intellij.refactoring.move.moveInner.MoveJavaInnerHandler"
                                   id="java"/>
     <refactoring.moveMemberHandler language="JAVA" implementationClass="com.intellij.refactoring.move.moveMembers.MoveJavaMemberHandler"
@@ -712,10 +723,18 @@
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.AnnotationAttributeItemProvider"/>
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.ExpectedTypeMemberItemProvider"/>
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.GenerateMemberItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.MethodReturnTypeItemProvider"/>
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.ReferenceItemProvider"/>
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.ModuleReferenceItemProvider"/>
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.NonImportedClassProvider"/>
     <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.InnerScopeVariableItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.MainStringArgsItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.ArgumentItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.ImportOnDemandItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" order="last, after javaReflection, after javaMethodHandle"
+                                          implementationClass="com.intellij.java.completion.modcommand.ClassLiteralItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.SameSignatureCallParametersItemProvider"/>
+    <modcompletion.completionItemProvider language="JAVA" implementationClass="com.intellij.java.completion.modcommand.RecordPatternItemProvider"/>
 
     <completion.skip implementation="com.intellij.codeInsight.completion.AbstractExpectedTypeSkipper" id="skipAbstract"/>
     <completion.skip implementation="com.intellij.codeInsight.completion.DeprecatedSkipper" id="skipDeprecated"/>
@@ -751,7 +770,6 @@
     <editorSmartKeysConfigurable instance="com.intellij.application.options.JavadocOptionsProvider" id="editor.preferences.javadocOptions"/>
     <editorActionHandler action="PrevParameter" implementationClass="com.intellij.codeInsight.editorActions.JavaPrevParameterHandler"/>
     <editorActionHandler action="NextParameter" implementationClass="com.intellij.codeInsight.editorActions.JavaNextParameterHandler"/>
-    <typedHandler implementation="com.intellij.codeInsight.editorActions.JavaTypedHandler" id="java"/>
     <constructorBodyGenerator language="JAVA"
                               implementationClass="com.intellij.codeInsight.generation.JavaConstructorBodyWithSuperCallGenerator"/>
     <lang.sliceProvider language="JAVA" implementationClass="com.intellij.slicer.JavaSliceProvider"/>
@@ -910,8 +928,9 @@
                             implementationClass="com.intellij.psi.impl.source.resolve.reference.impl.JavaMethodHandleCompletionItemProvider"/>
     <modcompletion.completionItemProvider language="JAVA" id="javaReflection" 
                             implementationClass="com.intellij.psi.impl.source.resolve.reference.impl.JavaReflectionCompletionItemProvider"/>
-    <completion.contributor language="JAVA" id="javadoc" order="last, before javaLegacy, before wordCompletion"
-                            implementationClass="com.intellij.codeInsight.completion.JavaDocCompletionContributor"/>
+    <modcompletion.completionItemProvider language="JAVA" id="javadocModCommand" order="last"
+                                          implementationClass="com.intellij.java.completion.modcommand.javadoc.JavadocModCompletionItemProvider"
+    />
     <completion.contributor language="JVM" id="javaClassName" order="last, before default"
                             implementationClass="com.intellij.codeInsight.completion.JavaClassNameCompletionContributor"/>
     <completion.contributor language="JAVA" id="javaMemberName" order="before javaOverride"
@@ -933,8 +952,6 @@
                             implementationClass="com.intellij.codeInsight.completion.RefactoringCompletionContributor"/>
     <completion.contributor language="JAVA" id="JShell" order="before javaLegacy"
                             implementationClass="com.intellij.codeInsight.completion.JShellCompletionContributor"/>
-    <completion.contributor language="JAVA" id="mainArgsString"
-                            implementationClass="com.intellij.codeInsight.completion.JavaMainStringArgsContributor"/>
     <completion.contributor language="JAVA" id="jvmLogger"
                             implementationClass="com.intellij.codeInsight.completion.JvmLoggerCompletionContributor"/>
     <modcompletion.completionItemProvider language="JAVA" id="jigsaw"
@@ -1020,10 +1037,6 @@
     <lookup.actionProvider implementation="com.intellij.codeInsight.completion.ExcludeLoggerFromCompletionLookupActionProvider"
                            id="loggerExcludeFromCompletion"/>
     <lookup.actionProvider implementation="com.intellij.codeInsight.completion.ImportStaticLookupActionProvider" id="importStatic"/>
-    <fileType fileNames="module-info.java" name="Java module" fieldName="INSTANCE"
-              implementationClass="com.intellij.ide.highlighter.JavaModuleFileType"/>
-    <fileType extensions="snippet" name="JSHELL" language="JShellLanguage" fieldName="INSTANCE"
-              implementationClass="com.intellij.ide.highlighter.JShellFileType"/>
     <codeInsight.createFieldFromUsageHelper language="JAVA"
                                             implementationClass="com.intellij.codeInsight.daemon.impl.quickfix.JavaCreateFieldFromUsageHelper"/>
     <expressionConverter implementationClass="com.intellij.refactoring.introduceParameter.JavaExpressionConverter" language="JAVA"/>
@@ -1056,8 +1069,6 @@
     <errorQuickFixProvider implementation="com.intellij.codeInsight.daemon.impl.analysis.JavaErrorQuickFixProvider"/>
 
     <searchEverywhereResultsEqualityProvider implementation="com.intellij.ide.JavaClassAndFileEqualityProvider"/>
-
-    <packageDirectoryProvider implementation="com.intellij.psi.impl.file.JavaPackageDirectoryProvider" id="default"/>
 
     <java.externalAnnotation.locationProvider
       implementation="com.intellij.codeInsight.externalAnnotation.location.JBBundledAnnotationsProvider"/>
@@ -1133,7 +1144,6 @@
 
     <trigramIndexFilterExcludeExtension implementation="com.intellij.java.JavaLibrarySourcesExcludingIndexFilterExtension"/>
 
-    <virtualFileCustomDataProvider implementation="com.intellij.ide.JavaCodeStyleSettingsCustomDataSynchronizer"/>
     <consoleFilterProvider implementation="com.intellij.java.impl.nullaway.NullAwayFilterProvider"/>
 
     <!--from JavaAnalaysisPlugin.xml for java.analysis.impl-->
@@ -1149,7 +1159,7 @@
     <java.errorFixProvider implementation="com.intellij.codeInsight.daemon.impl.analysis.DefaultJavaErrorFixProvider"/>
     <filePropertyPusher implementation="com.intellij.openapi.roots.impl.JavaLanguageLevelPusher"/>
     <projectService serviceInterface="com.intellij.psi.impl.file.impl.JavaFileManager"
-                    serviceImplementation="com.intellij.psi.impl.file.impl.JavaFileManagerImpl"/>
+                    serviceImplementation="com.intellij.psi.impl.file.impl.JavaFileManagerImpl" overrides="true"/>
     <java.elementFinder implementation="com.intellij.psi.impl.PackagePrefixElementFinder"/>
     <daemon.changeLocalityDetector implementation="com.intellij.codeInsight.daemon.impl.JavaChangeLocalityDetector"/>
     <customScopesProvider implementation="com.intellij.analysis.PackagesScopesProvider" order="first,after default"/>
@@ -1188,7 +1198,7 @@
 
     <!--  from JavaAnalysisPlugin.xml for java.impl-->
     <applicationService serviceInterface="org.jetbrains.java.generate.GenerateToStringActionHandler"
-                        serviceImplementation="org.jetbrains.java.generate.GenerateToStringActionHandlerImpl"/>
+                        serviceImplementation="org.jetbrains.java.generate.JavaGenerateToStringActionHandler"/>
     <applicationService serviceInterface="com.intellij.codeInsight.intention.QuickFixFactory"
                         serviceImplementation="com.intellij.codeInsight.intention.impl.config.QuickFixFactoryImpl"/>
     <projectService serviceInterface="com.intellij.execution.filters.ExceptionAnalysisProvider"
@@ -1232,7 +1242,7 @@
   </extensions>
 
   <actions>
-    <action id="WelcomeScreen.CreateNewProject" class="com.intellij.ide.actions.NewProjectAction"/>
+    <action id="WelcomeScreen.CreateNewProject" class="com.intellij.ide.actions.WelcomeScreenNewProjectAction"/>
 
     <group id="Java.ProjectTemplate.Group" searchable="false">
       <separator/>

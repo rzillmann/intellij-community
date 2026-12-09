@@ -2,15 +2,20 @@
 package com.intellij.platform.projectView.impl
 
 import com.intellij.ide.CopyPasteUtil
+import com.intellij.ide.actions.ViewInplaceCommentsListener
 import com.intellij.ide.bookmark.BookmarksListener
 import com.intellij.ide.bookmark.FileBookmarksListener
 import com.intellij.ide.projectView.ProjectViewNode
 import com.intellij.ide.projectView.impl.nodes.ProjectViewDirectoryHelper
-import com.intellij.ide.scratch.RootType
+import com.intellij.ide.scratch.ScratchTreeStructureProvider
 import com.intellij.ide.ui.VirtualFileAppearanceListener
 import com.intellij.ide.util.treeView.AbstractTreeNode
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.project.BaseProjectDirectories
+import com.intellij.openapi.project.BaseProjectDirectoriesDiff
+import com.intellij.openapi.project.BaseProjectDirectoriesListener
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.AdditionalLibraryRootsListener
 import com.intellij.openapi.roots.ModuleRootEvent
@@ -20,7 +25,7 @@ import com.intellij.openapi.vcs.FileStatusManager
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.BulkFileListenerBackgroundable
 import com.intellij.openapi.vfs.newvfs.events.VFileCopyEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
@@ -75,6 +80,12 @@ private class UpdateSession(
       val connection = project.messageBus.connect(scope)
       val disposable = scope.asDisposable()
 
+      connection.subscribe(BaseProjectDirectories.TOPIC, object : BaseProjectDirectoriesListener {
+        override fun changed(project: Project, diff: BaseProjectDirectoriesDiff) {
+          emitFromRoot()
+        }
+      })
+
       connection.subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
         override fun rootsChanged(event: ModuleRootEvent) {
           emitFromRoot()
@@ -85,7 +96,7 @@ private class UpdateSession(
         emitFromRoot()
       })
 
-      connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+      connection.subscribe(VirtualFileManager.VFS_CHANGES_BG, object : BulkFileListenerBackgroundable {
         override fun after(vfsEvents: List<VFileEvent>) {
           for (event in vfsEvents) {
             when (event) {
@@ -116,7 +127,7 @@ private class UpdateSession(
         emitStructural(virtualFile)
       })
 
-      RootType.ROOT_EP.addChangeListener(scope) {
+      ScratchTreeStructureProvider.registerUpdaters(project, disposable) {
         emitFromRoot()
       }
 
@@ -174,6 +185,15 @@ private class UpdateSession(
           emitPresentationsFromRootTo(file)
         }
       })
+
+      ApplicationManager.getApplication().messageBus.connect(scope).subscribe(
+        ViewInplaceCommentsListener.TOPIC,
+        object : ViewInplaceCommentsListener {
+          override fun settingChanged() {
+            emitAllPresentations()
+          }
+        }
+      )
 
       launch(CoroutineName("Consuming updates requested using ProjectViewUpdateRequestsService")) {
         ProjectViewUpdateRequestsService.getInstance(project).updates.collect { update ->
@@ -241,7 +261,9 @@ private class UpdateSession(
         val next = events.tryReceive().getOrNull() ?: break
         batch.add(next)
       }
-      process(batch)
+      runSafelyCancellable(LOG, taskDescription = { "Processing a batch of ${batch.size} updates for the pane $id" }) {
+        process(batch)
+      }
       // Report after processing, so the resulting updateNode calls have already bumped the node epoch.
       progressReporter.eventsProcessed(batch.size)
     }

@@ -12,7 +12,7 @@ import org.jetbrains.plugins.terminal.session.impl.TerminalBeepEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalContentUpdatedEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalPromptStartedEvent
 import org.jetbrains.plugins.terminal.session.impl.TerminalSessionTerminatedEvent
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
@@ -26,7 +26,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * stops projecting output events until the block closes, and then emits the finished frame in one go instead
  * of a half-drawn one. The risk that buys is a permanent freeze, since nothing forces a program to close its
  * block and no further output arrives to re-check the flag, so a watchdog forces a paint shortly after
- * `GhosttyTerminalSession.SYNC_OUTPUT_TIMEOUT` (1000 ms plus one projection tick). That timeout is a fixed
+ * `GhosttyTerminalEmulatorHolder.SYNC_OUTPUT_TIMEOUT` (1000 ms plus one projection tick). That timeout is a fixed
  * constant with no setting behind it, so these tests run against the production value: the two that need it
  * wait it out, and the one that must not trip it keeps its window short (see [EVENT_SETTLE_MS]).
  *
@@ -42,7 +42,7 @@ import kotlin.time.Duration.Companion.milliseconds
 internal class GhosttyTerminalSessionSyncOutputTest : GhosttyTerminalSessionTestCase() {
 
   @Test
-  fun `an open block emits nothing, then delivers everything at once`() = runSessionTest { _, connector, collector ->
+  fun `an open block emits nothing, then delivers everything at once`(): Unit = runSessionTest { _, connector, collector ->
     val mark = collector.currentEventCount()
 
     // Content plus a bell: the bell is a one-shot event queued by the emulator listener during the same write,
@@ -62,7 +62,7 @@ internal class GhosttyTerminalSessionSyncOutputTest : GhosttyTerminalSessionTest
   }
 
   @Test
-  fun `the watchdog paints a block the program never closes`() = runSessionTest { _, connector, collector ->
+  fun `the watchdog paints a block the program never closes`(): Unit = runSessionTest { _, connector, collector ->
     // A program that opens a block and then dies (or hangs) mid-frame: no closing sequence ever arrives, and
     // no further output will come to re-check the mode. Without the watchdog the view stays frozen for good
     // and this await times out.
@@ -87,7 +87,7 @@ internal class GhosttyTerminalSessionSyncOutputTest : GhosttyTerminalSessionTest
    * no race against the watchdog that is armed again here.
    */
   @Test
-  fun `expiring one block does not stop the next one from deferring`() = runSessionTest { _, connector, collector ->
+  fun `expiring one block does not stop the next one from deferring`(): Unit = runSessionTest { _, connector, collector ->
     connector.feed(BEGIN + "expired")
     collector.awaitEvent<TerminalContentUpdatedEvent> { it.text.contains("expired") } // the watchdog's paint
     connector.feed(END)
@@ -108,7 +108,7 @@ internal class GhosttyTerminalSessionSyncOutputTest : GhosttyTerminalSessionTest
    * at the command and accepts a half-drawn frame.
    */
   @Test
-  fun `a shell-integration command paints inside an open block`() = runSessionTest { _, connector, collector ->
+  fun `a shell-integration command paints inside an open block`(): Unit = runSessionTest { _, connector, collector ->
     connector.feedInsideOpenBlock(BEGIN + "before")
 
     connector.feed(promptStartedOsc() + "after")
@@ -126,7 +126,7 @@ internal class GhosttyTerminalSessionSyncOutputTest : GhosttyTerminalSessionTest
    * of the output. So the session paints the final frame before it reports the termination, or the last output is lost.
    */
   @Test
-  fun `the final frame at EOF paints a block that is still open`() = runSessionTest { _, connector, collector ->
+  fun `the final frame at EOF paints a block that is still open`(): Unit = runSessionTest { _, connector, collector ->
     connector.feedInsideOpenBlock(BEGIN + "last words")
     connector.close()
 

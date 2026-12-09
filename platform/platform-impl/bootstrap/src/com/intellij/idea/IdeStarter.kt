@@ -2,9 +2,11 @@
 package com.intellij.idea
 
 import com.intellij.accessibility.AccessibilityUtils
+import com.intellij.diagnostic.ActivityCategory
 import com.intellij.diagnostic.EdtLockLoadMonitorService
 import com.intellij.diagnostic.LoadingState
 import com.intellij.diagnostic.PerformanceWatcher
+import com.intellij.diagnostic.StartUpMeasurer
 import com.intellij.featureStatistics.fusCollectors.LifecycleUsageTriggerCollector
 import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.CommandLineProcessor
@@ -38,10 +40,14 @@ import com.intellij.platform.ide.CoreUiCoroutineScopeHolder
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.FUSProjectHotStartUpMeasurer
 import com.intellij.platform.ide.diagnostic.startUpPerformanceReporter.recordStartupSpan
 import com.intellij.ui.AppUIUtil
+import com.intellij.ui.installDeprecatedComponentsHighlighter
 import com.intellij.ui.mac.touchbar.TouchbarSupport
+import com.intellij.util.StartupUiGate
 import com.intellij.util.io.URLUtil.SCHEME_SEPARATOR
 import com.intellij.util.system.LowLevelLocalMachineAccess
 import com.intellij.util.system.OS
+import com.intellij.util.ui.UIUtil
+import com.intellij.openapi.wm.impl.EarlyProjectFrame
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +89,15 @@ open class IdeStarter : ModernApplicationStarter() {
         }
       }
 
+      launch {
+        serviceAsync<RegistryManager>()
+        if (UIUtil.isDeprecatedBackgroundEnabled()) {
+          withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+            installDeprecatedComponentsHighlighter()
+          }
+        }
+      }
+
       val app = ApplicationManager.getApplication()
       val lifecyclePublisher = app.messageBus.syncPublisher(AppLifecycleListener.TOPIC)
 
@@ -102,6 +117,7 @@ open class IdeStarter : ModernApplicationStarter() {
         }
         withContext(starter, openProjectBlock)
       }
+      EarlyProjectFrame.disposeIfUnused()
 
       app.serviceAsync<PerformanceWatcher>()
       // cache it as IdeEventQueue should use loaded PerformanceWatcher service as soon as it is ready (getInstanceIfCreated is used)
@@ -164,6 +180,8 @@ open class IdeStarter : ModernApplicationStarter() {
 
       val customHandler = findNoProjectStateHandler()
       if (customHandler == null) {
+        // the welcome frame has no editor area to open the gate
+        StartupUiGate.markEditorsShown()
         return@span showWelcomeFrame(publisher)
       }
       else {
@@ -217,6 +235,7 @@ open class IdeStarter : ModernApplicationStarter() {
 
   private suspend fun showWelcomeFrame(lifecyclePublisher: AppLifecycleListener): Boolean {
     val showWelcomeFrameTask = WelcomeFrame.prepareToShow() ?: return true
+    val edtWaitingStart = System.nanoTime()
     serviceAsync<CoreUiCoroutineScopeHolder>().coroutineScope.launch {
       // https://youtrack.jetbrains.com/issue/IJPL-522
       launch {
@@ -224,6 +243,8 @@ open class IdeStarter : ModernApplicationStarter() {
       }
 
       withContext(Dispatchers.EDT) {
+        StartUpMeasurer.addCompletedActivity(edtWaitingStart, System.nanoTime(), "welcome frame EDT waiting",
+                                             ActivityCategory.DEFAULT, null)
         showWelcomeFrameTask()
         runCatching {
           lifecyclePublisher.welcomeScreenDisplayed()

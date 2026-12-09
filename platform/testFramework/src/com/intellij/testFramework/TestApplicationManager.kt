@@ -13,7 +13,7 @@ import com.intellij.ide.GeneratedSourceFileChangeTrackerImpl
 import com.intellij.ide.impl.HeadlessDataManager
 import com.intellij.ide.startup.impl.StartupManagerImpl
 import com.intellij.ide.structureView.StructureViewFactory
-import com.intellij.ide.structureView.impl.StructureViewFactoryImpl
+import com.intellij.ide.structureView.StructureViewFactoryEx
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.DataProvider
 import com.intellij.openapi.application.Application
@@ -30,7 +30,7 @@ import com.intellij.openapi.components.ComponentManagerEx
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
-import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
+import com.intellij.openapi.fileEditor.history.EditorHistoryManager
 import com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
@@ -103,6 +103,37 @@ class TestApplicationManager private constructor() {
         return
       }
 
+      val app = ApplicationManager.getApplication()
+      invokeAndWaitIfNeeded {
+        runAll(
+          { cleanUpProjectForNextTest(project) },
+          { LightPlatformTestCase.checkAssertions() },
+          {
+            // reset the data provider before disposing the project to ensure that the disposed project is not accessed
+            getInstanceIfCreated()?.setDataProvider(null)
+          },
+          { WriteIntentReadAction.run { ProjectManagerEx.getInstanceEx().forceCloseProject(project) } },
+          { app.cleanApplicationStateCatching()?.let { throw it } }
+        )
+      }
+    }
+
+    /**
+     * Prepares the open [project] for the next test, as [tearDownProjectAndApp] does, but does not close the project.
+     *
+     * It drops the temporary code style, the postponed formatting, the lookup, the editors, the uncommitted documents,
+     * the undo history, and the PSI caches.
+     * It does not check the logged errors and does not clean the application state. A JUnit 5 test does both with its extensions.
+     * Call it from any thread. The work runs on the EDT.
+     */
+    @ApiStatus.Internal
+    @TestOnly
+    @JvmStatic
+    fun cleanUpProjectForNextTest(project: Project) {
+      if (project.isDisposed) {
+        return
+      }
+
       val isLightProject = ProjectManagerImpl.isLight(project)
       val app = ApplicationManager.getApplication()
 
@@ -144,27 +175,20 @@ class TestApplicationManager private constructor() {
               throw IllegalStateException("PsiManager must be not disposed")
             }
           },
-          { LightPlatformTestCase.checkAssertions() },
           { LightPlatformTestCase.clearUncommittedDocuments(project) },
           { app.runWriteIntentReadAction<Unit, Nothing?> { (UndoManager.getInstance(project) as UndoManagerImpl).dropHistoryInTests() } },
           { project.serviceIfCreated<TemplateDataLanguageMappings>()?.cleanupForNextTest() },
           { (project.serviceIfCreated<PsiManager>() as PsiManagerEx?)?.cleanupForNextTest() },
-          { (project.serviceIfCreated<StructureViewFactory>() as StructureViewFactoryImpl?)?.cleanupForNextTest() },
+          { (project.serviceIfCreated<StructureViewFactory>() as StructureViewFactoryEx?)?.cleanupForNextTest() },
           { waitForProjectLeakingThreads(project) },
           { dropModuleRootCaches(project) },
-          {
-            // reset the data provider before disposing the project to ensure that the disposed project is not accessed
-            getInstanceIfCreated()?.setDataProvider(null)
-          },
-          { WriteIntentReadAction.run { ProjectManagerEx.getInstanceEx().forceCloseProject(project) } },
           {
             if (testCounter++ % 100 == 0) {
               // Some tests are written in Groovy, and running all of them may result in some 40 MiB of memory wasted on bean data,
               // so let's clear the cache occasionally to ensure it doesn't grow too big.
               GCUtil.clearBeanInfoCache()
             }
-          },
-          { app.cleanApplicationStateCatching()?.let { throw it } }
+          }
         )
       }
     }

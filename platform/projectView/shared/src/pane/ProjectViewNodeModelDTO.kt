@@ -3,8 +3,6 @@ package com.intellij.platform.projectView.pane
 
 import com.intellij.ide.vfs.VirtualFileId
 import com.intellij.ide.vfs.rpcId
-import com.intellij.ide.vfs.virtualFile
-import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.treeStructure.TreeNodePresentationImpl
 import kotlinx.serialization.Serializable
 
@@ -20,10 +18,10 @@ internal data class ProjectViewNodeModelDTO(
 
 @Serializable
 internal data class ProjectViewNodeUserObjectDTO(
+  val name: String, // not used on the frontend currently, but is useful for debugging
   val virtualFileId: VirtualFileId?,
-) : ProjectViewNodeUserObject {
-  override fun getVirtualFile(): VirtualFile? = virtualFileId?.virtualFile()
-}
+  val virtualFileIds: List<VirtualFileId> = emptyList(),
+)
 
 internal fun ProjectViewNodeModelImpl<*>.toDTO(): ProjectViewNodeModelDTO = ProjectViewNodeModelDTO(
   id = id,
@@ -35,13 +33,24 @@ internal fun ProjectViewNodeModelImpl<*>.toDTO(): ProjectViewNodeModelDTO = Proj
 )
 
 private fun ProjectViewNodeUserObject.toDTO(): ProjectViewNodeUserObjectDTO {
+  val virtualFile = getVirtualFile()
   return ProjectViewNodeUserObjectDTO(
-    getVirtualFile()?.rpcId(),
+    name = name,
+    virtualFileId = virtualFile?.rpcId(),
+    virtualFileIds = if (virtualFile == null) getVirtualFiles().map { it.rpcId() } else emptyList(),
+  )
+}
+
+private fun ProjectViewNodeUserObjectDTO.toFrontendUserObject(): ProjectViewNodeUserObject {
+  return FrontendProjectViewNodeUserObject(
+    name = name,
+    virtualFileId = virtualFileId,
+    virtualFileIds = virtualFileIds,
   )
 }
 
 internal fun ProjectViewNodeModelDTO.toModel(): ProjectViewNodeModelImpl<ProjectViewNodeUserObject> = ProjectViewNodeModelImpl(
-  userObject = userObjectDTO,
+  userObject = userObjectDTO.toFrontendUserObject(),
   id = id,
   presentation = presentationDTO.toPresentation() as TreeNodePresentationImpl,
   pathElementType = pathElementType,

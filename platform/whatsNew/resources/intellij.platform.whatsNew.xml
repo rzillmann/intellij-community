@@ -1,4 +1,4 @@
-<idea-plugin visibility="public" package="com.intellij.platform.whatsNew">
+<idea-plugin visibility="public">
   <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
   <dependencies>
     <module name="intellij.libraries.kotlinx.serialization.core"/>
@@ -17,6 +17,7 @@
     <module name="intellij.platform.ui.jcef"/>
     <module name="intellij.platform.util.coroutines"/>
     <module name="intellij.platform.util.ui"/>
+    <module name="intellij.platform.welcomeScreen"/>
   </dependencies>
   <!-- endregion -->
   <extensions defaultExtensionNs="com.intellij">
@@ -27,6 +28,8 @@
     <statistics.counterUsagesCollector implementationClass="com.intellij.platform.whatsNew.collectors.WhatsNewCounterUsageCollector"/>
     <statistics.validation.customValidationRule
       implementation="com.intellij.platform.whatsNew.collectors.WhatsNewMultipageIdValidationRule"/>
+    <statistics.validation.customValidationRule
+      implementation="com.intellij.platform.whatsNew.collectors.WhatsNewPageElementIdValidationRule"/>
     <registryKey defaultValue="false" description="Whats new test mode" key="whats.new.test.mode" restartRequired="false" />
   </extensions>
   <actions resource-bundle="messages.ActionsBundle">

@@ -152,7 +152,7 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
   }
 
   static {
-    LOG.info("OTel monitoring for NonBlockingReadAction is " + (ENABLE_OTEL_MONITORING ? "enabled" : "disabled"));
+    LOG.debug("OTel monitoring for NonBlockingReadAction is " + (ENABLE_OTEL_MONITORING ? "enabled" : "disabled"));
     if (ENABLE_OTEL_MONITORING) {
       Meter meter = TelemetryManager.getInstance().getMeter(EDT);
       MONITOR = new OTelMonitor(meter);
@@ -335,6 +335,7 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
     private final @NotNull NonBlockingReadActionImpl<T> builder;
     private final @NotNull ChildContext myChildContext;
     private final @NotNull AccessToken childContextToken;
+    private volatile @Nullable Throwable myError;
 
     // a sum composed of: 1 for non-done promise, 1 for each currently running thread,
     // so 0 means that the process is marked completed or canceled, and it has no running not-yet-finished threads
@@ -484,6 +485,9 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
     @Override
     public boolean setError(@NotNull Throwable error) {
       boolean result = super.setError(error);
+      if (result) {
+        myError = error;
+      }
       cleanupIfNeeded();
       return result;
     }
@@ -656,64 +660,64 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
 
     T executeSynchronously() {
       try {
-        // with the presence of background write action, it is possible that synchronous execution of NBRA will cause
-        // thread starvation of the Default dispatcher. We need to use compensation to avoid this problem
-        return NbraUtilKt.runSynchronousNonBlockingReadActionWithCompensation(() -> {
-          while (true) {
-            // here we override the context job in case when this code is running under non-cancellable section
-            CoroutineContext context;
-            if (myChildContext.getJob() != null) {
-              context = myChildContext.getContext();
-            }
-            else if (Cancellation.isInNonCancelableSection()) {
-              context = ThreadContext.currentThreadContext().minusKey(Job.Key);
-            }
-            else {
-              context = ThreadContext.currentThreadContext();
-            }
-            // the caller blocks until the computation ends, so it must not run under an ambient blocking job:
-            // that job would capture the computation and any nested runBlocking, and break read-lock sharing
-            context = context.minusKey(BlockingJob.Companion);
-            boolean couldRun = ThreadContext.installThreadContext(context, true, this::attemptComputation);
+        while (true) {
+          // here we override the context job in case when this code is running under non-cancellable section
+          CoroutineContext context;
+          if (myChildContext.getJob() != null) {
+            context = myChildContext.getContext();
+          }
+          else if (Cancellation.isInNonCancelableSection()) {
+            context = ThreadContext.currentThreadContext().minusKey(Job.Key);
+          }
+          else {
+            context = ThreadContext.currentThreadContext();
+          }
+          // the caller blocks until the computation ends, so it must not run under an ambient blocking job:
+          // that job would capture the computation and any nested runBlocking, and break read-lock sharing
+          context = context.minusKey(BlockingJob.Companion);
+          boolean couldRun = ThreadContext.installThreadContext(context, true, this::attemptComputation);
 
-            if (!couldRun) {
-              blockUntilWriteActionIsDone(this, context);
-            }
+          if (!couldRun) {
+            CoroutineContext finalContext = context;
+            NbraUtilKt.runSynchronousNonBlockingReadActionWithCompensation(() -> {
+              blockUntilWriteActionIsDone(this, finalContext);
+              return null;
+            });
+          }
 
-            if (isDone()) {
-              if (isCancelled()) {
-                throw new ProcessCanceledException();
-              }
-              try {
-                return blockingGet(0, TimeUnit.MILLISECONDS);
-              }
-              catch (TimeoutException e) {
-                throw new RuntimeException(e);
-              }
+          if (isDone()) {
+            if (isCancelled()) {
+              throw createCancellationException();
             }
-
-            ProgressIndicatorUtils.checkCancelledEvenWithPCEDisabled(myProgressIndicator);
-            ContextConstraint[] constraints = builder.myConstraints;
-            if (shouldFinishOnEdt() || constraints.length != 0) {
-              Semaphore semaphore = new Semaphore(1);
-              invokeLater((ContextAwareRunnable) () -> {
-                if (checkObsolete()) {
-                  semaphore.up();
-                }
-                else {
-                  BaseConstrainedExecution.scheduleWithinConstraints(semaphore::up, null, constraints);
-                }
-              }, () -> {
-                cancel();
-                semaphore.up();
-              });
-              ProgressIndicatorUtils.awaitWithCheckCanceled(semaphore, myProgressIndicator);
-              if (isCancelled()) {
-                throw new ProcessCanceledException();
-              }
+            try {
+              return blockingGet(0, TimeUnit.MILLISECONDS);
+            }
+            catch (TimeoutException e) {
+              throw new RuntimeException(e);
             }
           }
-        });
+
+          ProgressIndicatorUtils.checkCancelledEvenWithPCEDisabled(myProgressIndicator);
+          ContextConstraint[] constraints = builder.myConstraints;
+          if (shouldFinishOnEdt() || constraints.length != 0) {
+            Semaphore semaphore = new Semaphore(1);
+            invokeLater((ContextAwareRunnable)() -> {
+              if (checkObsolete()) {
+                semaphore.up();
+              }
+              else {
+                BaseConstrainedExecution.scheduleWithinConstraints(semaphore::up, null, constraints);
+              }
+            }, () -> {
+              cancel();
+              semaphore.up();
+            });
+            ProgressIndicatorUtils.awaitWithCheckCanceled(semaphore, myProgressIndicator);
+            if (isCancelled()) {
+              throw createCancellationException();
+            }
+          }
+        }
       } catch (ProcessCanceledException e) {
         cancelJob(e);
         throw e;
@@ -721,6 +725,22 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
       finally {
         cleanupIfNeeded();
       }
+    }
+
+    /**
+     * Returns the PCE to throw for this cancelled submission.
+     * Its cause is the stored error, or else the cancellation exception of the cancelled job.
+     */
+    private @NotNull ProcessCanceledException createCancellationException() {
+      Throwable cause = myError;
+      if (cause == null) {
+        Job job = myChildContext.getJob();
+        if (job != null && job.isCancelled()) {
+          cause = job.getCancellationException();
+        }
+      }
+      // the PCE constructor drops a PCE cause, so rethrow it as is
+      return cause instanceof ProcessCanceledException pce ? pce : new ProcessCanceledException(cause);
     }
 
     private static void blockUntilWriteActionIsDone(Submission<?> submission, CoroutineContext context) {
@@ -886,7 +906,7 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
       if (job != null) {
         job.cancel(e);
       }
-      childContextToken.finish();
+      finishChildContext();
     }
 
     private void completeJob() {
@@ -894,7 +914,7 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
       if (continuation != null) {
         continuation.resumeWith(Unit.INSTANCE);
       }
-      childContextToken.finish();
+      finishChildContext();
     }
 
     private void failJob(@NotNull Throwable reason) {
@@ -902,7 +922,16 @@ public final class NonBlockingReadActionImpl<T> implements NonBlockingReadAction
       if (continuation != null) {
         continuation.resumeWith(new Result.Failure(reason));
       }
-      childContextToken.finish();
+      finishChildContext();
+    }
+
+    private void finishChildContext() {
+      try {
+        childContextToken.finish();
+      }
+      finally {
+        myChildContext.forgetRememberedElements();
+      }
     }
 
     private boolean checkObsolete() {

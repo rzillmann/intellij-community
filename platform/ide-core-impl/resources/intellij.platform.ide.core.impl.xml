@@ -78,8 +78,6 @@
 The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | System Settings -> Periodically when IDE is inactive (experimental)"
                  restartRequired="true"
                  key="vfs.background.refresh.on.idle"/>
-    <registryKey key="wsl.list.prefer.verbose.output" os="windows" defaultValue="true" restartRequired="false"
-                 description="Use 'wsl.exe -l -v' to get distribution list. If it's disabled 'wsl.exe -l -q' will be used."/>
     <registryKey key="wsl.use.utf8.encoding" os="windows" defaultValue="true" restartRequired="false"
                  description="Use UTF-8 as default encoding for all WSL distributions, otherwise default console encoding will be used (see Preferences | Editor | General | Console )"/>
     <registryKey key="wsl.fix.initial.tty.size.when.running.without.tty"
@@ -98,12 +96,19 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
                  defaultValue="[beforeLoad|asyncPostReconfiguration*]"
                  restartRequired="true"
                  description="Changes the way IDE waits for plugins to unload during dynamic plugin reconfiguration"/>
+    <registryKey key="ide.plugins.warmup.classloaders.on.load"
+                 defaultValue="false"
+                 restartRequired="false"
+                 description="Warms up the plugin class loaders before the extension registration on a dynamic plugin load IJPL-257845"/>
     <registryKey defaultValue="false" key="scanning.should.pause.dumb.queue" restartRequired="true"
                  description="Pause dumb queue (including indexing) while scanning is in progress."/>
     <registryKey defaultValue="true" key="vfs.refresh.should.pause.dumb.queue" restartRequired="true"
                  description="Pause dumb queue (including indexing) while bulk VFS update is in progress."/>
+    <registryKey defaultValue="true" key="vfs.refresh.sync.rescans.in.flight.files" restartRequired="false"
+                 description="A synchronous VFS refresh re-scans the files that another refresh has scanned but has not applied yet (IJPL-254123). When disabled, refreshes do not track such files."/>
     <registryKey defaultValue="false" key="vfs.windows.use.buffered.directory.stream"
-                 description="Use the native buffered WindowsBufferedDirectoryStream for directory enumeration on Windows. When disabled, falls back to the standard java.nio directory stream."/>
+                 description="Use faster native Windows calls for directory enumeration. When disabled, falls back to NIO directory streams."
+                 restartRequired="true"/>
     <registryKey defaultValue="true" key="scanning.waits.for.non.dumb.mode" restartRequired="false"
                  description="Scanning will wait until the end of current dumb mode (if any)"/>
     <registryKey defaultValue="true" key="scanning.hide.progress.in.smart.mode" restartRequired="false"
@@ -217,6 +222,12 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
                  description="Number of consecutive healthy checks required to confirm a tentative parallelism revoke"/>
     <registryKey key="performance.watcher.pooled.compensation.max.grants" defaultValue="100"
                  description="Maximum number of pooled-thread parallelism grants allowed"/>
+    <registryKey key="performance.watcher.stall.slice.ms" defaultValue="250"
+                 description="Sleep duration of one process stall watcher slice in ms"/>
+    <registryKey key="performance.watcher.stall.slices.per.tick" defaultValue="4"
+                 description="Number of slices in one process stall watcher tick. The watcher sums the wake-up lateness over one tick."/>
+    <registryKey key="performance.watcher.stall.report.threshold.ms" defaultValue="1000"
+                 description="Log a process stall when the summed wake-up lateness in one tick reaches the specified time in ms"/>
     <registryKey key="popup.advertiser.speed.search" defaultValue="false" description="Shows speed search advertiser in popups"/>
     <registryKey key="popup.menu.drag.distance.threshold.mac" defaultValue="10" description="The drag distance required to trigger a menu item by dragging with the right mouse button (macOS)"/>
     <registryKey key="popup.menu.drag.distance.threshold.linux" defaultValue="10" description="The drag distance required to trigger a menu item by dragging with the right mouse button (Linux)"/>
@@ -305,6 +316,8 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
                   Set to 0 to show immediately; the value is capped at the system multi-click interval."/>
     <registryKey key="platform.enable.plugin.update.source.feature" defaultValue="true"
                  description="Enables plugin update sources feature (IJPL-171317)"/>
+    <registryKey key="platform.enable.plugin.update.mode.feature" defaultValue="true"
+                 description="Enables plugin update mode feature (IJPL-239473)"/>
     <registryKey key="platform.limit.plugin.update.source.by.configured.one" defaultValue="true"
                  description="Restricts updating plugins to the configured source (IJPL-171317)"/>
     <registryKey key="platform.make.plugin.update.source.visible.in.ui" defaultValue="true"
@@ -327,6 +340,8 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
                  description="Use specialized Eel API for working with remote filesystems. This may result in a significant performance improvement and better CPU utilization"/>
     <registryKey defaultValue="true" key="vfs.eel.scanning.prefetch.enabled"
                  description="Pre-walk common ancestor directories via EEL walkDirectory before scanning to reduce per-directory gRPC round-trips"/>
+    <registryKey defaultValue="0" key="vfs.eel.scanning.prefetch.max.entries"
+                 description="The most entries one remote tree prefetch may hold; past it the prefetch is dropped. 0 = auto: 10% of the max heap at ~300 bytes per entry"/>
     <registryKey defaultValue="true" description="Use EEL for file watching." key="use.eel.file.watcher" restartRequired="true"/>
     <registryKey defaultValue="true" key="cache.nulls.for.pushed.properties" restartRequired="true"
                  description="Cache null values for pushed properties to avoid reading nulls from disk every time."/>
@@ -370,6 +385,9 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
     <registryKey defaultValue="true"
                  description="Wait for async formatting tasks between stages of e.g. reformat + optimize import code processing"
                  key="code.processor.wait.for.async.formatting.tasks" />
+    <registryKey defaultValue="true"
+                 description="Wait for async document commit before reformatting to avoid sync commit and expensive injections processing on EDT (IJPL-163564)"
+                 key="reformat.code.processor.wait.for.async.doc.commit"/>
     <registryKey description="Enable Code Vision performance watcher" key="code.vision.performance.watcher.enabled" defaultValue="true"/>
     <registryKey defaultValue="true" description="Enable declarative inlay hints" key="inlays.declarative.hints" restartRequired="true"/>
     <registryKey defaultValue="true" description="Use subfolders for live template settings" key="live.templates.separated.group"
@@ -389,8 +407,6 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
     <registryKey defaultValue="false"
                  description="If enabled, the Show Usages popup will always use the last size and won't try to be smart about it"
                  key="find.usages.disable.smart.size" />
-    <registryKey defaultValue="false" key="ide.project.view.coroutines" restartRequired="true"
-                 description="Use the new experimental coroutine-based Project View implementation"/>
     <registryKey defaultValue="true" description="Show the new file or directory button in the project view title"
                  key="ide.project.view.show.new.element.button" />
     <registryKey defaultValue="[Off|RemDev*|On]" description="Show the new file or directory button in the project view title"
@@ -473,6 +489,8 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
     <registryKey key="unknown.sdk.show.editor.actions" defaultValue="true" description="Show editor suggestions to fix missing SKDs"/>
     <registryKey key="psi.vfs.listener.over.wsm" defaultValue="true" restartRequired="true"
                  description="Use WSM listeners to invalidate PSI caches (new) in addition to legacy ModuleRootListener"/>
+    <registryKey key="psi.scope.file.pattern.outermost.content.root" defaultValue="true" restartRequired="false"
+                 description="Take the path of a file pattern scope from the outermost workspace content file set root, not from the nearest one"/>
     <registryKey
       key="auto.hide.all.tool.windows.on.focus.change"
       description="If enabled, hide all auto-hide tool windows on any focus change, otherwise hide only the one that lost focus"
@@ -486,7 +504,7 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
     <registryKey
       key="build.toolwindow.split"
       description="Use split implementation (frontend/backend) of Build tool window"
-      defaultValue="false"
+      defaultValue="true"
     />
     <registryKey
       key="editor.skeleton.enabled"
@@ -497,6 +515,16 @@ The refresh itself is toggled by (Preferences | Appearance &amp; Behavior | Syst
       key="editor.skeleton.delay.ms"
       defaultValue="1000"
       description="Skeleton fade in duration (in milliseconds)"
+    />
+    <registryKey
+      key="editor.skeleton.animation.duration.ms"
+      defaultValue="1500"
+      description="Sets the editor skeleton animation duration in milliseconds"
+    />
+    <registryKey
+      key="editor.skeleton.direct.renderer.enabled"
+      defaultValue="true"
+      description="Render the editor skeleton off the EDT directly into the window graphics, without a heavyweight Canvas"
     />
   </extensions>
 </idea-plugin>

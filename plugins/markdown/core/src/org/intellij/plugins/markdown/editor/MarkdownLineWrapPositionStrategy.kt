@@ -5,8 +5,11 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.GenericLineWrapPositionStrategy
 import com.intellij.openapi.editor.ex.util.LexerEditorHighlighter
+import com.intellij.openapi.util.Key
+import org.jetbrains.annotations.ApiStatus
 import org.intellij.plugins.markdown.editor.tables.ui.alignment.isMarkdownTableVisualAlignmentEnabled
 import org.intellij.plugins.markdown.lang.MarkdownElementTypes
+import org.intellij.plugins.markdown.lang.MarkdownTokenTypeSets
 import org.intellij.plugins.markdown.lang.MarkdownTokenTypes
 
 class MarkdownLineWrapPositionStrategy : GenericLineWrapPositionStrategy() {
@@ -32,15 +35,18 @@ class MarkdownLineWrapPositionStrategy : GenericLineWrapPositionStrategy() {
                                                allowToBeyondMaxPreferredOffset, isSoftWrap)
     if (position < 0) return position
     val highlighter = editor.highlighter as? LexerEditorHighlighter ?: return if (isSoftWrap) position else -1
-    val forbiddenStart = classifyForbidden(highlighter, document, position) ?: return position
-    if (forbiddenStart == NEVER_WRAP || forbiddenStart <= startOffset) return -1
-    val retry = super.calculateWrapPosition(document, editor.project, startOffset, forbiddenStart,
-                                            minOf(maxPreferredOffset, forbiddenStart),
-                                            allowToBeyondMaxPreferredOffset, isSoftWrap)
-    return if (retry > 0) retry else forbiddenStart
+    var wrapPosition = position
+    while (!isSoftWrap && isWrapAfterListPrefix(highlighter, document, wrapPosition)) {
+      val nextPosition = super.calculateWrapPosition(document, editor.project, wrapPosition + 1, endOffset,
+                                                     maxPreferredOffset, true, isSoftWrap)
+      if (nextPosition <= wrapPosition) return -1
+      wrapPosition = nextPosition
+    }
+    return if (isWrapForbidden(highlighter, document, wrapPosition)) -1 else wrapPosition
   }
 
   override fun isSoftWrappingAllowed(editor: Editor, offset: Int): Boolean {
+    if (editor.getUserData(LIVE_PREVIEW_TABLE_LINE)?.invoke(offset) == true) return false
     val highlighter = editor.highlighter as? LexerEditorHighlighter ?: return true
     val document = editor.elfDocument
     if (document.textLength == 0) return true
@@ -56,43 +62,42 @@ class MarkdownLineWrapPositionStrategy : GenericLineWrapPositionStrategy() {
     return true
   }
 
-  /**
-   * Returns the offset of the construct the wrap has to be moved in front of, [NEVER_WRAP] when no position on this
-   * line is acceptable, or null when wrapping at [position] is fine.
-   */
-  private fun classifyForbidden(highlighter: LexerEditorHighlighter, document: Document, position: Int): Int? {
+  /** Returns true when wrapping at [position] would break Markdown structure. */
+  private fun isWrapForbidden(highlighter: LexerEditorHighlighter, document: Document, position: Int): Boolean {
     val iterator = highlighter.createIterator(position)
-    if (iterator.atEnd()) return null
-    val type = iterator.tokenType ?: return null
+    if (iterator.atEnd()) return false
 
     // A table row is one CELL token per cell, links inside included, so every position in it is inside the table.
-    if (type in TABLE_TOKENS) return NEVER_WRAP
+    if (iterator.tokenType in TABLE_TOKENS) return true
 
     val line = document.getLineNumber(position)
-    if (isSetextHeaderContent(highlighter, document, line)) return NEVER_WRAP
+    if (isSetextHeaderContent(highlighter, document, line)) return true
 
-    // The ATX marker and the `[` that opens a link are both found by one walk back over the line. The marker has to be
-    // looked for whatever the token at [position] is, since the content of a header is plain text.
-    var linkStart = NOT_FOUND
+    // The content of a header is plain text, so the walk back looks for the ATX marker whatever the token at [position] is.
     val lineStart = maxOf(document.getLineStartOffset(line), position - MAX_SCAN_DISTANCE)
     val tokens = highlighter.createIterator(position)
     while (!tokens.atEnd() && tokens.start >= lineStart) {
-      val walked = tokens.tokenType
-      if (walked == MarkdownTokenTypes.ATX_HEADER) return NEVER_WRAP
-      if (walked == MarkdownTokenTypes.LBRACKET && linkStart == NOT_FOUND) linkStart = tokens.start
+      if (tokens.tokenType == MarkdownTokenTypes.ATX_HEADER) return true
       if (tokens.start == 0) break
       tokens.retreat()
     }
+    return false
+  }
 
-    // Inside a destination, an autolink or a title the wrap belongs in front of the whole link.
-    if (type in FORBIDDEN_INSIDE_LINK) return if (linkStart == NOT_FOUND) iterator.start else linkStart
-    // Ambiguous brackets/parens: forbidden only as part of a `[…](…)` sequence, and a wrap exactly at the opening
-    // `[` is allowed, since that already wraps in front of the link.
-    if (type !in LINK_BRACKETS || linkStart == NOT_FOUND ||
-        (type == MarkdownTokenTypes.LBRACKET && iterator.start == position)) {
-      return null
+  private fun isWrapAfterListPrefix(highlighter: LexerEditorHighlighter, document: Document, position: Int): Boolean {
+    if (position == 0) return false
+    val lineStart = document.getLineStartOffset(document.getLineNumber(position - 1))
+    val iterator = highlighter.createIterator(position - 1)
+    while (!iterator.atEnd() && iterator.start >= lineStart && iterator.tokenType in MarkdownTokenTypeSets.WHITE_SPACES) {
+      iterator.retreat()
     }
-    return if (hasClosingParen(highlighter, position, document.getLineEndOffset(line))) linkStart else null
+    if (!iterator.atEnd() && iterator.tokenType == MarkdownTokenTypes.CHECK_BOX) {
+      iterator.retreat()
+      while (!iterator.atEnd() && iterator.start >= lineStart && iterator.tokenType in MarkdownTokenTypeSets.WHITE_SPACES) {
+        iterator.retreat()
+      }
+    }
+    return !iterator.atEnd() && iterator.start >= lineStart && iterator.tokenType in MarkdownTokenTypeSets.LIST_MARKERS
   }
 
   private fun isSetextHeaderContent(highlighter: LexerEditorHighlighter, document: Document, line: Int): Boolean {
@@ -100,40 +105,20 @@ class MarkdownLineWrapPositionStrategy : GenericLineWrapPositionStrategy() {
     val iterator = highlighter.createIterator(document.getLineStartOffset(line + 1))
     return !iterator.atEnd() && iterator.tokenType in SETEXT_UNDERLINES
   }
-
-  private fun hasClosingParen(highlighter: LexerEditorHighlighter, position: Int, lineEnd: Int): Boolean {
-    val end = minOf(lineEnd, position + MAX_SCAN_DISTANCE)
-    val tokens = highlighter.createIterator(position)
-    while (!tokens.atEnd() && tokens.start < end) {
-      if (tokens.tokenType == MarkdownTokenTypes.RPAREN) return true
-      tokens.advance()
-    }
-    return false
-  }
 }
 
 private val WRAP_AFTER_CHARS = charArrayOf(' ', '\t')
 
-private const val NEVER_WRAP = -1
-private const val NOT_FOUND = -1
+/**
+ * Tells whether an offset is on a line of a table that live preview shows as a picture. Such a line does not soft wrap.
+ * The frontend sets it, because there the editor highlighter can have no Markdown tokens, for example in split mode.
+ */
+@ApiStatus.Internal
+val LIVE_PREVIEW_TABLE_LINE: Key<(Int) -> Boolean> = Key.create("markdown.live.preview.table.line")
+
 private const val MAX_SCAN_DISTANCE = 4096
 
 private val TABLE_TOKENS = setOf(MarkdownElementTypes.TABLE_CELL, MarkdownTokenTypes.TABLE_SEPARATOR)
-
-private val FORBIDDEN_INSIDE_LINK = setOf(
-  MarkdownTokenTypes.URL,
-  MarkdownTokenTypes.AUTOLINK,
-  MarkdownTokenTypes.GFM_AUTOLINK,
-  MarkdownTokenTypes.EMAIL_AUTOLINK,
-  MarkdownTokenTypes.LINK_TITLE,
-)
-
-private val LINK_BRACKETS = setOf(
-  MarkdownTokenTypes.LBRACKET,
-  MarkdownTokenTypes.RBRACKET,
-  MarkdownTokenTypes.LPAREN,
-  MarkdownTokenTypes.RPAREN,
-)
 
 private val SETEXT_UNDERLINES = setOf(
   MarkdownTokenTypes.SETEXT_1,

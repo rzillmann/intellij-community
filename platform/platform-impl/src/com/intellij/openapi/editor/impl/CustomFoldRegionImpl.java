@@ -72,7 +72,7 @@ public final class CustomFoldRegionImpl extends FoldRegionImpl implements Custom
   public void update() {
     ThreadingAssertions.assertEventDispatchThread();
     if (myEditor.isDisposed() || !isValid()) return;
-    if (myEditor.myDocumentChangeInProgress) {
+    if (myEditor.isDocumentChangeInProgress()) {
       throw new IllegalStateException("Custom fold region shouldn't be updated during document change");
     }
     int oldWidth = myWidthInPixels;
@@ -123,7 +123,7 @@ public final class CustomFoldRegionImpl extends FoldRegionImpl implements Custom
   public Point getLocation() {
     int startOffset = getStartOffset();
     FoldRegion visibleRegion = myEditor.getFoldingModel().getCollapsedRegionAtOffset(startOffset);
-    return visibleRegion == this ? new Point(myEditor.getContentComponent().getInsets().left,
+    return visibleRegion == this ? new Point(myEditor.getContentInsets().left,
                                              myEditor.visualLineToY(myEditor.offsetToVisualLine(startOffset)))
                                  : null;
   }

@@ -6,13 +6,11 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 internal interface GHPRFilesManager {
   val id: String
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  fun createAndOpenTimelineFile(prId: GHPRIdentifier, requestFocus: Boolean)
+  suspend fun openTimeline(prId: GHPRIdentifier, requestFocus: Boolean)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  fun createAndOpenDiffFile(prId: GHPRIdentifier?, requestFocus: Boolean)
+  suspend fun openDiff(prId: GHPRIdentifier?, requestFocus: Boolean)
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun updateTimelineFilePresentation(prId: GHPRIdentifier)
 
   suspend fun closeNewPrFile()

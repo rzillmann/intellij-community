@@ -3,21 +3,25 @@ package com.intellij.java.codeInspection;
 
 import com.intellij.codeInspection.miscGenerics.RedundantTypeArgsInspection;
 import com.intellij.java.codeInsight.JSpecifyTestUtil;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.LightJavaCodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import org.intellij.lang.annotations.Language;
-import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.api.Test;
 
-import static com.intellij.java.codeInspection.DataFlowInspectionTestCase.setupTypeUseAnnotations;
+import static com.intellij.java.codeInspection.DataFlowInspectionFixture.setupTypeUseAnnotations;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaCodeInsightFixture;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
 
-public class RedundantTypeArgsInspectionJSpecifyTest extends LightJavaCodeInsightFixtureTestCase {
-
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_21;
-  }
+@TestApplication
+public class RedundantTypeArgsInspectionJSpecifyTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture(JavaLightProjectDescriptors.JAVA_21);
+  private final TestFixture<LightJavaCodeInsightTestFixture> codeInsightFixture = lightJavaCodeInsightFixture(projectFixture);
 
   private void doTest(@Language("JAVA") String text) {
+    LightJavaCodeInsightTestFixture myFixture = codeInsightFixture.get();
     JSpecifyTestUtil.addJSpecifyNullMarked(myFixture);
     setupTypeUseAnnotations("org.jspecify.annotations", myFixture);
     myFixture.enableInspections(new RedundantTypeArgsInspection());
@@ -25,6 +29,7 @@ public class RedundantTypeArgsInspectionJSpecifyTest extends LightJavaCodeInsigh
     myFixture.testHighlighting(true, false, false);
   }
 
+  @Test
   public void testExplicitTypeArgumentChangesNullability() {
     doTest("""
              import org.jspecify.annotations.NullMarked;
@@ -48,6 +53,7 @@ public class RedundantTypeArgsInspectionJSpecifyTest extends LightJavaCodeInsigh
              }""");
   }
 
+  @Test
   public void testExplicitTypeArgumentKeepsNullability() {
     doTest("""
              import org.jspecify.annotations.NullMarked;
@@ -70,6 +76,7 @@ public class RedundantTypeArgsInspectionJSpecifyTest extends LightJavaCodeInsigh
              }""");
   }
 
+  @Test
   public void testTypeArgumentInferredFromLocalVariable() {
     doTest("""
              import org.jspecify.annotations.NullMarked;
@@ -86,6 +93,7 @@ public class RedundantTypeArgsInspectionJSpecifyTest extends LightJavaCodeInsigh
              }""");
   }
 
+  @Test
   public void testAnnotatedTypeArgumentIsNeverReported() {
     doTest("""
              import org.jspecify.annotations.NullMarked;
@@ -108,22 +116,15 @@ public class RedundantTypeArgsInspectionJSpecifyTest extends LightJavaCodeInsigh
              }""");
   }
 
-  public void testNullabilityChangeAtMaxDepth() {
-    doTest(nestedListTest(10, false));
+  @Test
+  public void testNullabilityChangeInDeeplyNestedTypeArgument() {
+    doTest(nestedListTest(20));
   }
 
-  public void testNullabilityChangeBeyondMaxDepth() {
-    // the walk stops at MAX_NULLABILITY_CHECK_DEPTH, so the nullability change is not found
-    doTest(nestedListTest(11, true));
-  }
-
-  private static String nestedListTest(int depth, boolean reported) {
+  private static String nestedListTest(int depth) {
     String open = "List<".repeat(depth);
     String close = ">".repeat(depth);
     String typeArgument = "<" + open + "Object" + close + ">";
-    if (reported) {
-      typeArgument = "<warning descr=\"Explicit type arguments can be inferred\">" + typeArgument + "</warning>";
-    }
     return """
       import org.jspecify.annotations.NullMarked;
       import org.jspecify.annotations.Nullable;

@@ -1,7 +1,9 @@
 // Copyright 2000-2021 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package org.intellij.plugins.markdown.ui.preview.html
 
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFile
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -12,7 +14,7 @@ import org.intellij.markdown.html.entities.EntityConverter
 import org.intellij.plugins.markdown.extensions.CodeFenceGeneratingProvider
 import org.intellij.plugins.markdown.extensions.common.highlighter.MarkdownCodeFencePreviewHighlighter
 import org.intellij.plugins.markdown.extensions.common.highlighter.buildHighlightedFenceContent
-import org.intellij.plugins.markdown.extensions.jcef.commandRunner.CommandRunnerExtension
+import org.intellij.plugins.markdown.extensions.jcef.commandRunner.MarkdownCommandRunnerPreviewExtension
 import org.intellij.plugins.markdown.injection.MarkdownCodeFenceUtils
 import org.intellij.plugins.markdown.lang.psi.util.hasType
 
@@ -21,6 +23,14 @@ internal class DefaultCodeFenceGeneratingProvider(
   private val project: Project? = null,
   private val file: VirtualFile? = null
 ): GeneratingProvider {
+  private val isProjectTrusted by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    project != null && TrustedProjects.isProjectTrusted(project)
+  }
+
+  private fun CodeFenceGeneratingProvider.canProcess(language: String): Boolean {
+    return isApplicable(language) && (!requiresTrustedProject || isProjectTrusted)
+  }
+
   private fun pluginGeneratedHtml(language: String?, codeFenceContent: String, codeFenceRawContent: String, node: ASTNode): String {
     if (language == null) {
       return buildHighlightedFenceContent(
@@ -28,16 +38,16 @@ internal class DefaultCodeFenceGeneratingProvider(
         highlightedRanges = emptyList(),
         node,
         useAbsoluteOffsets = true,
-        additionalLineProcessor = ::processCodeLine
+        additionalLineProcessor = ::processEscapedCodeLine
       )
     }
-    val html = when (val provider = cacheProviders.firstOrNull { it.isApplicable(language) }) {
+    val html = when (val provider = cacheProviders.firstOrNull { it.canProcess(language) }) {
       null -> buildHighlightedFenceContent(
         codeFenceContent,
         highlightedRanges = emptyList(),
         node,
         useAbsoluteOffsets = true,
-        additionalLineProcessor = ::processCodeLine
+        additionalLineProcessor = ::processEscapedCodeLine
       )
       else -> provider.generateHtmlWithFile(language, codeFenceRawContent, node, file)
     }
@@ -51,17 +61,21 @@ internal class DefaultCodeFenceGeneratingProvider(
     file: VirtualFile?
   ): String {
     return when {
-      this is MarkdownCodeFencePreviewHighlighter && file != null -> generateHtmlForFile(language, raw, node, file)
+      this is MarkdownCodeFencePreviewHighlighter && file != null -> generateHtml(language, raw, node, ::processCodeLine)
       else -> generateHtml(language, raw, node)
     }
   }
 
   private fun processCodeBlock(codeFenceRawContent: String, language: String): String {
-    return file?.let(CommandRunnerExtension::getRunnerByFile)?.processCodeBlock(codeFenceRawContent, language) ?: ""
+    return file?.let(MarkdownCommandRunnerPreviewExtension::getByFile)?.processCodeBlock(codeFenceRawContent, language) ?: ""
   }
 
   private fun processCodeLine(rawCodeLine: String): String {
-    return file?.let(CommandRunnerExtension::getRunnerByFile)?.processCodeLine(rawCodeLine, true) ?: ""
+    return file?.let(MarkdownCommandRunnerPreviewExtension::getByFile)?.processCodeLine(rawCodeLine, true) ?: ""
+  }
+
+  private fun processEscapedCodeLine(escapedCodeLine: String): String {
+    return processCodeLine(StringUtil.unescapeXmlEntities(escapedCodeLine))
   }
 
   override fun processNode(visitor: HtmlGenerator.HtmlGeneratingVisitor, text: String, node: ASTNode) {

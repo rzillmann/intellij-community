@@ -12,6 +12,7 @@ import com.intellij.util.ExceptionUtil;
 import com.intellij.util.Processor;
 import com.intellij.util.containers.hash.EqualityPolicy;
 import com.intellij.util.io.IOUtil;
+import com.intellij.util.io.MeasurableIndexStore;
 import com.intellij.util.io.Unmappable;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
@@ -43,7 +44,8 @@ import java.util.function.BiPredicate;
  * </ol>
  */
 @ApiStatus.Internal
-public class DurableMapOverAppendOnlyLog<K, V> implements DurableMap<K, V>, Compactable<DurableMapOverAppendOnlyLog<K, V>>, Unmappable {
+public class DurableMapOverAppendOnlyLog<K, V> implements DurableMap<K, V>, Compactable<DurableMapOverAppendOnlyLog<K, V>>, Unmappable,
+                                                          MeasurableIndexStore {
 
   public static final int DATA_FORMAT_VERSION = 1;
 
@@ -246,6 +248,16 @@ public class DurableMapOverAppendOnlyLog<K, V> implements DurableMap<K, V>, Comp
   }
 
   @Override
+  public int keysCountApproximately() {
+    try {
+      return size(); // keyHashToIdMap.size() is O(1) => should be fast enough
+    }
+    catch (Throwable t) {
+      return KEYS_COUNT_UNKNOWN;
+    }
+  }
+
+  @Override
   public @NotNull CompactionScore compactionScore() throws IOException {
     int activeRecords = keyHashToIdMap.size();
     int totalRecords = keyValuesLog.recordsCount();
@@ -416,6 +428,6 @@ public class DurableMapOverAppendOnlyLog<K, V> implements DurableMap<K, V>, Comp
   private long appendEntry(@NotNull K key,
                            @Nullable V value) throws IOException {
     KnownSizeRecordWriter entryWriter = entryExternalizer.writerFor(key, value);
-    return keyValuesLog.append(entryWriter, entryWriter.recordSize());
+    return keyValuesLog.append(target -> entryWriter.write(target, 0), entryWriter.recordSize());
   }
 }

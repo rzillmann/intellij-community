@@ -3,10 +3,12 @@ package com.intellij.openapi.editor.impl
 
 import com.intellij.openapi.editor.ex.DocumentPatch
 import com.intellij.openapi.editor.RangeMarker
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl
+import com.intellij.openapi.editor.impl.marker.PMarkerResolution
 import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl
-import com.intellij.openapi.editor.impl.marker.UsePMarkerImplementation
+import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.util.TextRangeScalarUtil
 import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.UsePMarkerImplementation
 import com.intellij.util.ref.GCUtil
 import org.assertj.core.api.Assertions
 import org.junit.jupiter.api.Test
@@ -31,20 +33,20 @@ class SnapshotGuardedBlockTest {
     val snapshotGuard = guard as SnapshotRangeMarkerImpl
     val markerStores = document.snapshotMarkerStores
     val rootStore = document.rangeMarkers.rootStore()
-    Assertions.assertThat(SnapshotMarkerEngineImpl.resolveRangeMarker(snapshotGuard, rootStore.rootReference(initialSnapshot).get()))
-      .extracting("startOffset", "endOffset").containsExactly(4, 10)
+    Assertions.assertThat(guard.textRange).isEqualTo(TextRange(4, 10))
+    Assertions.assertThat(guard.isValid).isTrue()
 
     val insertedBefore = markerStores.applyPatch(initialSnapshot, textPatch(0, 0, "x\n"))
-    Assertions.assertThat(SnapshotMarkerEngineImpl.resolveRangeMarker(snapshotGuard, rootStore.rootReference(insertedBefore).get()))
-      .extracting("startOffset", "endOffset").containsExactly(6, 12)
+    Assertions.assertThat(snapshotGuard.resolve(rootStore.rootReference(insertedBefore).get()))
+      .isEqualTo(TextRangeScalarUtil.toScalarRange(6, 12))
 
     val replaced = markerStores.applyPatch(initialSnapshot, textPatch(0, initialSnapshot.text().length(), "prefix\none\ntarget\nlast"))
-    Assertions.assertThat(SnapshotMarkerEngineImpl.resolveRangeMarker(snapshotGuard, rootStore.rootReference(replaced).get()))
-      .extracting("startOffset", "endOffset").containsExactly(11, 17)
+    Assertions.assertThat(snapshotGuard.resolve(rootStore.rootReference(replaced).get()))
+      .isEqualTo(TextRangeScalarUtil.toScalarRange(11, 17))
 
     val deleted = markerStores.applyPatch(initialSnapshot, textPatch(3, 11, ""))
-    Assertions.assertThat(SnapshotMarkerEngineImpl.resolveRangeMarker(snapshotGuard, rootStore.rootReference(deleted).get()).isValid)
-      .isFalse()
+    val deletedResolution = snapshotGuard.resolve(rootStore.rootReference(deleted).get())
+    Assertions.assertThat(PMarkerResolution.isValid(deletedResolution)).isFalse()
 
     document.removeGuardedBlock(guard)
     Assertions.assertThat(guard.isValid).isFalse()

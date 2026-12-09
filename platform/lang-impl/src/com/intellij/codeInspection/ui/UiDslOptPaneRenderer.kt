@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInspection.ui
 
 import com.intellij.codeInsight.generation.MemberChooserObject
@@ -19,6 +19,7 @@ import com.intellij.codeInspection.options.OptHorizontalStack
 import com.intellij.codeInspection.options.OptMultiSelector
 import com.intellij.codeInspection.options.OptNumber
 import com.intellij.codeInspection.options.OptPane
+import com.intellij.codeInspection.options.OptRadioButton
 import com.intellij.codeInspection.options.OptRegularComponent
 import com.intellij.codeInspection.options.OptSeparator
 import com.intellij.codeInspection.options.OptSettingLink
@@ -36,7 +37,9 @@ import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.options.ex.ConfigurableVisitor
 import com.intellij.openapi.options.ex.Settings
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Iconable
+import com.intellij.openapi.util.NlsContexts
 import com.intellij.openapi.util.text.HtmlBuilder
 import com.intellij.openapi.util.text.HtmlChunk
 import com.intellij.openapi.wm.IdeFocusManager
@@ -53,6 +56,7 @@ import com.intellij.ui.UIBundle
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBList
+import com.intellij.ui.components.JBRadioButton
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTabbedPane
 import com.intellij.ui.components.JBTextField
@@ -61,6 +65,7 @@ import com.intellij.ui.dsl.builder.BottomGap
 import com.intellij.ui.dsl.builder.Cell
 import com.intellij.ui.dsl.builder.LabelPosition
 import com.intellij.ui.dsl.builder.Panel
+import com.intellij.ui.dsl.builder.Placeholder
 import com.intellij.ui.dsl.builder.RightGap
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.RowLayout
@@ -77,10 +82,14 @@ import com.intellij.util.ui.JBDimension
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil.setEnabledRecursively
 import org.jetbrains.annotations.ApiStatus
+import org.jetbrains.annotations.Nls
 import java.awt.EventQueue
+import java.util.function.Supplier
+import javax.swing.ButtonGroup
 import javax.swing.ComboBoxModel
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JComponent
+import javax.swing.JToggleButton
 import javax.swing.ListSelectionModel
 import javax.swing.SwingConstants
 import kotlin.math.max
@@ -89,20 +98,59 @@ import kotlin.math.max
 @ApiStatus.Internal
 class UiDslOptPaneRenderer : OptionPaneRenderer {
 
-  private data class RendererContext(val controller: OptionController, val parent: Disposable, val project: Project) {
+  /**
+   * @param refreshPane renders the whole pane again. See [CustomComponentExtensionWithSwingRenderer.render].
+   */
+  private data class RendererContext(val controller: OptionController,
+                                     val parent: Disposable,
+                                     val project: Project,
+                                     val refreshPane: Runnable) {
     fun getOption(bindId: String): Any? = controller.getOption(bindId)
     fun setOption(bindId: String, value: Any) = controller.setOption(bindId, value)
+
+    /** The radio buttons of the pane by bindId. [groupRadioButtons] joins the buttons of each bindId. */
+    val radioButtons: MutableMap<String, MutableList<JBRadioButton>> = LinkedHashMap()
+
+    /**
+     * Puts the radio buttons of each bindId into one [ButtonGroup].
+     * Call it after the whole pane is built, because UI DSL assigns its own button group to each radio button in the end.
+     */
+    fun groupRadioButtons() {
+      for (buttons in radioButtons.values) {
+        val group = ButtonGroup()
+        buttons.forEach(group::add)
+      }
+    }
   }
 
   override fun render(controller: OptionController,
-                      pane: OptPane,
+                      pane: Supplier<OptPane>,
                       parent: Disposable,
-                      project: Project ): JComponent {
-    return panel {
-      pane.components.forEachIndexed { i, component ->
-        render(component, RendererContext(controller, parent, project), i == 0, component.hasBottomGap)
-      }
+                      project: Project): JComponent {
+    lateinit var contentPlaceholder: Placeholder
+    val holder = panel {
+      row {
+        contentPlaceholder = placeholder()
+          .align(Align.FILL)
+          .resizableColumn()
+      }.resizableRow()
     }.apply { registerValidators(parent) }
+
+    var contentDisposable: Disposable? = null
+    fun renderContent() {
+      contentDisposable?.let { Disposer.dispose(it) }
+      val disposable = Disposer.newDisposable(parent)
+      contentDisposable = disposable
+      val context = RendererContext(controller, disposable, project) { renderContent() }
+      contentPlaceholder.component = panel {
+        pane.get().components.forEachIndexed { i, component ->
+          render(component, context, i == 0, component.hasBottomGap)
+        }
+      }
+      context.groupRadioButtons()
+    }
+    renderContent()
+    return holder
   }
 
   /**
@@ -116,6 +164,9 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
                            isFirst: Boolean = false,
                            withBottomGap: Boolean = false) {
     when (component) {
+      // UI DSL requires a buttons group around a radio button. RendererContext.groupRadioButtons groups the radio buttons later.
+      is OptRadioButton -> buttonsGroup { renderOptRow(component, context, withBottomGap) }
+
       is OptControl, is OptTable, is OptSettingLink, is OptCustom -> {
         renderOptRow(component, context, withBottomGap)
       }
@@ -149,7 +200,7 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
           .resizableRow()
       }
 
-      is OptHorizontalStack -> {
+      is OptHorizontalStack -> buttonsGroup {
         row {
           component.children.forEach { child ->
             val splitLabel = child.splitLabel
@@ -233,7 +284,7 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
       .layout(RowLayout.PARENT_GRID)
       .applyIf(withBottomGap) { bottomGap(BottomGap.SMALL) }
       .applyIf(component.hasResizableRow) { resizableRow() }
-      .applyIf(component is OptNumber || component is OptString || component is OptCheckbox) {
+      .applyIf(component is OptNumber || component is OptString || component is OptCheckbox || component is OptRadioButton) {
         (component as OptDescribedComponent).description()?.let {
           cell.contextHelp(HtmlBuilder().append(it).toString())
         }
@@ -243,7 +294,7 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
         nestedInRow?.let { nested ->
           val checkbox = cell.component as JBCheckBox
           renderOptCell(nested, context)
-            .enabledIf(checkboxPredicate(checkbox))
+            .enabledIf(toggleButtonPredicate(checkbox))
         }
       }
 
@@ -254,16 +305,17 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
         controlsToRender
           .forEachIndexed { i, component -> render(component, context, i == 0) }
       }
-      if (controlsToRender.isNotEmpty() && cell.component is JBCheckBox) {
-        group.enabledIf(checkboxPredicate(cell.component as JBCheckBox))
+      val button = cell.component
+      if (controlsToRender.isNotEmpty() && button is JToggleButton) {
+        group.enabledIf(toggleButtonPredicate(button))
       }
     }
   }
 
-  private fun checkboxPredicate(checkbox: JBCheckBox) = object : ComponentPredicate() {
-    override fun invoke(): Boolean = checkbox.isSelected && checkbox.isEnabled
+  private fun toggleButtonPredicate(button: JToggleButton) = object : ComponentPredicate() {
+    override fun invoke(): Boolean = button.isSelected && button.isEnabled
     override fun addListener(listener: (Boolean) -> Unit) {
-      checkbox.addChangeListener { listener(invoke()) }
+      button.addChangeListener { listener(invoke()) }
     }
   }
 
@@ -273,6 +325,15 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
           checkBox(component.label.label())
             .selected(context.getOption(component.bindId) as Boolean)
             .onChanged { context.setOption(component.bindId, it.isSelected) }
+        }
+
+        is OptRadioButton -> {
+          val value = context.getOption(component.bindId)
+            ?: throw NullPointerException("OptRadioButton value can't be initialized with 'null'.")
+          radioButton(component.label.label())
+            .selected(component.isSelectedFor(value))
+            .applyToComponent { context.radioButtons.getOrPut(component.bindId) { mutableListOf() }.add(this) }
+            .onChanged { if (it.isSelected) context.setOption(component.bindId, convertItem(component.key, value.javaClass)) }
         }
 
         is OptString -> {
@@ -331,8 +392,17 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
         }
       
         is OptMultiSelector -> {
-          val list = JBList(component.elements).apply {
+          val groups = groupByName(component.elements)
+          val elements = groups?.flatMap { it.second } ?: component.elements
+          val separators = HashMap<Int, @NlsContexts.Separator String>()
+          var groupStart = 0
+          groups?.forEach { (name, members) ->
+            if (name != null) separators[groupStart] = name
+            groupStart += members.size
+          }
+          val list = JBList(elements).apply {
             cellRenderer = listCellRenderer {
+              separators[index]?.let { separator { text = it } }
               (value as? Iconable)?.getIcon(0)?.let {
                 icon(it)
               }
@@ -361,7 +431,7 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
                 -> ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
             }
             selectedIndices = (context.getOption(component.bindId) as? List<*>)
-                                ?.map { component.elements().indexOf(it) }
+                                ?.map { elements.indexOf(it) }
                                 ?.toList()
                                 ?.let { list -> IntArray(list.size) { n -> list[n] } }
                               ?: IntArray(0)
@@ -468,7 +538,9 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
           if (extension !is CustomComponentExtensionWithSwingRenderer<*>) {
             throw IllegalStateException("Component does not implement ")
           }
-          cell(extension.render(component, context.controller, context.project))
+          val customComponent =
+            extension.render(extension.deserializeData(component.data), context.controller, context.project, context.refreshPane)
+          cell(customComponent)
         }
 
         is OptCheckboxPanel, is OptGroup, is OptHorizontalStack, is OptSeparator, is OptTabSet -> { throw IllegalStateException("Unsupported nested component: ${component.javaClass}") }
@@ -524,6 +596,7 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
   private val OptComponent.nestedControls: List<OptRegularComponent>?
     get() = when(this) {
       is OptCheckbox -> children
+      is OptRadioButton -> children
       else -> null
     }
 
@@ -546,6 +619,19 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
 
   private val OptComponent.hasResizableRow: Boolean
     get() = this is OptStringList || this is OptTable || this is OptMultiSelector
+
+  /**
+   * Groups the elements of a multi-selector by [OptMultiSelector.OptElement.getGroupName].
+   * The groups keep the order of the first element of each group, and each group keeps the order of its elements.
+   * The elements without a group name are a group with the null name.
+   *
+   * @return the groups, or null if all elements are in one group
+   */
+  private fun groupByName(elements: List<OptMultiSelector.OptElement>): List<Pair<@Nls String?, List<OptMultiSelector.OptElement>>>? {
+    val groups = elements.groupBy { it.groupName }
+    if (groups.size < 2) return null
+    return groups.toList()
+  }
 
   private fun convertItem(key: String, type: Class<*>): Any {
     @Suppress("UNCHECKED_CAST")
@@ -575,11 +661,10 @@ class UiDslOptPaneRenderer : OptionPaneRenderer {
   private fun Row.doubleTextField(min: Double, max: Double): Cell<JBTextField> {
     val result = cell(JBTextField())
       .validationOnInput {
-        val value = it.text.toDoubleOrNull()
-        when {
-          value == null -> error(UIBundle.message("please.enter.a.number"))
-          value < min || value > max -> error(UIBundle.message("please.enter.a.number.from.0.to.1", min, max))
-          else -> null
+        when (it.text.toDoubleOrNull()) {
+            null -> error(UIBundle.message("please.enter.a.number"))
+            !in min..max -> error(UIBundle.message("please.enter.a.number.from.0.to.1", min, max))
+            else -> null
         }
       }
     result.columns(10)

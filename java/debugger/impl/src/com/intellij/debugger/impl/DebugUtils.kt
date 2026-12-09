@@ -9,9 +9,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.progress.ProcessCanceledException
-import com.intellij.openapi.progress.ProgressManager
-import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.util.ui.EDT
 import com.sun.jdi.IncompatibleThreadStateException
 import com.sun.jdi.InternalException
 import com.sun.jdi.ObjectCollectedException
@@ -20,7 +19,6 @@ import com.sun.jdi.Type
 import com.sun.jdi.VMDisconnectedException
 import com.sun.jdi.VirtualMachine
 import com.sun.jdi.event.ClassPrepareEvent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.future.await
@@ -95,6 +93,11 @@ inline fun <T : Any, R> computeSafeIfAny(ep: ExtensionPointName<T>, processor: (
     }
   }
 
+fun emulateMethodBreakpointsOnVM(vm: VirtualMachine): Boolean {
+  // Disabled for Android: b/403624089, b/416446692, https://youtrack.jetbrains.com/issue/IDEA-367120.
+  return !DebuggerUtils.isAndroidVM(vm)
+}
+
 // TODO: move into VirtualMachineProxyImpl when converted to kotlin
 fun preloadAllClasses(vm: VirtualMachine) {
   DebuggerManagerThreadImpl.assertIsManagerThread()
@@ -105,7 +108,7 @@ fun preloadAllClasses(vm: VirtualMachine) {
   else {
     CompletableFuture.completedFuture(vm.allClasses())
   }
-  if (!Registry.`is`("debugger.preload.types.hierarchy", true) || DebuggerUtils.isAndroidVM(vm)) return
+  if (!Registry.`is`("debugger.preload.types.hierarchy", true) || !emulateMethodBreakpointsOnVM(vm)) return
 
   val channel = Channel<ReferenceType>(capacity = Channel.UNLIMITED)
   try {
@@ -136,13 +139,20 @@ fun preloadAllClasses(vm: VirtualMachine) {
   }
 }
 
-internal fun <T> runBlockingAssertNotInReadAction(block: suspend CoroutineScope.() -> T): T {
-  if (ApplicationManager.getApplication().isInternal
-      && ApplicationManager.getApplication().isReadAccessAllowed
-      && !ProgressManager.getInstance().hasProgressIndicator()) {
-    fileLogger().error("Call runBlocking from read action without indicator")
-  }
-  return runBlockingMaybeCancellable(block)
+internal fun checkBlockingDebuggerOperation() {
+  val application = ApplicationManager.getApplication()
+  if (application == null || application.isDisposed) return
+
+  val isEdt = EDT.isCurrentThreadEdt()
+  if (!isEdt && !application.isReadAccessAllowed) return
+
+  val context = if (isEdt) "on EDT" else "with read access"
+  val message = "Debugger communication $context"
+  val trace = Throwable(message)
+  val details = "$message (thread=${Thread.currentThread().name}, readLock=${application.holdsReadLock()}, " +
+                "writeIntent=${application.isWriteIntentLockAcquired}, writeAccess=${application.isWriteAccessAllowed})"
+
+  fileLogger().error(details, trace)
 }
 
 fun Type.instanceOf(className: String): Boolean = DebuggerUtils.instanceOf(this, className)

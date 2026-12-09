@@ -19,7 +19,6 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.LogicalPosition
 import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.openapi.progress.Cancellation
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbService
@@ -32,6 +31,7 @@ import com.intellij.openapi.util.registry.RegistryManager
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiFile
 import com.intellij.util.IncorrectOperationException
+import com.intellij.util.ThreeState
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import org.jetbrains.jps.model.java.JavaModuleSourceRootTypes
@@ -47,7 +47,6 @@ import org.jetbrains.kotlin.idea.base.resources.KotlinBundle
 import org.jetbrains.kotlin.idea.statistics.KotlinCreateFileFUSCollector
 import org.jetbrains.kotlin.idea.statistics.KotlinProjectSetupFUSCollector
 import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.parsing.KotlinParserDefinition.Companion.STD_SCRIPT_SUFFIX
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -56,12 +55,16 @@ import javax.swing.Icon
 
 internal class NewKotlinFileAction : AbstractNewKotlinFileAction(), DumbAware {
     override fun isAvailable(dataContext: DataContext): Boolean {
-        if (!super.isAvailable(dataContext)) return false
-
         val ideView = LangDataKeys.IDE_VIEW.getData(dataContext) ?: return false
         val project = CommonDataKeys.PROJECT.getData(dataContext) ?: return false
-        val projectFileIndex = ProjectRootManager.getInstance(project).fileIndex
+        val directories = ideView.directories.ifEmpty { return false }
 
+        val override = NewKotlinFileActionAvailabilityOverride.getAvailabilityOverride(directories)
+        if (override != ThreeState.UNSURE) return override.toBoolean()
+
+        if (!super.isAvailable(dataContext)) return false
+
+        val projectFileIndex = ProjectRootManager.getInstance(project).fileIndex
         return ideView.directories.any {
             val virtualFile = it.virtualFile
             RootKindFilter.projectSources.matches(project, virtualFile) ||
@@ -213,9 +216,9 @@ private fun List<String>.cutExistentPath(targetDir: PsiDirectory): List<String> 
 }
 
 private val KOTLIN_KNOWS_SUFFIXES = arrayOf(
-    ".gradle.$STD_SCRIPT_SUFFIX",
-    ".main.$STD_SCRIPT_SUFFIX",
-    ".$STD_SCRIPT_SUFFIX",
+    ".gradle.${KotlinFileType.SCRIPT_EXTENSION}",
+    ".main.${KotlinFileType.SCRIPT_EXTENSION}",
+    ".${KotlinFileType.SCRIPT_EXTENSION}",
     ".${KotlinFileType.EXTENSION}"
 )
 

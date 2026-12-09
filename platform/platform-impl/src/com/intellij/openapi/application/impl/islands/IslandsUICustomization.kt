@@ -39,6 +39,7 @@ import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerEx
+import com.intellij.openapi.wm.impl.FrameEditorArea
 import com.intellij.openapi.wm.impl.IdeBackgroundUtil
 import com.intellij.openapi.wm.impl.IdeFrameImpl
 import com.intellij.openapi.wm.impl.IdeGlassPaneEx
@@ -66,7 +67,6 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.SideBorder
 import com.intellij.ui.WindowRoundedCornersManager
 import com.intellij.ui.components.panels.Wrapper
-import com.intellij.ui.mac.WindowTabsComponent
 import com.intellij.ui.paint.LinePainter2D
 import com.intellij.ui.paint.PaintUtil
 import com.intellij.ui.paint.RectanglePainter2D
@@ -74,6 +74,8 @@ import com.intellij.ui.scale.JBUIScale
 import com.intellij.ui.scale.ScaleContext
 import com.intellij.ui.tabs.JBTabPainter
 import com.intellij.ui.tabs.JBTabsPosition
+import com.intellij.ui.tabs.ProjectTabsComponent
+import com.intellij.ui.tabs.WindowTabsManager
 import com.intellij.ui.tabs.impl.JBEditorTabs
 import com.intellij.ui.tabs.impl.JBTabsImpl
 import com.intellij.ui.tabs.impl.TabLabel
@@ -98,6 +100,8 @@ import java.awt.RenderingHints
 import java.awt.Shape
 import java.awt.Toolkit
 import java.awt.event.AWTEventListener
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
@@ -378,8 +382,14 @@ class IslandsUICustomization : InternalUICustomization() {
             createEditorBorderPainter(it)
             clearParentNoBackground(it)
           }
+          is XNextIslandHolder -> {
+            if (ClientProperty.isTrue(it, FrameEditorArea.ROOT_KEY)) {
+              createFrameEditorAreaPainter(it)
+            }
+          }
           is JBEditorTabs -> {
-            if (it.parent is EditorsSplitters) {
+            val parent = it.parent
+            if (parent is EditorsSplitters || ClientProperty.isTrue(parent, FrameEditorArea.ROOT_KEY)) {
               configureBackgroundPainting(it, recursive = true)
             }
           }
@@ -437,6 +447,13 @@ class IslandsUICustomization : InternalUICustomization() {
           is EditorsSplitters -> {
             it.border = null
             it.borderPainter = DefaultBorderPainter()
+          }
+          is XNextIslandHolder -> {
+            if (ClientProperty.isTrue(it, FrameEditorArea.ROOT_KEY)) {
+              it.border = null
+              it.borderPainter = DefaultBorderPainter()
+              it.background = JBColor.PanelBackground
+            }
           }
           is ManyIslandDivider -> {
             it.configure(false)
@@ -505,70 +522,88 @@ class IslandsUICustomization : InternalUICustomization() {
   override fun configureToolWindowPane(toolWindowPaneParent: JComponent, buttonManager: ToolWindowButtonManager) {
     if (buttonManager is ToolWindowPaneNewButtonManager) {
       buttonManager.addVisibleToolbarsListener { leftVisible, rightVisible ->
-        val isIslands = isManyIslandEnabled
-        val gap = JBUI.getInt("Islands.emptyGap", 4)
+        updateToolWindowPaneBorders(toolWindowPaneParent, buttonManager, leftVisible, rightVisible)
+      }
 
-        if (SystemInfo.isMac) {
-          UIUtil.getRootPane(toolWindowPaneParent)?.let { rootPane ->
-            val tabContainer = rootPane.getClientProperty("WINDOW_TABS_CONTAINER_KEY")
-            if (tabContainer is JComponent) {
-              if (isIslands) {
-                val frame = rootPane.parent
-                if (frame is IdeFrame) {
-                  val project = frame.project
-                  if (project != null) {
-                    tabContainer.putClientProperty("PROJECT_ID", project.locationHash)
-                  }
-                }
+      val resizeListener = object : ComponentAdapter() {
+        override fun componentResized(e: ComponentEvent) {
+          updateToolWindowPaneBorders(toolWindowPaneParent, buttonManager, buttonManager.left.isVisible, buttonManager.right.isVisible)
+        }
+      }
+      buttonManager.left.addComponentListener(resizeListener)
+      buttonManager.right.addComponentListener(resizeListener)
 
-                if (DistractionFreeModeController.isDistractionFreeModeEnabled()) {
-                  tabContainer.border = JBUI.Borders.emptyBottom(2)
-                }
-                else {
-                  val left = if (leftVisible) JBUI.unscale(buttonManager.left.width) + 1 else gap
-                  val right = if (rightVisible) JBUI.unscale(buttonManager.right.width) + 2 else gap + 1
+      buttonManager.updateToolStripesVisibility()
+    }
+  }
 
-                  tabContainer.border = JBUI.Borders.empty(0, left, 2, right)
-                }
-              }
-              else if (tabContainer.border != null) {
-                tabContainer.border = null
+  private fun updateToolWindowPaneBorders(
+    toolWindowPaneParent: JComponent,
+    buttonManager: ToolWindowPaneNewButtonManager,
+    leftVisible: Boolean,
+    rightVisible: Boolean,
+  ) {
+    val isIslands = isManyIslandEnabled
+    val gap = JBUI.getInt("Islands.emptyGap", 4)
+
+    if (SystemInfo.isMac || WindowTabsManager.enabled) {
+      UIUtil.getRootPane(toolWindowPaneParent)?.let { rootPane ->
+        val tabContainer = rootPane.getClientProperty("WINDOW_TABS_CONTAINER_KEY")
+        if (tabContainer is JComponent) {
+          if (isIslands) {
+            val frame = rootPane.parent
+            if (frame is IdeFrame) {
+              val project = frame.project
+              if (project != null) {
+                tabContainer.putClientProperty("PROJECT_ID", project.locationHash)
               }
             }
-          }
-        }
 
-        if (!isIslands) {
-          if (toolWindowPaneParent.border != null) {
-            toolWindowPaneParent.border = null
-          }
-          return@addVisibleToolbarsListener
-        }
-
-        if (DistractionFreeModeController.isDistractionFreeModeEnabled()) {
-          if (toolWindowPaneParent.border != null) {
-            toolWindowPaneParent.border = null
-          }
-        }
-        else {
-          val left = if (leftVisible) 0 else gap
-          val right = if (rightVisible) 0 else gap
-
-          val border = toolWindowPaneParent.border
-          if (border == null) {
-            toolWindowPaneParent.border = JBUI.Borders.empty(0, left, 0, right)
-          }
-          else {
-            val insets = border.getBorderInsets(toolWindowPaneParent)
-            if (insets.left != left || insets.right != right) {
-              val top = JBUI.unscale(insets.top)
-              val bottom = JBUI.unscale(insets.bottom)
-              toolWindowPaneParent.border = JBUI.Borders.empty(top, left, bottom, right)
+            if (DistractionFreeModeController.isDistractionFreeModeEnabled()) {
+              tabContainer.border = JBUI.Borders.emptyBottom(2)
             }
+            else {
+              val left = if (leftVisible) JBUI.unscale(buttonManager.left.width) + 1 else gap
+              val right = if (rightVisible) JBUI.unscale(buttonManager.right.width) + 2 else gap + 1
+
+              tabContainer.border = JBUI.Borders.empty(0, left, 2, right)
+            }
+          }
+          else if (tabContainer.border != null) {
+            tabContainer.border = null
           }
         }
       }
-      buttonManager.updateToolStripesVisibility()
+    }
+
+    if (!isIslands) {
+      if (toolWindowPaneParent.border != null) {
+        toolWindowPaneParent.border = null
+      }
+      return
+    }
+
+    if (DistractionFreeModeController.isDistractionFreeModeEnabled()) {
+      if (toolWindowPaneParent.border != null) {
+        toolWindowPaneParent.border = null
+      }
+    }
+    else {
+      val left = if (leftVisible) 0 else gap
+      val right = if (rightVisible) 0 else gap
+
+      val border = toolWindowPaneParent.border
+      if (border == null) {
+        toolWindowPaneParent.border = JBUI.Borders.empty(0, left, 0, right)
+      }
+      else {
+        val insets = border.getBorderInsets(toolWindowPaneParent)
+        if (insets.left != left || insets.right != right) {
+          val top = JBUI.unscale(insets.top)
+          val bottom = JBUI.unscale(insets.bottom)
+          toolWindowPaneParent.border = JBUI.Borders.empty(top, left, bottom, right)
+        }
+      }
     }
   }
 
@@ -858,6 +893,39 @@ class IslandsUICustomization : InternalUICustomization() {
     }
   }
 
+  override fun configureFrameEditorArea(root: XNextIslandHolder) {
+    if (isManyIslandEnabled) {
+      createFrameEditorAreaPainter(root)
+    }
+  }
+
+  override fun configureFrameEditorAreaCard(editors: JComponent) {
+    if (!isManyIslandEnabled) return
+    // The card mark is set now, so the splitters of the card lose the island they got at creation, see createEditorBorderPainter.
+    for (splitters in UIUtil.findComponentsOfType(editors, EditorsSplitters::class.java)) {
+      createEditorBorderPainter(splitters)
+    }
+  }
+
+  // The root of a frame editor area paints the island for its header and its cards, see FrameEditorArea.
+  private fun createFrameEditorAreaPainter(root: XNextIslandHolder) {
+    root.border = JBEmptyBorder(JBUI.insets("Island.Editor.insets", JBUI.insets(2)))
+    root.background = getMainBackgroundColor()
+
+    // The children, not the root: the enable walk clears the predicate above an EditorsSplitters, see clearParentNoBackground.
+    for (child in root.components) {
+      if (child is JComponent) {
+        configureBackgroundPainting(child, recursive = true)
+      }
+    }
+
+    root.borderPainter = object : AbstractBorderPainter() {
+      override fun paintAfterChildren(component: JComponent, g: Graphics) {
+        paintIslandBorder(component, IdeBackgroundUtil.withEditorBackground(g, component), true)
+      }
+    }
+  }
+
   private fun createToolWindowBorderPainter(toolwindow: ToolWindow, component: XNextIslandHolder) {
     component.border = JBEmptyBorder(JBUI.insets("Island.ToolWindow.insets", JBUI.insets(3)))
 
@@ -871,7 +939,9 @@ class IslandsUICustomization : InternalUICustomization() {
   }
 
   private fun createEditorBorderPainter(component: EditorsSplitters) {
-    component.border = JBEmptyBorder(JBUI.insets("Island.Editor.insets", JBUI.insets(2)))
+    // The editors of a card sit inside the island of their frame editor area, see createFrameEditorAreaPainter.
+    val inCard = ClientProperty.isTrue(component, FrameEditorArea.CARD_EDITORS_KEY)
+    component.border = if (inCard) null else JBEmptyBorder(JBUI.insets("Island.Editor.insets", JBUI.insets(2)))
 
     configureBackgroundPainting(component, recursive = true)
 
@@ -889,6 +959,7 @@ class IslandsUICustomization : InternalUICustomization() {
       }
 
       override fun paintAfterChildren(component: JComponent, g: Graphics) {
+        if (inCard) return
         val editorBG = IdeBackgroundUtil.withEditorBackground(g, component)
 
         paintIslandBorder(component, editorBG, true)
@@ -1204,7 +1275,7 @@ class IslandsUICustomization : InternalUICustomization() {
     return true
   }
 
-  override fun createProjectTab(frame: JFrame, tabsComponent: WindowTabsComponent) {
+  override fun createProjectTab(frame: JFrame, tabsComponent: ProjectTabsComponent) {
     if (isManyIslandEnabled) {
       if (frame is IdeFrame) {
         frame.project?.also { project ->

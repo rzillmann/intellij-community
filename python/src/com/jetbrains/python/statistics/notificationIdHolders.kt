@@ -44,21 +44,6 @@ class PythonDebuggerIdsHolder : NotificationIdsHolder {
 }
 
 
-internal class PythonCompatibilityInspectionAdvertiserIdsHolder : NotificationIdsHolder {
-  override fun getNotificationIds(): List<String> = listOf(
-    STALE_PYTHON_VERSION,
-    USING_FUTURE_IMPORTS,
-    USING_SIX_PACKAGE,
-  )
-
-  companion object {
-    const val STALE_PYTHON_VERSION = "stale.python.version"
-    const val USING_FUTURE_IMPORTS = "using.future.imports"
-    const val USING_SIX_PACKAGE = "using.six.package"
-  }
-}
-
-
 internal class CythonWarningIdsHolder : NotificationIdsHolder {
   override fun getNotificationIds(): List<String> = listOf(
     CYTHON_EXTENSION_SPEEDS_UP_PYTHON_DEBUGGING,
@@ -69,7 +54,8 @@ internal class CythonWarningIdsHolder : NotificationIdsHolder {
   }
 }
 
-internal class PackageRequirementsIdsHolder : NotificationIdsHolder {
+@ApiStatus.Internal
+class PackageRequirementsIdsHolder : NotificationIdsHolder {
   override fun getNotificationIds(): List<String> = listOf(
     REQUIREMENTS_HAVE_BEEN_IGNORED,
   )
@@ -79,7 +65,8 @@ internal class PackageRequirementsIdsHolder : NotificationIdsHolder {
   }
 }
 
-internal class PythonSDKUpdaterIdsHolder : NotificationIdsHolder {
+@ApiStatus.Internal
+class PythonSDKUpdaterIdsHolder : NotificationIdsHolder {
   override fun getNotificationIds(): List<String> = listOf(
     REFRESH_SKELETONS_FAILED,
     REFRESH_SKELETONS_FOR_REMOTE_INTERPRETER_FAILED,
@@ -93,7 +80,8 @@ internal class PythonSDKUpdaterIdsHolder : NotificationIdsHolder {
   }
 }
 
-internal class SyncPythonRequirementsIdsHolder : NotificationIdsHolder {
+@ApiStatus.Internal
+class SyncPythonRequirementsIdsHolder : NotificationIdsHolder {
   override fun getNotificationIds(): List<String> = listOf(
     NO_INTERPRETER_CONFIGURED,
     CREATE_REQUIREMENTS_FILE_FAILED,

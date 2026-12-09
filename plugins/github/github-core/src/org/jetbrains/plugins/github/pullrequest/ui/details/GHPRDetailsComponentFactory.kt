@@ -1,9 +1,10 @@
-// Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.plugins.github.pullrequest.ui.details
 
 import com.intellij.collaboration.messages.CollaborationToolsBundle
 import com.intellij.collaboration.ui.CollaborationToolsUIUtil
 import com.intellij.collaboration.ui.LoadingLabel
+import com.intellij.collaboration.ui.RichTextHtmlPane
 import com.intellij.collaboration.ui.SimpleHtmlPane
 import com.intellij.collaboration.ui.codereview.CodeReviewProgressTreeModelFromDetails
 import com.intellij.collaboration.ui.codereview.changes.CodeReviewChangeListComponentFactory
@@ -27,10 +28,11 @@ import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.project.Project
 import com.intellij.ui.PopupHandler
 import com.intellij.ui.ScrollPaneFactory
+import com.intellij.ui.ScrollableContentBorder
+import com.intellij.ui.Side
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.panels.Wrapper
 import kotlinx.coroutines.CoroutineScope
-import net.miginfocom.layout.AC
 import net.miginfocom.layout.CC
 import net.miginfocom.layout.LC
 import net.miginfocom.swing.MigLayout
@@ -59,16 +61,20 @@ object GHPRDetailsComponentFactory {
     val titlePanel = if (withTitle) {
       val title = CodeReviewDetailsTitleComponentFactory.create(scope, detailsVm, GithubBundle.message("open.on.github.action"), actionGroup,
                                                                 htmlPaneFactory = { SimpleHtmlPane() })
+      val branches = CodeReviewDetailsBranchComponentFactory.create(scope, detailsVm.branchesVm)
       val timelineLink = ActionLink(CollaborationToolsBundle.message("review.details.view.timeline.action")) {
         showTimelineAction(it.source as JComponent)
       }
-      ReviewDetailsUIUtil.createTitlePanel(title, timelineLink)
+      val actionLinks = CodeReviewDetailsBranchComponentFactory.createActionLinks(scope, detailsVm.branchesVm, timelineLink)
+      ReviewDetailsUIUtil.createTitlePanel(title, branches, actionLinks)
     }
     else {
       null
     }
 
-    val commitsAndBranches = createCommitsAndBranchesComponent(scope, detailsVm)
+    val commits = CodeReviewDetailsCommitsComponentFactory.create(scope, detailsVm.changesVm) { commit: GHCommitModel ->
+      createCommitsPopupPresenter(commit, detailsVm.securityService.ghostUser)
+    }
     val statusChecks = GHPRStatusChecksComponentFactory.create(scope, project, detailsVm)
     val actionsComponent = GHPRDetailsActionsComponentFactory.create(scope, project, detailsVm.reviewRequestState, detailsVm.reviewFlowVm)
 
@@ -85,7 +91,7 @@ object GHPRDetailsComponentFactory {
       if (titlePanel != null) {
         add(titlePanel, CC().growX().gap(ReviewDetailsUIUtil.TITLE_GAPS))
       }
-      add(commitsAndBranches, CC().growX().gap(ReviewDetailsUIUtil.COMMIT_POPUP_BRANCHES_GAPS))
+      add(commits, CC().growX().gap(ReviewDetailsUIUtil.COMMIT_POPUP_BRANCHES_GAPS))
       add(createCommitsInfoComponent(scope, detailsVm), CC().growX().gap(ReviewDetailsUIUtil.COMMIT_INFO_GAPS))
       add(createCommitFilesBrowserComponent(scope, detailsVm.changesVm), CC().grow().shrinkPrioY(200))
       add(statusChecks, CC().growX().gap(ReviewDetailsUIUtil.STATUSES_GAPS).maxHeight("${ReviewDetailsUIUtil.STATUSES_MAX_HEIGHT}"))
@@ -105,17 +111,12 @@ object GHPRDetailsComponentFactory {
         SimpleHtmlPane(addBrowserListener = false).apply {
           addGithubHyperlinkListener(detailsVm::openPullRequestInfoAndTimeline)
         }
+      },
+      descriptionPaneFactory = {
+        RichTextHtmlPane(addBrowserListener = false).apply {
+          addGithubHyperlinkListener(detailsVm::openPullRequestInfoAndTimeline)
+        }
       })
-  }
-
-  private fun createCommitsAndBranchesComponent(cs: CoroutineScope, detailsVm: GHPRDetailsViewModel): JComponent {
-    return JPanel(MigLayout(LC().emptyBorders().fill(), AC().gap("push"))).apply {
-      isOpaque = false
-      add(CodeReviewDetailsCommitsComponentFactory.create(cs, detailsVm.changesVm) { commit: GHCommitModel ->
-        createCommitsPopupPresenter(commit, detailsVm.securityService.ghostUser)
-      })
-      add(CodeReviewDetailsBranchComponentFactory.create(cs, detailsVm.branchesVm))
-    }
   }
 
   private fun showTimelineAction(parentComponent: JComponent) {
@@ -153,7 +154,9 @@ object GHPRDetailsComponentFactory {
     val tree = CodeReviewChangeListComponentFactory.createIn(this, changeListVm, progressModel,
                                                              GithubBundle.message("pull.request.does.not.contain.changes"))
 
-    val scrollPane = ScrollPaneFactory.createScrollPane(tree, true)
+    val scrollPane = ScrollPaneFactory.createScrollPane(tree, true).apply {
+      ScrollableContentBorder.setup(scrollPane = this, sides = Side.TOP_AND_BOTTOM)
+    }
 
     DataManager.registerDataProvider(scrollPane) { dataId ->
       when {

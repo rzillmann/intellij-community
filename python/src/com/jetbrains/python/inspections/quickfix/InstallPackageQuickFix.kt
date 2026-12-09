@@ -24,8 +24,8 @@ open class InstallPackageQuickFix(val packageName: String) : LocalQuickFix, High
     PyPackageCoroutine.launch(project) {
       val evoPyProject = project.findEvoPyProject(file, mainForOrphans = false) ?: return@launch
       val interpreter = evoPyProject.interpreter ?: return@launch
-      PythonPackageManagerUI.forPythonInterpreter(project, interpreter)
-        .installWithConfirmation(listOf(packageName), evoPyProject.pyProject.residesOnModule) ?: return@launch
+      PythonPackageManagerUI.forPythonInterpreter(interpreter)
+        .installWithConfirmation(listOf(packageName), evoPyProject.pyProject) ?: return@launch
       onSuccess(project, descriptor)
       PyPackagesUsageCollector.installSingleEvent.log()
     }

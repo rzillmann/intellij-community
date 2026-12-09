@@ -7,8 +7,11 @@ import com.intellij.codeInsight.ExceptionUtil;
 import com.intellij.codeInsight.NullableNotNullManager;
 import com.intellij.codeInsight.daemon.impl.quickfix.CreateFromUsageUtils;
 import com.intellij.codeInsight.intention.AddAnnotationPsiFix;
+import com.intellij.codeInspection.ex.GlobalInspectionContextBase;
 import com.intellij.lang.ASTNode;
 import com.intellij.lang.java.JavaLanguage;
+import com.intellij.modcommand.ModCommandAction;
+import com.intellij.modcommand.ModPsiUpdater;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
@@ -65,6 +68,8 @@ import com.intellij.psi.PsiTypeParameterListOwner;
 import com.intellij.psi.PsiTypes;
 import com.intellij.psi.PsiWhiteSpace;
 import com.intellij.psi.PsiWildcardType;
+import com.intellij.psi.SmartPointerManager;
+import com.intellij.psi.SmartPsiElementPointer;
 import com.intellij.psi.codeStyle.CodeStyleManager;
 import com.intellij.psi.codeStyle.JavaCodeStyleManager;
 import com.intellij.psi.codeStyle.JavaCodeStyleSettings;
@@ -98,6 +103,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.java.generate.GenerationUtil;
 import org.jetbrains.java.generate.exception.GenerateCodeException;
+import org.jetbrains.java.generate.template.TemplateResource;
 import org.jetbrains.java.generate.template.TemplatesManager;
 
 import java.util.ArrayList;
@@ -250,7 +256,7 @@ public final class GenerateMembersUtil {
     editor.getSelectionModel().removeSelection();
   }
 
-  public static void positionCaret(@NotNull ModNavigator updater, @NotNull PsiElement firstMember, boolean toEditMethodBody) {
+  public static void positionCaret(@NotNull ModNavigator navigator, @NotNull PsiElement firstMember, boolean toEditMethodBody) {
     LOG.assertTrue(firstMember.isValid());
     Project project = firstMember.getProject();
 
@@ -260,17 +266,17 @@ public final class GenerateMembersUtil {
       if (body != null) {
         PositionInfo info = getPositionInfo(body);
 
-        updater.moveCaretTo(Math.min(info.start(), info.end()));
+        navigator.moveCaretTo(Math.min(info.start(), info.end()));
         if (info.start() < info.end()) {
           //Not an empty body
-          updater.select(TextRange.create(info.start(), info.end()));
+          navigator.select(TextRange.create(info.start(), info.end()));
         } else if (info.adjustLineIndent()) {
           Document document = firstMember.getContainingFile().getViewProvider().getDocument();
           RangeMarker marker = document.createRangeMarker(info.start(), info.start());
           PsiDocumentManager.getInstance(project).doPostponedOperationsAndUnblockDocument(document);
           if (marker.isValid()) {
             int offset = CodeStyleManager.getInstance(project).adjustLineIndent(document, marker.getStartOffset());
-            updater.moveCaretTo(offset);
+            navigator.moveCaretTo(offset);
           }
         }
         return;
@@ -278,7 +284,26 @@ public final class GenerateMembersUtil {
     }
 
     int offset = getOffsetInMethod(firstMember);
-    updater.moveCaretTo(offset);
+    navigator.moveCaretTo(offset);
+  }
+
+  /**
+   * Runs the code cleanup on the inserted members in the writable copy of a {@link ModCommandAction},
+   * like {@link GenerateMembersHandlerBase} does on the physical file, and puts the caret into the first member.
+   *
+   * @see GlobalInspectionContextBase#cleanupElementsInCopy(PsiElement...)
+   */
+  public static void cleanupAndPositionCaret(@NotNull List<? extends GenerationInfo> inserted,
+                                             @NotNull ModPsiUpdater updater,
+                                             boolean toEditMethodBody) {
+    List<PsiMember> members = ContainerUtil.mapNotNull(inserted, GenerationInfo::getPsiMember);
+    if (members.isEmpty()) return;
+    SmartPsiElementPointer<PsiMember> first = SmartPointerManager.createPointer(members.getFirst());
+    GlobalInspectionContextBase.cleanupElementsInCopy(members.toArray(PsiElement.EMPTY_ARRAY));
+    PsiMember firstMember = first.getElement();
+    if (firstMember != null) {
+      positionCaret(updater, firstMember, toEditMethodBody);
+    }
   }
 
   private static @NotNull PositionInfo getPositionInfo(PsiCodeBlock body) {
@@ -858,7 +883,10 @@ public final class GenerateMembersUtil {
                                                       @NotNull TemplatesManager templatesManager) {
     Project project = field.getProject();
     PsiElementFactory factory = JavaPsiFacade.getElementFactory(project);
-    String template = templatesManager.getDefaultTemplate().getTemplate();
+    boolean isGetter = templatesManager instanceof GetterTemplatesManager;
+    String templateName = isGetter ? options.getterTemplate() : options.setterTemplate();
+    TemplateResource chosenTemplate = templateName == null ? null : templatesManager.findTemplateByName(templateName);
+    String template = (chosenTemplate == null ? templatesManager.getDefaultTemplate() : chosenTemplate).getTemplate();
     Function<String, String> calculateTemplateText =
       currentTemplate ->
         GenerationUtil.velocityGenerateCode(psiClass, Collections.singletonList(field), new HashMap<>(), currentTemplate, 0, false);
@@ -876,7 +904,6 @@ public final class GenerateMembersUtil {
       }
     }
 
-    boolean isGetter = templatesManager instanceof GetterTemplatesManager;
     PsiMethod result;
     try {
       result = factory.createMethodFromText(methodText, psiClass);

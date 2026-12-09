@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.javadoc;
 
 import com.intellij.CommonBundle;
@@ -6,6 +6,7 @@ import com.intellij.application.options.CodeStyle;
 import com.intellij.codeInsight.AnnotationUtil;
 import com.intellij.codeInsight.CodeInsightBundle;
 import com.intellij.codeInsight.documentation.DocumentationManagerProtocol;
+import com.intellij.ide.BrowserUtil;
 import com.intellij.java.JavaBundle;
 import com.intellij.java.syntax.parser.JavaKeywords;
 import com.intellij.javadoc.JavadocGeneratorRunProfile;
@@ -13,6 +14,7 @@ import com.intellij.lang.ASTNode;
 import com.intellij.lang.Language;
 import com.intellij.lang.documentation.DocumentationMarkup;
 import com.intellij.lang.documentation.DocumentationSettings.InlineCodeHighlightingMode;
+import com.intellij.lang.documentation.QuickDocHighlightingHelper;
 import com.intellij.lang.injection.InjectedLanguageManager;
 import com.intellij.lang.java.JavaDocumentationProvider;
 import com.intellij.lang.java.JavaLanguage;
@@ -22,7 +24,6 @@ import com.intellij.openapi.editor.DefaultLanguageHighlighterColors;
 import com.intellij.openapi.editor.HighlighterColors;
 import com.intellij.openapi.editor.colors.CodeInsightColors;
 import com.intellij.openapi.editor.colors.EditorColors;
-import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.project.DumbService;
@@ -164,6 +165,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -571,6 +573,20 @@ public class JavaDocInfoGenerator {
     return builder.toString();
   }
 
+  static @Nullable String resolveRelativeFileLink(@NotNull String relativeLink, @Nullable URL baseUrl) {
+    if (baseUrl == null || relativeLink.isEmpty() || relativeLink.startsWith("#") || BrowserUtil.isAbsoluteURL(relativeLink)) {
+      return null;
+    }
+    try {
+      //noinspection deprecation
+      return new URL(baseUrl, relativeLink).toExternalForm();
+    }
+    catch (MalformedURLException e) {
+      LOG.debug(e);
+      return null;
+    }
+  }
+
   /**
    * Takes a pair of strings representing a relative path and a package name, and returns corresponding pair, where path is stripped of
    * leading ../ elements, and package name adjusted correspondingly. Returns {@code null} if there are more ../ elements than package
@@ -923,7 +939,7 @@ public class JavaDocInfoGenerator {
       aClass.isEnum() ? JavaKeywords.ENUM :
       aClass.isRecord() ? JavaKeywords.RECORD : JavaKeywords.CLASS;
 
-    generateAnnotations(buffer, aClass, place, true, false, true);
+    generateSignatureAnnotations(buffer, aClass, place);
     generateModifiers(buffer, aClass, false);
     if (aClass.isAnnotationType()) {
       buffer.append("@");
@@ -1139,7 +1155,7 @@ public class JavaDocInfoGenerator {
 
   private void generateFieldSignature(StringBuilder buffer, PsiField field, SignaturePlace place) {
     StringBuilder signatureBuffer = new StringBuilder();
-    generateAnnotations(signatureBuffer, field, place, true, false, true);
+    generateSignatureAnnotations(signatureBuffer, field, place);
     generateModifiers(signatureBuffer, field, false);
     generateType(signatureBuffer, field.getType(), field, place == SignaturePlace.Javadoc);
     signatureBuffer.append(" ");
@@ -1179,28 +1195,14 @@ public class JavaDocInfoGenerator {
   }
 
   private void generatePackageJavaDoc(StringBuilder buffer, PsiPackage psiPackage, boolean generatePrologue) {
-    boolean hasInfo = false;
-    for (PsiDirectory directory : psiPackage.getDirectories(GlobalSearchScope.everythingScope(myProject))) {
-      PsiFile packageInfoFile = directory.findFile(PsiPackage.PACKAGE_INFO_FILE);
-      if (packageInfoFile != null) {
-        ASTNode node = packageInfoFile.getNode();
-        if (node != null) {
-          ASTNode docCommentNode = findRelevantCommentNode(node);
-          if (docCommentNode != null) {
-            generatePackageJavaDoc(buffer, (PsiDocComment)docCommentNode.getPsi(), generatePrologue);
-            hasInfo = true;
-            break;
-          }
-        }
-      }
-      PsiFile packageHtmlFile = directory.findFile("package.html");
-      if (packageHtmlFile != null) {
-        generatePackageHtmlJavaDoc(buffer, packageHtmlFile, generatePrologue);
-        hasInfo = true;
-        break;
-      }
+    var documentation = JavaDocUtil.findPackageDocumentation(psiPackage);
+    if (documentation instanceof PsiDocComment comment) {
+      generatePackageJavaDoc(buffer, comment, generatePrologue);
     }
-    if (!hasInfo) {
+    else if (documentation instanceof PsiFile file) {
+      generatePackageHtmlJavaDoc(buffer, file, generatePrologue);
+    }
+    else {
       generateDefaultPackageDoc(buffer, psiPackage, generatePrologue);
     }
   }
@@ -1244,18 +1246,6 @@ public class JavaDocInfoGenerator {
       generateCommonSection(buffer, comment);
       myPrinter.printSectionsEnd(buffer);
     }
-  }
-
-  /**
-   * Finds doc comment immediately preceding package statement
-   */
-  private static @Nullable ASTNode findRelevantCommentNode(@NotNull ASTNode fileNode) {
-    ASTNode node = fileNode.findChildByType(JavaElementType.PACKAGE_STATEMENT);
-    if (node == null) node = fileNode.getLastChildNode();
-    while (node != null && !JavaDocElementType.DOC_COMMENT_TOKENS.contains(node.getElementType())) {
-      node = node.getTreePrev();
-    }
-    return node;
   }
 
   public void generateCommonSection(StringBuilder buffer, PsiDocComment docComment) {
@@ -1459,6 +1449,17 @@ public class JavaDocInfoGenerator {
     return len;
   }
 
+  /// Variant of [#generateAnnotations(StringBuilder, PsiModifierListOwner, SignaturePlace, boolean, boolean, boolean)] that takes into 
+  /// account if a Nullability container annotation affects the `owner` of its components
+  private void generateSignatureAnnotations(StringBuilder buffer, PsiModifierListOwner owner, SignaturePlace place) {
+    var annotations = AnnotationDocGenerator.getAnnotationsToShow(owner);
+    var containerAnnotation = JavaDocNullabilityUtil.findContainerAnnotation(owner, annotations);
+    if (containerAnnotation != null) {
+      annotations = ContainerUtil.append(annotations, containerAnnotation);
+    }
+    generateAnnotations(buffer, owner, annotations, place, true, false, true);
+  }
+
   private void generateAnnotations(
     StringBuilder buffer,
     PsiModifierListOwner owner,
@@ -1467,8 +1468,21 @@ public class JavaDocInfoGenerator {
     boolean ignoreNonSourceAnnotations,
     boolean generateLink
   ) {
+    generateAnnotations(buffer, owner, AnnotationDocGenerator.getAnnotationsToShow(owner),
+                        place, splitAnnotations, ignoreNonSourceAnnotations, generateLink);
+  }
+
+  private void generateAnnotations(
+    StringBuilder buffer,
+    PsiModifierListOwner owner,
+    List<AnnotationDocGenerator> annotations,
+    SignaturePlace place,
+    boolean splitAnnotations,
+    boolean ignoreNonSourceAnnotations,
+    boolean generateLink
+  ) {
     AnnotationFormat format = place == SignaturePlace.Javadoc ? AnnotationFormat.JavaDocShort : AnnotationFormat.ToolTip;
-    for (AnnotationDocGenerator anno : AnnotationDocGenerator.getAnnotationsToShow(owner)) {
+    for (AnnotationDocGenerator anno : annotations) {
       if (ignoreNonSourceAnnotations && (anno.isInferred() || anno.isExternal())) continue;
       if (anno.isInferredTypeUseAnnotation() && AnnotationDocGenerator.getContextType(owner) instanceof PsiArrayType) continue;
       anno.generateAnnotation(buffer, format, generateLink, isRendered(), doHighlightSignatures(), myPrinter);
@@ -1492,7 +1506,7 @@ public class JavaDocInfoGenerator {
     StringBuilder signatureBuffer = new StringBuilder();
     generateModifiers(signatureBuffer, variable, false);
     if (annotations) {
-      generateAnnotations(signatureBuffer, variable, SignaturePlace.Javadoc, true, false, true);
+      generateSignatureAnnotations(signatureBuffer, variable, SignaturePlace.Javadoc);
     }
     PsiType type = variable.getOriginalElement() instanceof PsiVariable original ? original.getType() : variable.getType();
     generateType(signatureBuffer, type, variable);
@@ -1526,6 +1540,14 @@ public class JavaDocInfoGenerator {
   }
 
   public String generateMethodParameterJavaDoc() {
+    return generateMethodParameterJavaDoc(false);
+  }
+
+  /**
+   * @param resolveLinks whether to resolve links in the parameter description.
+   * @return the description of the parameter, from its {@code @param} text.
+   */
+  public @Nullable String generateMethodParameterJavaDoc(boolean resolveLinks) {
     if (myElement instanceof PsiParameter parameter) {
       PsiMethod method = PsiTreeUtil.getParentOfType(parameter, PsiMethod.class);
       if (method != null) {
@@ -1537,8 +1559,9 @@ public class JavaDocInfoGenerator {
             if (elements.length == 0) return null;
             String text = elements[0].getText();
             StringBuilder buffer = new StringBuilder();
+            if (resolveLinks) generatePrologue(buffer);
             generateValue(buffer, tagInfoProvider, elements, text);
-            return buffer.toString();
+            return resolveLinks ? myPrinter.postProcess(buffer, myProject, null) : buffer.toString();
           }
         }
       }
@@ -1678,7 +1701,7 @@ public class JavaDocInfoGenerator {
     boolean isTooltip = place == SignaturePlace.ToolTip;
     boolean generateLink = place == SignaturePlace.Javadoc;
 
-    generateAnnotations(buffer, method, place, true, false, true);
+    generateSignatureAnnotations(buffer, method, place);
 
     if (!isTooltip) {
       generateModifiers(buffer, method, true);
@@ -1786,8 +1809,18 @@ public class JavaDocInfoGenerator {
   }
 
   private URL getBaseUrl() {
-    if (myElement != null) {
-      PsiElement element = myElement.getNavigationElement();
+    var context = myElement;
+    if (context instanceof PsiDirectory directory) {
+      context = JavaDirectoryService.getInstance().getPackage(directory);
+    }
+    else if (context instanceof PsiPackageStatement statement && !isRendered()) {
+      context = JavaPsiFacade.getInstance(myProject).findPackage(statement.getPackageName());
+    }
+    if (context instanceof PsiPackage psiPackage) {
+      context = JavaDocUtil.findPackageDocumentation(psiPackage);
+    }
+    if (context != null) {
+      PsiElement element = context.getNavigationElement();
       if (element != null) {
         PsiFile file = element.getContainingFile();
         if (file != null) {
@@ -2115,7 +2148,7 @@ public class JavaDocInfoGenerator {
               case ITALIC -> orig -> myPrinter.printItalicText(new StringBuilder(), orig).toString();
               case HIGHLIGHTED -> {
                 TextAttributes attributes =
-                  EditorColorsManager.getInstance().getGlobalScheme().getAttributes(EditorColors.TEXT_SEARCH_RESULT_ATTRIBUTES);
+                  QuickDocHighlightingHelper.getAttributes(EditorColors.TEXT_SEARCH_RESULT_ATTRIBUTES);
                 yield orig -> getStyledSpan(true, attributes, orig);
               }
             };
@@ -2924,12 +2957,7 @@ public class JavaDocInfoGenerator {
    * In this case we should change link color to standard hyperlink color which we believe is apriori different.
    */
   private @NotNull TextAttributes tuneAttributesForLink(@NotNull TextAttributes attributes) {
-    EditorColorsManager manager = EditorColorsManager.getInstance();
-    if (manager == null) {
-      return attributes;
-    }
-
-    EditorColorsScheme globalScheme = manager.getGlobalScheme();
+    EditorColorsScheme globalScheme = QuickDocHighlightingHelper.getColorScheme();
     TextAttributes defaultText = globalScheme.getAttributes(HighlighterColors.TEXT);
     TextAttributes identifier = globalScheme.getAttributes(DefaultLanguageHighlighterColors.IDENTIFIER);
 

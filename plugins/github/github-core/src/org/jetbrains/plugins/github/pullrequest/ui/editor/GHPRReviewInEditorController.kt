@@ -6,6 +6,7 @@ import com.intellij.collaboration.async.launchNow
 import com.intellij.collaboration.async.mapScoped
 import com.intellij.collaboration.ui.codereview.diff.DiscussionsViewOption
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewActiveRangesTracker
+import com.intellij.collaboration.ui.codereview.editor.CodeReviewCommentNavigator
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewCommentableEditorModel
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewEditorGutterChangesRenderer
 import com.intellij.collaboration.ui.codereview.editor.CodeReviewEditorGutterControlsRenderer
@@ -16,6 +17,8 @@ import com.intellij.collaboration.ui.codereview.editor.renderInlays
 import com.intellij.collaboration.util.HashingUtil
 import com.intellij.collaboration.util.getOrNull
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.EdtImmediate
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceAsync
@@ -25,8 +28,6 @@ import com.intellij.openapi.editor.event.EditorFactoryEvent
 import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.ex.util.EditorUtil
-import com.intellij.openapi.fileEditor.FileEditorManager
-import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.cancelOnDispose
@@ -45,12 +46,15 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.VisibleForTesting
 import org.jetbrains.plugins.github.pullrequest.config.GithubPullRequestsProjectUISettings
 import org.jetbrains.plugins.github.pullrequest.ui.GHPRProjectViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @Service(Service.Level.PROJECT)
 internal class GHPRReviewInEditorController(private val project: Project, private val cs: CoroutineScope) {
+  private val commentNavigator = CodeReviewCommentNavigator(project)
+
   internal class InstallerListener : EditorFactoryListener {
     override fun editorCreated(event: EditorFactoryEvent) {
       val editor = event.editor
@@ -69,7 +73,7 @@ internal class GHPRReviewInEditorController(private val project: Project, privat
       EditorUtil.disposeWithEditor(editor, it)
     }
 
-    cs.launchNow(Dispatchers.Main) {
+    cs.launchNow(Dispatchers.EDT) {
       val settings = project.serviceAsync<GithubPullRequestsProjectUISettings>()
       project.serviceAsync<GHPRProjectViewModel>().connectedProjectVm
         .flatMapLatest { projectVm ->
@@ -102,7 +106,7 @@ internal class GHPRReviewInEditorController(private val project: Project, privat
               val syncedFlow = reviewVm.updateRequired.map { !it }
 
               combine(enabledFlow, syncedFlow) { enabled, synced -> enabled && synced }.distinctUntilChanged().collectLatest { enabled ->
-                if (enabled) showReview(project, settings, fileVm, editor)
+                if (enabled) showReview(project, settings, fileVm, editor, commentNavigator)
               }
             }
           }
@@ -115,15 +119,17 @@ internal class GHPRReviewInEditorController(private val project: Project, privat
   }
 }
 
-private suspend fun showReview(project: Project, settings: GithubPullRequestsProjectUISettings, fileVm: GHPRReviewFileEditorViewModel, editor: EditorEx): Nothing {
-  withContext(Dispatchers.Main.immediate) {
+private suspend fun showReview(
+  project: Project,
+  settings: GithubPullRequestsProjectUISettings,
+  fileVm: GHPRReviewFileEditorViewModel,
+  editor: EditorEx,
+  commentNavigator: CodeReviewCommentNavigator,
+): Nothing {
+  withContext(Dispatchers.EdtImmediate) {
     val reviewHeadContent = fileVm.originalContent.mapNotNull { it?.result?.getOrThrow() }.first()
     val cs = this
-    val model = GHPRReviewFileEditorModel(cs, project, settings, fileVm) showEditor@{ changeToShow, lineIdx ->
-      val file = changeToShow.filePathAfter?.virtualFile ?: return@showEditor
-      val fileOpenDescriptor = OpenFileDescriptor(project, file, lineIdx, 0)
-      FileEditorManager.getInstance(project).openFileEditor(fileOpenDescriptor, true)
-    }
+    val model = createReviewModel(cs, commentNavigator, project, settings, fileVm, editor)
 
     launchNow {
       ReviewInEditorUtil.trackDocumentDiffSync(reviewHeadContent, editor.document, model::setPostReviewChanges)
@@ -158,3 +164,14 @@ private suspend fun showReview(project: Project, settings: GithubPullRequestsPro
     }
   }
 }
+
+@VisibleForTesting
+internal fun createReviewModel(
+  cs: CoroutineScope,
+  commentNavigator: CodeReviewCommentNavigator,
+  project: Project,
+  settings: GithubPullRequestsProjectUISettings,
+  fileVm: GHPRReviewFileEditorViewModel,
+  editor: Editor,
+): GHPRReviewFileEditorModel =
+  GHPRReviewFileEditorModel(cs, project, settings, fileVm, commentNavigator.forEditor(editor))

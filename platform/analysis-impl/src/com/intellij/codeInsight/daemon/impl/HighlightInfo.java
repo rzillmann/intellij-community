@@ -11,7 +11,6 @@ import com.intellij.codeInsight.intention.IntentionAction;
 import com.intellij.codeInsight.intention.IntentionActionDelegate;
 import com.intellij.codeInsight.intention.IntentionActionWithOptions;
 import com.intellij.codeInsight.intention.IntentionManager;
-import com.intellij.codeInsight.quickfix.LazyQuickFixUpdater;
 import com.intellij.codeInsight.quickfix.UnresolvedReferenceQuickFixProvider;
 import com.intellij.codeInspection.CustomSuppressableInspectionTool;
 import com.intellij.codeInspection.ExternalSourceProblemGroup;
@@ -25,6 +24,7 @@ import com.intellij.codeInspection.SuppressableProblemGroup;
 import com.intellij.codeInspection.ex.GlobalInspectionToolWrapper;
 import com.intellij.codeInspection.ex.InspectionToolWrapper;
 import com.intellij.codeInspection.ex.LocalInspectionToolWrapper;
+import com.intellij.concurrency.JobLauncher;
 import com.intellij.lang.ASTNode;
 import com.intellij.lang.annotation.Annotation;
 import com.intellij.lang.annotation.ExternalAnnotator;
@@ -45,6 +45,7 @@ import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.editor.colors.TextAttributesScheme;
 import com.intellij.openapi.editor.ex.RangeHighlighterEx;
 import com.intellij.openapi.editor.impl.DocumentImpl;
+import com.intellij.openapi.editor.markup.ErrorStripeTooltipObject;
 import com.intellij.openapi.editor.markup.GutterIconRenderer;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.editor.markup.TextAttributes;
@@ -96,10 +97,10 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
@@ -110,7 +111,7 @@ import static com.intellij.openapi.util.NlsContexts.DetailedDescription;
 import static com.intellij.openapi.util.NlsContexts.Tooltip;
 
 @ApiStatus.NonExtendable
-public class HighlightInfo implements Segment {
+public class HighlightInfo implements Segment, ErrorStripeTooltipObject {
   private static final Logger LOG = Logger.getInstance(HighlightInfo.class);
   public static final HighlightInfo[] EMPTY_ARRAY = new HighlightInfo[0];
   /**
@@ -166,7 +167,7 @@ public class HighlightInfo implements Segment {
    * Quick fix text range: the range within which the Alt-Enter should open the quick fix popup.
    * Might be bigger than (getStartOffset(), getEndOffset()) when it's deemed more usable,
    * e.g., when "import class" fix wanted to be Alt-Entered from everywhere at the same line.
-   * During the creation of this {@link HighlightInfo} the fix range is accumulated here, and then moved to {@link OffsetStore##fixMarker},
+   * During the creation of this {@link HighlightInfo} the fix range is accumulated here, and then moved to {@link OffsetStore#fixMarker},
    * when this {@link HighlightInfo} is associated with {@link Document}, to support updating its fix range along with the document changes.
    * After this point {@link OffsetStore#fixMarker} stores the actual fix range, and {@code fixRange} is not needed anymore.
    */
@@ -601,6 +602,13 @@ public class HighlightInfo implements Segment {
            attributesEqual(info);
   }
 
+  /**
+   * Checks whether {@code info} looks the same in the editor as this info, at any offsets.
+   * Compares the severity, the type, the gutter icon renderer, the text attributes and the description.
+   * {@link #equals} uses this check together with the offsets.
+   * The gutter icon renderers can make the check expensive.
+   * {@link #hasSameDiagnosticMetadata} compares the data that this check leaves out.
+   */
   @ApiStatus.Internal
   public final boolean attributesEqual(@NotNull HighlightInfo info) {
     return info.getSeverity() == getSeverity() &&
@@ -609,6 +617,25 @@ public class HighlightInfo implements Segment {
            Comparing.equal(info.forcedTextAttributes, forcedTextAttributes) &&
            Comparing.equal(info.forcedTextAttributesKey, forcedTextAttributesKey) &&
            Comparing.strEqual(info.getDescription(), getDescription());
+  }
+
+  /**
+   * Checks whether {@code otherTooltipObject} is an info with the same diagnostic data as this info.
+   * Compares the tool ID, the injection flag, the tooltip, the navigation shift, the external source ID, and whether quick fixes exist.
+   * {@link #equals} does not compare these fields, but the features that read an info can use them.
+   * A highlighter fires a change event when an equal info with other diagnostic data replaces its info.
+   * The check does not compare the quick fixes themselves.
+   */
+  @ApiStatus.Internal
+  @Override
+  public boolean hasSameDiagnosticMetadata(@NotNull Object otherTooltipObject) {
+    return otherTooltipObject instanceof HighlightInfo info &&
+           Objects.equals(toolId, info.toolId) &&
+           isFromInjection() == info.isFromInjection() &&
+           Objects.equals(toolTip, info.toolTip) &&
+           navigationShift == info.navigationShift &&
+           Objects.equals(getExternalSourceId(), info.getExternalSourceId()) &&
+           hasQuickFixes() == info.hasQuickFixes();
   }
 
   @Override
@@ -628,7 +655,7 @@ public class HighlightInfo implements Segment {
     OffsetStore store = offsetStore;
     RangeHighlighterEx highlighter = store.highlighter();
     if (highlighter != null) {
-      s += "; text='" + StringUtil.first(getText(), 40, true) + "'; highlighter: " + highlighter.debugOffsets();
+      s += "; text='" + StringUtil.first(getText(), 40, true) + "'; highlighter: " + highlighter.debugOffsets() + (highlighter.isValid() ? "" : "(invalid)");
       if (!highlighter.isValid()) {
         s+= " (invalid)";
       }
@@ -1106,7 +1133,7 @@ public class HighlightInfo implements Segment {
     public String toString() {
       String name = getAction().getFamilyName();
       return "IntentionActionDescriptor: '" + name + "' (" + ReportingClassSubstitutor.getClassToReport(getAction()) + ")"
-        + (myFixRange == null || myFixRange.getStartOffset() == myFixRange.getEndOffset() ? "" : "; fixRange: "+TextRange.create(myFixRange)+": "+myFixRange.getClass()+")");
+        + (myFixRange == null || myFixRange.getStartOffset() == myFixRange.getEndOffset() ? "" : "; fixRange: "+TextRange.create(myFixRange)+": "+myFixRange.getClass()+(myFixRange instanceof RangeMarker m && !m.isValid() ? "(invalid)":""));
     }
 
     public @Nullable Icon getIcon() {
@@ -1588,7 +1615,7 @@ public class HighlightInfo implements Segment {
         Future<List<IntentionActionDescriptor>> future = description.future();
         if (future == null) {
           Consumer<? super QuickFixActionRegistrar> computer = description.fixesComputer();
-          future = ReadAction.nonBlocking(() -> doComputeLazyQuickFixes(document, project, description.psiModificationStamp(), computer)).wrapProgress(progressIndicator.get()).submit(ForkJoinPool.commonPool());
+          future = ReadAction.nonBlocking(() -> doComputeLazyQuickFixes(document, project, description.psiModificationStamp(), computer)).wrapProgress(progressIndicator.get()).submit(JobLauncher.getInstance());
           return new LazyFixDescription(computer, PsiManager.getInstance(project).getModificationTracker().getModificationCount(), future);
         }
         return description;

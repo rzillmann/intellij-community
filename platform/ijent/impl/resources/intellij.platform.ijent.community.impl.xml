@@ -16,6 +16,11 @@
     <module name="intellij.platform.ide.progress"/>
     <module name="intellij.platform.ijent"/>
     <module name="intellij.platform.statistics"/>
+    <module name="intellij.platform.util.annotations"/>
   </dependencies>
   <!-- endregion -->
+  <extensions defaultExtensionNs="com.intellij">
+    <eelMachineConnectionProvider implementation="com.intellij.platform.ijent.community.impl.EelMachineConnectionManagerImpl"/>
+    <eelMachineNioFileSystemProvider implementation="com.intellij.platform.ijent.community.impl.EelMachineConnectionManagerImpl"/>
+  </extensions>
 </idea-plugin>

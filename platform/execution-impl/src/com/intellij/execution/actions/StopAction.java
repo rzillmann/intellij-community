@@ -7,6 +7,7 @@ import com.intellij.execution.KillableProcess;
 import com.intellij.execution.configurations.RunProfile;
 import com.intellij.execution.impl.ExecutionManagerImpl;
 import com.intellij.execution.process.ProcessHandler;
+import com.intellij.execution.ui.FrameRunConfigurations;
 import com.intellij.execution.ui.RunContentDescriptor;
 import com.intellij.execution.ui.RunContentManager;
 import com.intellij.execution.ui.RunToolbarPopupKt;
@@ -76,7 +77,7 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
     String description = getTemplatePresentation().getDescription();
     Presentation presentation = e.getPresentation();
     if (isPlaceGlobal(e)) {
-      List<RunContentDescriptor> stoppableDescriptors = getActiveStoppableDescriptors(e.getProject());
+      List<RunContentDescriptor> stoppableDescriptors = getActiveStoppableDescriptors(getProjectsToStopIn(e));
       int stopCount = stoppableDescriptors.size();
       enable = stopCount >= 1;
 
@@ -135,22 +136,25 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
   public void actionPerformed(final @NotNull AnActionEvent e) {
     final DataContext dataContext = e.getDataContext();
     Project project = e.getProject();
-    List<RunContentDescriptor> stoppableDescriptors = getActiveStoppableDescriptors(project);
-    int stopCount = stoppableDescriptors.size();
     if (isPlaceGlobal(e)) {
+      // the popups show in the window of the project of the event, and they list the processes of the run projects of the frame
+      List<Project> runProjects = getProjectsToStopIn(e);
+      List<StoppableDescriptor> stoppableDescriptors = getActiveStoppableDescriptorsWithProjects(runProjects);
+      int stopCount = stoppableDescriptors.size();
       if (stopCount == 1) {
-        ExecutionManagerImpl.stopProcess(stoppableDescriptors.get(0));
+        ExecutionManagerImpl.stopProcess(stoppableDescriptors.get(0).descriptor());
         return;
       }
 
       if (ActionPlaces.NEW_UI_RUN_TOOLBAR.equals(e.getPlace()) && project != null) {
-        JBPopup popup = RunToolbarPopupKt.createStopPopup(dataContext, project);
+        JBPopup popup = RunToolbarPopupKt.createStopPopup(dataContext, runProjects);
         showStopPopup(e, dataContext, project, popup);
         return;
       }
 
+      Project startProject = project == null || project.isDisposed() ? project : FrameRunConfigurations.startProjectOf(project);
       Pair<List<HandlerItem>, HandlerItem>
-        handlerItems = getItemsList(project, stoppableDescriptors, getRecentlyStartedContentDescriptor(dataContext));
+        handlerItems = getItemsList(stoppableDescriptors, getRecentlyStartedContentDescriptor(dataContext, startProject));
       if (handlerItems == null || handlerItems.first.isEmpty()) {
         return;
       }
@@ -244,8 +248,7 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
     }
   }
 
-  private @Nullable Pair<List<HandlerItem>, HandlerItem> getItemsList(Project project,
-                                                                      List<? extends RunContentDescriptor> descriptors,
+  private @Nullable Pair<List<HandlerItem>, HandlerItem> getItemsList(List<StoppableDescriptor> descriptors,
                                                                       RunContentDescriptor toSelect) {
     if (descriptors.isEmpty()) {
       return null;
@@ -253,10 +256,17 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
 
     List<HandlerItem> items = new ArrayList<>(descriptors.size());
     HandlerItem selected = null;
-    for (final RunContentDescriptor descriptor : descriptors) {
+    // rows of several projects can have the same name, so each row then names its project
+    boolean severalProjects = ContainerUtil.map2Set(descriptors, StoppableDescriptor::project).size() > 1;
+    for (StoppableDescriptor stoppable : descriptors) {
+      final RunContentDescriptor descriptor = stoppable.descriptor();
       final ProcessHandler handler = descriptor.getProcessHandler();
       if (handler != null) {
-        HandlerItem item = new HandlerItem(getDisplayName(project, descriptor), descriptor.getIcon(), false) {
+        String name = getDisplayName(stoppable.project(), descriptor);
+        @Nls String displayName = severalProjects
+                             ? ExecutionBundle.message("stop.item.of.project", name, stoppable.project().getName())
+                             : name;
+        HandlerItem item = new HandlerItem(displayName, descriptor.getIcon(), false) {
           @Override
           void stop() {
             ExecutionManagerImpl.stopProcess(descriptor);
@@ -277,6 +287,11 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
   }
 
   static @Nullable RunContentDescriptor getRecentlyStartedContentDescriptor(@NotNull DataContext dataContext) {
+    return getRecentlyStartedContentDescriptor(dataContext, CommonDataKeys.PROJECT.getData(dataContext));
+  }
+
+  private static @Nullable RunContentDescriptor getRecentlyStartedContentDescriptor(@NotNull DataContext dataContext,
+                                                                                    @Nullable Project project) {
     final RunContentDescriptor contentDescriptor = ExecutionDataKeys.RUN_CONTENT_DESCRIPTOR.getData(dataContext);
     if (contentDescriptor != null) {
       // toolwindow case
@@ -284,9 +299,44 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
     }
     else {
       // main menu toolbar
-      final Project project = CommonDataKeys.PROJECT.getData(dataContext);
       return project == null ? null : RunContentManager.getInstance(project).getSelectedContent();
     }
+  }
+
+  /**
+   * The projects whose processes the action stops in a global place, for example the main menu or a shortcut.
+   * They are the run projects of the frame, see {@link FrameRunConfigurations#runProjectsOf}.
+   * A frame without a run project gives the project of the event.
+   * A context with a run content descriptor gives only the project of the event, because the user works in a run tool window of that project.
+   * An event without a project gives an empty list.
+   */
+  @ApiStatus.Internal
+  public static @NotNull List<Project> getProjectsToStopIn(@NotNull AnActionEvent e) {
+    Project project = e.getProject();
+    if (project == null) {
+      return List.of();
+    }
+    if (project.isDisposed() || e.getData(ExecutionDataKeys.RUN_CONTENT_DESCRIPTOR) != null) {
+      return List.of(project);
+    }
+    var runProjects = FrameRunConfigurations.runProjectsOf(project);
+    return runProjects.isEmpty() ? List.of(project) : runProjects;
+  }
+
+  /** The descriptors of {@code projects} that the action can stop, in the order of the projects. */
+  @ApiStatus.Internal
+  public static @NotNull List<RunContentDescriptor> getActiveStoppableDescriptors(@NotNull List<? extends Project> projects) {
+    return ContainerUtil.map(getActiveStoppableDescriptorsWithProjects(projects), StoppableDescriptor::descriptor);
+  }
+
+  private static @NotNull List<StoppableDescriptor> getActiveStoppableDescriptorsWithProjects(@NotNull List<? extends Project> projects) {
+    var descriptors = new SmartList<StoppableDescriptor>();
+    for (Project project : projects) {
+      for (RunContentDescriptor descriptor : getActiveStoppableDescriptors(project)) {
+        descriptors.add(new StoppableDescriptor(project, descriptor));
+      }
+    }
+    return descriptors;
   }
 
   @ApiStatus.Internal
@@ -312,6 +362,10 @@ public class StopAction extends DumbAwareAction implements ActionRemoteBehaviorS
     return processHandler != null && !processHandler.isProcessTerminated()
            && (!processHandler.isProcessTerminating()
                || processHandler instanceof KillableProcess && ((KillableProcess)processHandler).canKillProcess());
+  }
+
+  /** A descriptor that the action can stop, and the project that it belongs to. */
+  private record StoppableDescriptor(@NotNull Project project, @NotNull RunContentDescriptor descriptor) {
   }
 
   abstract static class HandlerItem {

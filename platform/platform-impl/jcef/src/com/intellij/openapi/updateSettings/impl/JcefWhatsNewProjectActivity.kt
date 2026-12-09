@@ -1,9 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.updateSettings.impl
 
-import com.intellij.ide.RegionSettingsService
 import com.intellij.ide.actions.WhatsNewAction
-import com.intellij.ide.actions.WhatsNewUtil
+import com.intellij.ide.whatsNew.WhatsNewUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ex.ApplicationInfoEx
@@ -23,24 +22,16 @@ internal class JcefWhatsNewProjectActivity : ProjectActivity {
     val app = ApplicationManager.getApplication()
     if (app.isCommandLine || app.isHeadlessEnvironment || app.isUnitTestMode) return
 
-    // refresh Region settings
-    RegionSettingsService.getInstanceAsync()
-
     val url = ExternalProductResourceUrls.getInstance().whatIsNewPageUrl
     val appInfo = ApplicationInfoEx.getInstanceEx()
     if (
       url != null &&
-      WhatsNewUtil.isWhatsNewAvailable() &&
-      UpdateCheckerService.shouldShowWhatsNew(appInfo.build, appInfo.isMajorEAP)
+      WhatsNewUtil.isWhatsNewEnabled() &&
+      UpdateCheckerService.shouldShowWhatsNew(appInfo.build, appInfo.isMajorEAP) &&
+      UpdateSettings.getInstance().isShowWhatsNewEditor
     ) {
-      if (UpdateSettings.getInstance().isShowWhatsNewEditor) {
-        withContext(Dispatchers.EDT) {
-          WhatsNewAction.openWhatsNewPage(project, url.toExternalForm(), true)
-        }
-        IdeUpdateUsageTriggerCollector.majorUpdateHappened(true)
-      }
-      else {
-        IdeUpdateUsageTriggerCollector.majorUpdateHappened(false)
+      withContext(Dispatchers.EDT) {
+        WhatsNewAction.openWhatsNewPage(project, url.toExternalForm())
       }
     }
   }

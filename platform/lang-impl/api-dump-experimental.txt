@@ -4,11 +4,12 @@
 - pa:getHistory():java.util.List
 - pf:updateHistoryAndEmit(kotlin.jvm.functions.Function0):V
 a:com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor
-- *p:runTask(com.intellij.openapi.vfs.VirtualFile,java.lang.String,java.lang.String,Z,java.lang.Runnable):V
-- *psf:runUnderDefaultWriteCommandAction(com.intellij.openapi.project.Project,java.lang.String,java.lang.String,Z,java.lang.Runnable):V
+- *p:isRunTaskInWriteAction(com.intellij.openapi.vfs.VirtualFile):Z
+- *f:processFiles(kotlin.coroutines.Continuation):java.lang.Object
+- *f:runSuspend(Z,kotlin.coroutines.Continuation):java.lang.Object
 c:com.intellij.codeInsight.actions.OptimizeImportsProcessor
 - com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor
-- *p:runTask(com.intellij.openapi.vfs.VirtualFile,java.lang.String,java.lang.String,Z,java.lang.Runnable):V
+- *pf:isRunTaskInWriteAction(com.intellij.openapi.vfs.VirtualFile):Z
 c:com.intellij.codeInsight.actions.VcsFacade
 - *:createPatchPreviewComponent(com.intellij.openapi.project.Project,java.util.Map):javax.swing.JComponent
 - *:getLinesWithRemovedRangesAfter(com.intellij.psi.PsiFile):java.util.List
@@ -34,6 +35,10 @@ c:com.intellij.codeInsight.actions.VcsFacade
 *f:com.intellij.codeInsight.codeVision.CodeVisionProvider$Companion
 - sf:EP_NAME:java.lang.String
 - f:getProvidersExtensionPoint():com.intellij.openapi.extensions.ExtensionPointName
+com.intellij.codeInsight.codeVision.CodeVisionProviderFactory
+- *:createApplicableProviders(com.intellij.openapi.project.Project):kotlin.sequences.Sequence
+f:com.intellij.codeInsight.codeVision.CodeVisionProviderFactory$Companion
+- *f:createApplicableProviders(com.intellij.openapi.project.Project):java.util.List
 *a:com.intellij.codeInsight.completion.command.commands.AbstractChangeSignatureCompletionCommandProvider
 - com.intellij.codeInsight.completion.command.commands.ActionCommandProvider
 - <init>():V
@@ -296,6 +301,22 @@ com.intellij.codeInsight.editorActions.CopyPastePreProcessor
 - startPaste(com.intellij.openapi.project.Project,com.intellij.openapi.editor.Editor):V
 f:com.intellij.codeInsight.highlighting.HighlightUsagesHandler
 - *s:highlightUsages(com.intellij.openapi.project.Project,com.intellij.openapi.editor.Editor,java.util.List,java.util.List,Z):V
+*f:com.intellij.codeInsight.highlighting.HighlightUsagesKt
+- *sf:getUsageRanges(com.intellij.psi.PsiFile,com.intellij.model.Symbol):com.intellij.codeInsight.highlighting.UsageRanges
+*f:com.intellij.codeInsight.highlighting.UsageRanges
+- <init>(java.util.Collection,java.util.Collection,java.util.Collection,java.util.Collection):V
+- f:component1():java.util.Collection
+- f:component2():java.util.Collection
+- f:component3():java.util.Collection
+- f:component4():java.util.Collection
+- f:copy(java.util.Collection,java.util.Collection,java.util.Collection,java.util.Collection):com.intellij.codeInsight.highlighting.UsageRanges
+- bs:copy$default(com.intellij.codeInsight.highlighting.UsageRanges,java.util.Collection,java.util.Collection,java.util.Collection,java.util.Collection,I,java.lang.Object):com.intellij.codeInsight.highlighting.UsageRanges
+- equals(java.lang.Object):Z
+- f:getReadDeclarationRanges():java.util.Collection
+- f:getReadRanges():java.util.Collection
+- f:getWriteDeclarationRanges():java.util.Collection
+- f:getWriteRanges():java.util.Collection
+- hashCode():I
 *f:com.intellij.codeInsight.hints.BlockInlayRenderer
 - com.intellij.codeInsight.hints.LinearOrderInlayRenderer
 - <init>(com.intellij.codeInsight.hints.presentation.PresentationFactory,java.util.Collection):V
@@ -522,8 +543,9 @@ a:com.intellij.codeInsight.template.postfix.templates.editable.EditablePostfixTe
 - beforeInspectionRun(com.intellij.openapi.project.Project):V
 *f:com.intellij.codeInspection.ui.OptPaneUtils
 - <init>():V
-- s:editOptions(com.intellij.openapi.project.Project,com.intellij.codeInspection.options.OptionContainer,com.intellij.codeInspection.options.OptPane,java.lang.String,java.lang.Runnable):V
 - s:editOptions(com.intellij.openapi.project.Project,com.intellij.codeInspection.options.OptionContainer,java.lang.String,java.lang.Runnable):V
+f:com.intellij.execution.TerminateRemoteProcessDialog
+- *s:show(com.intellij.openapi.project.Project,java.util.List,java.util.List):com.intellij.execution.TerminateRemoteProcessDialog$ProcessCloseConfirmationResult
 *:com.intellij.execution.console.ConsoleLineModifier
 - sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
 - a:modify(java.lang.String):java.lang.String
@@ -557,6 +579,16 @@ a:com.intellij.codeInsight.template.postfix.templates.editable.EditablePostfixTe
 - <init>(com.intellij.openapi.project.Project,java.lang.String,com.intellij.lang.Language,java.util.function.BiFunction):V
 - getFile():com.intellij.psi.PsiFile
 - setupEditor(com.intellij.openapi.editor.ex.EditorEx):V
+*:com.intellij.execution.lineMarker.RunLineMarkerContributorBase
+- com.intellij.openapi.project.PossiblyDumbAware
+- a:getInfo(com.intellij.psi.PsiElement):com.intellij.execution.lineMarker.RunLineMarkerContributorBase$InfoBase
+- getSlowInfo(com.intellij.psi.PsiElement):com.intellij.execution.lineMarker.RunLineMarkerContributorBase$InfoBase
+- producesAllPossibleConfigurations(com.intellij.psi.PsiFile):Z
+*:com.intellij.execution.lineMarker.RunLineMarkerContributorBase$InfoBase
+- a:getActions():java.util.List
+- a:getIcon():javax.swing.Icon
+- a:getTooltipProvider():kotlin.jvm.functions.Function1
+- shouldReplace(com.intellij.execution.lineMarker.RunLineMarkerContributorBase$InfoBase):Z
 c:com.intellij.find.actions.FindUsagesAction
 - com.intellij.openapi.actionSystem.AnAction
 - *sf:SEARCH_TARGETS:com.intellij.openapi.actionSystem.DataKey
@@ -634,6 +666,8 @@ f:com.intellij.find.findUsages.FindUsagesManager
 - a:getTarget():com.intellij.find.usages.api.SearchTarget
 *:com.intellij.find.usages.api.UsageSearcher
 - com.intellij.model.search.Searcher
+*:com.intellij.find.usages.api.UsageWithIcon
+- a:getIcon():javax.swing.Icon
 *:com.intellij.find.usages.symbol.SearchTargetSymbol
 - com.intellij.model.Symbol
 - a:getSearchTarget():com.intellij.find.usages.api.SearchTarget
@@ -643,6 +677,21 @@ f:com.intellij.find.findUsages.FindUsagesManager
 - a:isVisible(com.intellij.openapi.actionSystem.DataContext,java.lang.String):com.intellij.util.ThreeState
 *:com.intellij.ide.actions.NewFileActionWithCategory
 - a:getCategory():java.lang.String
+*:com.intellij.ide.actions.copyReference.CopyReferenceSymbol
+- com.intellij.model.Symbol
+- a:createPointer():com.intellij.model.Pointer
+- a:getCopyReferenceTarget(com.intellij.openapi.project.Project):com.intellij.ide.actions.copyReference.CopyReferenceTarget
+*:com.intellij.ide.actions.copyReference.CopyReferenceTarget
+- a:createPointer():com.intellij.model.Pointer
+- a:equals(java.lang.Object):Z
+- s:fromTransferable(java.awt.datatransfer.Transferable):com.intellij.ide.actions.copyReference.CopyReferenceTarget
+- a:getReference():java.lang.String
+- a:hashCode():I
+- a:presentation():com.intellij.platform.backend.presentation.TargetPresentation
+*:com.intellij.ide.actions.copyReference.CopyReferenceTargetProvider
+- a:copyReferenceTargets(com.intellij.psi.PsiFile,I):java.util.List
+*:com.intellij.ide.actions.copyReference.SymbolCopyReferenceTargetProvider
+- a:copyReferenceTargets(com.intellij.openapi.project.Project,com.intellij.model.Symbol):java.util.List
 a:com.intellij.ide.actions.searcheverywhere.AbstractEqualityProvider
 - com.intellij.ide.actions.searcheverywhere.SEResultsEqualityProvider
 - *f:compareItemsCollection(com.intellij.ide.actions.searcheverywhere.SearchEverywhereFoundElementInfo,java.util.Collection):com.intellij.ide.actions.searcheverywhere.SEResultsEqualityProvider$SEEqualElementsActionType
@@ -653,6 +702,17 @@ f:com.intellij.ide.actions.searcheverywhere.SearchEverywhereUI
 - com.intellij.ide.util.gotoByName.QuickSearchComponent
 - com.intellij.openapi.actionSystem.UiDataProvider
 - *:selectFirstItem():V
+f:com.intellij.ide.fileTemplates.FileTemplateUtil
+- *s:computeUnderModalProgress(com.intellij.openapi.project.Project,com.intellij.openapi.util.ThrowableComputable):java.lang.Object
+- *s:createFromPreparedTemplate(com.intellij.ide.fileTemplates.PreparedFileTemplate):com.intellij.psi.PsiElement
+- *s:prepareFromTemplate(com.intellij.ide.fileTemplates.FileTemplate,java.lang.String,java.util.Properties,com.intellij.psi.PsiDirectory):com.intellij.ide.fileTemplates.PreparedFileTemplate
+*f:com.intellij.ide.fileTemplates.PreparedFileTemplate
+- f:getDirectory():com.intellij.psi.PsiDirectory
+- f:getFileName():java.lang.String
+- f:getHandler():com.intellij.ide.fileTemplates.CreateFromTemplateHandler
+- f:getProperties():java.util.Map
+- f:getTemplate():com.intellij.ide.fileTemplates.FileTemplate
+- f:getText():java.lang.String
 *a:com.intellij.ide.fileTemplates.actions.CustomCreateFromTemplateAction
 - com.intellij.ide.actions.CreateFileFromTemplateAction
 - p:<init>(java.lang.String):V
@@ -665,8 +725,15 @@ f:com.intellij.ide.actions.searcheverywhere.SearchEverywhereUI
 - s:commitModel(com.intellij.openapi.module.Module,com.intellij.openapi.roots.ModifiableRootModel):V
 - s:findContentEntry(com.intellij.openapi.roots.ModuleRootModel,com.intellij.openapi.vfs.VirtualFile):com.intellij.openapi.roots.ContentEntry
 - s:modifyRoots(com.intellij.openapi.module.Module,com.intellij.openapi.vfs.VirtualFile[],java.util.function.BiConsumer):V
+*:com.intellij.ide.projectView.impl.BackendProjectViewFileTransfer
+- *sf:Companion:com.intellij.ide.projectView.impl.BackendProjectViewFileTransfer$Companion
+- a:copyFromClient(java.util.List,com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.project.Project):V
+- a:sendToClient(java.util.List,com.intellij.openapi.project.Project,kotlin.coroutines.Continuation):java.lang.Object
+*f:com.intellij.ide.projectView.impl.BackendProjectViewFileTransfer$Companion
+- f:getInstanceOrNull():com.intellij.ide.projectView.impl.BackendProjectViewFileTransfer
 com.intellij.ide.projectView.impl.ProjectViewListener
 - *:paneUpdateScheduled(com.intellij.ide.projectView.impl.AbstractProjectViewPane):V
+*:com.intellij.ide.projectView.impl.ProjectViewTransferableFile
 *:com.intellij.ide.projectView.impl.nodes.ExternalLibrariesWorkspaceModelNodesProvider
 - sf:EP:com.intellij.openapi.extensions.ExtensionPointName
 - a:createNode(com.intellij.platform.workspace.storage.WorkspaceEntity,com.intellij.openapi.project.Project,com.intellij.ide.projectView.ViewSettings):com.intellij.ide.util.treeView.AbstractTreeNode
@@ -713,6 +780,9 @@ com.intellij.ide.projectView.impl.ProjectViewListener
 *f:com.intellij.microservices.utils.UsagesNavigationGutterIconBuilder$Companion
 - f:create(javax.swing.Icon,com.intellij.util.NotNullFunction):com.intellij.microservices.utils.UsagesNavigationGutterIconBuilder
 - f:create(javax.swing.Icon,com.intellij.util.NotNullFunction,com.intellij.util.NotNullFunction):com.intellij.microservices.utils.UsagesNavigationGutterIconBuilder
+*f:com.intellij.model.psi.impl.TargetsKt
+- *sf:targetDeclarationAndReferenceSymbols(com.intellij.psi.PsiFile,I):kotlin.Pair
+- *sf:targetSymbols(com.intellij.psi.PsiFile,I):java.util.Collection
 *:com.intellij.openapi.editor.actions.lists.ListSplitJoinContext
 - *sf:Companion:com.intellij.openapi.editor.actions.lists.ListSplitJoinContext$Companion
 - a:extractData(com.intellij.psi.PsiElement):com.intellij.openapi.editor.actions.lists.ListWithElements
@@ -830,9 +900,291 @@ f:com.intellij.platform.ide.documentation.ActionsKt
 *f:com.intellij.psi.impl.source.resolve.reference.PsiReferenceUtil
 - s:findReferenceOfClass(com.intellij.psi.PsiReference,java.lang.Class):com.intellij.psi.PsiReference
 - s:unwrapMultiReference(com.intellij.psi.PsiReference):java.util.List
+a:com.intellij.refactoring.RefactoringCodeVisionSupport
+- *s:isChangeSignatureCodeVisionEnabled(com.intellij.openapi.fileTypes.FileType,com.intellij.openapi.project.Project):Z
+- *s:isRenameCodeVisionEnabled(com.intellij.openapi.fileTypes.FileType,com.intellij.openapi.project.Project):Z
 c:com.intellij.refactoring.memberPushDown.PushDownProcessor
 - com.intellij.refactoring.BaseRefactoringProcessor
 - *:<init>(com.intellij.psi.PsiElement,java.util.List,com.intellij.refactoring.util.DocCommentPolicy,Z):V
+*f:com.intellij.refactoring.modplan.copy.ModPlanCopyOptions
+- sf:APPENDED_FILES:com.intellij.refactoring.modplan.ModPlanOption
+- sf:NEW_NAME:com.intellij.refactoring.modplan.ModPlanOption
+- sf:OPEN_IN_EDITOR:com.intellij.refactoring.modplan.ModPlanOption
+- sf:OVERWRITTEN_FILES:com.intellij.refactoring.modplan.ModPlanOption
+- sf:TARGET_PATH:com.intellij.refactoring.modplan.ModPlanOption
+- s:findAnsweredDirectoryUrl(com.intellij.openapi.project.Project,com.intellij.refactoring.modplan.ModPlanOptionValues):java.lang.String
+- s:findTargetDirectoryUrl(com.intellij.openapi.project.Project,java.lang.String):java.lang.String
+- s:getTargetPath(com.intellij.openapi.project.Project,java.lang.String):java.lang.String
+*:com.intellij.refactoring.modplan.copy.ModPlanCopyProvider
+- sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
+- a:analyze(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.refactoring.modplan.copy.ModPlanCopyProvider$Copy,java.util.Map):com.intellij.refactoring.modplan.ModPlanChain
+- canAppendTo(com.intellij.refactoring.modplan.copy.ModPlanCopyProvider$Copy):Z
+- getCopiedQualifiedNames(com.intellij.refactoring.modplan.copy.ModPlanCopyProvider$Copy):java.util.Map
+- a:isOwner(com.intellij.psi.PsiFile):Z
+- prepareRequest(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+*f:com.intellij.refactoring.modplan.copy.ModPlanCopyProvider$Copy
+- java.lang.Record
+- <init>(com.intellij.psi.SmartPsiElementPointer,java.util.List,com.intellij.openapi.vfs.VirtualFile,java.lang.String,Z):V
+- declarations():java.util.List
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- isAppendedToTarget():Z
+- newName():java.lang.String
+- original():com.intellij.psi.SmartPsiElementPointer
+- target():com.intellij.openapi.vfs.VirtualFile
+- writeText(java.lang.String):com.intellij.refactoring.modplan.ModPlanEdit
+*f:com.intellij.refactoring.modplan.copy.ModPlanCopyProvider$Target
+- java.lang.Record
+- <init>(java.lang.String,java.lang.String,java.lang.String):V
+- directoryUrl():java.lang.String
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- newDirectoryName():java.lang.String
+- newFileName():java.lang.String
+*f:com.intellij.refactoring.modplan.copy.ModPlanCopyRefactoring
+- com.intellij.refactoring.modplan.ModPlanRefactoring
+- *sf:Companion:com.intellij.refactoring.modplan.copy.ModPlanCopyRefactoring$Companion
+- <init>():V
+- *sf:askTarget(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+- chain(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+- *sf:getInstance():com.intellij.refactoring.modplan.copy.ModPlanCopyRefactoring
+- f:hasBinaryCopies(com.intellij.refactoring.modplan.ModPlanRequest):Z
+- id():java.lang.String
+- isSupported(com.intellij.refactoring.modplan.ModPlanRequest):Z
+- title():java.lang.String
+*f:com.intellij.refactoring.modplan.copy.ModPlanCopyRefactoring$Companion
+- f:askTarget(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+- f:getInstance():com.intellij.refactoring.modplan.copy.ModPlanCopyRefactoring
+*f:com.intellij.refactoring.modplan.impl.ModPlanSubjectConfirmation
+- com.intellij.refactoring.modplan.ModPlanQuestion$Custom
+- <init>(com.intellij.refactoring.modplan.ModPlanOption,com.intellij.refactoring.modplan.ModPlanOption,java.lang.String,java.util.function.Function,com.intellij.refactoring.modplan.ModPlanQuestion$Form):V
+- ask(com.intellij.openapi.project.Project,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.refactoring.modplan.ModPlanOptionValues
+- fallback():com.intellij.refactoring.modplan.ModPlanQuestion$Form
+- isAnswered(com.intellij.refactoring.modplan.ModPlanOptionValues):Z
+- isConfirmed(com.intellij.refactoring.modplan.ModPlanOptionValues):Z
+- options():java.util.List
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveOptions
+- sf:SEARCH_FOR_REFERENCES:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_FOR_TEXT:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_IN_COMMENTS:com.intellij.refactoring.modplan.ModPlanOption
+- sf:TARGET_DIRECTORY:com.intellij.refactoring.modplan.ModPlanOption
+*f:com.intellij.refactoring.modplan.move.ModPlanMovePlaces
+- futurePathOf(com.intellij.openapi.vfs.VirtualFile):java.lang.String
+*e:com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- java.lang.Enum
+- sf:ALREADY_IN_DESTINATION:com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- sf:INVALID_DESTINATION:com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- sf:INVALID_SUBJECT:com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- sf:MOVE_INTO_ITSELF:com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- sf:TARGET_EXISTS:com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- message():java.lang.String
+- s:valueOf(java.lang.String):com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- s:values():com.intellij.refactoring.modplan.move.ModPlanMoveProblem[]
+*:com.intellij.refactoring.modplan.move.ModPlanMoveProvider
+- sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
+- a:analyze(java.util.List,com.intellij.openapi.vfs.VirtualFile,com.intellij.refactoring.modplan.move.ModPlanMovePlaces,com.intellij.refactoring.modplan.ModPlanRequest):com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Analysis
+- a:isOwner(com.intellij.model.SymbolPointer):Z
+- a:place(java.util.List,com.intellij.openapi.vfs.VirtualFile,com.intellij.refactoring.modplan.ModPlanRequest):com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Placement
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Analysis
+- java.lang.Record
+- <init>(com.intellij.refactoring.modplan.ModPlanAnalysisResult,java.util.List,com.intellij.psi.PsiElement):V
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- place():com.intellij.psi.PsiElement
+- result():com.intellij.refactoring.modplan.ModPlanAnalysisResult
+- usages():java.util.List
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveProvider$ItemMove
+- java.lang.Record
+- <init>(com.intellij.openapi.vfs.VirtualFile,com.intellij.openapi.vfs.VirtualFile,java.lang.String):V
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- item():com.intellij.openapi.vfs.VirtualFile
+- newName():java.lang.String
+- targetDirectory():com.intellij.openapi.vfs.VirtualFile
+*:com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Placement
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Placement$Accepted
+- java.lang.Record
+- com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Placement
+- <init>(java.util.List,java.util.List):V
+- emptiedDirectories():java.util.List
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- itemMoves():java.util.List
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Placement$Refused
+- java.lang.Record
+- com.intellij.refactoring.modplan.move.ModPlanMoveProvider$Placement
+- <init>(com.intellij.refactoring.modplan.move.ModPlanMoveProblem,com.intellij.psi.PsiElement):V
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- place():com.intellij.psi.PsiElement
+- problem():com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveRefactoring
+- com.intellij.refactoring.modplan.ModPlanRefactoring
+- *sf:Companion:com.intellij.refactoring.modplan.move.ModPlanMoveRefactoring$Companion
+- <init>():V
+- chain(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+- *sf:checkPlacement(com.intellij.openapi.project.Project,java.util.List,java.lang.String):com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- *sf:getInstance():com.intellij.refactoring.modplan.move.ModPlanMoveRefactoring
+- id():java.lang.String
+- isSupported(com.intellij.refactoring.modplan.ModPlanRequest):Z
+- *sf:request(com.intellij.openapi.project.Project,java.util.Collection,java.lang.String,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.refactoring.modplan.ModPlanRequest
+- title():java.lang.String
+*f:com.intellij.refactoring.modplan.move.ModPlanMoveRefactoring$Companion
+- f:checkPlacement(com.intellij.openapi.project.Project,java.util.List,java.lang.String):com.intellij.refactoring.modplan.move.ModPlanMoveProblem
+- f:getInstance():com.intellij.refactoring.modplan.move.ModPlanMoveRefactoring
+- f:request(com.intellij.openapi.project.Project,java.util.Collection,java.lang.String,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.refactoring.modplan.ModPlanRequest
+*:com.intellij.refactoring.modplan.move.ModPlanMoveUsage
+- a:asModPlanEdit(com.intellij.refactoring.modplan.move.ModPlanMovePlaces):com.intellij.refactoring.modplan.ModPlanEdit
+*c:com.intellij.refactoring.modplan.rename.ModPlanBridgeRenameProvider
+- com.intellij.refactoring.modplan.rename.ModPlanRenameProviderBase
+- p:<init>(com.intellij.refactoring.rename.RenamePsiElementProcessor):V
+- p:analyze(com.intellij.psi.PsiElement,java.lang.String,java.util.List,java.util.Map):com.intellij.refactoring.modplan.ModPlanAnalysisResult
+- p:findNameConflicts(com.intellij.psi.PsiElement,java.lang.String,java.util.Map):com.intellij.util.containers.MultiMap
+- p:findProcessor(com.intellij.psi.PsiElement):com.intellij.refactoring.rename.RenamePsiElementProcessor
+- p:findUsagesOf(com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.modplan.ModPlanRequest,java.util.Map):java.util.List
+- p:getCore(com.intellij.psi.PsiElement):com.intellij.refactoring.rename.RenamePsiElementProcessorCore
+- isOwner(com.intellij.model.SymbolPointer):Z
+- p:prepareRenaming(com.intellij.psi.PsiElement,java.lang.String,java.util.Map,com.intellij.refactoring.modplan.ModPlanOptionValues):V
+- searchStorage(com.intellij.model.SymbolPointer):com.intellij.refactoring.modplan.ModPlanQuestion$Storage
+- p:substitute(com.intellij.psi.PsiElement,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.psi.PsiElement
+*f:com.intellij.refactoring.modplan.rename.ModPlanRenameOptions
+- sf:NEW_NAME:com.intellij.refactoring.modplan.ModPlanOption
+- sf:RELATED_RENAMES:com.intellij.refactoring.modplan.ModPlanOption
+- sf:RENAMERS:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_IN_COMMENTS:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_TEXT_OCCURRENCES:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SKIP_NON_PROJECT_USAGES:com.intellij.refactoring.modplan.ModPlanOption
+- sf:START_PLACE:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SUBSTITUTE_TARGET:com.intellij.refactoring.modplan.ModPlanOption
+- s:createNewNameOption(I):com.intellij.refactoring.modplan.ModPlanOption
+- s:findRenamerIds(java.util.function.Predicate):java.util.Set
+- s:findStartElement(com.intellij.refactoring.modplan.ModPlanRequest):com.intellij.psi.PsiElement
+- s:formatRelatedRename(java.lang.String,com.intellij.psi.PsiElement,java.lang.String):java.lang.String
+- s:formatStartPlace(com.intellij.psi.PsiFile,I):java.lang.String
+- s:getRenamerIds(com.intellij.refactoring.modplan.ModPlanOptionValues):java.util.Set
+- s:withRenamers(com.intellij.refactoring.modplan.ModPlanOptionValues,java.util.Collection):com.intellij.refactoring.modplan.ModPlanOptionValues
+- s:withRenamersOfSettings(com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.refactoring.modplan.ModPlanOptionValues
+*:com.intellij.refactoring.modplan.rename.ModPlanRenameProvider
+- sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
+- a:analyze(com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename,java.util.List):com.intellij.refactoring.modplan.ModPlanAnalysisResult
+- a:findUsages(com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename,com.intellij.refactoring.modplan.ModPlanRequest):java.util.List
+- a:isOwner(com.intellij.model.SymbolPointer):Z
+- prepare(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename):com.intellij.refactoring.modplan.ModPlanChain
+- searchStorage(com.intellij.model.SymbolPointer):com.intellij.refactoring.modplan.ModPlanQuestion$Storage
+- a:substituteRequest(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,java.lang.String):com.intellij.refactoring.modplan.ModPlanChain
+*f:com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename
+- sf:EMPTY:com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename
+- elements():java.util.Map
+- newNameOf(com.intellij.model.SymbolPointer):java.lang.String
+- s:of(com.intellij.model.SymbolPointer,java.lang.String):com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename
+- plus(com.intellij.model.SymbolPointer,java.lang.String):com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename
+- plus(com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename):com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename
+- subjects():java.util.List
+- without(com.intellij.model.SymbolPointer):com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename
+*f:com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$Substitution
+- java.lang.Record
+- <init>(com.intellij.model.SymbolPointer,java.lang.String):V
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- newName():java.lang.String
+- target():com.intellij.model.SymbolPointer
+*a:com.intellij.refactoring.modplan.rename.ModPlanRenameProviderBase
+- com.intellij.refactoring.modplan.rename.ModPlanRenameProvider
+- <init>():V
+- analyze(com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename,java.util.List):com.intellij.refactoring.modplan.ModPlanAnalysisResult
+- p:analyze(com.intellij.psi.PsiElement,java.lang.String,java.util.List,java.util.Map):com.intellij.refactoring.modplan.ModPlanAnalysisResult
+- p:createDeclarationEdits(com.intellij.psi.PsiElement,java.lang.String):java.util.List
+- p:createQuestionsBeforePrepare(com.intellij.psi.PsiElement,java.lang.String):java.util.List
+- p:createQuestionsBeforeSubstitute(com.intellij.model.SymbolPointer,com.intellij.psi.PsiElement):java.util.List
+- p:createReferenceEdits(com.intellij.psi.PsiElement,java.lang.String,java.util.List,java.util.Map):java.util.List
+- ps:filterReferences(java.util.List,java.util.Map):java.util.List
+- p:findNameConflicts(com.intellij.psi.PsiElement,java.lang.String,java.util.Map):com.intellij.util.containers.MultiMap
+- findUsages(com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename,com.intellij.refactoring.modplan.ModPlanRequest):java.util.List
+- pa:findUsagesOf(com.intellij.psi.PsiElement,java.lang.String,com.intellij.refactoring.modplan.ModPlanRequest,java.util.Map):java.util.List
+- prepare(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider$ElementsForRename):com.intellij.refactoring.modplan.ModPlanChain
+- p:prepareRenaming(com.intellij.psi.PsiElement,java.lang.String,java.util.Map,com.intellij.refactoring.modplan.ModPlanOptionValues):V
+- searchStorage(com.intellij.model.SymbolPointer):com.intellij.refactoring.modplan.ModPlanQuestion$Storage
+- p:shouldPrepareWith(com.intellij.model.SymbolPointer,com.intellij.refactoring.modplan.rename.ModPlanRenameProvider):Z
+- p:substitute(com.intellij.psi.PsiElement,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.psi.PsiElement
+- substituteRequest(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,java.lang.String):com.intellij.refactoring.modplan.ModPlanChain
+*f:com.intellij.refactoring.modplan.rename.ModPlanRenameRefactoring
+- com.intellij.refactoring.modplan.ModPlanRefactoring
+- *sf:Companion:com.intellij.refactoring.modplan.rename.ModPlanRenameRefactoring$Companion
+- <init>():V
+- chain(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+- *sf:getInstance():com.intellij.refactoring.modplan.rename.ModPlanRenameRefactoring
+- id():java.lang.String
+- isSupported(com.intellij.refactoring.modplan.ModPlanRequest):Z
+- nonCodeUsagesHeader(I,I):java.lang.String
+- *sf:request(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.refactoring.modplan.ModPlanRequest
+- *sf:request(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues,com.intellij.psi.search.SearchScope):com.intellij.refactoring.modplan.ModPlanRequest
+- *sf:request(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues,com.intellij.psi.search.SearchScope,java.util.Map):com.intellij.refactoring.modplan.ModPlanRequest
+- targetsNodeText():java.lang.String
+- title():java.lang.String
+*f:com.intellij.refactoring.modplan.rename.ModPlanRenameRefactoring$Companion
+- f:getInstance():com.intellij.refactoring.modplan.rename.ModPlanRenameRefactoring
+- f:request(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues):com.intellij.refactoring.modplan.ModPlanRequest
+- f:request(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues,com.intellij.psi.search.SearchScope):com.intellij.refactoring.modplan.ModPlanRequest
+- f:request(com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues,com.intellij.psi.search.SearchScope,java.util.Map):com.intellij.refactoring.modplan.ModPlanRequest
+- bs:request$default(com.intellij.refactoring.modplan.rename.ModPlanRenameRefactoring$Companion,com.intellij.openapi.project.Project,com.intellij.psi.PsiElement,java.lang.String,Z,com.intellij.refactoring.modplan.ModPlanOptionValues,com.intellij.psi.search.SearchScope,java.util.Map,I,java.lang.Object):com.intellij.refactoring.modplan.ModPlanRequest
+*:com.intellij.refactoring.modplan.rename.ModPlanWritableUsageInfo
+- a:asModPlanEdits(java.lang.String,java.util.Map):java.util.List
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanLegacySafeDeleteProvider
+- com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider
+- <init>(com.intellij.refactoring.safeDelete.SafeDeleteProcessorDelegate):V
+- analyze(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,java.util.List):com.intellij.refactoring.modplan.ModPlanChain
+- isApplicable(com.intellij.model.SymbolPointer):Z
+- prepareRequest(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,java.util.List):com.intellij.refactoring.modplan.ModPlanChain
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteOptions
+- sf:DELETE_HIERARCHY:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_IN_COMMENTS:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_IN_NON_CODE:com.intellij.refactoring.modplan.ModPlanOption
+- sf:SEARCH_RELATED:com.intellij.refactoring.modplan.ModPlanOption
+*:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider
+- sf:EP_NAME:com.intellij.openapi.extensions.ExtensionPointName
+- a:analyze(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,java.util.List):com.intellij.refactoring.modplan.ModPlanChain
+- a:isApplicable(com.intellij.model.SymbolPointer):Z
+- a:prepareRequest(com.intellij.refactoring.modplan.ModPlanChainBuilder,com.intellij.model.SymbolPointer,java.util.List):com.intellij.refactoring.modplan.ModPlanChain
+*:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- sf:DELETED:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- sf:REFUSED:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- s:deletedWith(java.util.Collection):com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- s:replacedBy(java.util.Collection):com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision$Deleted
+- java.lang.Record
+- com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- <init>(java.util.List):V
+- alsoDeleted():java.util.List
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision$Refused
+- java.lang.Record
+- com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- <init>():V
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision$Replaced
+- java.lang.Record
+- com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider$DeletionDecision
+- <init>(java.util.List):V
+- f:equals(java.lang.Object):Z
+- f:hashCode():I
+- replacements():java.util.List
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteRefactoring
+- com.intellij.refactoring.modplan.ModPlanRefactoring
+- *sf:Companion:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteRefactoring$Companion
+- <init>():V
+- chain(com.intellij.refactoring.modplan.ModPlanChainBuilder):com.intellij.refactoring.modplan.ModPlanChain
+- *sf:getInstance():com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteRefactoring
+- id():java.lang.String
+- isSupported(com.intellij.refactoring.modplan.ModPlanRequest):Z
+- nonCodeUsagesHeader(I,I):java.lang.String
+- targetsNodeText():java.lang.String
+- title():java.lang.String
+*f:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteRefactoring$Companion
+- f:getInstance():com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteRefactoring
+*:com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteUsage
+- a:asModPlanEdit():com.intellij.refactoring.modplan.ModPlanEdit
 *f:com.intellij.refactoring.rename.HeadlessRenameConflict
 - <init>(java.lang.String,java.lang.String):V
 - f:component1():java.lang.String
@@ -1075,6 +1427,8 @@ c:com.intellij.refactoring.rename.RenameProcessor
 - a:getRenameTarget():com.intellij.refactoring.rename.api.RenameTarget
 *:com.intellij.refactoring.rename.symbol.SymbolRenameTargetFactory
 - a:renameTarget(com.intellij.openapi.project.Project,com.intellij.model.Symbol):com.intellij.refactoring.rename.api.RenameTarget
+com.intellij.refactoring.safeDelete.SafeDeleteProcessorDelegate
+- *:asModPlan():com.intellij.refactoring.modplan.safeDelete.ModPlanSafeDeleteProvider
 *:com.intellij.refactoring.safeDelete.api.FileUpdater
 - *sf:Companion:com.intellij.refactoring.safeDelete.api.FileUpdater$Companion
 - prepareFileUpdate():java.util.Collection

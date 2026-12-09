@@ -26,13 +26,13 @@ interface ProjectPathProvider {
    * Calls [code] as long as project path field is visible on each project path change.
    * this code accepts project path name
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun onProjectFileNameChanged(code: suspend (projectFileName: @NlsSafe String) -> Unit)
 
   /**
    * [ProjectPathFlows] made out of project path
    */
-  val projectPathFlows: ProjectPathFlows
+  val projectPathFlows: ProjectPathFlows<*>
 
   companion object {
 
@@ -41,7 +41,7 @@ interface ProjectPathProvider {
      * [deniedChars] are added to validation and replaced with `_`
      */
     @JvmOverloads
-    @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+    @RequiresEdt
     fun Cell<JTextField>.bindProjectName(projectPathProvider: ProjectPathProvider, property: KMutableProperty0<@NlsSafe String>, deniedChars: Regex? = null) = apply {
       trimmedTextValidation(CHECK_NON_EMPTY, CHECK_NO_WHITESPACES)
       deniedChars?.let {

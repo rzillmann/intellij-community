@@ -19,6 +19,7 @@ import com.intellij.openapi.editor.ex.FoldingListener
 import com.intellij.openapi.editor.ex.FoldingModelEx
 import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.editor.impl.SoftWrapModelImpl
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.psi.PsiDocumentManager
@@ -35,7 +36,9 @@ import kotlinx.coroutines.withContext
 import org.intellij.plugins.markdown.editor.tables.ui.alignment.MarkdownTableAlignmentModel
 import org.intellij.plugins.markdown.editor.tables.ui.alignment.MarkdownTableAlignmentSettingsListener
 import org.intellij.plugins.markdown.editor.tables.ui.alignment.TablePadRenderer
+import org.intellij.plugins.markdown.lang.isAirPrompt
 import org.intellij.plugins.markdown.lang.supportsMarkdown
+import org.intellij.plugins.markdown.settings.MarkdownSettings
 import org.intellij.plugins.markdown.util.MarkdownApplicationScope
 import org.jetbrains.annotations.ApiStatus
 import kotlin.time.Duration.Companion.milliseconds
@@ -43,13 +46,16 @@ import kotlin.time.Duration.Companion.milliseconds
 /** Coalesces editor changes and refreshes table alignment on the EDT. */
 @ApiStatus.Internal
 class MarkdownTableAlignmentController(private val editor: Editor) : Disposable {
-  private val model = MarkdownTableAlignmentModel(editor)
+  private val model = MarkdownTableAlignmentModel(
+    editor,
+    rowsCanWrap = FileDocumentManager.getInstance().getFile(editor.document)?.isAirPrompt() == true,
+  )
   private val coroutineScope = MarkdownApplicationScope.createChildScope()
   private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
 
   private var disposed = false
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun start() {
     subscribe()
     startRefreshLoop()
@@ -62,7 +68,7 @@ class MarkdownTableAlignmentController(private val editor: Editor) : Disposable 
     Disposer.dispose(model)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun scheduleRefresh() {
     if (disposed) return
     refreshRequests.trySend(Unit)
@@ -71,6 +77,7 @@ class MarkdownTableAlignmentController(private val editor: Editor) : Disposable 
   @OptIn(FlowPreview::class)
   private fun startRefreshLoop() {
     coroutineScope.launch {
+      MarkdownSettings.getInstanceAsync()
       refreshRequests.receiveAsFlow()
         .debounce(REFRESH_DELAY)
         .collectLatest {
@@ -81,7 +88,7 @@ class MarkdownTableAlignmentController(private val editor: Editor) : Disposable 
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun performRefresh() {
     if (disposed || editor.isDisposed) return
     val project = editor.project ?: return

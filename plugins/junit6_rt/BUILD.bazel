@@ -1,4 +1,10 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.junit.v6.rt` start
+content_module_jar(module = ":junit-v6-rt")
+### auto-generated section `dev intellij.junit.v6.rt` end
 
 ### auto-generated section `build intellij.junit.v6.rt` start
 jvm_library(
@@ -13,6 +19,10 @@ jvm_library(
     ),
     kotlinc_opts = "@community//:k17",
     module_name = "intellij.junit.v6.rt",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
     visibility = ["//visibility:public"],
     deps = [
         # do not sort,
@@ -20,31 +30,12 @@ jvm_library(
         "//plugins/junit5_rt:junit-v5-rt",
     ],
 )
-
-jvm_library(
-    name = "junit-v6-rt_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k17",
-    module_name = "intellij.junit.v6.rt",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":junit-v6-rt",
-        "@lib//:junit-v6-rt-_j_unit6_launcher-rt-provided",
-        "//plugins/junit5_rt:junit-v5-rt_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.junit.v6.rt` end
 
 ### auto-generated section `iml intellij.junit.v6.rt` start
-exports_files(
-    [
-        "intellij.junit.v6.rt.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.junit.v6.rt",
+    descriptors = ["resources/intellij.junit.v6.rt.xml"],
+    target = "junit-v6-rt",
 )
 ### auto-generated section `iml intellij.junit.v6.rt` end

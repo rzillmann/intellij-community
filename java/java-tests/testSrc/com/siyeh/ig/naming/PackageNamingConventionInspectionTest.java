@@ -15,26 +15,33 @@
  */
 package com.siyeh.ig.naming;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class PackageNamingConventionInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class PackageNamingConventionInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new PackageNamingConventionInspection());
 
+  @Test
   public void testSharedLocalInspection() {
-    doTest("package /*Package name 'a' is too short*/a/**/./*Package name 'bbbbbbbbbbbbbbbbbbbb' is too long*/bbbbbbbbbbbbbbbbbbbb/**/;" +
+    inspectionFixture.get().doTest("package /*Package name 'a' is too short*/a/**/./*Package name 'bbbbbbbbbbbbbbbbbbbb' is too long*/bbbbbbbbbbbbbbbbbbbb/**/;" +
            "class X {}");
   }
 
+  @Test
   public void testNoAssertion() {
-    doTest("package /*Package name 'a' is too short*/a/**/./*!Identifier expected*/;/*!*/" +
+    inspectionFixture.get().doTest("package /*Package name 'a' is too short*/a/**/./*!Identifier expected*/;/*!*/" +
            "class X {}");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new PackageNamingConventionInspection();
   }
 }

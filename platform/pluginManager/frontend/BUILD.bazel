@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,58 +23,31 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/platform-impl/rpc",
+        "//platform/platform-frontend:frontend",
+        "//platform/util/coroutines",
+        "//platform/platform-impl/update-checker",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/core-api:core",
-        "//platform/kernel/shared:kernel",
+        "//fleet/rpc",
         "//platform/platform-impl:ide-impl",
         "//platform/pluginManager/shared",
         "//platform/core-impl",
-        "//platform/platform-impl/rpc",
-        "//platform/platform-frontend:frontend",
         "//platform/project/shared:project",
-        "//platform/util/coroutines",
         "//platform/lang-impl",
-        "//platform/platform-impl/update-checker",
-        "//fleet/rhizomedb",
-    ],
-)
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.pluginManager.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//platform/core-api:core_test_lib",
-        "//platform/kernel/shared:kernel_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/pluginManager/shared:shared_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/platform-impl/rpc:rpc_test_lib",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//platform/project/shared:project_test_lib",
-        "//platform/util/coroutines:coroutines_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/platform-impl/update-checker:update-checker_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.pluginManager.frontend` end
 
 ### auto-generated section `iml intellij.platform.pluginManager.frontend` start
-exports_files(
-    [
-        "intellij.platform.pluginManager.frontend.iml",
-        "resources/intellij.platform.pluginManager.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.pluginManager.frontend",
+    descriptors = ["resources/intellij.platform.pluginManager.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.platform.pluginManager.frontend` end

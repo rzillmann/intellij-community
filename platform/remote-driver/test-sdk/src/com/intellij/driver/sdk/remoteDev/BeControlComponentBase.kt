@@ -52,7 +52,7 @@ open class BeControlComponentBase(
     return UiRobot(driver, searchService, searchContext, RobotProvider(driver))
   }
 
-  private fun getFrontendRef(): Ref = (frontendComponent as RefWrapper).getRef()
+  protected fun getFrontendRef(): Ref = (frontendComponent as RefWrapper).getRef()
   private fun getBackendRef(): Ref = (backendComponent as RefWrapper).getRef()
 
   protected fun <T : UiComponent> onFrontend(type: KClass<T>, locator: QueryBuilder.() -> String): T {
@@ -141,7 +141,7 @@ internal fun getBackendRef(element: Element) = Ref(
   RdTarget.BACKEND
 )
 
-internal fun validateBeControlElement(element: Element): Boolean {
+internal fun hasFrontendAndBackendRefs(element: Element): Boolean {
   val attrNames = listOf("refId", "javaclass", "hashCode", "asString")
   val necessaryAttributes = attrNames.map { "frontend_$it" } + attrNames.map { "backend_$it" }
   return necessaryAttributes.all { element.hasAttribute(it) }

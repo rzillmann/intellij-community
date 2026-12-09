@@ -34,6 +34,7 @@ import com.intellij.tools.ide.performanceTesting.commands.CommandChain
 import com.intellij.tools.ide.performanceTesting.commands.MarshallableCommand
 import com.intellij.tools.ide.performanceTesting.commands.SdkObject
 import com.intellij.tools.ide.performanceTesting.commands.setupProjectSdk
+import com.intellij.tools.ide.performanceTesting.commands.syncRestoredProjectFiles
 import com.intellij.tools.ide.util.common.logOutput
 import com.intellij.tools.ide.util.common.replaceSpecialCharactersWithHyphens
 import com.intellij.ui.NewUiValue
@@ -85,9 +86,6 @@ open class IDETestContext(
     /** Keeps the name of `ArtifactRepositoryManager.PRIORITY_REPOSITORY_URL_PROPERTY`. */
     const val JAR_REPOSITORY_PRIORITY_URL_PROPERTY: String = "idea.jar.repository.priority.url"
 
-    /** The mirror of Maven Central that the IDE artifact downloads must use in a test. */
-    const val CACHE_REDIRECTOR_MAVEN_CENTRAL_URL: String = "https://cache-redirector.jetbrains.com/maven-central"
-
     val SEARCH_EVERYWHERE_REGISTRY_KEYS: List<String> get() = listOf(
       "search.everywhere.new.enabled",
       "search.everywhere.new.cwm.client.enabled",
@@ -117,10 +115,17 @@ open class IDETestContext(
     }
   }
 
+  /**
+   * Whether the next IDE run of this context starts with [syncRestoredProjectFiles], once.
+   * Set it after a write to the project files that the `system` directory of the IDE does not know about.
+   */
+  var syncProjectFilesOnStart: Boolean = false
+
   open fun copy(ide: InstalledIde? = null, resolvedProjectHome: Path? = null, sdk: SdkObject? = testCase.sdk): IDETestContext {
     require(sdk == null || testCase.projectInfo != NoProject) { "project must be specified to setup project SDK" }
     return IDETestContext(paths, ide ?: this.ide, testCase.copy(sdk = sdk), testName, resolvedProjectHome ?: this._resolvedProjectHome, profilerType,
                           publishers, isReportPublishingEnabled, preserveSystemDir)
+      .also { it.syncProjectFilesOnStart = syncProjectFilesOnStart }
   }
 
   val resolvedProjectHome: Path
@@ -144,6 +149,10 @@ open class IDETestContext(
   open fun applyVMOptionsPatch(patchVMOptions: VMOptions.() -> Unit): IDETestContext {
     ide.vmOptions.patchVMOptions()
     return this
+  }
+
+  fun disableNonModalWelcomeScreen(): IDETestContext = applyVMOptionsPatch {
+    addSystemProperty("idea.welcome.screen.non.modal.enabled", false)
   }
 
   fun disableLinuxNativeMenuForce(): IDETestContext =
@@ -392,11 +401,6 @@ open class IDETestContext(
     addSystemProperty("idea.pkgs.disableLoading", true)
   }
 
-  fun disableAIAssistantToolwindowActivationOnStart(): IDETestContext = applyVMOptionsPatch {
-    addSystemProperty("llm.ai.assistant.toolwindow.activation.on.start", false)
-    addSystemProperty("llm.show.ai.promotion.window.on.start", false)
-  }
-
   fun disableSplitSearchEverywhere(): IDETestContext = applyVMOptionsPatch {
     SEARCH_EVERYWHERE_REGISTRY_KEYS.forEach { addSystemProperty(it, false) }
   }
@@ -522,12 +526,17 @@ open class IDETestContext(
     configure: suspend IDERunContext.() -> Unit = {},
   ): IDEStartResult {
     val span = TestTelemetryService.spanBuilder("runIDE").setAttribute("launchName", launchName).startSpan()
-    val finalCommands = if (testCase.sdk != null) CommandChain().setupProjectSdk(testCase.sdk).addCommands(commands.toList()) else commands
+    val setupCommands = CommandChain().apply {
+      if (syncProjectFilesOnStart) syncRestoredProjectFiles()
+      testCase.sdk?.let { setupProjectSdk(it) }
+    }
+    syncProjectFilesOnStart = false
     span.makeCurrent().use {
       val runContext = IDERunContext(
         testContext = this,
         commandLine = commandLine,
-        commands = finalCommands,
+        commands = commands,
+        setupCommands = setupCommands,
         runTimeout = runTimeout,
         useStartupScript = useStartupScript,
         launchName = launchName,
@@ -700,7 +709,6 @@ open class IDETestContext(
       IdeInfoType.PYCHARM.productCode -> "pycharm.key"
       IdeInfoType.DATAGRIP.productCode -> "datagrip.key"
       IdeInfoType.CLION.productCode -> "clion.key"
-      IdeInfoType.AQUA.productCode -> "aqua.key"
       IdeInfoType.RUSTROVER.productCode -> "rustrover.key"
       IdeInfoType.RIDER.productCode -> "rider.key"
       else -> return this
@@ -815,17 +823,6 @@ open class IDETestContext(
     applyVMOptionsPatch {
       addSystemProperty("kotest.assertions.collection.enumerate.size", Int.MAX_VALUE)
     }
-
-  /**
-   * Points the artifact downloads of the IDE at [CACHE_REDIRECTOR_MAVEN_CENTRAL_URL].
-   *
-   * `JarRepositoryManager` runs Eclipse Aether on the repositories of the project. The property
-   * puts the mirror first, and it keeps the repositories of the project as a fallback. A Gradle or
-   * a Maven redirect does not reach this code, because Aether reads no build-system configuration.
-   */
-  fun redirectJarRepositoriesToCacheRedirector(): IDETestContext = applyVMOptionsPatch {
-    addSystemProperty(JAR_REPOSITORY_PRIORITY_URL_PROPERTY, CACHE_REDIRECTOR_MAVEN_CENTRAL_URL)
-  }
 
   fun acceptNonTrustedCertificates(): IDETestContext {
     writeConfigFile("options/certificates.xml", """

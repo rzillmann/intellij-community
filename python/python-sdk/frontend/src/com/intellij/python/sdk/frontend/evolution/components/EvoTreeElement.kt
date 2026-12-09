@@ -29,7 +29,12 @@ import org.jetbrains.annotations.Nls
 
 /** Failure of a lazy node [EvoTreeLazyNodeElement] loader; a warning is a soft "n/a", anything else an error. */
 internal sealed class EvoLoadException(message: String) : Exception(message)
-internal class EvoWarningException(message: String) : EvoLoadException(message)
+
+/** A soft "n/a". [actionRows] are what the user can do about it, shown under the message, see [EvoTreeToolActionLeafElement]. */
+internal class EvoWarningException(
+  message: String,
+  val actionRows: List<EvoTreeToolActionLeafElement> = emptyList(),
+) : EvoLoadException(message)
 internal class EvoErrorException(message: String) : EvoLoadException(message)
 
 enum class State { CREATED, LOADING, DONE, ERROR, NOT_AVAILABLE }
@@ -48,7 +53,6 @@ data class EvoTreeSection(
   val elements: List<EvoTreeElement>,
   val labelTooltip: @NlsSafe String? = null,
 ) {
-  constructor(label: ListSeparator? = null, vararg elements: EvoTreeElement) : this(label = label, elements = elements.toList())
 }
 
 sealed class EvoTreeElement(
@@ -149,6 +153,16 @@ class EvoTreeMessageLeafElement(
   init {
     presentation.isEnabled = false
     this.state = state
+  }
+}
+
+/**
+ * A row under the warning of a tool node that acts on the tool, such as an update of the tool. It takes the place of
+ * environments, like [EvoTreeMessageLeafElement], so a later load of the node replaces it.
+ */
+class EvoTreeToolActionLeafElement(action: AnAction) : EvoTreeLeafElement(action) {
+  init {
+    state = State.DONE
   }
 }
 
@@ -268,13 +282,6 @@ class EvoTreeStaticNodeElement(
   text: String,
   icon: Icon,
   sections: List<EvoTreeSection>,
-  /**
-   * Run when this node's submenu is opened, for a node that wants to know.
-   *
-   * A static node is built from data already in hand, so it has no [EvoTreeLazyNodeElement.loader] to hang a
-   * "was opened" signal off — and without this it is indistinguishable from never having been touched.
-   */
-  val onOpened: (() -> Unit)? = null,
 ) : EvoTreeNodeElement(text, icon) {
   init {
     this.sections.addAll(sections)
@@ -314,6 +321,8 @@ class EvoTreeLazyNodeElement(
    * False for a node whose "nothing" is an ordinary answer rather than a problem to report.
    */
   val signsUnavailable: Boolean = true,
+  /** Whether the node loads only when the user opens its submenu, and not when its row is shown. */
+  val loadsOnOpen: Boolean = false,
   val loader: suspend (forceRefresh: Boolean) -> EvoLoadedNode,
 ) : EvoTreeNodeElement(text, icon) {
   /** Set from the last load: true once the backend measured this tool as slow, so it shows an inline reload icon. */
@@ -353,6 +362,17 @@ class EvoTreeLazyNodeElement(
 
   override fun load(project: Project, scope: CoroutineScope, listeners: List<ListPopupStep.ListPopupModelListener>): Unit =
     load(project, scope, listeners, forceRefresh = false)
+
+  /**
+   * Starts the load of a [loadsOnOpen] node whose submenu opens now.
+   *
+   * The state changes at once, so the submenu that opens over the "Loading…" row is opened again when the load ends.
+   */
+  fun loadOnOpen(project: Project, scope: CoroutineScope, listeners: List<ListPopupStep.ListPopupModelListener>) {
+    if (state != State.CREATED) return
+    state = State.LOADING
+    load(project, scope, listeners)
+  }
 
   /**
    * Reloads bypassing any backend cache (the tool's reload icon), so a long-cached tool (conda) re-scans.
@@ -415,7 +435,7 @@ class EvoTreeLazyNodeElement(
         catch (warning: EvoWarningException) {
           withContext(Dispatchers.EDT) {
             presentation.putClientProperty(ActionUtil.TOOLTIP_TEXT, warning.message)
-            showReason(warning.message)
+            showReason(warning.message, warning.actionRows)
             updateState(State.NOT_AVAILABLE, listeners)
           }
           // The tool answered, it just had nothing to offer — not a failure, and counted separately from one.
@@ -433,8 +453,8 @@ class EvoTreeLazyNodeElement(
         }
         // The floor under every branch above. A load that leaves by any other route — the progress this runs under is
         // cancellable, and a loader can always throw something no branch names — must not leave the node loading: the
-        // widget keeps its tree across opens, so such a node holds a "Loading…" row that nothing will ever replace,
-        // for the life of the tree rather than for this open. Put back as never loaded, so opening it asks again.
+        // "Show more…" row shows the same tree again, and such a node would hold a "Loading…" row that nothing will ever
+        // replace. Put back as never loaded, so opening it asks again.
         finally {
           if (state == State.LOADING) {
             // The scope this ran in may be cancelled already, and the state still has to be put back.
@@ -453,14 +473,19 @@ class EvoTreeLazyNodeElement(
    * carries the sign and the reason.
    */
   private val showsMessageOnly: Boolean
-    get() = sections.all { section -> section.elements.all { it is EvoTreeMessageLeafElement } }
+    get() = sections.all { section ->
+      section.elements.all { it is EvoTreeMessageLeafElement || it is EvoTreeToolActionLeafElement }
+    }
 
-  /** Puts [reason] where the "Loading…" row was, for a node that has no environment of its own to show instead. */
-  private fun showReason(reason: @Nls String?) {
+  /**
+   * Puts [reason] where the "Loading…" row was, for a node that has no environment of its own to show instead. The
+   * [actionRows] follow it.
+   */
+  private fun showReason(reason: @Nls String?, actionRows: List<EvoTreeToolActionLeafElement> = emptyList()) {
     if (!showsMessageOnly) return
     val message = reason ?: PySdkFrontendBundle.message("evo.sdk.status.bar.popup.node.failed")
     sections.clear()
-    sections.add(EvoTreeSection(elements = listOf(EvoTreeMessageLeafElement(message, State.DONE))))
+    sections.add(EvoTreeSection(elements = listOf(EvoTreeMessageLeafElement(message, State.DONE)) + actionRows))
   }
 
   /** Renders a failed load as a disabled row whose tooltip carries the reason. */

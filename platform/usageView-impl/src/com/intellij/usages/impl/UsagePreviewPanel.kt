@@ -124,6 +124,7 @@ open class UsagePreviewPanel @JvmOverloads constructor(project: Project,
   override fun uiDataSnapshot(sink: DataSink) {
     val editor = myEditor ?: return
     sink[CommonDataKeys.EDITOR] = editor
+    EditorUtil.putEditorProject(sink, editor)
     val position = editor.caretModel.logicalPosition
     val project = editor.project ?: return
     sink.lazy(CommonDataKeys.NAVIGATABLE_ARRAY) {
@@ -305,7 +306,7 @@ open class UsagePreviewPanel @JvmOverloads constructor(project: Project,
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   public override fun updateLayoutLater(infos: List<UsageInfo>, usageView: UsageView) {
     disposeAndRemoveSimilarUsagesToolbar()
     val usageViewImpl = usageView as? UsageViewImpl
@@ -371,7 +372,7 @@ open class UsagePreviewPanel @JvmOverloads constructor(project: Project,
    * Show loading state in the preview panel. Intended to be called when lazy preview is enabled
    * and usages are being calculated asynchronously.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Internal
   fun showLoading() {
     ThreadingAssertions.assertEventDispatchThread()

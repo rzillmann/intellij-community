@@ -63,6 +63,7 @@ import java.awt.KeyboardFocusManager;
 import java.awt.Point;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.beans.PropertyChangeListener;
@@ -182,6 +183,7 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
   private final boolean myIsOffScreenRendering;
   private final boolean myEnableOpenDevToolsMenuItem;
   private final boolean myUseCertManager;
+  private final @Nullable JBCefRequestContext myRequestContext;
   private final @Nullable CefLoadHandler myLoadHandler;
   private final @Nullable CefRequestHandler myRequestHandler;
   private final @Nullable CefContextMenuHandler myContextMenuHandler;
@@ -190,6 +192,7 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
   private volatile @Nullable String myCssBgColor;
 
   private final @NotNull CefKeyboardHandler myKeyboardHandler;
+  private final @Nullable JBCefClipboardBridge myClipboardBridge;
 
   /**
    * The browser instance is disposed automatically with {@link JBCefClient}
@@ -213,6 +216,11 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
     myUseCertManager = builder.myUseCertManager;
     boolean isDefaultBrowserCreated = false;
     CefBrowser cefBrowser = builder.myCefBrowser;
+    myRequestContext = cefBrowser == null ? builder.myRequestContext : null;
+    if (cefBrowser != null && builder.myRequestContext != null) {
+      LOG.warn("Request context is ignored when wrapping an existing CefBrowser");
+    }
+    CefRequestContext cefRequestContext = myRequestContext == null ? null : myRequestContext.cloneCefRequestContext();
 
     if (cefBrowser == null) {
       if (myIsOffScreenRendering && getCefDelegate() == null) {
@@ -220,11 +228,11 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
         CefBrowserSettings settings = new CefBrowserSettings();
         settings.windowless_frame_rate = builder.myWindowlessFrameRate;
         @NotNull JBCefOSRHandlerFactory factory = ObjectUtils.notNull(builder.myOSRHandlerFactory, JBCefOSRHandlerFactory.getInstance());
-        cefBrowser = createOsrBrowser(factory, myCefClient.getCefClient(), builder.myUrl, null, null, null, builder.myMouseWheelEventEnable,
+        cefBrowser = createOsrBrowser(factory, myCefClient.getCefClient(), builder.myUrl, cefRequestContext, null, null, builder.myMouseWheelEventEnable,
                                       settings);
       }
       else {
-        cefBrowser = myCefClient.getCefClient().createBrowser(validateUrl(builder.myUrl), CefRendering.DEFAULT, false, null);
+        cefBrowser = myCefClient.getCefClient().createBrowser(validateUrl(builder.myUrl), CefRendering.DEFAULT, false, cefRequestContext);
       }
       isDefaultBrowserCreated = true;
     } else {
@@ -334,6 +342,8 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
       myContextMenuHandler = null;
     }
 
+    myClipboardBridge = builder.isClipboardBridgeUsed() ? new JBCefClipboardBridge(this) : null;
+
     if (builder.myCreateImmediately) createImmediately();
 
     myCefClient.addKeyboardHandler(myKeyboardHandler = new CefKeyboardHandlerAdapter() {
@@ -379,9 +389,22 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
    * Loads URL.
    */
   public final void loadURL(@NotNull String url) {
+    requestLoadURL(url);
+  }
+
+  /**
+   * Loads URL.
+   * <p>
+   * The browser skips the load when it already requested this URL.
+   *
+   * @return true if the browser starts a navigation, or starts one after it is created
+   */
+  @ApiStatus.Internal
+  public final boolean requestLoadURL(@NotNull String url) {
     if (isCefBrowserCreated() || !scheduleLoading(new LoadDeferrer(null, url))) {
-      loadUrlImpl(url);
+      return loadUrlImpl(url);
     }
+    return true;
   }
 
   /**
@@ -449,11 +472,17 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
     return myCefClient;
   }
 
+  @ApiStatus.Experimental
+  public final @Nullable JBCefRequestContext getRequestContext() {
+    return myRequestContext;
+  }
+
   public static @NotNull JBCefCookieManager getGlobalJBCefCookieManager() {
     return new JBCefCookieManager(CefCookieManager.getGlobalManager());
   }
 
   public final @NotNull JBCefCookieManager getJBCefCookieManager() {
+    if (myRequestContext != null) return myRequestContext.getCookieManager();
     myCookieManagerLock.lock();
     try {
       if (myJBCefCookieManager == null) {
@@ -566,6 +595,75 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
     return myIsOffScreenRendering;
   }
 
+  /**
+   * Returns the future that completes when the off-screen browser receives the first frame.
+   * <p>
+   * The future completes exceptionally with {@link UnsupportedOperationException} when the browser is not OSR.
+   * The future is canceled when the browser is disposed before the first frame.
+   */
+  @ApiStatus.Experimental
+  @ApiStatus.Internal
+  public @NotNull CompletableFuture<Void> getFirstFrameReadyFuture() {
+    JBCefOsrComponent osrComponent = getOsrComponent();
+    if (osrComponent == null) {
+      return CompletableFuture.failedFuture(
+        new UnsupportedOperationException("The browser is not in the off-screen mode"));
+    }
+    return osrComponent.getFirstFrameFuture();
+  }
+
+  private @Nullable JBCefOsrComponent getOsrComponent() {
+    return myCefBrowser.getUIComponent() instanceof JBCefOsrComponent osrComponent ? osrComponent : null;
+  }
+
+  /**
+   * Returns the bridge that routes the clipboard traffic through the IDE process, or null when this browser does not need it.
+   *
+   * @see JBCefBrowserBuilder#setUseClipboardBridge(boolean)
+   */
+  @ApiStatus.Experimental
+  @ApiStatus.Internal
+  @Nullable JBCefClipboardBridge getClipboardBridge() {
+    return myClipboardBridge;
+  }
+
+  /**
+   * Declares that the owner of this browser sends the input of the user to the native browser itself, for example with
+   * {@link CefBrowser#sendMouseEvent} and {@link CefBrowser#sendKeyEvent}, and passes each event to
+   * {@link #notifyUserInput}. Call it before the page loads. An owner that passes key events also calls
+   * {@link #notifyUserInputFocusLost()} when its component loses the focus. A browser without a component that does not
+   * declare it has no source of user input, so its clipboard bridge takes a copy of the main frame at any time.
+   *
+   * @see JBCefBrowserBuilder#setUseClipboardBridge(boolean)
+   */
+  @ApiStatus.Internal
+  public final void setUserInputForwarded() {
+    JBCefClipboardBridge bridge = myClipboardBridge;
+    if (bridge != null) bridge.setUserInputForwarded();
+  }
+
+  /**
+   * Passes an input event to the clipboard bridge of this browser, when the owner sends the input of the user to the
+   * native browser itself, see {@link #setUserInputForwarded()}. Call it for each mouse and key event that the owner
+   * sends, before it sends the event. A browser whose UI component sends the input, such as an off-screen
+   * {@link JBCefBrowser}, does not need it.
+   */
+  @ApiStatus.Internal
+  public final void notifyUserInput(@NotNull InputEvent event) {
+    JBCefClipboardBridge bridge = myClipboardBridge;
+    if (bridge != null) bridge.onUserInput(event);
+  }
+
+  /**
+   * Tells the clipboard bridge of this browser that the component of the owner, whose input the owner passes to
+   * {@link #notifyUserInput}, lost the focus, so the releases of the keys that are down go to another component.
+   */
+  @ApiStatus.Internal
+  public final void notifyUserInputFocusLost() {
+    JBCefClipboardBridge bridge = myClipboardBridge;
+    if (bridge != null) bridge.onUserInputFocusLost();
+  }
+
   @VisibleForTesting
   @ApiStatus.Internal
   public final boolean isCefBrowserCreated() {
@@ -612,6 +710,9 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
       if (myHrefProcessingRequestHandler != null) getJBCefClient().removeRequestHandler(myHrefProcessingRequestHandler, getCefBrowser());
       if (myContextMenuHandler != null) getJBCefClient().removeContextMenuHandler(myContextMenuHandler, getCefBrowser());
       // There is also a CefLifeSpanHandler(see the class constructor) that has to remove himself at onBeforeClose()
+
+      JBCefOsrComponent osrComponent = getOsrComponent();
+      if (osrComponent != null) osrComponent.getFirstFrameFuture().cancel(false);
 
       myCefBrowser.stopLoad();
       myCefBrowser.setCloseAllowed();
@@ -665,13 +766,16 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
     loadUrlImpl(JBCefFileSchemeHandlerFactory.registerLoadHTMLRequest(getCefBrowser(), html, url));
   }
 
-  private void loadUrlImpl(@NotNull String url) {
+  /**
+   * @return true if navigation was requested
+   */
+  private boolean loadUrlImpl(@NotNull String url) {
     synchronized (myUrlLock) {
       if (Objects.equals(myLoadingUrl, url)) {
         if (LOG.isDebugEnabled()) {
           LOG.debug("URL already requested, skipping: " + url);
         }
-        return;
+        return false;
       }
       myLoadingUrl = url;
       setLastRequestedUrl(""); // will be set to a correct value in onBeforeBrowse()
@@ -680,6 +784,7 @@ public abstract class JBCefBrowserBase implements JBCefDisposable {
       LOG.debug("Loading URL: " + url);
     }
     getCefBrowser().loadURL(url);
+    return true;
   }
 
   private String getLastRequestedUrl() {

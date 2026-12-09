@@ -16,52 +16,58 @@
 package com.intellij.java.codeInspection;
 
 import com.intellij.JavaTestUtil;
-import com.intellij.codeInsight.daemon.quickFix.LightQuickFixParameterizedTestCase;
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.codeInspection.LocalInspectionTool;
+import com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixture;
 import com.intellij.codeInspection.ObviousNullCheckInspection;
-import com.intellij.testFramework.LightProjectDescriptor;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.LightJavaProject;
+import com.intellij.testFramework.junit5.TestApplication;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.LightJavaInspectionFixture;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-public class ObviousNullCheckInspectionTest extends LightJavaInspectionTestCase {
+import java.util.List;
+
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixFixture;
+import static com.intellij.codeInsight.daemon.quickFix.LightQuickFixFixtureKt.lightQuickFixTestFiles;
+import static com.intellij.testFramework.fixtures.LightJavaFixturesKt.lightJavaProjectFixture;
+import static com.siyeh.ig.LightJavaInspectionFixtureKt.lightJavaInspectionFixture;
+
+@TestApplication
+public class ObviousNullCheckInspectionTest {
+  private static final TestFixture<LightJavaProject> projectFixture = lightJavaProjectFixture(JavaLightProjectDescriptors.JAVA_8_ANNOTATED);
+  private final TestFixture<LightJavaInspectionFixture> inspectionFixture =
+    lightJavaInspectionFixture(projectFixture, () -> new ObviousNullCheckInspection());
+
+  @BeforeEach
+  void setUpTestDataPath() {
+    inspectionFixture.get().getFixture().setTestDataPath(JavaTestUtil.getJavaTestDataPath() + TEST_DATA_DIR);
+  }
+
   static final String TEST_DATA_DIR = "/inspection/obviousNotNull/";
 
+  @Test
   public void testObviousNullCheck() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new ObviousNullCheckInspection();
-  }
+  @TestApplication
+  public static class ObviousNullCheckInspectionFixTest {
+    private static final String FIX_TEST_DATA_PATH = JavaTestUtil.getJavaTestDataPath() + TEST_DATA_DIR;
+    private static final TestFixture<LightJavaProject> fixProjectFixture = lightJavaProjectFixture(JavaLightProjectDescriptors.JAVA_11_ANNOTATED);
+    private final TestFixture<LightQuickFixFixture> fixQuickFixFixture =
+      lightQuickFixFixture(fixProjectFixture, FIX_TEST_DATA_PATH, () -> List.of(new ObviousNullCheckInspection()));
 
-  @Override
-  protected String getBasePath() {
-    return JavaTestUtil.getRelativeJavaTestDataPath() + TEST_DATA_DIR;
-  }
-
-  @NotNull
-  @Override
-  protected LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_8_ANNOTATED;
-  }
-
-  public static class ObviousNullCheckInspectionFixTest extends LightQuickFixParameterizedTestCase {
-    @Override
-    protected LocalInspectionTool @NotNull [] configureLocalInspectionTools() {
-      return new LocalInspectionTool[]{new ObviousNullCheckInspection()};
+    static List<String> files() {
+      return lightQuickFixTestFiles(FIX_TEST_DATA_PATH);
     }
 
-    @NotNull
-    @Override
-    protected LightProjectDescriptor getProjectDescriptor() {
-      return JAVA_11_ANNOTATED;
-    }
-
-    @Override
-    protected String getBasePath() {
-      return TEST_DATA_DIR;
+    @ParameterizedTest(name = "{argumentSetNameOrArgumentsWithNames}")
+    @MethodSource("files")
+    void parameterized(String fileName) {
+      fixQuickFixFixture.get().doTest(fileName);
     }
   }
 }

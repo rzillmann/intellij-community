@@ -5,7 +5,7 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
-import com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl.RecentFileHistoryOrderListener
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistoryImpl.RecentFileHistoryOrderListener
 import com.intellij.openapi.project.Project
 import com.intellij.ui.content.Content
 import com.intellij.util.concurrency.annotations.RequiresEdt
@@ -58,20 +58,29 @@ class ToolWindowEditorTabSession(
   init {
     presentationFlow
       .onEach { newPresentation ->
-        withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        val presentationChanged = withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
           if (!file.isValid || project.isDisposed) {
-            return@withContext
+            return@withContext false
           }
 
           if (applyPresentation(newPresentation)) {
-            FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(file)
+            true
           }
+          else {
+            false
+          }
+        }
+
+        if (presentationChanged) {
+          FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(file)
+          project.messageBus.syncPublisher(RecentFileHistoryOrderListener.TOPIC).recentFileUpdated(file)
+          syncToolWindowEditorTabWithBackendMirror(project, file)
         }
       }
       .launchIn(coroutineScope)
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun applyPresentation(newPresentation: ToolWindowEditorTabPresentation): Boolean {
     if (presentation == newPresentation) {
       return false
@@ -80,8 +89,6 @@ class ToolWindowEditorTabSession(
     presentation = newPresentation
     file.updatePresentableName(newPresentation.title)
     file.updateIcon(newPresentation.icon)
-
-    project.messageBus.syncPublisher(RecentFileHistoryOrderListener.TOPIC).recentFileUpdated(file)
 
     return true
   }

@@ -12,8 +12,10 @@
     <module name="intellij.platform.execution"/>
     <module name="intellij.platform.lang"/>
     <module name="intellij.platform.projectModel"/>
-    <module name="intellij.platform.testFramework.junit5.eel.tests"/>
-    <module name="intellij.python.community.junit5Tests.framework"/>
+    <module name="intellij.platform.testFramework.junit5.eel"/>
+    <module name="intellij.python.community.junit5Tests.testFramework"/>
+    <module name="intellij.python.community.services.systemPython"/>
+    <module name="intellij.python.pyproject"/>
     <module name="intellij.python.terminal.backend"/>
     <module name="intellij.python.test.env.junit5"/>
   </dependencies>

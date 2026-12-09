@@ -14,13 +14,16 @@ import com.intellij.diff.util.Side
 import com.intellij.diff.util.TextDiffType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.editor.CustomFoldRegion
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorCustomElementRenderer
 import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.InlayModel
 import com.intellij.openapi.editor.InlayProperties
 import com.intellij.openapi.editor.RangeMarker
+import com.intellij.openapi.editor.VisualPosition
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.editor.ex.FoldingListener
 import com.intellij.openapi.editor.ex.SoftWrapChangeListener
 import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.editor.impl.FoldingModelImpl
@@ -64,6 +67,10 @@ class SimpleAlignedDiffModel(val viewer: SimpleDiffViewer): AlignedDiffModelBase
   }
 
   override fun getDiffChanges(): List<AlignableChange> = viewer.diffChanges
+
+  override fun needAlignChanges(): Boolean = viewer.isAligningViewModeSupported && super.needAlignChanges()
+
+  override fun isAlignedChangeColored(): Boolean = viewer.isAlignedChangeColored
 }
 
 @ApiStatus.Internal
@@ -126,6 +133,11 @@ abstract class AlignedDiffModelBase(
   protected open val syncScrollSupport: SyncScrollSupport.Support?
     get() = null
 
+  /**
+   * Tells if the align inlay of an inserted or deleted change and its gutter highlighter use the color of the change.
+   */
+  protected open fun isAlignedChangeColored(): Boolean = true
+
   private inline fun withSyncScrollDisabled(block: () -> Unit) {
     val support = syncScrollSupport
     support?.enterDisableScrollSection()
@@ -149,6 +161,10 @@ abstract class AlignedDiffModelBase(
     val inlayListener = MyInlayModelListener()
     editor1.inlayModel.addListener(inlayListener, this)
     editor2.inlayModel.addListener(inlayListener, this)
+
+    val foldingListener = MyFoldingListener()
+    editor1.foldingModel.addListener(foldingListener, this)
+    editor2.foldingModel.addListener(foldingListener, this)
 
     val softWrapListener = MySoftWrapModelListener()
     editor1.softWrapModel.addSoftWrapChangeListener(softWrapListener)
@@ -226,38 +242,55 @@ abstract class AlignedDiffModelBase(
       map2[range.start2] = changeInlay
     }
 
+    // An inlay outside a change gets a mirror only for the height that the other side lacks at the same slot.
+    val slots1 = LinkedHashMap<Slot, MutableList<Inlay<*>>>()
     val inlays1 = editor1.inlayModel.getBlockElementsInRange(0, editor1.document.textLength)
       .filter { it.renderer !is AlignDiffInlayRenderer }
     for (sourceInlay in inlays1) {
-      val targetLine = getMirrorTargetLine(Side.LEFT, sourceInlay)
-      val changeBlock = getChangeBlockFor(Side.LEFT, map1, targetLine)
+      val line = editor1.offsetToLogicalPosition(sourceInlay.offset).line
+      val changeBlock = getChangeBlockFor(Side.LEFT, map1, line, sourceInlay.properties.isShownAbove)
       if (changeBlock != null) {
         changeBlock.innerSourceInlay1 += sourceInlay
       }
       else {
-        mirrorInlays1 += MirrorInlay(
-          sourceInlay,
-          createMirrorInlay(Side.LEFT, sourceInlay, targetLine)
-        )
+        val slot = Slot(line, syncScrollable.transfer(Side.LEFT, line), sourceInlay.properties.isShownAbove)
+        slots1.getOrPut(slot) { ArrayList() } += sourceInlay
       }
     }
 
+    val slots2 = LinkedHashMap<Slot, MutableList<Inlay<*>>>()
     val inlays2 = editor2.inlayModel.getBlockElementsInRange(0, editor2.document.textLength)
       .filter { it.renderer !is AlignDiffInlayRenderer }
     for (sourceInlay in inlays2) {
-      val targetLine = getMirrorTargetLine(Side.RIGHT, sourceInlay)
-      val changeBlock = getChangeBlockFor(Side.RIGHT, map2, targetLine)
+      val line = editor2.offsetToLogicalPosition(sourceInlay.offset).line
+      val changeBlock = getChangeBlockFor(Side.RIGHT, map2, line, sourceInlay.properties.isShownAbove)
       if (changeBlock != null) {
         changeBlock.innerSourceInlay2 += sourceInlay
       }
       else {
-        mirrorInlays2 += MirrorInlay(
-          sourceInlay,
-          createMirrorInlay(Side.RIGHT, sourceInlay, targetLine)
-        )
+        val slot = Slot(syncScrollable.transfer(Side.RIGHT, line), line, sourceInlay.properties.isShownAbove)
+        slots2.getOrPut(slot) { ArrayList() } += sourceInlay
       }
     }
+
+    for ((slot, sources) in slots1) {
+      mirrorInlays1 += MirrorInlay(
+        sources,
+        slots2[slot].orEmpty(),
+        createMirrorInlay(Side.LEFT, sources.first(), slot.line2)
+      )
+    }
+    for ((slot, sources) in slots2) {
+      mirrorInlays2 += MirrorInlay(
+        sources,
+        slots1[slot].orEmpty(),
+        createMirrorInlay(Side.RIGHT, sources.first(), slot.line1)
+      )
+    }
   }
+
+  /** A pair of lines, one per side, and whether an inlay is above */
+  private data class Slot(val line1: Int, val line2: Int, val above: Boolean)
 
   private fun createAlignInlay(side: Side, line: Int, isTop: Boolean, diffType: TextDiffType): Inlay<AlignDiffInlayRenderer> {
     val editor = getEditor(side)
@@ -268,7 +301,7 @@ abstract class AlignedDiffModelBase(
       .showAbove(!isLastLine)
       .priority(calcPriority(isLastLine, isTop))
 
-    val color = if (isTop) null else getAlignedChangeColor(diffType, editor)
+    val color = if (isTop || !isAlignedChangeColored()) null else getAlignedChangeColor(diffType, editor)
     val inlayPresentation = AlignDiffInlayRenderer(editor, color)
 
     return editor.inlayModel.addBlockElement(offset, properties, inlayPresentation)!!
@@ -277,7 +310,7 @@ abstract class AlignedDiffModelBase(
   private fun createGutterHighlighterIfNeeded(diffType: TextDiffType,
                                               side: Side,
                                               inlay: Inlay<AlignDiffInlayRenderer>) {
-    if (diffType == TextDiffType.MODIFIED) return
+    if (diffType == TextDiffType.MODIFIED || !isAlignedChangeColored()) return
     val highlighter = getEditor(side).markupModel
       .addRangeHighlighter(inlay.offset, inlay.offset, HighlighterLayer.SELECTION, TextAttributes(), HighlighterTargetArea.EXACT_RANGE)
     highlighter.lineMarkerRenderer = DiffInlayGutterMarkerRenderer(diffType, inlay)
@@ -309,17 +342,11 @@ abstract class AlignedDiffModelBase(
     return editor.inlayModel.addBlockElement(offset, inlayProperties, inlayPresentation)
   }
 
-  private fun getMirrorTargetLine(sourceSide: Side, sourceInlay: Inlay<*>): Int {
-    val sourceEditor = getEditor(sourceSide)
-
-    val sourceLine = sourceEditor.offsetToLogicalPosition(sourceInlay.offset).line
-    return syncScrollable.transfer(sourceSide, sourceLine)
-  }
-
-  private fun getChangeBlockFor(sourceSide: Side, changeBlockMap: TreeMap<Int, ChangeInlay>, line: Int): ChangeInlay? {
-    val block = changeBlockMap.ceilingEntry(line)?.value ?: return null
+  private fun getChangeBlockFor(sourceSide: Side, changeBlockMap: TreeMap<Int, ChangeInlay>, line: Int, above: Boolean): ChangeInlay? {
+    val block = changeBlockMap.floorEntry(line)?.value ?: return null
     val range = block.change.range
-    if (range.start(sourceSide) <= line && range.end(sourceSide) > line) {
+    val first = if (above) range.start(sourceSide) + 1 else range.start(sourceSide)
+    if (first <= line && range.end(sourceSide) > line) {
       return block
     }
     return null
@@ -359,19 +386,17 @@ abstract class AlignedDiffModelBase(
 
     for (mirrorInlay in mirrorInlays1) {
       val inlay = mirrorInlay.inlay ?: continue
-      inlay.renderer.height = mirrorInlay.sourceInlay.heightInPixels
+      inlay.renderer.height = mirrorInlay.heightInPixels
       inlay.update()
     }
     for (mirrorInlay in mirrorInlays2) {
       val inlay = mirrorInlay.inlay ?: continue
-      inlay.renderer.height = mirrorInlay.sourceInlay.heightInPixels
+      inlay.renderer.height = mirrorInlay.heightInPixels
       inlay.update()
     }
   }
 
-  /**
-   * Make adjustments to SoftWraps and folded lines
-   */
+  /** Returns the rendered line height, including soft wraps and custom folds, but excluding block inlays. */
   private fun calcEffectiveVisualLinesHeight(editor: Editor, startLine: Int, endLine: Int): Int {
     if (startLine == endLine) return 0
 
@@ -386,7 +411,13 @@ abstract class AlignedDiffModelBase(
     else {
       editor.offsetToVisualLine(document.getLineStartOffset(endLine), false)
     }
-    return editor.lineHeight * (vLine2 - vLine1)
+    val foldingModel = editor.foldingModel as FoldingModelImpl
+    fun customFoldAdjustment(visualLine: Int): Int {
+      val offset = editor.visualPositionToOffset(VisualPosition(visualLine, 0))
+      val index = foldingModel.getLastCollapsedRegionBefore(offset)
+      return foldingModel.getCustomRegionsYAdjustment(offset, index).first
+    }
+    return editor.lineHeight * (vLine2 - vLine1) + customFoldAdjustment(vLine2) - customFoldAdjustment(vLine1)
   }
 
   override fun dispose() {
@@ -433,6 +464,18 @@ abstract class AlignedDiffModelBase(
 
     override fun recalculationEnds() {
       scheduleRealignChanges()
+    }
+  }
+
+  private inner class MyFoldingListener : FoldingListener {
+    override fun onFoldProcessingEnd() {
+      scheduleRealignChanges()
+    }
+
+    override fun onCustomFoldRegionPropertiesChange(region: CustomFoldRegion, flags: Int) {
+      if (flags and InlayModel.ChangeFlags.HEIGHT_CHANGED != 0) {
+        scheduleRealignChanges()
+      }
     }
   }
 
@@ -508,9 +551,12 @@ abstract class AlignedDiffModelBase(
   }
 
   private class MirrorInlay(
-    val sourceInlay: Inlay<*>,
+    val sourceInlays: List<Inlay<*>>, val oppositeInlays: List<Inlay<*>>,
     val inlay: Inlay<AlignDiffInlayRenderer>?
   ) : Disposable {
+    val heightInPixels: Int
+      get() = max(0, sourceInlays.sumOf { it.heightInPixels } - oppositeInlays.sumOf { it.heightInPixels })
+
     override fun dispose() {
       if (inlay != null) Disposer.dispose(inlay)
     }

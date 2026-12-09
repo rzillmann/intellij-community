@@ -1,32 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.searchEverywhereLucene.plugin` start
-dev_dist_plugin(
-    content_modules = [
-        # do not sort,
-        "intellij.searchEverywhereLucene.common",
-        "intellij.searchEverywhereLucene.frontend",
-        "intellij.searchEverywhereLucene.backend",
-        "intellij.searchEverywhereLucene.performanceTesting",
-    ],
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/searchEverywhereLucene-plugin.jar": ["intellij.searchEverywhereLucene.plugin"],
-    },
-    main_module = "intellij.searchEverywhereLucene.plugin",
-    mode_refused_content_modules = {
-        "frontend": [
-            "intellij.searchEverywhereLucene.backend",
-            "intellij.searchEverywhereLucene.performanceTesting",
-        ],
-    },
-    module_jar_paths = {
-        "intellij.searchEverywhereLucene.common": "lib/intellij.searchEverywhereLucene.common.jar",
-    },
-)
-### auto-generated section `dev intellij.searchEverywhereLucene.plugin` end
 
 ### auto-generated section `build intellij.searchEverywhereLucene.plugin` start
 jvm_library(
@@ -42,19 +16,9 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
 )
+### auto-generated section `build intellij.searchEverywhereLucene.plugin` end
 
-jvm_library(
-    name = "searchEverywhereLucene-plugin_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.searchEverywhereLucene.plugin",
-    visibility = ["//visibility:public"],
-    runtime_deps = [":searchEverywhereLucene-plugin"],
-)
-
+### auto-generated section `plugin intellij.searchEverywhereLucene.plugin` start
 ij_plugin(
     name = "searchEverywhereLucene-plugin_plugin",
     descriptor_module = ":searchEverywhereLucene-plugin",
@@ -67,14 +31,13 @@ ij_plugin(
     ],
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.searchEverywhereLucene.plugin` end
+### auto-generated section `plugin intellij.searchEverywhereLucene.plugin` end
 
 ### auto-generated section `iml intellij.searchEverywhereLucene.plugin` start
-exports_files(
-    [
-        "intellij.searchEverywhereLucene.plugin.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.searchEverywhereLucene.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "searchEverywhereLucene-plugin",
 )
 ### auto-generated section `iml intellij.searchEverywhereLucene.plugin` end

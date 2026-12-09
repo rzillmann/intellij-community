@@ -9,6 +9,7 @@ import com.intellij.openapi.actionSystem.DataSink
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.UiCompatibleDataProvider
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.event.DocumentEvent
@@ -23,6 +24,7 @@ import com.intellij.openapi.fileTypes.FileTypeEvent
 import com.intellij.openapi.fileTypes.FileTypeListener
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileEvent
 import com.intellij.openapi.vfs.VirtualFileListener
@@ -37,6 +39,7 @@ import java.awt.Component
 import java.awt.Graphics
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JComponent
 import javax.swing.JLayeredPane
 
@@ -56,7 +59,10 @@ open class TextEditorComponent(
   /**
    * Whether the editor is valid or not
    */
+  @Volatile
   private var isValid: Boolean
+  private var notifiedValid: Boolean
+  private val validityUpdateScheduled: AtomicBoolean = AtomicBoolean()
 
   @Volatile
   var isDisposed: Boolean = false
@@ -84,6 +90,7 @@ open class TextEditorComponent(
 
     isModified = isModifiedImpl
     isValid = isEditorValidImpl
+    notifiedValid = isValid
     LOG.assertTrue(isValid)
   }
 
@@ -101,11 +108,12 @@ open class TextEditorComponent(
 
     val virtualFileListener = MyVirtualFileListener(editorHighlighterUpdater, textEditor)
     val fileSystem = file.fileSystem
-    fileSystem.addVirtualFileListener(virtualFileListener)
+    val virtualFileListenerDisposable = Disposer.newDisposable()
+    fileSystem.addVirtualFileListenerBackgroundable(virtualFileListener, virtualFileListenerDisposable)
     val documentListener = MyDocumentListener(textEditor)
     editor.document.addDocumentListener(documentListener)
     asyncLoader.coroutineScope.coroutineContext.job.invokeOnCompletion {
-      fileSystem.removeVirtualFileListener(virtualFileListener)
+      Disposer.dispose(virtualFileListenerDisposable)
       editor.document.removeDocumentListener(documentListener)
     }
 
@@ -186,9 +194,24 @@ open class TextEditorComponent(
     get() = FileDocumentManager.getInstance().canHaveDocument(file)
 
   private fun updateValidProperty(textEditor: TextEditorImpl) {
-    val oldValid = isValid
     isValid = isEditorValidImpl
-    textEditor.firePropertyChange(FileEditor.getPropValid(), oldValid, isValid)
+    val application = ApplicationManager.getApplication()
+    if (validityUpdateScheduled.compareAndSet(false, true)) {
+      application.invokeLater({
+        validityUpdateScheduled.set(false)
+        if (!isDisposed) {
+          notifyValidityChanged(textEditor)
+        }
+      }, ModalityState.defaultModalityState(), { isDisposed })
+    }
+  }
+
+  private fun notifyValidityChanged(textEditor: TextEditorImpl) {
+    ThreadingAssertions.assertEventDispatchThread()
+    val oldValid = notifiedValid
+    val newValid = isValid
+    notifiedValid = newValid
+    textEditor.firePropertyChange(FileEditor.getPropValid(), oldValid, newValid)
   }
 
   override fun uiDataSnapshot(sink: DataSink) {
@@ -248,11 +271,13 @@ open class TextEditorComponent(
     override fun contentsChanged(event: VirtualFileEvent) {
       // commit
       if (event.isFromSave) {
-        ThreadingAssertions.assertEventDispatchThread()
         val file = event.file
-        LOG.assertTrue(file.isValid)
         if (file == this@TextEditorComponent.file) {
-          updateModifiedProperty(textEditor)
+          ApplicationManager.getApplication().invokeLater {
+            if (!isDisposed && file.isValid) {
+              updateModifiedProperty(textEditor)
+            }
+          }
         }
       }
     }

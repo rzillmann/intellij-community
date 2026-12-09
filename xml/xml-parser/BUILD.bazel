@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -24,6 +25,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -37,43 +39,14 @@ jvm_library(
         "//platform/syntax/syntax-psi:psi",
         "//xml/xml-syntax:syntax",
         "//platform/syntax/syntax-util:util",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-    ],
-)
-
-jvm_library(
-    name = "parser_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.xml.parser",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":parser",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/syntax/syntax-api:syntax_test_lib",
-        "//platform/syntax/syntax-psi:psi_test_lib",
-        "//xml/xml-syntax:syntax_test_lib",
-        "//platform/syntax/syntax-util:util_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
     ],
 )
 ### auto-generated section `build intellij.xml.parser` end
 
 ### auto-generated section `iml intellij.xml.parser` start
-exports_files(
-    [
-        "intellij.xml.parser.iml",
-        "resources/intellij.xml.parser.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.xml.parser",
+    descriptors = ["resources/intellij.xml.parser.xml"],
+    target = "parser",
 )
 ### auto-generated section `iml intellij.xml.parser` end

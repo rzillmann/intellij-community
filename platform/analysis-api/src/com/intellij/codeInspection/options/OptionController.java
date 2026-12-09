@@ -49,14 +49,15 @@ public interface OptionController {
    * Information about control UI
    * 
    * @param pane a pane that contains a particular control
-   * @param control a control itself
+   * @param controls list of controls (normally, one element, could be several for radio buttons)
    */
-  record OptionControlInfo(@NotNull OptPane pane, @NotNull OptControl control) {}
+  record OptionControlInfo(@NotNull OptPane pane, @NotNull List<OptControl> controls) {}
 
   /**
    * @param bindId control ID to lookup
    * @return an {@link OptPane} and the corresponding control to create UI that allows to change the option addressed by a bindId;
-   * null if there's no pane which changes this particular option, or option is invalid.
+   * null if there's no pane which changes this particular option, or option is invalid. For radio buttons,
+   * it returns the first radio button that controls the given bindId.
    */
   default @Nullable OptionControlInfo findControl(@NotNull String bindId) {
     return null;
@@ -100,8 +101,7 @@ public interface OptionController {
    * and delegates to this controller for any other bindId.
    */
   @Contract(pure = true)
-  default <T> @NotNull OptionController onValue(@NotNull String bindId, @NotNull Supplier<@NotNull T> getter,
-                                                @NotNull Consumer<@NotNull T> setter) {
+  default <T> @NotNull OptionController onValue(@NotNull String bindId, @NotNull Supplier<T> getter, @NotNull Consumer<T> setter) {
     OptionController controller = this;
     return new OptionController() {
       @Override
@@ -314,9 +314,9 @@ public interface OptionController {
       @Override
       public @Nullable OptionControlInfo findControl(@NotNull String bindId) {
         OptPane optPane = paneSupplier.get();
-        OptControl control = optPane.findControl(bindId);
-        if (control == null) return null;
-        return new OptionControlInfo(optPane, control);
+        List<OptControl> controls = optPane.findControls(bindId);
+        if (controls.isEmpty()) return null;
+        return new OptionControlInfo(optPane, controls);
       }
     };
   }

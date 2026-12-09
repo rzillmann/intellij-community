@@ -4,18 +4,14 @@ package com.jetbrains.python.inspections
 import com.intellij.codeInspection.LocalInspectionToolSession
 import com.intellij.codeInspection.ProblemsHolder
 import com.intellij.psi.PsiElementVisitor
+import org.jetbrains.annotations.ApiStatus
 
+@ApiStatus.Internal
 class PyDataclassInspection : PyInspection() {
 
   override fun buildVisitor(
     holder: ProblemsHolder,
     isOnTheFly: Boolean,
     session: LocalInspectionToolSession,
-  ): PsiElementVisitor {
-    val context = PyInspectionVisitor.getContext(session)
-    if (context.usesExternalTypeEngine) {
-      return PsiElementVisitor.EMPTY_VISITOR
-    }
-    return PyCommonDataclassVisitor(holder, context)
-  }
+  ): PsiElementVisitor = PyCommonDataclassVisitor(holder, PyInspectionVisitor.getContext(session))
 }

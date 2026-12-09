@@ -15,20 +15,25 @@
  */
 package com.siyeh.ig.bugs;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class StaticFieldReferenceOnSubclassInspectionTest extends LightJavaInspectionTestCase {
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new StaticFieldReferenceOnSubclassInspection();
-  }
+@AnalysisHostTest
+public class StaticFieldReferenceOnSubclassInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new StaticFieldReferenceOnSubclassInspection(), getEnvironmentClasses());
 
-  @Override
-  protected String[] getEnvironmentClasses() {
+  private static String[] getEnvironmentClasses() {
     return new String[] {
       """
 package a;public class A {  private static class AA {
@@ -40,11 +45,13 @@ package a;public class A {  private static class AA {
     };
   }
 
+  @Test
   public void testSimple() {
-    doStatementTest("System.out.println(a.B./*Static field 'S' declared in class 'a.A' but referenced via subclass 'a.B'*/S/**/);");
+    inspectionFixture.get().doStatementTest("System.out.println(a.B./*Static field 'S' declared in class 'a.A' but referenced via subclass 'a.B'*/S/**/);");
   }
 
+  @Test
   public void testNoWarn() {
-    doStatementTest("System.out.println(a.A.AB.VALUE);");
+    inspectionFixture.get().doStatementTest("System.out.println(a.A.AB.VALUE);");
   }
 }

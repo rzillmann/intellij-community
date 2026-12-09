@@ -11,6 +11,7 @@ import com.intellij.openapi.application.ApplicationBundle
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.EditorSettings
 import com.intellij.openapi.editor.ex.EditorSettingsExternalizable
+import com.intellij.openapi.editor.registry.EditorRegistry
 import com.intellij.openapi.extensions.BaseExtensionPointName
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.options.BoundCompositeSearchableConfigurable
@@ -18,7 +19,7 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.UnnamedConfigurable
 import com.intellij.openapi.options.ex.ConfigurableWrapper
 import com.intellij.openapi.ui.DialogPanel
-import com.intellij.ui.components.Badge
+import com.intellij.ui.IslandsState
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.dsl.builder.Cell
 import com.intellij.ui.dsl.builder.Panel
@@ -29,7 +30,6 @@ import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.builder.selected
-import com.intellij.ui.dsl.gridLayout.UnscaledGaps
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.PlatformUtils
 import org.jetbrains.annotations.ApiStatus
@@ -45,6 +45,8 @@ private val myCbBlockCursor                           get() = CheckboxDescriptor
 private val myCbFullLineHeightCursor                  get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.use.full.line.height.caret"), model::isFullLineHeightCursor, model::setFullLineHeightCursor)
 private val myCbSmoothCaretMovement                   get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.use.animated.caret"), model::isSmoothCaretMovement, model::setSmoothCaretMovement)
 private val myCbHighlightSelectionOccurrences         get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.highlight.selection.occurrences"), model::isHighlightSelectionOccurrences, model::setHighlightSelectionOccurrences)
+private val myCbRoundedCorners                        get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.use.rounded.corners"), { model.roundedHighlightingOption ?: IslandsState.isEnabled() }, { model.roundedHighlightingOption = it })
+private val myCbHuggingHighlighting                   get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.end.highlighting.at.text.end"), { model.huggingHighlightingOption ?: IslandsState.isEnabled() }, { model.huggingHighlightingOption = it })
 private val myCbRightMargin                           get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.right.margin"), model::isRightMarginShown, model::setRightMarginShown)
 private val myCbShowLineNumbers                       get() = CheckboxDescriptor(ApplicationBundle.message("checkbox.show.line.numbers"), model::isLineNumbersShown, model::setLineNumbersShown)
 private val myCbShowMethodSeparators                  get() = CheckboxDescriptor(if (PlatformUtils.isDataGrip()) ApplicationBundle.message("checkbox.show.method.separators.DataGrip") else  ApplicationBundle.message("checkbox.show.method.separators"), DaemonCodeAnalyzerSettings.getInstance()::SHOW_METHOD_SEPARATORS)
@@ -83,7 +85,6 @@ class EditorAppearanceConfigurable : BoundCompositeSearchableConfigurable<Unname
         }
         row {
           checkBox(myCbSmoothBlinkCaret)
-          icon(Badge.new)
         }.enabledIf(cbBlinkCaret!!.selected)
         row {
           checkBox(myCbBlockCursor)
@@ -103,8 +104,6 @@ class EditorAppearanceConfigurable : BoundCompositeSearchableConfigurable<Unname
               }
             }
           ).bindItem(model::getCaretEasing, model::setCaretEasing)
-            .customize(UnscaledGaps(right = 20))
-          icon(Badge.new)
         }
       }
 
@@ -146,6 +145,13 @@ class EditorAppearanceConfigurable : BoundCompositeSearchableConfigurable<Unname
 
         row {
           checkBox(myCbHighlightSelectionOccurrences)
+        }
+        row {
+          checkBox(myCbRoundedCorners)
+        }
+        row {
+          checkBox(myCbHuggingHighlighting)
+            .enabled(!EditorRegistry.current().isOldFullHorizontalSelectionEnabled())
         }
 
         lateinit var cbWhitespace: Cell<JBCheckBox>

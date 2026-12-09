@@ -1,23 +1,27 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
+load("@community//plugins/kotlin:kotlin_test_dependencies.bzl", "all_test_dep_targets")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
-### auto-generated section `build intellij.kotlin.gradle.codeInsight.groovy.tests` start
-jvm_library(
-    name = "kotlin-gradle-codeInsight-groovy-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.kotlin.gradle.codeInsight.groovy.tests",
+filegroup(
+    name = "testData",
+    srcs = glob(["testData/**"]),
     visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        "@lib//:kotlin-stdlib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//plugins/kotlin:kotlin-plugin-community-main",
-    ],
 )
 
+jps_test(
+    name = "kotlin-gradle-codeInsight-groovy-tests_test",
+    data = [
+        "@community//plugins/kotlin/gradle/code-insight-groovy/tests.k2:testData",
+        "@community//plugins/kotlin/idea/tests:testData",
+    ] + all_test_dep_targets,
+    tags = ["kotlin-tests"],
+    runtime_deps = [":kotlin-gradle-codeInsight-groovy-tests_test_lib"],
+)
+
+### skip generation section `test intellij.kotlin.gradle.codeInsight.groovy.tests`
+
+### auto-generated section `build intellij.kotlin.gradle.codeInsight.groovy.tests` start
 jvm_library(
     name = "kotlin-gradle-codeInsight-groovy-tests_test_lib",
     testonly = True,
@@ -33,49 +37,41 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":kotlin-gradle-codeInsight-groovy-tests",
-        "//plugins/kotlin:kotlin-plugin-community-main_test_lib",
+        "//plugins/kotlin:kotlin-plugin-community-main",
+        "//xml/plugin",
+        "//plugins/properties/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//aether-dependency-resolver/plugin",
+        "//platform/structuralsearch/plugin",
+        "//platform/testRunner/plugin",
+        "//plugins/groovy",
+        "//plugins/groovy-scripting",
+        "//platform/vcs/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
     ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common",
-        "//libraries/kotlinc/kotlin-compiler-common:libraries-kotlinc-kotlin-compiler-common_test_lib",
         "//plugins/kotlin/test-framework",
-        "//plugins/kotlin/test-framework:test-framework_test_lib",
-        "//plugins/kotlin/tests-common:common-tests",
-        "//plugins/kotlin/tests-common:common-tests_test_lib",
+        "//plugins/kotlin/tests-common:common-testFramework",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//plugins/kotlin/base/testFramework",
-        "//plugins/kotlin/base/testFramework:testFramework_test_lib",
         "@lib//:kotlinc-kotlin-compiler-tests",
         "//plugins/kotlin/base/plugin",
-        "//plugins/kotlin/base/plugin:plugin_test_lib",
         "//plugins/kotlin/gradle/code-insight-groovy:kotlin-gradle-codeInsight-groovy",
-        "//plugins/kotlin/gradle/code-insight-groovy:kotlin-gradle-codeInsight-groovy_test_lib",
         "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//platform/scratch/plugin",
     ],
 )
 ### auto-generated section `build intellij.kotlin.gradle.codeInsight.groovy.tests` end
 
 ### auto-generated section `iml intellij.kotlin.gradle.codeInsight.groovy.tests` start
-exports_files(
-    [
-        "intellij.kotlin.gradle.codeInsight.groovy.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.kotlin.gradle.codeInsight.groovy.tests",
+    resources = False,
+    target = "kotlin-gradle-codeInsight-groovy-tests_test_lib",
 )
 ### auto-generated section `iml intellij.kotlin.gradle.codeInsight.groovy.tests` end
-
-### auto-generated section `test intellij.kotlin.gradle.codeInsight.groovy.tests` start
-jps_test(
-    name = "kotlin-gradle-codeInsight-groovy-tests_test",
-    runtime_deps = [":kotlin-gradle-codeInsight-groovy-tests_test_lib"],
-)
-### auto-generated section `test intellij.kotlin.gradle.codeInsight.groovy.tests` end

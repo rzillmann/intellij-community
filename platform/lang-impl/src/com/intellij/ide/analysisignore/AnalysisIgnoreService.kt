@@ -13,12 +13,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.workspace.storage.EntityStorage
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.entities
 import com.intellij.platform.workspace.storage.url.VirtualFileUrl
-import com.intellij.ui.EditorNotifications
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
 import com.intellij.workspaceModel.core.fileIndex.WorkspaceFileIndex
@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.annotations.ApiStatus
@@ -55,10 +57,10 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
   // A new file while its fill with the default lines runs. The queue does not read such a file, see [fill].
   private val fillJobs = ConcurrentHashMap<VirtualFile, Job>()
 
-  // The default lines that a new file got, while the banner of that file tells the user about them.
-  private val defaultLinesByFile = ConcurrentHashMap<VirtualFile, List<String>>()
-
   private val requests = Channel<Unit>(capacity = Channel.CONFLATED)
+
+  // A read of the files and the write of its records hold this lock. Without it, a late write of old records undoes a newer write.
+  private val updateLock = Mutex()
 
   // A change of the default lines in the settings. The default entities then get the new lines, see [syncDefaultsOnChanges].
   private val defaultLinesChanges = Channel<Unit>(capacity = Channel.CONFLATED)
@@ -79,7 +81,7 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
   /**
    * Adds every change of one batch to the queue. A file of [createdFiles] that is still empty gets the
    * [default lines][AnalysisIgnoreDefaults.linesOfNewFileIn] of its directory. So a new file in a project root directory keeps the defaults
-   * in effect, and the editor banner of the file tells the user.
+   * in effect, and a balloon tells the user.
    */
   fun scheduleChanges(
     files: Collection<VirtualFile> = emptyList(),
@@ -92,7 +94,6 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
     filesToRead.addAll(files)
     baseDirsToForget.addAll(baseDirUrls)
     subtreesToForget.addAll(subtreeUrls)
-    forgetDefaultLinesOfRemovedFiles(baseDirUrls, subtreeUrls)
     if (AnalysisIgnoreDefaults.areEnabled()) {
       for (file in createdFiles) {
         val job = coroutineScope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) { fill(file) }
@@ -105,36 +106,7 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
   /** Waits until every file of [scheduleChanges] got its default lines or was queued for a read. */
   @TestOnly
   suspend fun awaitPendingFills() {
-    fillJobs.values.toList().joinAll()
-  }
-
-  /** Returns the default lines that the service wrote into [file], or `null` if it wrote none or the user dismissed the banner. */
-  fun defaultLinesAddedTo(file: VirtualFile): List<String>? = defaultLinesByFile[file]
-
-  /** Remembers that a new [file] got the default [lines], so that its editor banner tells the user. */
-  fun rememberDefaultLines(file: VirtualFile, lines: List<String>) {
-    if (lines.isEmpty()) return
-    defaultLinesByFile[file] = lines
-    EditorNotifications.getInstance(project).updateNotifications(file)
-  }
-
-  /** Forgets the default lines of [file], so that its banner goes away. */
-  fun forgetDefaultLinesOf(file: VirtualFile) {
-    if (defaultLinesByFile.remove(file) != null) {
-      EditorNotifications.getInstance(project).updateNotifications(file)
-    }
-  }
-
-  /** Forgets the default lines of each file that went away, or that is no longer a `.analysisignore` file in its directory. */
-  private fun forgetDefaultLinesOfRemovedFiles(baseDirUrls: Collection<String>, subtreeUrls: Collection<String>) {
-    if (defaultLinesByFile.isEmpty()) return
-    for (file in defaultLinesByFile.keys.toList()) {
-      val dirUrl = file.parent?.url
-      val removed = !file.isValid || dirUrl != null && (dirUrl in baseDirUrls || subtreeUrls.any { isUnderOrEqual(dirUrl, it) })
-      if (removed) {
-        defaultLinesByFile.remove(file)
-      }
-    }
+    joinAll(*fillJobs.values.toTypedArray())
   }
 
   /**
@@ -150,12 +122,15 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
   @RequiresReadLockAbsence(generateAssertion = false)
   fun applyNow(file: VirtualFile) {
     ThreadingAssertions.assertNoReadAccess()
-    filesToRead.remove(file)
-    val model = WorkspaceModel.getInstance(project)
-    val record = readIfRelevant(file, model) ?: return
-    baseDirsToForget.remove(record.baseDir.url)
-    if (record.changes(model.currentSnapshot)) {
-      writeNow(model, records = listOf(record), forgottenBaseDirUrls = emptyList())
+    runBlockingMaybeCancellable {
+      updateLock.withLock {
+        filesToRead.remove(file)
+        val model = WorkspaceModel.getInstance(project)
+        val record = readIfRelevant(file, model) ?: return@withLock
+        if (record.changes(model.currentSnapshot)) {
+          model.update(UPDATE_DESCRIPTION, updater(records = listOf(record), forgottenBaseDirUrls = emptyList()))
+        }
+      }
     }
   }
 
@@ -164,7 +139,6 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
     filesToRead.remove(file)
     val model = WorkspaceModel.getInstance(project)
     val record = readIfRelevant(file, model) ?: return
-    baseDirsToForget.remove(record.baseDir.url)
     if (record.changes(model.currentSnapshot)) {
       model.updateProjectModel(UPDATE_DESCRIPTION, updater(records = listOf(record), forgottenBaseDirUrls = emptyList()))
     }
@@ -178,7 +152,11 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
     ThreadingAssertions.assertNoReadAccess()
     val model = WorkspaceModel.getInstance(project)
     if (model.currentSnapshot.findAnalysisIgnoreEntity(baseDirUrl) == null) return
-    writeNow(model, records = emptyList(), forgottenBaseDirUrls = listOf(baseDirUrl))
+    runBlockingMaybeCancellable {
+      updateLock.withLock {
+        model.update(UPDATE_DESCRIPTION, updater(records = emptyList(), forgottenBaseDirUrls = listOf(baseDirUrl)))
+      }
+    }
   }
 
   /**
@@ -200,11 +178,12 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
    */
   suspend fun processNow() {
     val model = project.serviceAsync<WorkspaceModel>()
-    if (!Registry.`is`(ANALYSIS_IGNORE_ENABLED_KEY, true)) {
-      removeEverything(model)
-      return
+    updateLock.withLock {
+      if (Registry.`is`(ANALYSIS_IGNORE_ENABLED_KEY, true)) processQueue(model) else removeEverything(model)
     }
+  }
 
+  private suspend fun processQueue(model: WorkspaceModel) {
     // A file that waits for its fill stays unread: an empty new file would otherwise remove the defaults of its project root, and its lines
     // would then add them back. The fill applies the file itself, or queues it again.
     val files = drain(filesToRead).filterNot { fillJobs.containsKey(it) }
@@ -213,7 +192,11 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
 
     val records = ArrayList<AnalysisIgnoreRecord>()
     withContext(Dispatchers.IO) {
-      for (file in files) {
+      // A forget can be older than the file in its directory. The queue then reads that file and keeps its entity.
+      val filesOfForgottenDirs = baseDirUrls.mapNotNull { url ->
+        VirtualFileManager.getInstance().findFileByUrl(url)?.findChild(ANALYSIS_IGNORE_FILE_NAME)?.takeUnless { fillJobs.containsKey(it) }
+      }
+      for (file in (files + filesOfForgottenDirs).distinct()) {
         val record = readIfRelevant(file, model) ?: continue
         baseDirUrls.remove(record.baseDir.url)
         if (record.changes(model.currentSnapshot)) {
@@ -264,7 +247,7 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
     if (lines.isEmpty()) return false
     val filled = withContext(Dispatchers.EDT) { AnalysisIgnoreFileWriter.fillEmptyFile(project, file, lines) }
     if (filled) {
-      rememberDefaultLines(file, lines)
+      notifyDefaultLinesCopied(project)
     }
     return filled
   }
@@ -284,11 +267,6 @@ class AnalysisIgnoreService(private val project: Project, private val coroutineS
   private fun AnalysisIgnoreRecord.changes(snapshot: EntityStorage): Boolean {
     val entity = snapshot.findAnalysisIgnoreEntity(baseDir.url) ?: return true
     return patterns != entity.patterns
-  }
-
-  private fun writeNow(model: WorkspaceModel, records: List<AnalysisIgnoreRecord>, forgottenBaseDirUrls: List<String>) {
-    val updater = updater(records, forgottenBaseDirUrls)
-    runBlockingMaybeCancellable { model.update(UPDATE_DESCRIPTION, updater) }
   }
 
   private fun updater(records: List<AnalysisIgnoreRecord>, forgottenBaseDirUrls: List<String>): (MutableEntityStorage) -> Unit = { builder ->

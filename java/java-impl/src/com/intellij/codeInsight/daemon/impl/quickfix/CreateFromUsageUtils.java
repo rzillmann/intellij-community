@@ -4,12 +4,12 @@ package com.intellij.codeInsight.daemon.impl.quickfix;
 import com.intellij.codeInsight.ExpectedTypeInfo;
 import com.intellij.codeInsight.ExpectedTypeUtil;
 import com.intellij.codeInsight.ExpectedTypesProvider;
-import com.intellij.codeInsight.FileModificationService;
-import com.intellij.codeInsight.TailTypes;
+import com.intellij.codeInsight.ModNavigatorTailType;
 import com.intellij.codeInsight.completion.proc.VariablesProcessor;
 import com.intellij.codeInsight.daemon.QuickFixBundle;
 import com.intellij.codeInsight.generation.OverrideImplementUtil;
 import com.intellij.codeInsight.generation.PsiGenerationInfo;
+import com.intellij.codeInsight.intention.impl.BaseIntentionAction;
 import com.intellij.codeInsight.intention.impl.CreateClassDialog;
 import com.intellij.codeInsight.lookup.LookupElement;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
@@ -28,6 +28,8 @@ import com.intellij.ide.fileTemplates.FileTemplateUtil;
 import com.intellij.ide.fileTemplates.JavaTemplateUtil;
 import com.intellij.ide.highlighter.JavaFileType;
 import com.intellij.ide.scratch.ScratchUtil;
+import com.intellij.java.syntax.parser.JavaKeywords;
+import com.intellij.modcommand.ModCommand;
 import com.intellij.modcommand.ModPsiUpdater;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ReadAction;
@@ -50,6 +52,7 @@ import com.intellij.openapi.util.Comparing;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.CommonClassNames;
 import com.intellij.psi.JVMElementFactories;
 import com.intellij.psi.JVMElementFactory;
@@ -58,6 +61,7 @@ import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.JavaRecursiveElementWalkingVisitor;
 import com.intellij.psi.JavaResolveResult;
 import com.intellij.psi.LambdaUtil;
+import com.intellij.psi.PsiAnnotation;
 import com.intellij.psi.PsiAnonymousClass;
 import com.intellij.psi.PsiAssignmentExpression;
 import com.intellij.psi.PsiCapturedWildcardType;
@@ -81,11 +85,17 @@ import com.intellij.psi.PsiManager;
 import com.intellij.psi.PsiMember;
 import com.intellij.psi.PsiMethod;
 import com.intellij.psi.PsiMethodCallExpression;
+import com.intellij.psi.PsiMethodReferenceExpression;
 import com.intellij.psi.PsiModifier;
+import com.intellij.psi.PsiModifierList;
+import com.intellij.psi.PsiModifierListOwner;
 import com.intellij.psi.PsiNameHelper;
+import com.intellij.psi.PsiNameValuePair;
+import com.intellij.psi.PsiNewExpression;
 import com.intellij.psi.PsiPackage;
 import com.intellij.psi.PsiParameter;
 import com.intellij.psi.PsiParameterList;
+import com.intellij.psi.PsiParenthesizedExpression;
 import com.intellij.psi.PsiPolyadicExpression;
 import com.intellij.psi.PsiPrimitiveType;
 import com.intellij.psi.PsiRecordHeader;
@@ -94,7 +104,12 @@ import com.intellij.psi.PsiReferenceExpression;
 import com.intellij.psi.PsiReferenceList;
 import com.intellij.psi.PsiReferenceParameterList;
 import com.intellij.psi.PsiSubstitutor;
+import com.intellij.psi.PsiSwitchLabelStatement;
+import com.intellij.psi.PsiSwitchStatement;
 import com.intellij.psi.PsiType;
+import com.intellij.psi.PsiTypeElement;
+import com.intellij.psi.PsiTypeParameter;
+import com.intellij.psi.PsiTypeParameterList;
 import com.intellij.psi.PsiTypeVisitor;
 import com.intellij.psi.PsiTypes;
 import com.intellij.psi.PsiVariable;
@@ -119,18 +134,22 @@ import com.intellij.psi.util.ProximityLocation;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.PsiTypesUtil;
 import com.intellij.psi.util.PsiUtil;
+import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.psi.util.proximity.PsiProximityComparator;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.CommonJavaRefactoringUtil;
 import com.intellij.util.IncorrectOperationException;
+import com.intellij.util.VisibilityUtil;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.text.UniqueNameGenerator;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -138,6 +157,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 public final class CreateFromUsageUtils {
   private static final Logger LOG = Logger.getInstance(CreateFromUsageUtils.class);
@@ -212,7 +232,7 @@ public final class CreateFromUsageUtils {
       throw e;
     }
     catch (Exception e) {
-      throw new IncorrectOperationException("Failed to parse file template", (Throwable)e);
+      throw new IncorrectOperationException("Failed to parse file template", e);
     }
 
     PsiMethod m;
@@ -374,7 +394,7 @@ public final class CreateFromUsageUtils {
         parameter = postprocessReformattingAspect.postponeFormattingInside(() -> (PsiParameter) parameterList.add(param));
       }
 
-      ExpectedTypeInfo info = ExpectedTypesProvider.createInfo(argType, ExpectedTypeInfo.TYPE_OR_SUPERTYPE, argType, TailTypes.noneType());
+      ExpectedTypeInfo info = ExpectedTypesProvider.createInfo(argType, ExpectedTypeInfo.TYPE_OR_SUPERTYPE, argType, ModNavigatorTailType.noneType());
 
       PsiElement context = PsiTreeUtil.getParentOfType(contextElement, PsiClass.class, PsiMethod.class);
       guesser.setupTypeElement(parameter.getTypeElement(), new ExpectedTypeInfo[]{info}, context, containingClass);
@@ -408,117 +428,24 @@ public final class CreateFromUsageUtils {
     return argType;
   }
 
-  public static @Nullable PsiClass createClass(PsiJavaCodeReferenceElement referenceElement,
-                                               CreateClassKind classKind,
-                                               String superClassName) {
-    assert !ApplicationManager.getApplication().isWriteAccessAllowed() : "You must not run createClass() from under write action";
-    final String name = referenceElement.getReferenceName();
-
-    String qualifierName;
-    final PsiElement qualifierElement;
-    PsiElement qualifier = referenceElement.getQualifier();
-    if (qualifier instanceof PsiJavaCodeReferenceElement ref) {
-      qualifierName = ref.getQualifiedName();
-      qualifierElement = ref.resolve();
-      if (qualifierElement instanceof PsiClass) {
-        if (!FileModificationService.getInstance().preparePsiElementForWrite(qualifierElement)) return null;
-
-        return WriteAction.compute(() -> createClassInQualifier((PsiClass)qualifierElement, classKind, name, referenceElement, superClassName));
-      }
-    }
-    else {
-      qualifierName = null;
-      qualifierElement = null;
-    }
-
-    final PsiManager manager = referenceElement.getManager();
-    final PsiFile sourceFile = referenceElement.getContainingFile();
-    final Module module = ModuleUtilCore.findModuleForPsiElement(sourceFile);
-    if (qualifierName == null) {
-      PsiPackage aPackage = findTargetPackage(qualifierElement, manager, sourceFile);
-      if (aPackage == null) return null;
-      qualifierName = aPackage.getQualifiedName();
-    }
-    final PsiDirectory targetDirectory;
-    if (!ApplicationManager.getApplication().isUnitTestMode() &&
-        !ScratchUtil.isScratch(referenceElement.getContainingFile().getVirtualFile())) {
-      String title = CommonQuickFixBundle.message("fix.create.title", StringUtil.capitalize(classKind.getDescriptionAccusative()));
-
-      CreateClassDialog dialog = new CreateClassDialog(referenceElement.getProject(), title, name, qualifierName, classKind, false, module) {
-        @Override
-        protected @Nullable PsiDirectory getBaseDir(String packageName) {
-          return sourceFile.getContainingDirectory();
-        }
-
-        @Override
-        protected boolean reportBaseInSourceSelectionInTest() {
-          return true;
-        }
-      };
-      dialog.show();
-      if (dialog.getExitCode() != DialogWrapper.OK_EXIT_CODE) return null;
-
-      targetDirectory = dialog.getTargetDirectory();
-      if (targetDirectory == null) return null;
-    }
-    else {
-      if (!FileModificationService.getInstance().prepareFileForWrite(sourceFile)) {
-        return null;
-      }
-      targetDirectory = null;
-    }
-    return createClass(classKind, targetDirectory, name, manager, referenceElement, sourceFile, superClassName);
-  }
-
-  private static @Nullable PsiPackage findTargetPackage(PsiElement qualifierElement, PsiManager manager, PsiFile sourceFile) {
-    PsiPackage aPackage = null;
-    if (qualifierElement instanceof PsiPackage p) {
-      aPackage = p;
-    }
-    else {
-      final PsiDirectory directory = sourceFile.getContainingDirectory();
-      if (directory != null) {
-        aPackage = JavaDirectoryService.getInstance().getPackage(directory);
-      }
-
-      if (aPackage == null) {
-        aPackage = JavaPsiFacade.getInstance(manager.getProject()).findPackage("");
-      }
-    }
-    if (aPackage == null) return null;
-    return aPackage;
-  }
-
-  private static PsiClass createClassInQualifier(PsiClass psiClass,
-                                                 CreateClassKind classKind,
-                                                 String name,
-                                                 PsiJavaCodeReferenceElement referenceElement,
-                                                 @Nullable String superClassName) {
-    PsiManager manager = psiClass.getManager();
-    PsiElementFactory elementFactory = JavaPsiFacade.getElementFactory(manager.getProject());
-    PsiClass result = classKind == CreateClassKind.INTERFACE ? elementFactory.createInterface(name) :
-                      classKind == CreateClassKind.CLASS ? elementFactory.createClass(name) :
-                      classKind == CreateClassKind.ANNOTATION ? elementFactory.createAnnotationType(name) :
-                      classKind == CreateClassKind.RECORD ? elementFactory.createRecord(name) :
-                      elementFactory.createEnum(name);
-    CreateFromUsageBaseFix.setupGenericParameters(result, referenceElement);
-    result = (PsiClass)CodeStyleManager.getInstance(manager.getProject()).reformat(result);
-    if (!StringUtil.isEmpty(superClassName)) {
-      setupSuperClassReference(result, superClassName);
-    }
-    return (PsiClass) psiClass.add(result);
-  }
-
+  /**
+   * @deprecated use {@link #createClassInDirectory(CreateClassKind, PsiDirectory, String, PsiElement, String)}
+   * or {@link #createClassInParent(CreateClassKind, PsiFile, String, PsiElement, String)}.
+   */
+  @Deprecated(forRemoval = true)
   public static PsiClass createClass(CreateClassKind classKind,
                                      PsiDirectory directory,
                                      String name,
-                                     PsiManager manager,
+                                     PsiManager ignoredManager,
                                      @NotNull PsiElement contextElement,
                                      PsiFile sourceFile,
                                      String superClassName) {
     return WriteAction.compute(() -> {
       try {
-        return createClassInDirectory(classKind, directory, name, contextElement, sourceFile, superClassName);
+        if (directory != null) {
+          return createClassInDirectory(classKind, directory, name, contextElement, superClassName);
+        }
+        return createClassInParent(classKind, Objects.requireNonNull(sourceFile), name, contextElement, superClassName);
       }
       catch (IncorrectOperationException e) {
         if (directory != null) {
@@ -533,47 +460,72 @@ public final class CreateFromUsageUtils {
   }
 
   /**
-   * Creates the class, and adds its super class reference and its type parameters. It shows no dialog
-   * and it starts no write action, so a {@link com.intellij.modcommand.ModCommandAction} can call it.
+   * Create a class in the new file in the specified directory and setup it from context element (reference).
+   * This method is ModCommand-friendly: the directory could be a {@linkplain ModPsiUpdater#getWritable(PsiElement) writable copy}
+   * inside a ModCommand. If called on a physical directory, must be called inside a write action.
    *
-   * @param directory     the directory of the new file, or null to add the class into the source file
-   * @param contextElement the element which uses the class
-   * @param sourceFile     the file which uses the class. It is necessary only when the directory is null
-   * @return the new class, or null when the creation fails
+   * @param classKind class kind
+   * @param directory directory where class will be created, could be a non-physical copy
+   * @param name class name
+   * @param contextElement context element (reference)
+   * @param superClassName super class name, fully-qualified, can be null
+   * @return newly created class.
    */
-  public static @Nullable PsiClass createClassInDirectory(@NotNull CreateClassKind classKind,
-                                                          @Nullable PsiDirectory directory,
-                                                          @NotNull String name,
-                                                          @NotNull PsiElement contextElement,
-                                                          @Nullable PsiFile sourceFile,
-                                                          @Nullable String superClassName) {
+  public static @NotNull PsiClass createClassInDirectory(@NotNull CreateClassKind classKind,
+                                                         @NotNull PsiDirectory directory,
+                                                         @NotNull String name,
+                                                         @NotNull PsiElement contextElement,
+                                                         @Nullable String superClassName) {
     Project project = contextElement.getProject();
     JavaPsiFacade facade = JavaPsiFacade.getInstance(project);
-    PsiClass targetClass;
-    if (directory != null) {
-      targetClass = classKind.createInDirectory(directory, name);
-      if (!facade.getResolveHelper().isAccessible(targetClass, contextElement, null)) {
-        PsiUtil.setModifierProperty(targetClass, PsiModifier.PUBLIC, true);
-      }
-    }
-    else { //tests
-      Objects.requireNonNull(sourceFile, "The source file is necessary when the directory is null");
-      PsiClass aClass = classKind.create(facade.getElementFactory(), name);
-      targetClass = (PsiClass)sourceFile.add(aClass);
-      if (ScratchUtil.isScratch(sourceFile.getVirtualFile())) {
-        PsiUtil.setModifierProperty(targetClass, PsiModifier.PACKAGE_LOCAL, true);
-      }
+    PsiClass targetClass = classKind.createInDirectory(directory, name);
+    if (!facade.getResolveHelper().isAccessible(targetClass, contextElement, null)) {
+      PsiUtil.setModifierProperty(targetClass, PsiModifier.PUBLIC, true);
     }
 
+    setupClass(targetClass, classKind, superClassName, contextElement);
+    return targetClass;
+  }
+
+  /**
+   * Create class in an existing source file, add it to the parent element and setup it from context element (reference).
+   * This method is ModCommand-friendly: the file could be a {@linkplain ModPsiUpdater#getWritable(PsiElement) writable copy}
+   * inside a ModCommand. If called on a physical file, must be called inside a write action.
+   *
+   * @param classKind      class kind
+   * @param parent         parent element (could be {@link PsiFile} or another {@link PsiClass}), could be a non-physical copy
+   * @param name           class name
+   * @param contextElement context element (reference)
+   * @param superClassName super class name, fully-qualified, can be null
+   * @return newly created class.
+   */
+  public static @NotNull PsiClass createClassInParent(@NotNull CreateClassKind classKind,
+                                                      @NotNull PsiElement parent,
+                                                      @NotNull String name,
+                                                      @NotNull PsiElement contextElement,
+                                                      @Nullable String superClassName) {
+    Project project = contextElement.getProject();
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(project);
+    PsiClass aClass = classKind.create(facade.getElementFactory(), name);
+    PsiClass targetClass = (PsiClass)parent.add(aClass);
+    if (ScratchUtil.isScratch(parent.getContainingFile().getOriginalFile().getVirtualFile())) {
+      PsiUtil.setModifierProperty(targetClass, PsiModifier.PACKAGE_LOCAL, true);
+    }
+
+    setupClass(targetClass, classKind, superClassName, contextElement);
+    return targetClass;
+  }
+
+  private static void setupClass(@NotNull PsiClass targetClass, @NotNull CreateClassKind classKind,
+                                 @Nullable String superClassName, @NotNull PsiElement contextElement) {
     if (StringUtil.isNotEmpty(superClassName) &&
         (classKind != CreateClassKind.ENUM || !superClassName.equals(CommonClassNames.JAVA_LANG_ENUM)) &&
         (classKind != CreateClassKind.RECORD || !superClassName.equals(CommonClassNames.JAVA_LANG_RECORD))) {
       setupSuperClassReference(targetClass, superClassName);
     }
     if (contextElement instanceof PsiJavaCodeReferenceElement ref) {
-      CreateFromUsageBaseFix.setupGenericParameters(targetClass, ref);
+      setupGenericParameters(targetClass, ref);
     }
-    return targetClass;
   }
 
   /**
@@ -783,7 +735,7 @@ public final class CreateFromUsageUtils {
       type = primitiveType.getBoxedType(methodCall);
     }
     if (type == null) return ExpectedTypeInfo.EMPTY_ARRAY;
-    return new ExpectedTypeInfo[]{ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_STRICTLY, type, TailTypes.noneType())};
+    return new ExpectedTypeInfo[]{ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_STRICTLY, type, ModNavigatorTailType.noneType())};
   }
 
   public static ExpectedTypeInfo @NotNull [] guessExpectedTypes(@NotNull PsiExpression expression, boolean allowVoidType) {
@@ -836,7 +788,7 @@ public final class CreateFromUsageUtils {
 
     if (expectedTypes.length == 0) {
       PsiType t = allowVoidType ? PsiTypes.voidType() : PsiType.getJavaLangObject(manager, resolveScope);
-      expectedTypes = new ExpectedTypeInfo[]{ExpectedTypesProvider.createInfo(t, ExpectedTypeInfo.TYPE_OR_SUBTYPE, t, TailTypes.noneType())};
+      expectedTypes = new ExpectedTypeInfo[]{ExpectedTypesProvider.createInfo(t, ExpectedTypeInfo.TYPE_OR_SUBTYPE, t, ModNavigatorTailType.noneType())};
     }
 
     return expectedTypes;
@@ -958,7 +910,7 @@ public final class CreateFromUsageUtils {
         else {
           type = factory.createType(aClass);
         }
-        l.add(ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_OR_SUBTYPE, type, TailTypes.noneType()));
+        l.add(ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_OR_SUBTYPE, type, ModNavigatorTailType.noneType()));
         if (l.size() == MAX_GUESSED_MEMBERS_COUNT) break;
       }
     }
@@ -1136,6 +1088,429 @@ public final class CreateFromUsageUtils {
                                               name -> UniqueNameGenerator.generateUniqueNameOneBased(name, usedNames));
     usedNames.add(result[0]);
     return result;
+  }
+
+  /**
+   * @param classes the target classes
+   * @param project the project of the classes
+   * @return the classes in a language which can get a new member
+   */
+  static @Unmodifiable List<PsiClass> filterTargetClasses(@NotNull List<PsiClass> classes, @NotNull Project project) {
+    return ContainerUtil.filter(classes, psiClass -> JVMElementFactories.getFactory(psiClass.getLanguage(), project) != null);
+  }
+
+  static void setupVisibility(PsiClass parentClass, @NotNull PsiClass targetClass, PsiModifierList list) throws IncorrectOperationException {
+    if (targetClass.isInterface() && list.getFirstChild() != null) {
+      list.deleteChildRange(list.getFirstChild(), list.getLastChild());
+      return;
+    }
+    if (targetClass.isInterface()) {
+      return;
+    }
+    final String visibility = getVisibility(parentClass, targetClass);
+    if (VisibilityUtil.ESCALATE_VISIBILITY.equals(visibility)) {
+      list.setModifierProperty(PsiModifier.PRIVATE, true);
+      VisibilityUtil.escalateVisibility(list, parentClass);
+    } else {
+      VisibilityUtil.setVisibility(list, visibility);
+    }
+  }
+
+  @PsiModifier.ModifierConstant
+  private static String getVisibility(PsiClass parentClass, @NotNull PsiClass targetClass) {
+    if (parentClass != null && (parentClass.equals(targetClass) || PsiTreeUtil.isAncestor(targetClass, parentClass, true))) {
+      return PsiModifier.PRIVATE;
+    } else {
+      return JavaCodeStyleSettings.getInstance(targetClass.getContainingFile()).VISIBILITY;
+    }
+  }
+
+  /**
+   * @return true if a new member for unresolved reference should be static (as empirically defined by the reference surroundings)
+   */
+  static boolean shouldCreateStaticMember(@NotNull PsiReferenceExpression ref, PsiClass targetClass) {
+    PsiExpression qualifierExpression = ref.getQualifierExpression();
+    while (qualifierExpression instanceof PsiParenthesizedExpression expression) {
+      qualifierExpression = expression.getExpression();
+    }
+
+    if (qualifierExpression instanceof PsiReferenceExpression referenceExpression) {
+      return referenceExpression.resolve() instanceof PsiClass;
+    } else if (qualifierExpression != null) {
+      return false;
+    } else if (ref instanceof PsiMethodReferenceExpression) {
+      return true;
+    }
+    else {
+      assert PsiTreeUtil.isAncestor(targetClass, ref, true);
+      PsiModifierListOwner owner = PsiTreeUtil.getParentOfType(ref, PsiModifierListOwner.class);
+      if (owner instanceof PsiMethod method && method.isConstructor()) {
+        //usages inside delegating constructor call
+        PsiExpression run = ref;
+        while (run.getParent() instanceof PsiExpression) {
+          run = (PsiExpression)run.getParent();
+        }
+        if (run.getParent() instanceof PsiExpressionList &&
+          run.getParent().getParent() instanceof PsiMethodCallExpression) {
+          @NonNls String calleeText = ((PsiMethodCallExpression)run.getParent().getParent()).getMethodExpression().getText();
+          if (calleeText.equals(JavaKeywords.THIS) || calleeText.equals(JavaKeywords.SUPER)) return true;
+        }
+      }
+
+      while (owner != null && owner != targetClass) {
+        if (owner.hasModifierProperty(PsiModifier.STATIC)) return true;
+        owner = PsiTreeUtil.getParentOfType(owner, PsiModifierListOwner.class);
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * @param element reference or a call expression (possibly unresolved)
+   * @return context substitutor for a reference
+   */
+  public static @NotNull PsiSubstitutor getTargetSubstitutor(@Nullable PsiElement element) {
+    if (element instanceof PsiNewExpression expression) {
+      PsiJavaCodeReferenceElement reference = expression.getClassOrAnonymousClassReference();
+      JavaResolveResult result = reference == null ? JavaResolveResult.EMPTY : reference.advancedResolve(false);
+      return result.getSubstitutor();
+    }
+
+    PsiExpression qualifier = null;
+    if (element instanceof PsiReferenceExpression referenceExpression) {
+      qualifier = referenceExpression.getQualifierExpression();
+    } else if (element instanceof PsiMethodCallExpression expression) {
+      qualifier = expression.getMethodExpression().getQualifierExpression();
+    }
+
+    if (qualifier != null) {
+      PsiType type = qualifier.getType();
+      if (type instanceof PsiClassType classType) {
+        return classType.resolveGenerics().getSubstitutor();
+      }
+    }
+
+    return PsiSubstitutor.EMPTY;
+  }
+
+  /**
+   * @param element               the element which needs a new member
+   * @param allowOuterTargetClass whether the outer classes of the class around the element can get the member
+   * @param canBeTargetClass      whether a super class of the target class can get the member
+   * @return the valid project classes which can get the member
+   */
+  static @NotNull List<PsiClass> getTargetClasses(PsiElement element,
+                                                  boolean allowOuterTargetClass,
+                                                  @NotNull Predicate<? super PsiClass> canBeTargetClass) {
+    PsiClass psiClass = null;
+    PsiExpression qualifier = null;
+
+    if (element instanceof PsiNameValuePair) {
+      final PsiAnnotation annotation = PsiTreeUtil.getParentOfType(element, PsiAnnotation.class);
+      if (annotation != null) {
+        PsiJavaCodeReferenceElement nameRef = annotation.getNameReferenceElement();
+        if (nameRef == null) {
+          return Collections.emptyList();
+        }
+        else {
+          final PsiElement resolve = nameRef.resolve();
+          if (resolve instanceof PsiClass aClass) {
+            return Collections.singletonList(aClass);
+          }
+          else {
+            return Collections.emptyList();
+          }
+        }
+      }
+    }
+    if (element instanceof PsiNewExpression newExpression) {
+      PsiJavaCodeReferenceElement ref = newExpression.getClassOrAnonymousClassReference();
+      if (ref != null) {
+        PsiElement refElement = ref.resolve();
+        if (refElement instanceof PsiClass cls) {
+          psiClass = cls;
+        } else if (ref.getQualifier() instanceof PsiJavaCodeReferenceElement refQualifier) {
+          refElement = refQualifier.resolve();
+          if (refElement instanceof PsiClass cls) {
+            psiClass = cls;
+          }
+        }
+      }
+      qualifier = newExpression.getQualifier();
+    }
+    else if (element instanceof PsiReferenceExpression psiReferenceExpression) {
+      qualifier = psiReferenceExpression.getQualifierExpression();
+      if (qualifier == null && element instanceof PsiMethodReferenceExpression referenceExpression) {
+        final PsiTypeElement qualifierTypeElement = referenceExpression.getQualifierType();
+        if (qualifierTypeElement != null) {
+          psiClass = PsiUtil.resolveClassInType(qualifierTypeElement.getType());
+        }
+      } else if (qualifier == null) {
+        final PsiElement parent = element.getParent();
+        if (parent instanceof PsiSwitchLabelStatement) {
+          final PsiSwitchStatement switchStatement = PsiTreeUtil.getParentOfType(parent, PsiSwitchStatement.class);
+          if (switchStatement != null) {
+            final PsiExpression expression = switchStatement.getExpression();
+            if (expression != null) {
+              psiClass = PsiUtil.resolveClassInClassTypeOnly(expression.getType());
+            }
+          }
+        }
+      }
+    }
+    else if (element instanceof PsiMethodCallExpression call) {
+      final PsiReferenceExpression methodExpression = call.getMethodExpression();
+      qualifier = methodExpression.getQualifierExpression();
+      final @NonNls String referenceName = methodExpression.getReferenceName();
+      if (referenceName == null) return Collections.emptyList();
+    }
+    boolean allowOuterClasses = false;
+    if (qualifier != null) {
+      PsiType type = qualifier.getType();
+      if (type instanceof PsiClassType classType) {
+        psiClass = classType.resolve();
+      }
+
+      if (qualifier instanceof PsiJavaCodeReferenceElement referenceElement) {
+        final PsiElement resolved = referenceElement.resolve();
+        if (resolved instanceof PsiClass aClass) {
+          if (psiClass == null) psiClass = aClass;
+        }
+      }
+    } else if (psiClass == null) {
+      psiClass = PsiTreeUtil.getParentOfType(element, PsiClass.class);
+      allowOuterClasses = true;
+    }
+
+    if (psiClass instanceof PsiTypeParameter) {
+      PsiClass[] supers = psiClass.getSupers();
+      List<PsiClass> filtered = new ArrayList<>();
+      for (PsiClass aSuper : supers) {
+        if (!BaseIntentionAction.canModify(aSuper)) continue;
+        if (!(aSuper instanceof PsiTypeParameter)) filtered.add(aSuper);
+      }
+      return filtered;
+    }
+    else {
+      if (psiClass == null || !BaseIntentionAction.canModify(psiClass)) {
+        return Collections.emptyList();
+      }
+
+      if (!allowOuterClasses || !allowOuterTargetClass) {
+        final ArrayList<PsiClass> classes = new ArrayList<>();
+        collectSupers(psiClass, classes, canBeTargetClass);
+        return classes;
+      }
+
+      List<PsiClass> result = new ArrayList<>();
+
+      while (psiClass != null) {
+        result.add(psiClass);
+        if (psiClass.hasModifierProperty(PsiModifier.STATIC)) break;
+        psiClass = PsiTreeUtil.getParentOfType(psiClass, PsiClass.class);
+      }
+      return result;
+    }
+  }
+
+  private static void collectSupers(PsiClass psiClass, ArrayList<? super PsiClass> classes,
+                                    @NotNull Predicate<? super PsiClass> canBeTargetClass) {
+    classes.add(psiClass);
+
+    final PsiClass[] supers = psiClass.getSupers();
+    for (PsiClass aSuper : supers) {
+      if (classes.contains(aSuper)) continue;
+      if (canBeTargetClass.test(aSuper)) {
+        collectSupers(aSuper, classes, canBeTargetClass);
+      }
+    }
+  }
+
+  static void setupGenericParameters(@NotNull PsiClass targetClass, @NotNull PsiJavaCodeReferenceElement ref) {
+    int numParams = ref.getTypeParameters().length;
+    if (numParams == 0) return;
+    final PsiElementFactory factory = JavaPsiFacade.getElementFactory(ref.getProject());
+    final Set<String> typeParamNames = new HashSet<>();
+    for (PsiType type : ref.getTypeParameters()) {
+      final PsiClass psiClass = PsiUtil.resolveClassInType(type);
+      if (psiClass instanceof PsiTypeParameter) {
+        typeParamNames.add(psiClass.getName());
+      }
+    }
+    int idx = 0;
+    PsiTypeParameterList typeParameterList = Objects.requireNonNull(targetClass.getTypeParameterList());
+    for (PsiType type : ref.getTypeParameters()) {
+      final PsiClass psiClass = PsiUtil.resolveClassInType(type);
+      if (psiClass instanceof PsiTypeParameter) {
+        typeParameterList.add(factory.createTypeParameterFromText(psiClass.getName(), null));
+      } else {
+        while (true) {
+          final @NonNls String paramName = idx > 0 ? "T" + idx : "T";
+          if (typeParamNames.add(paramName)) {
+            typeParameterList.add(factory.createTypeParameterFromText(paramName, null));
+            break;
+          }
+          idx++;
+        }
+      }
+    }
+  }
+
+  /**
+   * Creates the class inside {@link ModCommand}.
+   *
+   * @param updater        the updater of the command
+   * @param classKind      the kind of the new class
+   * @param place          the place for the new class
+   * @param reference      the reference which needs the new class
+   * @param superClassName the qualified name of the super class, or null when the class needs none
+   * @return the new class, or null when the creation fails
+   */
+  static @Nullable PsiClass createClass(@NotNull ModPsiUpdater updater,
+                                        @NotNull CreateClassKind classKind,
+                                        @NotNull NewClassPlace place,
+                                        @NotNull PsiJavaCodeReferenceElement reference,
+                                        @Nullable String superClassName) {
+    String name = reference.getReferenceName();
+    if (name == null) return null;
+    PsiClass qualifierClass = getQualifierClass(reference);
+    if (qualifierClass != null) {
+      return createClassInParent(classKind, updater.getWritable(qualifierClass), name, reference, superClassName);
+    }
+    return switch (place) {
+      case NewClassPlace.Directory(PsiDirectory dir) ->
+        createClassInDirectory(classKind, updater.getWritable(dir), name, reference, superClassName);
+      case NewClassPlace.OriginalFile _ ->
+        createClassInParent(classKind, updater.getWritable(reference.getContainingFile()), name, reference, superClassName);
+    };
+  }
+
+  /**
+   * Represents the place where a new class should be created.
+   */
+  sealed interface NewClassPlace {
+    /**
+     * The current file where the unresolved reference is located.
+     */
+    record OriginalFile() implements NewClassPlace {
+    }
+
+    /**
+     * The directory where a new class should be created.
+     */
+    record Directory(@NotNull PsiDirectory directory) implements NewClassPlace {
+    }
+
+    /**
+     * @param reference reference to find a place for
+     * @return default place for the new class referenced by this unresolved reference. Null if the default place cannot be determined.
+     */
+    static @Nullable NewClassPlace defaultPlaceFor(@NotNull PsiJavaCodeReferenceElement reference) {
+      if (shouldAddClassToExistingFile(reference)) return new OriginalFile();
+      if (reference.getQualifier() != null) return null;
+      String name = reference.getReferenceName();
+      if (name == null) return null;
+      PsiDirectory directory = findClassDirectory(reference.getContainingFile(), name);
+      return directory == null || !BaseIntentionAction.canModify(directory) ? null : new Directory(directory);
+    }
+
+    /**
+     * Asks the user to choose a place for the new class referenced by this unresolved reference.
+     * @param reference reference to find a place for
+     * @param kind kind of the new class
+     * @return chosen place for the new class, or null if the user canceled the operation
+     */
+    static @Nullable NewClassPlace choosePlaceInteractively(@NotNull PsiJavaCodeReferenceElement reference,
+                                                            @NotNull CreateClassKind kind) {
+      if (shouldAddClassToExistingFile(reference)) {
+        return new OriginalFile();
+      }
+      PsiDirectory directory = chooseClassDirectory(reference, kind);
+      if (directory == null) return null;
+      return new Directory(directory);
+    }
+  }
+
+  /**
+   * @return true when the new class goes into an existing file: into the class of the qualifier, or into the scratch file which
+   * holds the reference
+   */
+  private static boolean shouldAddClassToExistingFile(@NotNull PsiJavaCodeReferenceElement reference) {
+    return getQualifierClass(reference) != null || ScratchUtil.isScratch(PsiUtilCore.getVirtualFile(reference));
+  }
+
+  private static @Nullable PsiClass getQualifierClass(@NotNull PsiJavaCodeReferenceElement reference) {
+    return reference.getQualifier() instanceof PsiJavaCodeReferenceElement qualifier &&
+           qualifier.resolve() instanceof PsiClass psiClass ? psiClass : null;
+  }
+
+  /**
+   * Asks the user for the directory of the new file. The dialog can create the directory of a new package.
+   *
+   * @return the directory, or null when the user cancels the dialog
+   */
+  private static @Nullable PsiDirectory chooseClassDirectory(@NotNull PsiJavaCodeReferenceElement referenceElement,
+                                                             @NotNull CreateClassKind classKind) {
+    assert !ApplicationManager.getApplication().isWriteAccessAllowed() : "You must not choose the directory from under write action";
+    PsiFile sourceFile = referenceElement.getContainingFile();
+    if (ApplicationManager.getApplication().isUnitTestMode()) {
+      return sourceFile.getContainingDirectory();
+    }
+    String name = referenceElement.getReferenceName();
+    if (name == null) return null;
+    String qualifierName;
+    PsiElement qualifierElement;
+    if (referenceElement.getQualifier() instanceof PsiJavaCodeReferenceElement ref) {
+      qualifierName = ref.getQualifiedName();
+      qualifierElement = ref.resolve();
+    }
+    else {
+      qualifierName = null;
+      qualifierElement = null;
+    }
+
+    Module module = ModuleUtilCore.findModuleForPsiElement(sourceFile);
+    if (qualifierName == null) {
+      PsiPackage aPackage = findTargetPackage(qualifierElement, referenceElement.getManager(), sourceFile);
+      if (aPackage == null) return null;
+      qualifierName = aPackage.getQualifiedName();
+    }
+    String title = CommonQuickFixBundle.message("fix.create.title", StringUtil.capitalize(classKind.getDescriptionAccusative()));
+
+    CreateClassDialog dialog = new CreateClassDialog(referenceElement.getProject(), title, name, qualifierName, classKind, false, module) {
+      @Override
+      protected @Nullable PsiDirectory getBaseDir(String packageName) {
+        return sourceFile.getContainingDirectory();
+      }
+
+      @Override
+      protected boolean reportBaseInSourceSelectionInTest() {
+        return true;
+      }
+    };
+    dialog.show();
+    if (dialog.getExitCode() != DialogWrapper.OK_EXIT_CODE) return null;
+    return dialog.getTargetDirectory();
+  }
+
+  private static @Nullable PsiPackage findTargetPackage(PsiElement qualifierElement, PsiManager manager, PsiFile sourceFile) {
+    PsiPackage aPackage = null;
+    if (qualifierElement instanceof PsiPackage p) {
+      aPackage = p;
+    }
+    else {
+      final PsiDirectory directory = sourceFile.getContainingDirectory();
+      if (directory != null) {
+        aPackage = JavaDirectoryService.getInstance().getPackage(directory);
+      }
+
+      if (aPackage == null) {
+        aPackage = JavaPsiFacade.getInstance(manager.getProject()).findPackage("");
+      }
+    }
+    if (aPackage == null) return null;
+    return aPackage;
   }
 
   /**

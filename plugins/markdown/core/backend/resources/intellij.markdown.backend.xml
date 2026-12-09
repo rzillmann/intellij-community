@@ -2,9 +2,9 @@
     <!-- region Generated dependencies - run `Generate Product Layouts` to regenerate -->
     <dependencies>
       <module name="intellij.markdown"/>
-      <module name="fleet.rhizomedb"/>
       <module name="intellij.libraries.kotlinx.coroutines.core"/>
       <module name="intellij.libraries.markdown"/>
+      <module name="intellij.markdown.execution"/>
       <module name="intellij.platform.analysis"/>
       <module name="intellij.platform.backend"/>
       <module name="intellij.platform.builtInServer.impl"/>
@@ -21,7 +21,6 @@
       <module name="intellij.platform.ide.progress"/>
       <module name="intellij.platform.ide.rpc"/>
       <module name="intellij.platform.indexing"/>
-      <module name="intellij.platform.kernel.backend"/>
       <module name="intellij.platform.lang"/>
       <module name="intellij.platform.lang.impl"/>
       <module name="intellij.platform.project"/>
@@ -39,16 +38,20 @@
     </actions>
     <extensions defaultExtensionNs="com.intellij">
       <postStartupActivity implementation="org.intellij.plugins.markdown.settings.MarkdownSettingsMigration"/>
-      <applicationService serviceImplementation="com.intellij.markdown.backend.services.MarkdownFrontendRunnerRequestService" client="all"/>
-      <highlightingPassFactory implementation="com.intellij.markdown.backend.editor.livepreview.MarkdownLivePreviewPassFactory"/>
-      <highlightingPassFactory implementation="com.intellij.markdown.backend.editor.fence.CodeFenceBackgroundHighlightingPassFactory"/>
+      <applicationService serviceInterface="org.intellij.plugins.markdown.extensions.jcef.commandRunner.PreviewCommandRunnability"
+                          serviceImplementation="com.intellij.markdown.backend.commandRunner.LocalPreviewCommandRunnability"/>
+      <runAnything.executionProvider implementation="com.intellij.markdown.backend.commandRunner.AsdfRunAnythingProvider"/>
       <externalAnnotator language="Markdown"
                          implementationClass="com.intellij.markdown.backend.inspections.MarkdownNonExistentInternetResourcesAnnotator"/>
+      <editor.injectedFileChangesHandlerProvider language="Markdown"
+                                                 implementationClass="com.intellij.markdown.backend.editor.MarkdownInjectedFileChangesHandlerProvider"/>
       <platform.rpc.backend.remoteApiProvider
         implementation="com.intellij.markdown.backend.editor.livepreview.MarkdownLivePreviewRemoteApiProvider"
         apiInterfaces="org.intellij.plugins.markdown.editor.livepreview.MarkdownLivePreviewRemoteApi"/>
       <completion.contributor
         language="Markdown" implementationClass="com.intellij.markdown.backend.completion.MarkdownAtPathCompletionContributor"/>
+      <completion.contributor
+        language="Markdown" implementationClass="com.intellij.markdown.backend.completion.MarkdownSlashPathCompletionContributor"/>
       <platform.rpc.backend.remoteApiProvider
         implementation="com.intellij.markdown.backend.providers.MarkdownLinkOpenerApiProvider"
         apiInterfaces="org.intellij.plugins.markdown.service.MarkdownLinkOpenerRemoteApi"/>
@@ -62,6 +65,13 @@
 
       <longLineInspectionPolicy implementation="org.intellij.plugins.markdown.editor.MarkdownLongLineInspectionPolicy"/>
 
+      <codeInsight.declarativeInlayProvider language="Markdown" group="OTHER_GROUP" isEnabledByDefault="true"
+                                            providerId="MarkdownHardLineBreak"
+                                            implementationClass="com.intellij.markdown.backend.editor.MarkdownHardLineBreakInlayHintsProvider"
+                                            bundle="messages.MarkdownBundle"
+                                            nameKey="markdown.hard.line.break.inlay.name"
+                                            descriptionKey="markdown.hard.line.break.inlay.description"/>
+
       <intentionAction>
         <language>Markdown</language>
         <className>com.intellij.markdown.backend.intentions.ReformatTableIntention</className>
@@ -71,6 +81,12 @@
       <intentionAction>
         <language>Markdown</language>
         <className>com.intellij.markdown.backend.intentions.FixCellAlignmentIntention</className>
+        <bundleName>messages.MarkdownBundle</bundleName>
+        <categoryKey>markdown.intention.category</categoryKey>
+      </intentionAction>
+      <intentionAction>
+        <language>Markdown</language>
+        <className>com.intellij.markdown.backend.intentions.FixTableBordersIntention</className>
         <bundleName>messages.MarkdownBundle</bundleName>
         <categoryKey>markdown.intention.category</categoryKey>
       </intentionAction>
@@ -89,6 +105,12 @@
       <intentionAction>
         <language>Markdown</language>
         <className>com.intellij.markdown.backend.intentions.ConvertToInlineLinkIntention</className>
+        <bundleName>messages.MarkdownBundle</bundleName>
+        <categoryKey>markdown.intention.category</categoryKey>
+      </intentionAction>
+      <intentionAction>
+        <language>Markdown</language>
+        <className>com.intellij.markdown.backend.intentions.CopyCodeFenceContentIntention</className>
         <bundleName>messages.MarkdownBundle</bundleName>
         <categoryKey>markdown.intention.category</categoryKey>
       </intentionAction>
@@ -181,23 +203,25 @@
                        level="WEAK WARNING"
                        implementationClass="com.intellij.markdown.backend.inspections.MarkdownLazyBlockQuoteContinuationInspection"/>
 
-      <psi.referenceContributor language="Markdown" implementation="com.intellij.markdown.backend.reference.link.CommonLinkDestinationReferenceContributor"/>
-      <psi.referenceContributor language="Markdown" implementation="com.intellij.markdown.backend.reference.link.AutoLinkWebReferenceContributor"/>
+      <localInspection language="Markdown"
+                       shortName="MarkdownMissingHeaderSpace"
+                       bundle="messages.MarkdownBundle"
+                       key="markdown.missing.header.space.inspection.name"
+                       groupKey="markdown.inspection.group.ruby.name"
+                       enabledByDefault="true"
+                       level="WARNING"
+                       implementationClass="com.intellij.markdown.backend.inspections.MarkdownMissingHeaderSpaceInspection"/>
+
       <psi.referenceContributor language="Markdown" implementation="com.intellij.markdown.backend.reference.backtick.BacktickReferenceContributor"/>
-      <psi.referenceContributor language="Markdown" implementation="com.intellij.markdown.backend.reference.github.GithubWikiLocalReferenceContributor"/>
       <psi.referenceContributor language="Markdown" implementation="com.intellij.markdown.backend.reference.test.TestPsiReferenceContributor"/>
       <referencesSearch implementation="com.intellij.markdown.backend.lang.references.backtick.BacktickReferenceSearcher"/>
       <referencesSearch implementation="com.intellij.markdown.backend.lang.references.paths.UrlEncodedFileReferenceSearcher"/>
-      <gotoDeclarationHandler implementation="com.intellij.markdown.backend.reference.link.MarkdownLinkTextGotoDeclarationHandler"/>
 
       <stubIndex implementation="com.intellij.markdown.backend.index.HeaderTextIndex"/>
       <stubIndex implementation="com.intellij.markdown.backend.index.HeaderAnchorIndex"/>
 
       <qualifiedNameProvider implementation="com.intellij.markdown.backend.reference.headers.MarkdownHeaderQualifiedNameProvider"/>
 
-      <pathReferenceProvider implementation="com.intellij.markdown.backend.reference.paths.RelativeFileWithoutExtensionReferenceProvider"/>
-      <anchorReferenceProvider implementation="com.intellij.markdown.backend.reference.paths.LineNumberPathReferenceProvider"/>
-      <anchorReferenceProvider implementation="com.intellij.markdown.backend.reference.headers.HeaderAnchorPathReferenceProvider"/>
 
       <renameHandler implementation="com.intellij.markdown.backend.rename.MarkdownFileRenameHandler"/>
       <automaticRenamerFactory implementation="com.intellij.markdown.backend.rename.MarkdownRenamerFactory"/>
@@ -209,7 +233,6 @@
       <codeInsight.lineMarkerProvider
         language="Markdown" implementationClass="com.intellij.markdown.backend.highlighting.markers.PlantUMLCodeFenceDownloadLineMarkerProvider"/>
 
-      <annotator language="Markdown" implementationClass="com.intellij.markdown.backend.highlighting.MarkdownHighlightingAnnotator"/>
 
       <runLineMarkerContributor language="Markdown" implementationClass="com.intellij.markdown.backend.highlighting.markers.MarkdownRunLineMarkersProvider"/>
 
@@ -220,5 +243,9 @@
     <applicationListeners>
       <listener topic="com.intellij.ide.trustedProjects.TrustedProjectsListener"
                 class="org.intellij.plugins.markdown.settings.MarkdownSettingsMigration"/>
+      <listener topic="com.intellij.ide.trustedProjects.TrustedProjectsListener"
+                class="org.intellij.plugins.markdown.editor.livepreview.MarkdownLivePreviewTrustListener"/>
+      <listener topic="org.intellij.plugins.markdown.editor.tables.ui.alignment.MarkdownTableAlignmentSettingsListener"
+                class="org.intellij.plugins.markdown.editor.livepreview.MarkdownLivePreviewTableAlignmentListener"/>
     </applicationListeners>
 </idea-plugin>

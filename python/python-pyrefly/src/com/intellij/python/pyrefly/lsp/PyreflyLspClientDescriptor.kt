@@ -1,67 +1,63 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.pyrefly.lsp
 
-import com.intellij.codeInsight.intention.IntentionAction
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.BaseProcessHandler
-import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.components.service
-import com.intellij.openapi.module.Module
-import com.intellij.openapi.util.TextRange
-import com.intellij.platform.lsp.api.Lsp4jServer
+import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.platform.lsp.api.customization.LspFoldingRangeCustomizer
 import com.intellij.platform.lsp.api.customization.LspFoldingRangeDisabled
 import com.intellij.python.lsp.core.PyLspToolCustomization
 import com.intellij.python.lsp.core.PyLspToolDescriptor
-import com.intellij.python.lsp.core.typeEngine.PyTypeEngineUtils
-import com.intellij.python.lsp.core.utils.PyLspServerModificationTracker
-import com.intellij.python.pyrefly.PyreflyConfiguration
+import com.intellij.python.lsp.core.PyLspToolSettings
+import com.intellij.python.lsp.core.isActiveOn
+import com.intellij.python.lsp.core.isServedInterpreter
+import com.intellij.python.pyrefly.BundledPyreflyConfiguration
 import com.intellij.python.pyrefly.PyreflyBundle
+import com.intellij.python.pyrefly.PyreflyConfiguration
+import com.intellij.python.pyrefly.PyreflyExecutableProvider
 import com.intellij.python.pyrefly.PyreflyPyTool
 import com.intellij.python.pyrefly.PyreflyUsageCollector
-import com.intellij.python.lsp.core.PyLspToolSettings
-import com.intellij.python.pyrefly.PyreflyExecutableProvider
-import com.jetbrains.python.codeInsight.typing.PyTypeShed
-import com.jetbrains.python.project.PyProject.Companion.asPyProject
-import com.jetbrains.python.sdk.pythonSdk
+import com.jetbrains.python.project.PyProject
+import com.jetbrains.python.project.name
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.eclipse.lsp4j.ConfigurationItem
 import org.eclipse.lsp4j.DidChangeConfigurationParams
-import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.InitializeResult
 import java.nio.file.Path
 import kotlin.io.path.isExecutable
 
-@Suppress("UsagesOfObsoleteApi")
+/**
+ * A Pyrefly server for [servedProjects].
+ *
+ * With [runsBundledPyrefly], the server runs the binary of the plugin, and it reads [BundledPyreflyConfiguration].
+ * Otherwise it runs the `pyrefly` of the environment for the External Tools tool, and it reads [PyreflyConfiguration].
+ */
 class PyreflyLspClientDescriptor(
-  module: Module,
-  servedModules: List<Module> = listOf(module),
-) : PyLspToolDescriptor(module, PyreflyPyTool.getInstance(), servedModules) {
+  pyProject: PyProject,
+  servedProjects: List<PyProject> = listOf(pyProject),
+  val runsBundledPyrefly: Boolean = false,
+) : PyLspToolDescriptor(
+  pyProject,
+  PyreflyPyTool.getInstance(),
+  servedProjects,
+  if (runsBundledPyrefly) PyreflyBundle.message("pyrefly.bundled.server.name") else PyreflyPyTool.getInstance().lspServerName,
+) {
   override val toolConfig: PyLspToolSettings
-    get() = project.service<PyreflyConfiguration>()
+    get() = if (runsBundledPyrefly) BundledPyreflyConfiguration.getInstance(project) else project.service<PyreflyConfiguration>()
 
-  override val lsp4jServerClass: Class<out Lsp4jServer>
-    get() = PyreflyLsp4jServer::class.java
-
-  override val lspCustomization: PyLspToolCustomization = object : PyLspToolCustomization(toolConfig, pyTool, project) {
+  override val lspCustomization: PyLspToolCustomization = object : PyLspToolCustomization(toolConfig, pyTool, project, ::isActive) {
     override val foldingRangeCustomizer: LspFoldingRangeCustomizer = LspFoldingRangeDisabled
 
     override val diagnosticsSupport: PyLspToolDiagnosticsSupport = object : PyLspToolDiagnosticsSupport() {
-      override fun createAnnotation(
-        holder: AnnotationHolder,
-        diagnostic: Diagnostic,
-        textRange: TextRange,
-        quickFixes: List<IntentionAction>,
-      ) {
-        if (isSuppressedPyreflyDiagnostic(diagnostic)) return
-        val customizedQuickFixes = customizePyreflyQuickFixes(holder, diagnostic, textRange, quickFixes)
-        super.createAnnotation(holder, diagnostic, textRange, customizedQuickFixes)
-      }
+      override val showSourceAndCode: Boolean
+        get() = !runsBundledPyrefly
     }
   }
 
@@ -71,7 +67,7 @@ class PyreflyLspClientDescriptor(
     override fun serverInitialized(params: InitializeResult) {
       super.serverInitialized(params)
       initialized = true
-      PyreflyUsageCollector.logServerStartup(success = true, sdk = module.pythonSdk)
+      PyreflyUsageCollector.logServerStartup(success = true, interpreter = startedInterpreterOf(pyProject))
     }
 
     override fun serverStopped(shutdownNormally: Boolean) {
@@ -79,10 +75,9 @@ class PyreflyLspClientDescriptor(
       // The platform can report the stop after the project is gone.
       if (project.isDisposed) return
       if (!shutdownNormally && !initialized) {
-        PyreflyUsageCollector.logServerStartup(success = false, sdk = module.pythonSdk)
+        PyreflyUsageCollector.logServerStartup(success = false, interpreter = startedInterpreterOf(pyProject))
       }
       initialized = false
-      PyLspServerModificationTracker.getInstance(project).incModificationCount()
     }
   }
 
@@ -93,8 +88,9 @@ class PyreflyLspClientDescriptor(
 
   override val usesExcludedRoots: Boolean = true
 
-  val runsBundledPyrefly: Boolean
-    get() = PyreflyPyTool.getInstance().isSelectedAsTypeEngine(project) && PyreflyPyTool.isBundledPyreflyEnabled()
+  /** Whether this server may serve now: the bundled one when it runs, the other one for the External Tools tool. */
+  private fun isActive(): Boolean =
+    runsBundledPyrefly || pyTool.isActiveOn(project)
 
   override fun hasExecutable(): Boolean {
     if (!runsBundledPyrefly) {
@@ -112,17 +108,13 @@ class PyreflyLspClientDescriptor(
     if (!withContext(Dispatchers.IO) { executable.isExecutable() }) {
       throw ExecutionException(PyreflyBundle.message("pyrefly.executable.unavailable", executable))
     }
-    val workingDirectory = module.asPyProject()?.baseDir
-    // The type engine sends `typeServer/*` requests, and only the TSP server answers them. That server
-    // answers the LSP requests too, so one connection serves the tool and the engine. The `lsp` server
-    // rejects `typeServer/*` with `Unknown request`, and every type is then `Any`.
     return GeneralCommandLine(executable.toString())
-      .withWorkingDirectory(workingDirectory)
-      .withParameters(TSP_SERVER_ARGUMENT)
+      .withWorkingDirectory(pyProject.baseDir)
+      .withParameters(lspArguments())
   }
 
   override fun createInitializationOptions(): Map<String, Any>? {
-    val homePath = module.pythonSdk?.homePath ?: return null
+    val pythonPath = startedPythonPathOf(pyProject) ?: return null
     // The platform builds these options on its connect pool thread, which holds no lock, so the
     // excludes are read here. The `workspace/configuration` replies only reuse them, because they
     // run on the LSP listener thread, see [projectExcludes].
@@ -131,7 +123,7 @@ class PyreflyLspClientDescriptor(
       refreshModuleRoots()
     }
     return buildMap {
-      put("pythonPath", homePath)
+      put("pythonPath", pythonPath)
       put("pyrefly", buildPyreflyClientSettings())
       put("analysis", buildPyreflyAnalysisSettings())
     }
@@ -148,11 +140,7 @@ class PyreflyLspClientDescriptor(
    * and the upstream `remove_*_clears_and_flags_modified` tests for the exact contract.
    */
   private fun buildPyreflyClientSettings(): Map<String, Any> = buildMap {
-    put("displayTypeErrors", "force-on")
-
-    // the default value for "typeCheckingMode" is "auto", which will often disable all error messages
-    // to keep behaviour close to pycharm, we set it to "default" instead of the default
-    put("typeCheckingMode", "default")
+    put("typeCheckingMode", typeCheckingMode)
     // Pyrefly keeps `extraPaths` as `search_path_from_args` and consults it before its own heuristics,
     // which is the priority "Sources Root" has in the IDE. Content roots are deliberately left out:
     // Pyrefly already derives them from the workspace folders, and repeating them here would lift
@@ -163,30 +151,15 @@ class PyreflyLspClientDescriptor(
     // folder. Pyrefly reads this key from 1.3.0-dev.1, and an older one ignores it. See
     // [excludedRoots] and [projectExcludes].
     put("extraProjectExcludes", (excludedRoots() + projectExcludes()).distinct())
-
-    // Point Pyrefly at PyCharm's bundled typeshed so stdlib (and any third-party
-    // packages typeshed knows about) is resolved from a directory PyCharm already
-    // indexes. Without this, Pyrefly responds with URIs inside its own
-    // materialized `<tmp>/pyrefly_bundled_typeshed_*` dir, and `PyClass.qualifiedName`
-    // for those symbols ends up empty because PyCharm has no source/library root
-    // for that path.
-    PyTypeShed.directory
-      ?.let { vf -> vf.fileSystem.getNioPath(vf)?.toString() }
-      ?.let { put("typeshedPath", it) }
-    // Stop Pyrefly from falling back to its bundled third-party stubs (pandas-stubs,
-    // boto3-stubs, ...) when a package isn't available in the user's site-packages
-    // and isn't in PyCharm's typeshed either. Those bundled stubs land under
-    // `<tmp>/pyrefly_bundled_third_party_*` which the IDE doesn't index, so PSI
-    // can't compute a qualifiedName for symbols resolved through them. With this
-    // flag set, Pyrefly instead reports `MissingStubs` / `NotFound`, and the IDE
-    // surfaces a regular diagnostic the user can act on (install <pkg>-stubs).
-    put("disableBundledThirdPartyStubs", true)
   }
 
   private fun buildPyreflyAnalysisSettings(): Map<String, Any> = mapOf(
     "completeFunctionParens" to true,
-    "typeCheckingMode" to "default",
+    "typeCheckingMode" to typeCheckingMode,
   )
+
+  private val typeCheckingMode: String
+    get() = if (runsBundledPyrefly) "jet-basic" else "default"
 
   /**
    * Pyrefly keeps one workspace for each folder, and each workspace holds its own interpreter. It
@@ -199,8 +172,8 @@ class PyreflyLspClientDescriptor(
    * without it would drop the interpreter that [createInitializationOptions] sent.
    */
   override fun getWorkspaceConfiguration(item: ConfigurationItem): Map<String, Any> = buildMap {
-    val scopeModule = servedModuleForScope(item) ?: module.takeUnless { it.isDisposed }
-    scopeModule?.pythonSdk?.homePath?.let { put("pythonPath", it) }
+    val scopeProject = servedProjectForScope(item) ?: pyProject.takeUnless { it.residesOnModule.isDisposed }
+    scopeProject?.let(::startedPythonPathOf)?.let { put("pythonPath", it) }
     put("pyrefly", buildPyreflyClientSettings())
     put("analysis", buildPyreflyAnalysisSettings())
   }
@@ -218,23 +191,35 @@ class PyreflyLspClientDescriptor(
     // Everything the server already answered came from the old search path and stays cached until the
     // file changes, so ask for all of it again now that the push is on its way.
     client.invalidateServerResults()
-    PyLspServerModificationTracker.getInstance(project).incModificationCount()
   }
 
   override fun startServerProcess(): BaseProcessHandler<*> {
     // Pyrefly always runs against the module interpreter (discovery mode is no longer selectable).
-    val pythonSdk = module.pythonSdk ?: error("Cannot find PythonSdk for module " + module.name)
-    // Per-module check (not the single-module engine check): the Pyrefly tool runs against any
-    // local, non-read-only interpreter, including in multi-module projects (PY-89705).
-    if (!PyTypeEngineUtils.isLocalNonReadOnlySdk(module)) {
-      error("Pyrefly is available only for local, non read-only interpreters. Current:$pythonSdk")
+    val interpreter = currentInterpreterOf(pyProject) ?: error("Cannot find the Python interpreter of module " + pyProject.name)
+    // The Pyrefly tool runs against any native, non-read-only interpreter, including in multi-module projects (PY-89705).
+    if (!isServedInterpreter(interpreter)) {
+      error("Pyrefly is available only for native, non read-only interpreters. Current: $interpreter")
     }
 
-    return super.startServerProcess()
+    val handler = super.startServerProcess()
+    try {
+      PyreflyServerHeartbeat.getInstance(project).track(handler)
+    }
+    catch (e: Exception) {
+      // The server already runs. A failure here must not leave it without an owner.
+      if (e is ControlFlowException) {
+        handler.destroyProcess()
+        throw e
+      }
+      LOG.warn("The Pyrefly server runs without the resource heartbeat", e)
+    }
+    return handler
   }
 
+  /** The Python binary of the interpreter that [pyProject] had when the server started, as pyrefly's `pythonPath`. */
+  private fun startedPythonPathOf(pyProject: PyProject): String? = startedInterpreterOf(pyProject)?.pythonBinary?.toString()
+
   private companion object {
-    const val TSP_SERVER_ARGUMENT = "tsp"
     const val PYREFLY_BINARY_PATH_PROPERTY = "pyrefly.binary.path"
 
     suspend fun getPyreflyPath(): Path =

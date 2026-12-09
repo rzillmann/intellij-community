@@ -1,4 +1,4 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("RetrievingService")
 
 package com.intellij.ide.ui.laf
@@ -14,40 +14,75 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.editor.colors.impl.BundledColorSchemeEPName
 import com.intellij.openapi.extensions.ExtensionPointListener
 import com.intellij.openapi.extensions.PluginDescriptor
+import com.intellij.openapi.extensions.PluginId
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.jetbrains.annotations.VisibleForTesting
+import java.util.concurrent.atomic.AtomicBoolean
 
 private class LafAndEditorColorSchemeDynamicPluginListener : DynamicPluginListener {
+  override fun beforePluginsLoaded() {
+    forceLafDynamicPluginManagerCreation()
+  }
+
   override fun pluginsLoaded() {
     service<LafDynamicPluginManager>().pluginsLoaded()
   }
 
-  override fun beforePluginUnload(pluginDescriptor: IdeaPluginDescriptor, isUpdate: Boolean) {
-    service<LafDynamicPluginManager>().beforePluginUnload(isUpdate)
+  override fun beforePluginsUnloaded() {
+    service<LafDynamicPluginManager>().beforePluginsUnloaded(serviceIfCreated<LafManager>()?.currentUIThemeLookAndFeel?.id)
   }
 
-  override fun pluginUnloaded(pluginDescriptor: IdeaPluginDescriptor, isUpdate: Boolean) {
+  override fun beforePluginUnload(pluginDescriptor: IdeaPluginDescriptor, isUpdate: Boolean) {
+    service<LafDynamicPluginManager>().beforePluginUnload(pluginDescriptor.pluginId, isUpdate)
+  }
+
+  override fun pluginsUnloaded() {
     service<LafDynamicPluginManager>().reloadColorSchemesAndApplyScheduledLaF()
+  }
+
+  // creates the service before the plugins register their extensions, so that its extension point listeners see them
+  private fun forceLafDynamicPluginManagerCreation() {
+    service<LafDynamicPluginManager>()
   }
 }
 
 @Service
 internal class LafDynamicPluginManager(private val coroutineScope: CoroutineScope) {
-  private var isUpdatingPlugin = false
+  // access only from EDT
+  private val updatingPluginIds = HashSet<PluginId>()
+
+  // access only from EDT
+  private val uninstallingPluginIds = HashSet<PluginId>()
+
+  // access only from EDT
+  private val reloadingThemeIds = HashSet<String>()
+
+  // access only from EDT
   private var themeIdBeforePluginUpdate: String? = null
 
   // access only from EDT
   private var scheduledLaF: UIThemeLookAndFeelInfo? = null
 
+  private val isColorSchemesReloadRequested = AtomicBoolean()
+
+  init {
+    UIThemeProvider.EP_NAME.addExtensionPointListener(coroutineScope, ColorSchemesReloadRequester())
+    BundledColorSchemeEPName.addExtensionPointListener(coroutineScope, ColorSchemesReloadRequester())
+  }
+
   @RequiresEdt
   fun reloadColorSchemesAndApplyScheduledLaF() {
-    serviceIfCreated<EditorColorsManager>()?.let { manager ->
-      runWriteAction {
-        manager.reloadKeepingActiveScheme()
+    if (isColorSchemesReloadRequested.getAndSet(false)) {
+      serviceIfCreated<EditorColorsManager>()?.let { manager ->
+        runWriteAction {
+          manager.reloadKeepingActiveScheme()
+        }
       }
     }
     applyScheduledLaF()
@@ -59,13 +94,13 @@ internal class LafDynamicPluginManager(private val coroutineScope: CoroutineScop
         val newItem = UiThemeProviderListManager.getInstance().themeProviderAdded(extension, pluginDescriptor) ?: return
         manager.updateLafComboboxModel()
 
-        // when updating a theme plugin that doesn't provide the current theme, don't select any of its themes as current
-        if (!AppMode.isRemoteDevHost() && !manager.autodetect && (!isUpdatingPlugin || newItem.id == themeIdBeforePluginUpdate)) {
+        if (!AppMode.isRemoteDevHost() && !manager.autodetect && selectsAddedTheme(pluginDescriptor.pluginId, newItem.id)) {
           scheduleLafChange(newItem.theme.get())
         }
       }
 
       override fun extensionRemoved(extension: UIThemeProvider, pluginDescriptor: PluginDescriptor) {
+        extension.id?.let { themeProviderRemoved(pluginDescriptor.pluginId, it) }
         val oldLaF = UiThemeProviderListManager.getInstance().themeProviderRemoved(extension) ?: return
         oldLaF.theme.setProviderClassLoader(null)
         val isDark = oldLaF.isDark
@@ -80,6 +115,28 @@ internal class LafDynamicPluginManager(private val coroutineScope: CoroutineScop
           scheduleLafChange(defaultLaF)
         }
       }
+    }
+  }
+
+  /**
+   * Tells whether the theme [themeId] of the loaded plugin [pluginId] becomes the current theme.
+   * An updated plugin and a reloaded theme provider give only the theme that was current before the unload.
+   * A newly installed plugin gives each of its themes.
+   */
+  @VisibleForTesting
+  fun selectsAddedTheme(pluginId: PluginId, themeId: String): Boolean {
+    val isReload = pluginId in updatingPluginIds || themeId in reloadingThemeIds
+    return !isReload || themeId == themeIdBeforePluginUpdate
+  }
+
+  /**
+   * Records the theme [themeId] as reloaded when the batch removes its provider and does not uninstall the plugin [pluginId].
+   * An update of a dependency can reload a content module of a plugin that stays loaded.
+   */
+  @VisibleForTesting
+  fun themeProviderRemoved(pluginId: PluginId, themeId: String) {
+    if (pluginId !in uninstallingPluginIds) {
+      reloadingThemeIds.add(themeId)
     }
   }
 
@@ -98,12 +155,43 @@ internal class LafDynamicPluginManager(private val coroutineScope: CoroutineScop
 
   fun pluginsLoaded() {
     reloadColorSchemesAndApplyScheduledLaF()
-    isUpdatingPlugin = false
+    clearBatch()
     themeIdBeforePluginUpdate = null
   }
 
-  fun beforePluginUnload(isUpdate: Boolean) {
-    isUpdatingPlugin = isUpdate
-    themeIdBeforePluginUpdate = LafManager.getInstance().currentUIThemeLookAndFeel?.id
+  /**
+   * Starts an unload batch. [currentThemeId] is the current theme before the first unload of the batch.
+   */
+  fun beforePluginsUnloaded(currentThemeId: String?) {
+    clearBatch()
+    themeIdBeforePluginUpdate = currentThemeId
+  }
+
+  /**
+   * Records [pluginId] as updated when [isUpdate] is true, and as uninstalled otherwise. The batch keeps the record for each plugin.
+   */
+  fun beforePluginUnload(pluginId: PluginId, isUpdate: Boolean) {
+    if (isUpdate) {
+      updatingPluginIds.add(pluginId)
+    }
+    else {
+      uninstallingPluginIds.add(pluginId)
+    }
+  }
+
+  private fun clearBatch() {
+    updatingPluginIds.clear()
+    uninstallingPluginIds.clear()
+    reloadingThemeIds.clear()
+  }
+
+  private inner class ColorSchemesReloadRequester<T> : ExtensionPointListener<T> {
+    override fun extensionAdded(extension: T, pluginDescriptor: PluginDescriptor) {
+      isColorSchemesReloadRequested.set(true)
+    }
+
+    override fun extensionRemoved(extension: T, pluginDescriptor: PluginDescriptor) {
+      isColorSchemesReloadRequested.set(true)
+    }
   }
 }

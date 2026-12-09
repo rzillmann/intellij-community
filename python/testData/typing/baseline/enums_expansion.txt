@@ -1,0 +1,1 @@
+unexpected 86: PyAssertTypeInspection: Expected type 'Literal[Answer.Yes, Answer.No]', got 'Answer' instead

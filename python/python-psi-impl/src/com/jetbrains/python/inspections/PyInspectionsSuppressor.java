@@ -16,7 +16,7 @@ import com.jetbrains.python.psi.PyClass;
 import com.jetbrains.python.psi.PyFunction;
 import com.jetbrains.python.psi.PyStatement;
 import com.jetbrains.python.psi.PyStatementList;
-import com.jetbrains.python.psi.impl.PyPsiUtils;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+@ApiStatus.Internal
 public final class PyInspectionsSuppressor implements InspectionSuppressor, RedundantSuppressionDetector {
   private static final Pattern SUPPRESS_PATTERN = Pattern.compile(SuppressionUtil.COMMON_SUPPRESS_REGEXP);
   private static final String PY_INCORRECT_DOCSTRING_INSPECTION_ID = new PyIncorrectDocstringInspection().getID();
@@ -118,47 +119,11 @@ public final class PyInspectionsSuppressor implements InspectionSuppressor, Redu
 
   @Override
   public boolean isSuppressionFor(@NotNull PsiElement elementWithSuppression, @NotNull PsiElement place, @NotNull String toolId) {
-    return isSuppressionForParent(elementWithSuppression, place, PyStatement.class, toolId) ||
-           isSuppressionForParent(elementWithSuppression, place, PyFunction.class, toolId) ||
-           isSuppressionForParent(elementWithSuppression, place, PyClass.class, toolId);
+    return PySuppressionUtil.INSTANCE.isSuppressionFor(elementWithSuppression, place, toolId);
   }
 
   @Override
   public @NotNull LocalQuickFix createRemoveRedundantSuppressionFix(@NotNull String toolId) {
     return new PyRemoveRedundantSuppressionFix(toolId);
-  }
-
-  private static boolean isSuppressionForParent(@NotNull PsiElement elementWithSuppression,
-                                                @NotNull PsiElement place,
-                                                @NotNull Class<? extends PyStatement> parentClass,
-                                                @NotNull String suppressId) {
-    PyStatement parent = PsiTreeUtil.getParentOfType(place, parentClass, false);
-    if (parent == null) {
-      return false;
-    }
-    return findSuppressionComment(parent, suppressId) == elementWithSuppression;
-  }
-
-  private static @Nullable PsiComment findSuppressionComment(@NotNull PyStatement stmt, @NotNull String suppressId) {
-    // The suppression comment lives above the statement, or above its enclosing block when the statement is
-    // the first child of that block (e.g. the first statement in a function body).
-    PsiElement anchor = stmt.getPrevSibling() != null ? stmt : stmt.getParent();
-    if (anchor == null) {
-      return null;
-    }
-    List<PsiComment> precedingComments = PyPsiUtils.getPrecedingComments(anchor, false);
-    // Walk from the comment nearest the statement outwards, matching the closest suppression first.
-    for (int i = precedingComments.size() - 1; i >= 0; i--) {
-      PsiComment comment = precedingComments.get(i);
-      if (isSuppressedInComment(comment.getText().substring(1).trim(), suppressId)) {
-        return comment;
-      }
-    }
-    return null;
-  }
-
-  private static boolean isSuppressedInComment(@NotNull String commentText, @NotNull String suppressId) {
-    Matcher m = SUPPRESS_PATTERN.matcher(commentText);
-    return m.matches() && SuppressionUtil.isInspectionToolIdMentioned(m.group(1), suppressId);
   }
 }

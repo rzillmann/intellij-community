@@ -2,33 +2,41 @@
 package com.intellij.openapi.application.impl
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.impl.DocumentImpl
 import com.intellij.openapi.util.Key
-import com.intellij.psi.impl.source.tree.mvcc.PsiVersioningGarbageCollector
 import com.intellij.psi.impl.source.tree.LeafPsiElement
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning.IS_UNDER_TESTING
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning.PsiVersionRegistry
 import com.intellij.psi.impl.source.tree.mvcc.InternalPsiVersioning.PsiVersioningLockingListener
+import com.intellij.psi.impl.source.tree.mvcc.PsiVersioningGarbageCollector
+import com.intellij.psi.impl.source.tree.mvcc.userData.VersionedUserDataFMap
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.util.PsiVersioningService
-import com.intellij.testFramework.junit5.RegistryKey
 import com.intellij.testFramework.common.timeoutRunBlocking
+import com.intellij.testFramework.junit5.RegistryKey
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.TestDisposable
+import com.intellij.util.application
 import com.intellij.util.keyFMap.ArrayBackedFMap
 import com.intellij.util.keyFMap.KeyFMap
-import com.intellij.util.application
-import kotlinx.coroutines.async
+import com.intellij.util.ref.GCWatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
+import java.lang.ref.Reference
+import java.lang.ref.WeakReference
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -44,18 +52,18 @@ internal class VersionedUserDataTest {
   ): Unit = timeoutRunBlocking(context = Dispatchers.Default) {
     installVersioningListeners(disposable)
     val key = Key.create<UserDataPayload>("automatic overwrite cleanup")
-    val initial = UserDataPayload("initial")
     val replacement = UserDataPayload("replacement")
     val leaf = createVersionedLeaf()
-    runVersionedWriteAction { leaf.putUserData(key, initial) }
+    val initial = trackedPayload("initial") { runVersionedWriteAction { leaf.putUserData(key, it) } }
 
     retainCurrentPsiVersion {
       runVersionedWriteAction { leaf.putUserData(key, replacement) }
-      assertReferenced(leaf, initial)
+      assertReferenced(leaf, key, initial)
     }
 
     application.service<PsiVersioningGarbageCollector>().awaitCleanup()
-    assertNotReferenced(leaf, initial)
+    assertEquals(listOf(replacement), leaf.storedPayloads(key))
+    assertCollected(leaf, initial)
     assertSame(replacement, leaf.getUserData(key))
   }
 
@@ -65,17 +73,17 @@ internal class VersionedUserDataTest {
   ): Unit = timeoutRunBlocking(context = Dispatchers.Default) {
     installVersioningListeners(disposable)
     val key = Key.create<UserDataPayload>("automatic removal cleanup")
-    val payload = UserDataPayload("payload")
     val leaf = createVersionedLeaf()
-    runVersionedWriteAction { leaf.putUserData(key, payload) }
+    val payload = trackedPayload("payload") { runVersionedWriteAction { leaf.putUserData(key, it) } }
 
     retainCurrentPsiVersion {
       runVersionedWriteAction { leaf.putUserData(key, null) }
-      assertReferenced(leaf, payload)
+      assertReferenced(leaf, key, payload)
     }
 
     application.service<PsiVersioningGarbageCollector>().awaitCleanup()
-    assertNotReferenced(leaf, payload)
+    assertTrue(leaf.storedPayloads(key).isEmpty())
+    assertCollected(leaf, payload)
     assertTrue(leaf.userMap.isEmpty)
   }
 
@@ -85,19 +93,19 @@ internal class VersionedUserDataTest {
   ): Unit = timeoutRunBlocking(context = Dispatchers.Default) {
     installVersioningListeners(disposable)
     val key = Key.create<UserDataPayload>("frozen cleanup safety")
-    val initial = UserDataPayload("initial")
     val replacement = UserDataPayload("replacement")
     val leaf = createVersionedLeaf()
-    runVersionedWriteAction { leaf.putUserData(key, initial) }
+    val initial = trackedPayload("initial") { runVersionedWriteAction { leaf.putUserData(key, it) } }
 
     retainCurrentPsiVersion {
       runVersionedWriteAction { leaf.putUserData(key, replacement) }
       application.service<PsiVersioningGarbageCollector>().cleanupNow()
-      assertReferenced(leaf, initial)
+      assertReferenced(leaf, key, initial)
     }
 
     application.service<PsiVersioningGarbageCollector>().awaitCleanup()
-    assertNotReferenced(leaf, initial)
+    assertEquals(listOf(replacement), leaf.storedPayloads(key))
+    assertCollected(leaf, initial)
   }
 
   @Test
@@ -123,20 +131,21 @@ internal class VersionedUserDataTest {
   ): Unit = timeoutRunBlocking(context = Dispatchers.Default) {
     installVersioningListeners(disposable)
     val key = Key.create<UserDataPayload>("immediate cleanup registration")
-    val initial = UserDataPayload("initial")
     val leaf = createVersionedLeaf()
-    runVersionedWriteAction { leaf.putUserData(key, initial) }
+    val replacement = UserDataPayload("replacement")
+    val initial = trackedPayload("initial") { runVersionedWriteAction { leaf.putUserData(key, it) } }
 
     retainCurrentPsiVersion {
       advancePsiVersion()
       InternalPsiVersioning.runModificationOfVersionedPsi {
-        leaf.putUserData(key, UserDataPayload("replacement"))
+        leaf.putUserData(key, replacement)
       }
-      assertReferenced(leaf, initial)
+      assertReferenced(leaf, key, initial)
     }
 
     application.service<PsiVersioningGarbageCollector>().awaitCleanup()
-    assertNotReferenced(leaf, initial)
+    assertEquals(listOf(replacement), leaf.storedPayloads(key))
+    assertCollected(leaf, initial)
   }
 
   @Test
@@ -204,15 +213,13 @@ internal class VersionedUserDataTest {
 
     val plusKey = Key.create<UserDataPayload>("versioned user data plus cleanup test")
     val minusKey = Key.create<UserDataPayload>("versioned user data minus cleanup test")
-    val plusInitial = UserDataPayload("plusInitial")
     val plusReplacement = UserDataPayload("plusReplacement")
-    val minusInitial = UserDataPayload("minusInitial")
     val plusLeaf = createVersionedLeaf()
     val minusLeaf = createVersionedLeaf()
 
-    PsiVersioningService.freezePsiVersion {
-      plusLeaf.putUserData(plusKey, plusInitial)
-      minusLeaf.putUserData(minusKey, minusInitial)
+    val (plusInitial, minusInitial) = PsiVersioningService.freezePsiVersion {
+      trackedPayload("plusInitial") { plusLeaf.putUserData(plusKey, it) } to
+        trackedPayload("minusInitial") { minusLeaf.putUserData(minusKey, it) }
     }
 
     retainCurrentPsiVersion {
@@ -221,21 +228,23 @@ internal class VersionedUserDataTest {
         plusLeaf.putUserData(plusKey, plusReplacement)
         minusLeaf.putUserData(minusKey, null)
       }
-      assertReferenced(plusLeaf, plusInitial)
-      assertReferenced(minusLeaf, minusInitial)
+      assertReferenced(plusLeaf, plusKey, plusInitial)
+      assertReferenced(minusLeaf, minusKey, minusInitial)
     }
 
     PsiVersioningService.freezePsiVersion {
       plusLeaf.putUserData(plusKey, plusReplacement)
       assertSame(plusReplacement, plusLeaf.getUserData(plusKey))
     }
-    assertNotReferenced(plusLeaf, plusInitial)
+    assertEquals(listOf(plusReplacement), plusLeaf.storedPayloads(plusKey))
+    assertCollected(plusLeaf, plusInitial)
 
     PsiVersioningService.freezePsiVersion {
       minusLeaf.putUserData(minusKey, null)
       assertNull(minusLeaf.getUserData(minusKey))
     }
-    assertNotReferenced(minusLeaf, minusInitial)
+    assertTrue(minusLeaf.storedPayloads(minusKey).isEmpty())
+    assertCollected(minusLeaf, minusInitial)
   }
 
   @Test
@@ -508,11 +517,10 @@ internal class VersionedUserDataTest {
     installVersioningListeners(disposable)
 
     val key = Key.create<UserDataPayload>("versioned user data removal marker test")
-    val initial = UserDataPayload("initial")
     val leaf = createVersionedLeaf()
 
-    PsiVersioningService.freezePsiVersion {
-      leaf.putUserData(key, initial)
+    val initial = PsiVersioningService.freezePsiVersion {
+      trackedPayload("initial") { leaf.putUserData(key, it) }
     }
 
     retainCurrentPsiVersion {
@@ -521,7 +529,7 @@ internal class VersionedUserDataTest {
         leaf.putUserData(key, null)
       }
       assertEquals("VersionedUserDataFMap1", leaf.userMap.javaClass.simpleName)
-      assertReferenced(leaf, initial)
+      assertReferenced(leaf, key, initial)
     }
 
     // the version that could see the value is gone, so the removal marker does not have to be kept anymore
@@ -531,7 +539,75 @@ internal class VersionedUserDataTest {
     }
     assertEquals("VersionedUserDataFMap0", leaf.userMap.javaClass.simpleName)
     assertTrue(leaf.userMap.isEmpty)
-    assertNotReferenced(leaf, initial)
+    assertCollected(leaf, initial)
+  }
+
+  /**
+   * AI-generated test.
+   *
+   * User data that a forked timeline puts into an empty storage must stay visible in that timeline.
+   * Only the forked version can reach the stored value, and the main timeline does not see it.
+   *
+   * ```
+   * timeline = forkTimeline()
+   * withTimeline(timeline) { leaf.putUserData(key, payload); assert leaf.getUserData(key) === payload }
+   * assert leaf.getUserData(key) == null in the main timeline
+   * withTimeline(timeline) { assert leaf.getUserData(key) === payload }
+   * ```
+   */
+  @Test
+  fun `user data that a forked timeline puts into an empty storage stays visible in that timeline`(
+    @TestDisposable disposable: Disposable,
+  ) {
+    installVersioningListeners(disposable)
+
+    val key = Key.create<UserDataPayload>("forked user data test")
+    val payload = UserDataPayload("forked")
+    val leaf = createVersionedLeaf()
+    assertTrue(leaf.userMap.isEmpty, "The precondition: the storage of the leaf must be empty")
+
+    val timeline = PsiVersioningService.forkTimeline()
+    try {
+      PsiVersioningService.executeWithTimeline(timeline) {
+        leaf.putUserData(key, payload)
+        assertSame(payload, leaf.getUserData(key))
+      }
+      assertNull(leaf.getUserData(key), "The main timeline must not see the user data of a forked timeline")
+      PsiVersioningService.executeWithTimeline(timeline) {
+        assertSame(payload, leaf.getUserData(key), "A re-entered forked timeline must see its own user data")
+      }
+    }
+    finally {
+      PsiVersioningService.forgetForkedTimeline(timeline)
+    }
+  }
+
+  @Test
+  fun `document user data is not versioned`(@TestDisposable disposable: Disposable): Unit = timeoutRunBlocking(context = Dispatchers.Default) {
+    installVersioningListeners(disposable)
+
+    val key = Key.create<UserDataPayload>("document user data test")
+    val initial = UserDataPayload("initial")
+    val replacement = UserDataPayload("replacement")
+    val document = DocumentImpl("text")
+    // the versioned leaf shows that the frozen version does not see the replacement in versioned user data
+    val leaf = createVersionedLeaf()
+    runVersionedWriteAction {
+      document.putUserData(key, initial)
+      leaf.putUserData(key, initial)
+    }
+
+    PsiVersioningService.freezePsiVersion {
+      ApplicationManager.getApplication().invokeAndWait {
+        runVersionedWriteAction {
+          document.putUserData(key, replacement)
+          leaf.putUserData(key, replacement)
+        }
+      }
+
+      assertSame(initial, leaf.getUserData(key))
+      assertSame(replacement, document.getUserData(key))
+    }
   }
 
   fun assertSetupCorrect() {
@@ -589,6 +665,31 @@ internal class VersionedUserDataTest {
     2 -> "VersionedUserDataFMap2"
     in 3..ArrayBackedFMap.ARRAY_THRESHOLD -> "ArrayVersionedUserDataFMap"
     else -> "MapVersionedUserDataFMap"
+  }
+
+  private fun ClearableLeafPsiElement.storedPayloads(key: Key<*>): List<Any?> =
+    (userMap as VersionedUserDataFMap).findPayloadMap(key)?.arrayOfPairs()?.map { it.payload }.orEmpty()
+
+  private fun assertReferenced(leaf: ClearableLeafPsiElement, key: Key<UserDataPayload>, reference: WeakReference<UserDataPayload>) {
+    val payload = assertNotNull(reference.get(), "The retained user data value must be reachable")
+    assertContains(leaf.storedPayloads(key), payload)
+  }
+
+  private fun trackedPayload(debugName: String, store: (UserDataPayload) -> Unit): WeakReference<UserDataPayload> {
+    val payload = UserDataPayload(debugName)
+    store(payload)
+    return WeakReference(payload)
+  }
+
+  private fun assertCollected(leaf: ClearableLeafPsiElement, reference: WeakReference<UserDataPayload>) {
+    try {
+      val watcher = GCWatcher.tracking(reference.get() ?: return)
+      watcher.setGenerateHeapDump(false)
+      watcher.ensureCollectedWithinTimeout(2_000)
+    }
+    finally {
+      Reference.reachabilityFence(leaf)
+    }
   }
 
   private fun installVersioningListeners(disposable: Disposable) {

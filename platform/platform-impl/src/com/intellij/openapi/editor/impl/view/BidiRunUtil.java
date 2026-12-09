@@ -23,24 +23,34 @@ import java.util.List;
 final class BidiRunUtil {
   private static final String WHITESPACE_CHARS = " \t";
 
-  static List<LineBidiRun> createRuns(@NotNull EditorView view, char @NotNull [] chars, int startOffsetInEditor) {
+  /**
+   * Splits the text into bidi runs. When {@code viewSnapshot} has RTL disabled, the text is one left-to-right run.
+   * A negative {@code startOffsetInEditor} marks a text outside the document.
+   * For a text of the document, the method reads the tokens of the snapshot highlighter.
+   * When RTL is enabled and the text needs bidi runs, the method runs the bidi text callback of the snapshot.
+   */
+  static List<LineBidiRun> createRuns(
+    @NotNull EditorViewSnapshot viewSnapshot,
+    char @NotNull [] chars,
+    int startOffsetInEditor
+  ) {
     int textLength = chars.length;
-    if (view.isRtlEnabled() && Bidi.requiresBidi(chars, 0, textLength)) {
-      return createRunsBidi(view, chars, startOffsetInEditor, textLength);
+    if (viewSnapshot.rtlEnabled() && Bidi.requiresBidi(chars, 0, textLength)) {
+      return createRunsBidi(viewSnapshot, chars, startOffsetInEditor, textLength);
     }
     return Collections.singletonList(new LineBidiRun(textLength));
   }
 
   private static @NotNull List<LineBidiRun> createRunsBidi(
-    @NotNull EditorView view,
+    @NotNull EditorViewSnapshot viewSnapshot,
     char[] chars,
     int startOffsetInEditor,
     int textLength
   ) {
-    view.getEditor().bidiTextFound();
+    viewSnapshot.bidiTextFoundCallback().run();
+    int flags = viewSnapshot.bidiFlags();
 
     List<LineBidiRun> runs = new ArrayList<>();
-    int flags = view.getBidiFlags();
     if (startOffsetInEditor < 0) {
       addRuns(runs, chars, 0, textLength, flags);
     } else {
@@ -52,7 +62,7 @@ final class BidiRunUtil {
       addRuns(runs, chars, 0, relLastOffset, flags);
       // running bidi algorithm separately for text fragments corresponding to different lexer tokens
       IElementType lastToken = null;
-      HighlighterIterator iterator = view.getHighlighter().createIterator(startOffsetInEditor + relLastOffset);
+      HighlighterIterator iterator = viewSnapshot.highlighter().createIterator(startOffsetInEditor + relLastOffset);
       while (!iterator.atEnd() && iterator.getStart() - startOffsetInEditor < textLength) {
         int iteratorRelStart = alignToCodePointBoundary(chars, iterator.getStart() - startOffsetInEditor);
         int iteratorRelEnd = alignToCodePointBoundary(chars, iterator.getEnd() - startOffsetInEditor);

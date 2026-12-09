@@ -12,10 +12,11 @@ import com.intellij.platform.workspace.storage.testEntities.entities.impl.NamedE
 
 @GeneratedCodeApiVersion(3)
 interface NamedEntityBuilder : WorkspaceEntityBuilder<NamedEntity> {
-  override var entitySource: EntitySource
   var myName: String
   var additionalProperty: String?
   var children: List<NamedChildEntityBuilder>
+  val symbolicId: NameId
+    get() = NameId(myName)
 }
 
 internal object NamedEntityType : EntityType<NamedEntity, NamedEntityBuilder>() {

@@ -2,7 +2,7 @@
 
 package com.intellij.mcpserver
 
-import com.intellij.mcpserver.impl.McpServerService
+import com.intellij.mcpserver.impl.McpServerServiceImpl
 import com.intellij.mcpserver.settings.McpToolFilterSettings
 import com.intellij.testFramework.junit5.TestApplication
 import org.assertj.core.api.Assertions.assertThat
@@ -13,6 +13,8 @@ import org.junit.platform.commons.annotation.Testable
 @Testable
 @TestApplication
 class McpToolFilterSettingsTest {
+  private var routerControls: AutoCloseable? = null
+
   @AfterEach
   fun tearDown() {
     // Reset filter to default after each test
@@ -20,13 +22,15 @@ class McpToolFilterSettingsTest {
       toolsFilter = McpToolFilterSettings.DEFAULT_FILTER
       invocationMode = McpSessionInvocationMode.DIRECT
     }
+    McpToolFilterSettings.getInstance().overrideInvocationModeForProcess(null)
+    routerControls?.close()
   }
 
   @Test
   fun `default filter allows all tools`() {
     McpToolFilterSettings.getInstance().toolsFilter = "*"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     assertThat(tools).anyMatch { it.descriptor.name == "read_file" }
@@ -38,7 +42,7 @@ class McpToolFilterSettingsTest {
     // Exclude all, then include only tools from general package
     McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     // All tools should be from the general package
@@ -52,7 +56,7 @@ class McpToolFilterSettingsTest {
     // Allow all, then exclude specific tool
     McpToolFilterSettings.getInstance().toolsFilter = "*,-*.read_file"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     assertThat(tools).noneMatch { it.descriptor.name == "read_file" }
@@ -64,7 +68,7 @@ class McpToolFilterSettingsTest {
     // Exclude all, include general package, then exclude read_file
     McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*,-*.read_file"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     // All tools should be from the general package
@@ -80,7 +84,7 @@ class McpToolFilterSettingsTest {
   fun `filter excludes all tools`() {
     McpToolFilterSettings.getInstance().toolsFilter = "-*"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     // Router tool (execute_tool) is always available
     assertThat(tools).hasSize(1)
@@ -91,7 +95,7 @@ class McpToolFilterSettingsTest {
   fun `filter includes only PatchToolset tools`() {
     McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.PatchToolset.*"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     tools.forEach { tool ->
@@ -115,7 +119,7 @@ class McpToolFilterSettingsTest {
     // 5. Include read_file again (should be present in final result)
     McpToolFilterSettings.getInstance().toolsFilter = "-*,+com.intellij.mcpserver.toolsets.general.*,-*.read_file,+*.read_file"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     assertThat(tools).anyMatch { it.descriptor.name == "read_file" }
@@ -126,7 +130,7 @@ class McpToolFilterSettingsTest {
     // Test that spaces around commas are handled correctly
     McpToolFilterSettings.getInstance().toolsFilter = "-*, +com.intellij.mcpserver.toolsets.general.PatchToolset.*"
 
-    val tools = McpServerService.getInstance().getMcpTools()
+    val tools = McpServerServiceImpl.getInstance().getMcpTools()
 
     assertThat(tools).isNotEmpty()
     tools.forEach { tool ->
@@ -146,6 +150,35 @@ class McpToolFilterSettingsTest {
     McpToolFilterSettings.getInstance().invocationMode = McpSessionInvocationMode.VIA_ROUTER
 
     assertThat(McpToolFilterSettings.getInstance().invocationMode).isEqualTo(McpSessionInvocationMode.VIA_ROUTER)
+  }
+
+  @Test
+  fun `stored router mode does not apply while the router controls are off`() {
+    val settings = McpToolFilterSettings.getInstance()
+    settings.invocationMode = McpSessionInvocationMode.VIA_ROUTER
+
+    assertThat(settings.isRouterConfigurable).isFalse()
+    assertThat(settings.effectiveInvocationMode).isEqualTo(McpSessionInvocationMode.DIRECT)
+  }
+
+  @Test
+  fun `process override of the router mode beats the stored mode and the advanced setting`() {
+    val settings = McpToolFilterSettings.getInstance()
+
+    settings.overrideInvocationModeForProcess(McpSessionInvocationMode.VIA_ROUTER)
+
+    assertThat(settings.isRouterConfigurable).isFalse()
+    assertThat(settings.effectiveInvocationMode).isEqualTo(McpSessionInvocationMode.VIA_ROUTER)
+    assertThat(settings.invocationMode).isEqualTo(McpSessionInvocationMode.DIRECT)
+  }
+
+  @Test
+  fun `stored router mode applies while the router controls are on`() {
+    val settings = McpToolFilterSettings.getInstance()
+    settings.invocationMode = McpSessionInvocationMode.VIA_ROUTER
+    routerControls = setRouterControls(true)
+
+    assertThat(settings.effectiveInvocationMode).isEqualTo(McpSessionInvocationMode.VIA_ROUTER)
   }
 
 }

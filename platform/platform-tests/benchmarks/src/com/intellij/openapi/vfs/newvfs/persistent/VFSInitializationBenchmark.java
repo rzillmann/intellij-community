@@ -116,8 +116,9 @@ public class VFSInitializationBenchmark {
       PersistentFSConnection connection = initVFS(cachesDir, version);
       context.connectionToClose = connection;
       
-      Supplier<InvertedNameIndex> invertedNameIndexLazy = FSRecordsImpl.asyncFillInvertedNameIndex(
-        connection.records()
+      Supplier<InvertedNameIndex> invertedNameIndexLazy = new FSRecordsImpl.InvertedNameIndexLazy(
+        () -> FSRecordsImpl.fillInvertedNameIndex(connection.records(), new FileRecordLock()),
+        /*fillOnDemand: */ false
       );
 
       int maxAllocatedID = connection.records().maxAllocatedID();
@@ -154,7 +155,7 @@ public class VFSInitializationBenchmark {
   }
 
 
-  public static void main(final String[] args) throws RunnerException {
+  static void main(final String[] args) throws RunnerException {
     System.out.println("Real VFS path to bench: " + args[0]);
     final Options opt = new OptionsBuilder()
       .jvmArgs("-Djava.awt.headless=true",

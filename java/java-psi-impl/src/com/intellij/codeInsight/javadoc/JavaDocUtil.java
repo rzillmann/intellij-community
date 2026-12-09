@@ -1,13 +1,13 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.codeInsight.javadoc;
 
+import com.intellij.lang.ASTNode;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.IndexNotReadyException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.pom.java.LanguageLevel;
-import com.intellij.psi.JavaDirectoryService;
 import com.intellij.psi.JavaDocTokenType;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiAnonymousClass;
@@ -34,7 +34,10 @@ import com.intellij.psi.PsiSubstitutor;
 import com.intellij.psi.PsiType;
 import com.intellij.psi.PsiTypeParameter;
 import com.intellij.psi.codeStyle.JavaFileCodeStyleFacade;
+import com.intellij.psi.impl.JavaOptionalServices;
 import com.intellij.psi.impl.source.javadoc.PsiDocMethodOrFieldRef;
+import com.intellij.psi.impl.source.tree.JavaDocElementType;
+import com.intellij.psi.impl.source.tree.JavaElementType;
 import com.intellij.psi.javadoc.PsiDocComment;
 import com.intellij.psi.javadoc.PsiDocFragmentRef;
 import com.intellij.psi.javadoc.PsiDocTagValue;
@@ -50,6 +53,7 @@ import com.intellij.psi.util.TypeConversionUtil;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.ObjectUtils;
+import kotlin.Pair;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -118,6 +122,14 @@ public final class JavaDocUtil {
     LOG.assertTrue(context == null || context.isValid());
     if (context != null) {
       context = context.getNavigationElement();
+
+      // package-info.java file is required to get the associated imports
+      if (context instanceof PsiPackage) {
+        PsiFile packageInfo = getContainingFile(context);
+        if (packageInfo != null) {
+          context = packageInfo;
+        }
+      }
     }
 
     final JavaPsiFacade facade = JavaPsiFacade.getInstance(manager.getProject());
@@ -155,6 +167,23 @@ public final class JavaDocUtil {
 
       aClass = PsiTreeUtil.getParentOfType(aClass, PsiClass.class, true);
     }
+    // No class found, maybe reference to a package
+    if (fragmentIndex >= 0) {
+      PsiPackage psiPackage = null;
+      if (!classRef.isEmpty()) {
+        psiPackage = facade.findPackage(classRef);
+      }
+      else if (context != null) {
+        PsiFile file = context.getContainingFile();
+        if (file instanceof PsiJavaFile && PsiPackage.PACKAGE_INFO_FILE.equals(file.getName())) {
+          psiPackage = facade.findPackage(((PsiJavaFile)file).getPackageName());
+        }
+      }
+      if (psiPackage != null) {
+        return findFragmentOwner(psiPackage, useNavigationElement, refTextCorrected, fragmentIndex, manager);
+      }
+    }
+    
     return null;
 
   }
@@ -191,24 +220,21 @@ public final class JavaDocUtil {
     return useNavigationElement && member != null ? member.getNavigationElement() : member;
   }
 
-  private static @Nullable PsiElement findFragmentOwner(@NotNull PsiClass aClass,
-                                                   boolean useNavigationElement,
-                                                   String refTextCorrected,
-                                                   int fragmentIndex,
-                                                   @NotNull PsiManager manager) {
+  private static @Nullable PsiElement findFragmentOwner(@NotNull PsiElement scope,
+                                                        boolean useNavigationElement,
+                                                        String refTextCorrected,
+                                                        int fragmentIndex,
+                                                        @NotNull PsiManager manager) {
     String fragmentName = refTextCorrected.substring(fragmentIndex + 2);
-    for (JavaDocFragmentData fragmentData : JavaDocFragmentAnchorCacheKt.getJavaDocFragmentsForClass(manager.getProject(), aClass)) {
-      if (fragmentName.equals(fragmentData.getName())) {
-        PsiElement ref = PsiUtilCore.getElementAtOffset(JavaDocFragmentAnchorCacheKt.getMaybeSourceClass(aClass).getContainingFile(),
-                                                        fragmentData.getOffset());
-        PsiDocComment docComment = PsiTreeUtil.getParentOfType(ref, PsiDocComment.class, false);
-        if (docComment == null) return null;
-        PsiElement owner = docComment.getOwner();
-        if (owner == null) return null;
-        return useNavigationElement ? owner.getNavigationElement() : owner;
-      }
-    }
-    return null;
+    Pair<PsiElement, JavaDocFragmentData> fragmentData =
+      JavaDocFragmentAnchorCacheKt.resolveJavaDocFragment(manager.getProject(), scope, fragmentName);
+    if (fragmentData == null) return null;
+    PsiElement ref = PsiUtilCore.getElementAtOffset(fragmentData.getFirst().getContainingFile(), fragmentData.getSecond().getOffset());
+    PsiDocComment docComment = PsiTreeUtil.getParentOfType(ref, PsiDocComment.class, false);
+    if (docComment == null) return null;
+    PsiElement owner = docComment.getOwner();
+    if (owner == null) return null;
+    return useNavigationElement ? owner.getNavigationElement() : owner;
   }
 
   private static PsiClass findClassFromRef(@NotNull PsiManager manager,
@@ -222,7 +248,7 @@ public final class JavaDocUtil {
       // find short-named class in the same package (maybe in the different module)
       PsiFile file = context.getContainingFile();
       PsiDirectory directory = file == null ? null : file.getContainingDirectory();
-      PsiPackage aPackage = directory == null ? null : JavaDirectoryService.getInstance().getPackage(directory);
+      PsiPackage aPackage = directory == null ? null : JavaOptionalServices.getJavaDirectoryService().getPackage(directory);
       aClass = aPackage == null ? null : ArrayUtil.getFirstElement(aPackage.findClassByShortName(refText, projectScope));
     }
     return aClass;
@@ -265,11 +291,14 @@ public final class JavaDocUtil {
       while (tokenizer.hasMoreTokens()) {
         String parmText = tokenizer.nextToken().trim();
         try {
-          Matcher typeMatcher = ourTypePattern.matcher(parmText);
           String typeText = parmText;
 
-          if (typeMatcher.find()) {
-            typeText = parmText.substring(0, typeMatcher.start());
+          if (!typeText.endsWith(">")) {
+            // > very likely means end of generics and not a parameter name
+            Matcher typeMatcher = ourTypePattern.matcher(parmText);
+            if (typeMatcher.find()) {
+              typeText = parmText.substring(0, typeMatcher.start());
+            }
           }
 
           PsiType type = factory.createTypeFromText(typeText, context);
@@ -316,6 +345,9 @@ public final class JavaDocUtil {
   public static @Nullable String getReferenceText(Project project, PsiElement element) {
     if (element instanceof PsiPackage) {
       return ((PsiPackage)element).getQualifiedName();
+    }
+    else if (element instanceof PsiPackageStatement) {
+      return ((PsiPackageStatement)element).getPackageName();
     }
     else if (element instanceof PsiClass) {
       final String refText = ((PsiClass)element).getQualifiedName();
@@ -479,8 +511,9 @@ public final class JavaDocUtil {
     if (!StringUtil.endsWithChar(memberText, ')')) return memberText;
     String parms = memberText.substring(parenthIndex + 1, memberText.length() - 1);
     StringBuilder buffer = new StringBuilder();
-    boolean spaceBeforeComma = JavaFileCodeStyleFacade.forContext(context.getContainingFile()).isSpaceBeforeComma();
-    boolean spaceAfterComma = JavaFileCodeStyleFacade.forContext(context.getContainingFile()).isSpaceAfterComma();
+    JavaFileCodeStyleFacade facade = JavaFileCodeStyleFacade.forContext(getContainingFile(context));
+    boolean spaceBeforeComma = facade.isSpaceBeforeComma();
+    boolean spaceAfterComma = facade.isSpaceAfterComma();
     StringTokenizer tokenizer = new StringTokenizer(parms, ",");
     while (tokenizer.hasMoreTokens()) {
       String param = tokenizer.nextToken().trim();
@@ -542,6 +575,18 @@ public final class JavaDocUtil {
       return false;
     }
     return true;
+  }
+
+  /// Variant of [PsiElement#getContainingFile()] that returns a `package-info.java` file when a [PsiPackage] is passed
+  private static @Nullable PsiFile getContainingFile(@NotNull PsiElement context) {
+    if (context instanceof PsiPackage) {
+      PsiElement newContext = findPackageDocumentation((PsiPackage)context);
+      if (newContext != null) {
+        return newContext.getContainingFile();
+      }
+      return null;
+    }
+    return context.getContainingFile();
   }
 
   /**
@@ -612,5 +657,35 @@ public final class JavaDocUtil {
     }
 
     return false;
+  }
+
+  public static @Nullable PsiElement findPackageDocumentation(PsiPackage psiPackage) {
+    GlobalSearchScope scope = GlobalSearchScope.everythingScope(psiPackage.getProject());
+    for (PsiFile packageInfoFile : psiPackage.getPackageInfoFiles(scope)) {
+      ASTNode node = packageInfoFile.getNode();
+      if (node != null) {
+        ASTNode docCommentNode = findPackageDocCommentNode(node);
+        if (docCommentNode != null) {
+          return docCommentNode.getPsi();
+        }
+      }
+    }
+    for (PsiDirectory directory : psiPackage.getDirectories(scope)) {
+      PsiFile packageHtmlFile = directory.findFile("package.html");
+      if (packageHtmlFile != null) {
+        return packageHtmlFile;
+      }
+    }
+    return null;
+  }
+
+  /// Finds doc comment immediately preceding package statement
+  private static @Nullable ASTNode findPackageDocCommentNode(@NotNull ASTNode fileNode) {
+    ASTNode node = fileNode.findChildByType(JavaElementType.PACKAGE_STATEMENT);
+    if (node == null) node = fileNode.getLastChildNode();
+    while (node != null && !JavaDocElementType.DOC_COMMENT_TOKENS.contains(node.getElementType())) {
+      node = node.getTreePrev();
+    }
+    return node;
   }
 }

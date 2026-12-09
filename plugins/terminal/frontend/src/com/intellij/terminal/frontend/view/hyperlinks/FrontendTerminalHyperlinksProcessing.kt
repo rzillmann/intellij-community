@@ -21,6 +21,7 @@ import com.intellij.util.AwaitCancellationAndInvoke
 import com.intellij.util.asDisposable
 import com.intellij.util.awaitCancellationAndInvoke
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import fleet.rpc.client.RpcClientDisconnectedException
 import fleet.rpc.client.durable
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -81,16 +82,17 @@ fun installHyperlinksProcessing(
   val lastFinishedTaskStamp = MutableStateFlow(0L)
   // The number of processed hover states, see installInvisibleHyperlinksOnHover().
   val processedHovers = MutableStateFlow(0L)
+  val fileHyperlinkIds = FrontendFileHyperlinkIds()
 
   val sessionDeferred = coroutineScope.async(CoroutineName("createHyperlinksSession")) {
     createHyperlinksSession(project, eelDescriptor, coroutineScope.childScope("FrontendTerminalHyperlinksSession"))
   }
 
   coroutineScope.launch(CoroutineName("processHyperlinks")) {
-    processHyperlinks(outputModel, sessionModel, sessionDeferred, decorationApplier, lastFinishedTaskStamp, processedHovers)
+    processHyperlinks(outputModel, sessionModel, sessionDeferred, decorationApplier, lastFinishedTaskStamp, processedHovers, fileHyperlinkIds)
   }
 
-  return FrontendTerminalHyperlinkFacade(sessionDeferred, decorationApplier, lastFinishedTaskStamp, processedHovers)
+  return FrontendTerminalHyperlinkFacade(sessionDeferred, decorationApplier, lastFinishedTaskStamp, processedHovers, fileHyperlinkIds)
 }
 
 private suspend fun processHyperlinks(
@@ -100,6 +102,7 @@ private suspend fun processHyperlinks(
   applier: EditorTextDecorationApplier,
   lastFinishedTaskStamp: MutableStateFlow<Long>,
   processedHovers: MutableStateFlow<Long>,
+  fileHyperlinkIds: FrontendFileHyperlinkIds,
 ) = coroutineScope {
   val scope = this
   val session = sessionDeferred.await()
@@ -115,7 +118,7 @@ private suspend fun processHyperlinks(
     }
   }
 
-  installInvisibleHyperlinksOnHover(outputModel, applier, session, onLinkClicked, processedHovers, scope)
+  installInvisibleHyperlinksOnHover(outputModel, applier, session, onLinkClicked, processedHovers, fileHyperlinkIds, scope)
 
   val outputModelChangesTracker = TerminalOutputModelChangesTracker(outputModel, parentDisposable = this.asDisposable())
 
@@ -133,6 +136,7 @@ private suspend fun processHyperlinks(
       inputEventsSink = session.inputEventsSink,
       lastFinishedTaskStamp = lastFinishedTaskStamp,
       onLinkClicked = onLinkClicked,
+      fileHyperlinkIds = fileHyperlinkIds,
     )
   }
 }
@@ -148,8 +152,11 @@ private suspend fun createHyperlinksSession(
     TerminalHyperlinksRemoteApi.getInstance().createNewSession(request)
   }
   coroutineScope.awaitCancellationAndInvoke(Dispatchers.Default) {
-    durable {
+    try {
       TerminalHyperlinksRemoteApi.getInstance().closeSession(project.projectId(), sessionId)
+    }
+    catch (_: RpcClientDisconnectedException) {
+      // The backend connection is already gone, so there is no remote session to close.
     }
   }
 
@@ -189,7 +196,7 @@ private suspend fun trackOutputModelChanges(
   launch {
     var currentDirectory: String? = initialDirectory
     sessionModel.terminalState.collect { state ->
-      val newDirectory = state.currentDirectory ?: return@collect
+      val newDirectory = state.currentDirectory
       if (newDirectory != currentDirectory) {
         currentDirectory = newDirectory
         sink.send(TerminalHyperlinksInputEvent.WorkingDirectoryChanged(newDirectory))
@@ -219,7 +226,7 @@ private suspend fun trackOutputModelChanges(
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun getContentUpdate(
   outputModel: TerminalOutputModel,
   tracker: TerminalOutputModelChangesTracker,
@@ -251,6 +258,7 @@ private suspend fun processHyperlinkResults(
   inputEventsSink: SendChannel<TerminalHyperlinksInputEvent>,
   lastFinishedTaskStamp: MutableStateFlow<Long>,
   onLinkClicked: (TerminalHyperlinkId, EditorMouseEvent) -> Unit,
+  fileHyperlinkIds: FrontendFileHyperlinkIds,
 ) {
   val hyperlinksModel = TerminalHyperlinksModel(debugName = debugName)
 
@@ -264,7 +272,8 @@ private suspend fun processHyperlinkResults(
         inputEventsSink = inputEventsSink,
         event = event,
         lastFinishedTaskStamp = lastFinishedTaskStamp,
-        onLinkClicked = onLinkClicked
+        onLinkClicked = onLinkClicked,
+        fileHyperlinkIds = fileHyperlinkIds,
       )
     }
     catch (e: CancellationException) {
@@ -285,6 +294,7 @@ private suspend fun processHyperlinksOutputEvent(
   event: TerminalHyperlinksOutputEvent,
   lastFinishedTaskStamp: MutableStateFlow<Long>,
   onLinkClicked: (TerminalHyperlinkId, EditorMouseEvent) -> Unit,
+  fileHyperlinkIds: FrontendFileHyperlinkIds,
 ) {
   when (event) {
     is TerminalHyperlinksOutputEvent.HyperlinksUpdated -> {
@@ -298,7 +308,8 @@ private suspend fun processHyperlinksOutputEvent(
         applier = applier,
         outputModelChangesTracker = outputModelChangesTracker,
         event = event,
-        onLinkClicked = onLinkClicked
+        onLinkClicked = onLinkClicked,
+        fileHyperlinkIds = fileHyperlinkIds,
       )
     }
     is TerminalHyperlinksOutputEvent.TaskFinished -> {
@@ -330,6 +341,7 @@ private fun processHyperlinksUpdatedEvent(
   outputModelChangesTracker: TerminalOutputModelChangesTracker,
   event: TerminalHyperlinksOutputEvent.HyperlinksUpdated,
   onLinkClicked: (TerminalHyperlinkId, EditorMouseEvent) -> Unit,
+  fileHyperlinkIds: FrontendFileHyperlinkIds,
 ) {
   val modelStartOffset = outputModel.startOffset.toAbsolute()
   val modelEndOffset = outputModel.endOffset.toAbsolute()
@@ -368,6 +380,7 @@ private fun processHyperlinksUpdatedEvent(
     trimUntilOffset = modelStartOffset,
   )
   applier.removeDecorations(removed.map { it.toPlatformId() })
+  fileHyperlinkIds.remove(removed)
 
   val osc8Hyperlinks = outputModel.getOsc8Hyperlinks()
   val newLinks = event.hyperlinks
@@ -387,6 +400,7 @@ private fun processHyperlinksUpdatedEvent(
     hyperlinks.add(link)
   }
   hyperlinksModel.addHyperlinks(hyperlinks)
+  fileHyperlinkIds.add(hyperlinks)
   applier.addDecorations(decorations)
 }
 

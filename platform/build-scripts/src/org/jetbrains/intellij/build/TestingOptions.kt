@@ -3,7 +3,7 @@ package org.jetbrains.intellij.build
 
 import com.intellij.TestCaseLoader
 import com.intellij.util.text.nullize
-import org.jetbrains.intellij.build.impl.JUnitRunConfigurationProperties
+import org.jetbrains.intellij.build.impl.TestSearchScope
 
 private val OLD_PLATFORM_PREFIX = System.getProperty("idea.platform.prefix")
 
@@ -15,11 +15,19 @@ private val OLD_PLATFORM_PREFIX = System.getProperty("idea.platform.prefix")
  */
 open class TestingOptions {
   companion object {
-    const val ALL_EXCLUDE_DEFINED_GROUP: String = "ALL_EXCLUDE_DEFINED"
     const val PERFORMANCE_TESTS_ONLY_FLAG: String = "idea.performance.tests"
     const val TEST_JRE_PROPERTY: String = "intellij.build.test.jre"
     const val REDIRECT_STDOUT_TO_FILE: String = "intellij.build.test.redirectStdoutToFile"
     const val USE_ARCHIVED_COMPILED_CLASSES: String = "intellij.build.test.use.compiled.classes.archives"
+
+    /**
+     * The system property that marks a test JVM that the build scripts start, for example from `tests.cmd`.
+     *
+     * The value is `true`. The JVM has the outputs of every module, so the IDE Starter build server keeps the legacy
+     * engine there. A nested `bazel build` can also delete the temporary directory, which holds the config, the system
+     * and the log directories of the test.
+     */
+    const val TEST_JVM_OF_BUILD_SCRIPTS_PROPERTY: String = "intellij.build.test.jvm.of.build.scripts"
   }
 
   /**
@@ -56,12 +64,6 @@ open class TestingOptions {
    * If specified, [testGroups] and [testPatterns] will be ignored.
    */
   var testSimplePatterns: String? = System.getProperty("intellij.build.test.simple.patterns").nullize(nullizeSpaces = true)
-
-  /**
-   * Semicolon-separated names of JUnit run configurations in the project that need to be executed. If this option is specified,
-   * [testGroups], [testPatterns] and [mainModule] will be ignored.
-   */
-  var testConfigurations: String? = System.getProperty("intellij.build.test.configurations").nullize(nullizeSpaces = true)
 
   /**
    * Specifies components from which product will be used to run tests, by default, IDEA Ultimate will be used.
@@ -101,7 +103,7 @@ open class TestingOptions {
   var mainModule: String? = System.getProperty("intellij.build.test.main.module").nullize(nullizeSpaces = true)
 
   /**
-   * Abort tests execution if [mainModule] does not match the module specified in the Run Configuration from [testConfigurations].
+   * Abort tests execution if [mainModule] is not specified.
    */
   var validateMainModule: Boolean = System.getProperty("intellij.build.test.main.module.validate")?.toBooleanStrict() ?: false
 
@@ -127,7 +129,7 @@ open class TestingOptions {
    * Specifies a list of semicolon-separated modules names which are used together with their transitive dependencies
    * to determine source and output paths for a Coverage report.
    *
-   * If it isn't specified, then either [testConfigurations] or [mainModule] are used.
+   * If it isn't specified, then [mainModule] is used.
    *
    * Required if [enableCoverage] is set to `true`.
    */
@@ -213,7 +215,7 @@ open class TestingOptions {
    * - `moduleWithDependencies`
    * By default, tests are searched across module dependencies.
    */
-  var searchScope: String = System.getProperty("intellij.build.test.search.scope", JUnitRunConfigurationProperties.TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized)
+  var searchScope: String = System.getProperty("intellij.build.test.search.scope", TestSearchScope.MODULE_WITH_DEPENDENCIES.serialized)
 
   /**
    * If `true` then a test process's stdout is redirected to a file,
@@ -222,4 +224,10 @@ open class TestingOptions {
    * This may be required as a workaround for the blocked TeamCity agent stdout.
    */
   val redirectStdOutToFile: Boolean = getBooleanProperty(REDIRECT_STDOUT_TO_FILE, false)
+
+  /**
+   * If `true`, the class path of each test process goes to the build log.
+   * Otherwise, on TeamCity it goes to a build artifact, and the build log names the artifact.
+   */
+  val printTestClasspath: Boolean = getBooleanProperty("intellij.build.test.print.classpath", false)
 }

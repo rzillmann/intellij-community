@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.awt.Color
+import java.awt.GraphicsEnvironment
 import java.awt.dnd.DnDConstants
 import java.awt.dnd.DropTarget
 import java.awt.dnd.DropTargetAdapter
@@ -113,10 +114,15 @@ class NioFileSystemTree(
       }
 
       override fun treeCollapsed(event: TreeExpansionEvent) {
+        val nioPath = getNioPath(event.path) ?: return
+        fileTreeModel.cancelLoading(nioPath)
       }
     })
 
-    installDropTarget()
+    // AWT cannot create a drop target in a headless environment.
+    if (!GraphicsEnvironment.isHeadless()) {
+      installDropTarget()
+    }
     installDragSource()
   }
 
@@ -442,8 +448,8 @@ class NioFileSystemTree(
   fun getNewFileParent(): Path? {
     val selected = getSelectedFile()
     if (selected != null) return selected
-    val descriptorRoot = descriptor.roots.takeIf({it.size == 1})?.first()
-    return descriptorRoot?.toNioPath()
+    val descriptorRoot = NioFileChooserUtil.getNioRoots(descriptor).takeIf({it.size == 1})?.first()
+    return descriptorRoot
   }
 
   fun <T> getData(key: DataKey<T>): T? = descriptor.getUserData(key)
@@ -468,11 +474,9 @@ class NioFileSystemTree(
   }
 
   fun isUnderRoots(file: VirtualFile): Boolean {
-    val roots = descriptor.roots
-    if (roots.isEmpty()) return true
+    if (descriptor.roots.isEmpty() && descriptor.pathRoots.isEmpty()) return true
     val filePath = toNioPathSafe(file) ?: return false
-    for (root in roots) {
-      val rootPath = toNioPathSafe(root) ?: continue
+    for (rootPath in NioFileChooserUtil.getNioRoots(descriptor)) {
       if (filePath.startsWith(rootPath)) return true
     }
     return false

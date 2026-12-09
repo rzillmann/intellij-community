@@ -1,9 +1,9 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.editor.state
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import javax.swing.border.Border
 import javax.swing.border.EmptyBorder
@@ -51,7 +51,9 @@ class TransferablePropertiesTest {
       var mutableListInt1 by property(mutableListOf(1, 2, 3))
       var mutableListIntNullable1 by property(mutableListOf(1, 2, 3, null as Int?))
       var mutableListIntNullable2: List<Int?> by property(mutableListOf(1, 2, 3, null))
-    }.init()
+    }.apply {
+      refreshAll()
+    }
 
     for (property in state.__getProperties()) {
       try {
@@ -74,7 +76,7 @@ class TransferablePropertiesTest {
     }
 
     for (property in state.__getProperties()) {
-      assertFalse("property.name=${property.name}, property.value=${property.getValue(state)}", property is TransferableProperty<*>)
+      assertFalse(property is TransferableProperty<*>, "property.name=${property.name}, property.value=${property.getValue(state)}")
     }
   }
 
@@ -89,7 +91,9 @@ class TransferablePropertiesTest {
   fun testModifyingProperties() {
     val state = object : ObservableState() {
       var prop1: String? by property("initial", SyncDefaultValueCalculator { "default calculated" })
-    }.init()
+    }.apply {
+      refreshAll()
+    }
 
     assertEquals("default calculated", state.prop1)
 

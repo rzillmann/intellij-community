@@ -2,6 +2,14 @@
 package com.jetbrains.python.sdk.targetsFacade
 
 import com.google.gson.Gson
+import com.intellij.python.sdk.backend.writePathMappings
+import com.intellij.python.sdk.backend.pathMappings
+import com.intellij.openapi.progress.runBlockingMaybeCancellable
+import com.intellij.openapi.util.io.FileUtil
+import com.intellij.python.sdk.backend.targetEnvironmentRequestOrNull
+import com.intellij.python.sdk.backend.remoteSourcesLocalPath
+import com.intellij.python.sdk.backend.PythonInterpreterDetails
+import com.intellij.python.sdk.backend.TargetPythonInterpreter
 import com.google.gson.annotations.SerializedName
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.target.TargetEnvironment
@@ -11,13 +19,8 @@ import com.intellij.execution.target.TargetProgressIndicatorAdapter
 import com.intellij.execution.target.value.getRelativeTargetPath
 import com.intellij.execution.target.value.getTargetDownloadPath
 import com.intellij.execution.target.value.getTargetUploadPath
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.fileLogger
 import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.modules
-import com.intellij.openapi.project.rootManager
-import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.python.community.execService.impl.processLaunchers.uploadMeasureTime
 import com.intellij.util.PathMappingSettings
@@ -26,18 +29,18 @@ import com.intellij.util.concurrency.annotations.RequiresBackgroundThread
 import com.intellij.util.io.ZipUtil
 import com.intellij.util.io.deleteWithParentsIfEmpty
 import com.jetbrains.python.PythonHelper
+import com.jetbrains.python.project.contentRoots
+import com.jetbrains.python.project.pyProjects
 import com.jetbrains.python.run.PythonInterpreterTargetEnvironmentFactory
 import com.jetbrains.python.run.buildTargetedCommandLine
 import com.jetbrains.python.run.ensureProjectSdkAndModuleDirsAreOnTarget
 import com.jetbrains.python.run.execute
 import com.jetbrains.python.run.prepareHelperScriptExecution
 import com.jetbrains.python.run.target.HelpersAwareTargetEnvironmentRequest
-import com.jetbrains.python.sdk.remoteSourcesLocalPath
 import com.jetbrains.python.target.PyTargetAwareAdditionalData
-import com.jetbrains.python.target.PyTargetAwareAdditionalData.Companion.pathsAddedByUser
-import com.jetbrains.python.target.PyTargetAwareAdditionalData.Companion.pathsRemovedByUser
 import com.jetbrains.python.target.targetWithVfs.TargetWithMappedLocalVfs
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.div
@@ -45,12 +48,9 @@ import kotlin.io.path.setPosixFilePermissions
 
 // Remote target
 internal class PyTargetsIntrospectionFacadeRemote private constructor(
-  sdk: Sdk,
-  private var data: PyTargetAwareAdditionalData,
-  project: Project,
+  private val targetInterpreter: TargetPythonInterpreter,
   private val pyRequest: HelpersAwareTargetEnvironmentRequest,
-  private val configuration: TargetEnvironmentConfiguration,
-) : PyTargetsIntrospectionFacade(sdk, project) {
+) : PyTargetsIntrospectionFacade(targetInterpreter) {
   companion object {
 
     private const val STATE_FILE = ".state.json"
@@ -60,21 +60,40 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
     /**
      * @return `null` if the plugin for the target is not loaded
      */
-    fun create(sdk: Sdk, data: PyTargetAwareAdditionalData, project: Project): PyTargetsIntrospectionFacadeRemote? {
-      val request = PythonInterpreterTargetEnvironmentFactory.findPythonTargetInterpreter(data, project) ?: return null
-      val configuration = data.targetEnvironmentConfiguration ?: return null
-      return PyTargetsIntrospectionFacadeRemote(sdk, data, project, request, configuration)
+    fun create(interpreter: TargetPythonInterpreter): PyTargetsIntrospectionFacadeRemote? {
+      val request = interpreter.targetEnvironmentRequestOrNull() ?: return null
+      return PyTargetsIntrospectionFacadeRemote(interpreter, request)
     }
   }
 
   private val targetEnvRequest: TargetEnvironmentRequest
     get() = pyRequest.targetEnvironmentRequest
 
+  private val configuration: TargetEnvironmentConfiguration
+    get() = targetInterpreter.targetConfiguration
+
+  /** The current path mappings of the target, empty when none is stored. */
+  private val currentMappings: PathMappingSettings
+    get() = interpreter.pathMappings ?: PathMappingSettings()
+
+  /**
+   * The mappings of the paths that the user added to the interpreter or excluded from it. A sync keeps them, so the
+   * user paths stay mapped.
+   */
+  private fun userPathMappings(): List<PathMappingSettings.PathMapping> {
+    val facts = PythonInterpreterDetails.getInstance(project).facts(interpreter)
+    val current = currentMappings
+    return (facts.addedPaths + facts.excludedPaths).map { localPath ->
+      PathMappingSettings.PathMapping(localPath.toString(), current.convertToRemote(FileUtil.toSystemIndependentName(localPath.toString())))
+    }
+  }
+
 
   @Throws(ExecutionException::class)
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun refreshSources(indicator: ProgressIndicator) {
-    val localRemoteSourcesRoot = Files.createDirectories(sdk.remoteSourcesLocalPath)
+    val remoteSourcesPath = targetInterpreter.remoteSourcesLocalPath ?: error("No target data for $interpreter")
+    val localRemoteSourcesRoot = Files.createDirectories(remoteSourcesPath)
 
     val localUploadDir = Files.createTempDirectory("remote_sync")
     if (Files.getFileStore(localUploadDir).supportsFileAttributeView("posix")) {
@@ -103,16 +122,26 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
 
     val targetWithVfs = PythonInterpreterTargetEnvironmentFactory.getTargetWithMappedLocalVfs(configuration)
     if (targetWithVfs != null) {
-      // If sdk is target that supports local VFS, there is no reason to copy editable packages to remote_sources
+      // If the target supports local VFS, there is no reason to copy editable packages to remote_sources
       // since their paths should be available locally (to be edited)
       // Such packages are in user content roots, so we report them to remote_sync script
-      val moduleRoots = project.modules.flatMap { it.rootManager.contentRoots.asList() }.mapNotNull {
+      val moduleRoots = project.pyProjects.flatMap { it.contentRoots }.mapNotNull {
         targetWithVfs.getTargetPathFromVfs(it)
       }
       if (moduleRoots.isNotEmpty()) {
         execution.addParameter("--project-roots")
         for (root in moduleRoots) {
           execution.addParameter(root)
+        }
+      }
+    }
+    else {
+      // An editable package in the project is not copied to remote_sources: the project upload volume maps it
+      val projectRoots = projectUploadRoots()
+      if (projectRoots.isNotEmpty()) {
+        execution.addParameter("--project-roots")
+        for (root in projectRoots) {
+          execution.addParameter(root.getTargetUploadPath())
         }
       }
     }
@@ -124,7 +153,7 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
       // XXX Make it automatic
       environment.uploadVolumes.values.forEach { it.uploadMeasureTime(".", targetIndicator, "sourceRefresher") }
 
-      val cmd = execution.buildTargetedCommandLine(environment, sdk, emptyList())
+      val cmd = execution.buildTargetedCommandLine(environment, interpreter, emptyList())
       cmd.execute(environment, indicator)
 
       // XXX Make it automatic
@@ -153,9 +182,7 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
 
     // Preserve mappings for paths added by user and explicitly excluded by user
     // We may lose these mappings otherwise
-    (data.pathsAddedByUser + data.pathsRemovedByUser).forEach { (localPath, remotePath) ->
-      pathMappings.add(PathMappingSettings.PathMapping(localPath.toString(), remotePath))
-    }
+    userPathMappings().forEach(pathMappings::add)
     for (root in stateFile.roots) {
       val remoteRootPath = root.path
       val localRootName = remoteRootPath.hashCode().toString()
@@ -189,6 +216,21 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
     pathMappings.pathMappings.mapNotNull { fs.findFileByPath(it.localRoot) }.forEach { it.refresh(false, true) }
   }
 
+  /**
+   * The upload volumes of [targetEnvRequest] that hold the project base directory or a content root of a module.
+   */
+  private fun projectUploadRoots(): List<TargetEnvironment.UploadRoot> {
+    val projectPaths = buildList {
+      project.basePath?.let { add(Path.of(it)) }
+      for (pyProject in project.pyProjects) {
+        for (contentRoot in pyProject.contentRoots) {
+          contentRoot.fileSystem.getNioPath(contentRoot)?.let { add(it) }
+        }
+      }
+    }
+    return targetEnvRequest.uploadVolumes.filter { volume -> projectPaths.any { it.startsWith(volume.localRootPath) } }
+  }
+
   override val isLocalTarget: Boolean = false
 
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
@@ -212,9 +254,7 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
     val pathMappings = PathMappingSettings()
 
     // Preserve mappings for paths added/excluded by user
-    (data.pathsAddedByUser + data.pathsRemovedByUser).forEach { (localPath, remotePath) ->
-      pathMappings.add(PathMappingSettings.PathMapping(localPath.toString(), remotePath))
-    }
+    userPathMappings().forEach(pathMappings::add)
 
     for (remotePath in remotePaths) {
       val localPath = targetWithVfs.getLocalPath(remotePath) ?: continue
@@ -229,17 +269,8 @@ internal class PyTargetsIntrospectionFacadeRemote private constructor(
 
   @RequiresBackgroundThread(generateAssertion = false /* IJPL-115548 */)
   private fun commitMappings(pathMappings: PathMappingSettings) {
-    if (data.pathMappings == pathMappings) return // Do not commit the same paths twice
-    sdk.sdkModificator.apply {
-      // We are sure that modificator of this SDK is target, this sdk is for targets only
-      (sdkAdditionalData as PyTargetAwareAdditionalData).setPathMappings(pathMappings)
-      ApplicationManager.getApplication().let {
-        it.invokeAndWait {
-          it.runWriteAction { commitChanges() }
-        }
-      }
-    }
-    data = sdk.sdkAdditionalData as PyTargetAwareAdditionalData
+    if (currentMappings == pathMappings) return // Do not commit the same paths twice
+    runBlockingMaybeCancellable { interpreter.writePathMappings(pathMappings) }
   }
 }
 

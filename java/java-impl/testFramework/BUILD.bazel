@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.java.impl.testFramework` start
@@ -23,30 +24,11 @@ jvm_library(
         "//platform/testFramework/common",
     ],
 )
-
-jvm_library(
-    name = "testFramework_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.impl.testFramework",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":testFramework",
-        "//java/java-impl:impl_test_lib",
-        "//platform/testFramework/common:common_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.impl.testFramework` end
 
 ### auto-generated section `iml intellij.java.impl.testFramework` start
-exports_files(
-    [
-        "intellij.java.impl.testFramework.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.impl.testFramework",
+    target = "testFramework",
 )
 ### auto-generated section `iml intellij.java.impl.testFramework` end

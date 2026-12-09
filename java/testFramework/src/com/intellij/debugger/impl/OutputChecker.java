@@ -18,7 +18,6 @@ import com.intellij.openapi.util.io.NioFiles;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.util.text.StringUtilRt;
 import com.intellij.platform.testFramework.core.FileComparisonFailedError;
-import com.intellij.project.IntelliJProjectConfiguration;
 import com.intellij.util.PathUtil;
 import com.intellij.util.UriUtil;
 import com.intellij.util.containers.ContainerUtil;
@@ -226,8 +225,7 @@ public class OutputChecker {
         result = replacePath(result, DebuggerUtilsImpl.getIdeaRtPath(), "!RT_JAR!");
       }
 
-      var junit4JarPaths = StringUtil.join(IntelliJProjectConfiguration.getModuleLibrary("intellij.libraries.junit4", "JUnit4").getClassesPaths(), java.io.File.pathSeparator);
-      result = replacePath(result, junit4JarPaths, "!JUNIT4_JARS!");
+      result = replacePath(result, PathUtil.getJarPathForClass(org.junit.Test.class), "!JUNIT4_JARS!");
 
       @SuppressWarnings("removal") var homeDirectory = JavaAwareProjectJdkTableImpl.getInstanceEx().getInternalJdk().getHomeDirectory();
       assertNotNull(homeDirectory);
@@ -265,6 +263,7 @@ public class OutputChecker {
       // Since Java 18, these options are added automatically to avoid garbled text in the console
       // See JdkCommandLineSetup::appendEncoding and IDEA-291006
       result = result.replace("-Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 ", "");
+      result = result.replace("-Dstdin.encoding=UTF-8 ", "");
       result = result.replace("-Dkotlinx.coroutines.debug.enable.creation.stack.trace=false ", "");
       result = result.replace("-Ddebugger.agent.enable.coroutines=true ", "");
       result = result.replace("-Dkotlinx.coroutines.debug.enable.flows.stack.trace=true ", "");

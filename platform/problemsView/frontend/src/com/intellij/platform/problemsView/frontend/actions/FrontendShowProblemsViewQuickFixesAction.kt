@@ -13,6 +13,7 @@ import com.intellij.codeInsight.intention.IntentionSource
 import com.intellij.codeInsight.intention.impl.CachedIntentions
 import com.intellij.codeInsight.intention.impl.IntentionActionWithTextCaching
 import com.intellij.codeInsight.intention.impl.IntentionListStep
+import com.intellij.codeInsight.quickfix.LazyQuickFixUpdater
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -22,6 +23,7 @@ import com.intellij.openapi.actionSystem.remoting.ActionRemoteBehaviorSpecificat
 import com.intellij.openapi.application.ApplicationManager.getApplication
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.readAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
@@ -72,10 +74,17 @@ internal class FrontendShowProblemsViewQuickFixesAction : AnAction(), ActionRemo
   private suspend fun getQuickFixes(problem: HighlightingProblem, project: Project): List<HighlightInfo.IntentionActionDescriptor> {
     if (IdeProductMode.isMonolith) {
       val info = problem.info ?: return emptyList()
-      return buildList {
-        info.findRegisteredQuickFix { action, _ ->
-          add(action)
-          null
+      // The action coroutine scope runs on Dispatchers.Default, so it is fine to block here.
+      // The wait runs inside the read action, so a pending write restarts it instead of waiting for it.
+      return readAction {
+        if (info.hasLazyQuickFixes()) {
+          LazyQuickFixUpdater.getInstance(project).waitQuickFixesSynchronously(info, project, problem.highlighter.document)
+        }
+        buildList {
+          info.findRegisteredQuickFix { action, _ ->
+            add(action)
+            null
+          }
         }
       }
     }

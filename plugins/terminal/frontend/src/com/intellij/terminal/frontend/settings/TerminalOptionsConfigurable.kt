@@ -8,6 +8,7 @@ import com.intellij.execution.configuration.EnvironmentVariablesTextFieldWithBro
 import com.intellij.ide.DataManager
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.setToolTipText
+import com.intellij.ide.ui.search.nonSearchableGroupTitle
 import com.intellij.idea.AppMode
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.KeyboardShortcut
@@ -22,7 +23,6 @@ import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.openapi.options.BoundCompositeSearchableConfigurable
 import com.intellij.openapi.options.UnnamedConfigurable
-import com.intellij.openapi.options.colors.pages.ANSIColoredConsoleColorsPage
 import com.intellij.openapi.options.ex.Settings
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.BrowseFolderDescriptor.Companion.withFileToTextConvertor
@@ -47,7 +47,9 @@ import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.ide.productMode.IdeProductMode
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.terminal.ANSIColoredConsoleColorsPage
 import com.intellij.terminal.TerminalUiSettingsManager
+import com.intellij.terminal.frontend.action.TerminalInsertInlineCompletionAction
 import com.intellij.terminal.frontend.toolwindow.impl.migration.askForFeedbackIfSwitchedBackToClassicTerminal
 import com.intellij.terminal.updateActionShortcut
 import com.intellij.ui.DocumentAdapter
@@ -59,7 +61,6 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.components.installFileCompletionAndBrowseDialog
 import com.intellij.ui.dsl.builder.AlignX
-import com.intellij.ui.dsl.builder.BottomGap
 import com.intellij.ui.dsl.builder.Cell
 import com.intellij.ui.dsl.builder.MutableProperty
 import com.intellij.ui.dsl.builder.Panel
@@ -190,7 +191,11 @@ internal class TerminalOptionsConfigurable(private val project: Project) : Bound
         val inlineCompletionSettingsProvider = TerminalCloudCompletionSettingsProvider.getProvider()
         val inlineCompletionAvailable = inlineCompletionSettingsProvider?.isAvailable() == true
         val commandCompletionAvailable = TerminalCommandCompletion.isEnabled(project)
-        group(message("terminal.command.completion")) {
+        val completionSettingsVisible = terminalEngineComboBox.selectedValueIs(TerminalEngine.REWORKED)
+          .and(shellPathField.shellWithIntegrationSelected(project))
+          .and(ComponentPredicate.fromValue(AppMode.isMonolith()))
+
+        group(message("terminal.command.completion.popup")) {
           rowsRange {
             lateinit var completionEnabledCheckBox: JBCheckBox
 
@@ -226,16 +231,28 @@ internal class TerminalOptionsConfigurable(private val project: Project) : Bound
                 actionId = "Terminal.CommandCompletion.InsertSuggestion"
               )
             }
-          }.visible(commandCompletionAvailable)
+          }
 
+        }.visibleIf(completionSettingsVisible.and(ComponentPredicate.fromValue(commandCompletionAvailable)))
+
+        group(message("terminal.inline.completion")) {
           if (inlineCompletionAvailable) {
             inlineCompletionSettingsProvider.addSettingsRow(this, project)
           }
-        }.bottomGap(BottomGap.NONE)
-          .visibleIf(terminalEngineComboBox.selectedValueIs(TerminalEngine.REWORKED)
-                       .and(shellPathField.shellWithIntegrationSelected(project))
-                       .and(ComponentPredicate.fromValue(AppMode.isMonolith()))
-                       .and(ComponentPredicate.fromValue(commandCompletionAvailable || inlineCompletionAvailable)))
+
+          row {
+            actionShortcutCombobox(
+              labelText = message("terminal.inline.completion.shortcut.insert"),
+              presets = listOf(
+                RIGHT_ARROW_SHORTCUT_PRESET,
+                TAB_SHORTCUT_PRESET,
+                ENTER_SHORTCUT_PRESET,
+                SHIFT_RIGHT_ARROW_SHORTCUT_PRESET,
+              ),
+              actionId = TerminalInsertInlineCompletionAction.ACTION_ID
+            )
+          }
+        }.visibleIf(completionSettingsVisible.and(ComponentPredicate.fromValue(inlineCompletionAvailable)))
 
         indent {
           buttonsGroup(title = message("settings.prompt.style")) {
@@ -261,7 +278,7 @@ internal class TerminalOptionsConfigurable(private val project: Project) : Bound
 
       }.visibleIf(newUiPredicate())
 
-      group(message("settings.terminal.project.settings")) {
+      group(nonSearchableGroupTitle(message("settings.terminal.project.settings"))) {
         workingDirectoryField(project)
 
         row(message("settings.environment.variables")) {
@@ -275,7 +292,7 @@ internal class TerminalOptionsConfigurable(private val project: Project) : Bound
         }
       }
 
-      group(message("settings.terminal.font.settings")) {
+      group(nonSearchableGroupTitle(message("settings.terminal.font.settings"))) {
         var fontSettings = TerminalFontSettingsService.getInstance().getSettings()
         row(message("settings.font.name")) {
           cell(fontComboBox())
@@ -346,7 +363,7 @@ internal class TerminalOptionsConfigurable(private val project: Project) : Bound
         }
       }
 
-      group(message("settings.terminal.application.settings")) {
+      group(nonSearchableGroupTitle(message("settings.terminal.application.settings"))) {
         row(message("settings.shell.path")) {
           cell(shellPathField)
             .setupShellField(project)
@@ -383,6 +400,12 @@ internal class TerminalOptionsConfigurable(private val project: Project) : Bound
         row {
           checkBox(message("settings.show.separators.between.blocks"))
             .bindSelected(blockTerminalOptions::showSeparatorsBetweenBlocks)
+            .visibleIf(terminalEngineComboBox.selectedValueIs(TerminalEngine.REWORKED)
+                         .and(shellPathField.shellWithIntegrationSelected(project)))
+        }
+        row {
+          checkBox(message("settings.move.cursor.on.click"))
+            .bindSelected(optionsProvider::moveCursorOnClick)
             .visibleIf(terminalEngineComboBox.selectedValueIs(TerminalEngine.REWORKED)
                          .and(shellPathField.shellWithIntegrationSelected(project)))
         }
@@ -857,6 +880,16 @@ private fun getActionShortcuts(actionId: String): List<Shortcut> {
   val keymapManager = KeymapManager.getInstance() ?: return emptyList()
   return keymapManager.activeKeymap.getShortcuts(actionId).toList()
 }
+
+private val RIGHT_ARROW_SHORTCUT_PRESET = ShortcutPreset(
+  KeyboardShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), null),
+  "→"
+)
+
+private val SHIFT_RIGHT_ARROW_SHORTCUT_PRESET = ShortcutPreset(
+  KeyboardShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.SHIFT_DOWN_MASK), null),
+  "Shift →"
+)
 
 private val TAB_SHORTCUT_PRESET = ShortcutPreset(
   KeyboardShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), null),

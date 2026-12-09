@@ -2,19 +2,25 @@
 package com.intellij.codeInspection.options;
 
 import com.intellij.codeInspection.LocalInspectionTool;
+import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static com.intellij.codeInspection.options.OptPane.checkbox;
 import static com.intellij.codeInspection.options.OptPane.group;
 import static com.intellij.codeInspection.options.OptPane.number;
 import static com.intellij.codeInspection.options.OptPane.pane;
+import static com.intellij.codeInspection.options.OptPane.radioButton;
+import static com.intellij.codeInspection.options.OptPane.string;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class OptControlTest {
@@ -82,16 +88,104 @@ public class OptControlTest {
     }
   }
 
+  private enum Mode {FIRST, SECOND, THIRD}
+
+  private static class MyRadioInspection extends LocalInspectionTool {
+    public Mode mode = Mode.SECOND;
+    public String name = "";
+    public boolean flag = true;
+
+    @Override
+    public @NotNull OptPane getOptionsPane() {
+      return pane(
+        radioButton("mode", Mode.FIRST, "First"),
+        group("Other",
+              radioButton("mode", Mode.SECOND, "Second", string("name", "Name")),
+              radioButton("mode", Mode.THIRD, "Third")),
+        radioButton("flag", "true", "Yes"),
+        radioButton("flag", "false", "No")
+      );
+    }
+  }
+
+  @Test
+  public void radioButtonReadWrite() {
+    MyRadioInspection inspection = new MyRadioInspection();
+    OptPane pane = inspection.getOptionsPane();
+    List<OptControl> controls = pane.allControls();
+    assertEquals(List.of("mode", "mode", "name", "mode", "flag", "flag"), controls.stream().map(OptControl::bindId).toList());
+    OptRadioButton first = (OptRadioButton)controls.get(0);
+    OptRadioButton second = (OptRadioButton)controls.get(1);
+    assertEquals(List.of(first, second, controls.get(3)), pane.findControls("mode"));
+    assertEquals("FIRST", first.key());
+    assertEquals("SECOND", second.key());
+    assertEquals("name", ((OptString)second.children().getFirst()).bindId());
+    assertEquals(Mode.SECOND, first.getValue(inspection));
+    assertFalse(first.isSelectedFor(first.getValue(inspection)));
+    assertTrue(second.isSelectedFor(second.getValue(inspection)));
+    first.setValue(inspection, Mode.THIRD);
+    assertEquals(Mode.THIRD, inspection.mode);
+    assertTrue(((OptRadioButton)controls.get(3)).isSelectedFor(inspection.mode));
+
+    OptRadioButton yes = (OptRadioButton)controls.get(4);
+    OptRadioButton no = (OptRadioButton)controls.get(5);
+    assertTrue(yes.isSelectedFor(inspection.flag));
+    assertFalse(no.isSelectedFor(inspection.flag));
+    assertFalse(yes.isSelectedFor(null));
+  }
+
+  @Test
+  public void radioButtonPrefix() {
+    //noinspection InjectedReferences
+    OptPane pane = pane(
+      radioButton("mode", Mode.FIRST, "First", checkbox("check", "Check")),
+      radioButton("mode", Mode.SECOND, "Second")
+    ).prefix("adv");
+    assertEquals(List.of("adv.mode", "adv.check", "adv.mode"), ContainerUtil.map(pane.allControls(), OptControl::bindId));
+    List<OptControl> buttons = pane.findControls("adv.mode");
+    assertEquals(2, buttons.size());
+    OptRadioButton first = assertInstanceOf(OptRadioButton.class, buttons.getFirst());
+    assertEquals("FIRST", first.key());
+    assertEquals("First", first.label().label());
+    OptRadioButton second = assertInstanceOf(OptRadioButton.class, buttons.get(1));
+    assertEquals("SECOND", second.key());
+    assertEquals("Second", second.label().label());
+  }
+
+  @Test
+  public void radioButtonDescription() {
+    OptRadioButton radio = radioButton("mode", Mode.FIRST, "First").description("Description");
+    assertEquals("Description", radio.description().toString());
+    assertThrows(IllegalStateException.class, () -> radio.description("Other"));
+  }
+
+  @Test
+  @SuppressWarnings("InjectedReferences")
+  public void radioButtonWrongIdentifiers() {
+    assertThrows(IllegalArgumentException.class, () -> pane(
+      radioButton("mode", Mode.FIRST, "First"),
+      radioButton("mode", Mode.FIRST, "First again")
+    ));
+    assertThrows(IllegalArgumentException.class, () -> pane(
+      radioButton("mode", Mode.FIRST, "First"),
+      checkbox("mode", "Mode")
+    ));
+    assertThrows(IllegalArgumentException.class, () -> pane(
+      checkbox("mode", "Mode"),
+      radioButton("mode", Mode.FIRST, "First")
+    ));
+  }
+
   @Test
   public void readWrite() {
     MyInspection inspection = new MyInspection();
     OptPane pane = inspection.getOptionsPane();
-    assertEquals(2, pane.findControl("x").getValue(inspection));
-    assertEquals(3.0, pane.findControl("d").getValue(inspection));
-    assertEquals(true, pane.findControl("y").getValue(inspection));
-    pane.findControl("x").setValue(inspection, 5);
+    assertEquals(2, pane.findControls("x").getFirst().getValue(inspection));
+    assertEquals(3.0, pane.findControls("d").getFirst().getValue(inspection));
+    assertEquals(true, pane.findControls("y").getFirst().getValue(inspection));
+    pane.findControls("x").getFirst().setValue(inspection, 5);
     assertEquals(5, inspection.x);
-    pane.findControl("d").setValue(inspection, 2.5);
+    pane.findControls("d").getFirst().setValue(inspection, 2.5);
     assertEquals(2.5, inspection.d);
   }
   
@@ -99,8 +193,8 @@ public class OptControlTest {
   public void readWriteCustom() {
     MyCustomOptionsInspection inspection = new MyCustomOptionsInspection();
     OptPane pane = inspection.getOptionsPane();
-    OptControl check1 = pane.findControl("check1");
-    OptControl check2 = pane.findControl("check2");
+    OptControl check1 = pane.findControls("check1").getFirst();
+    OptControl check2 = pane.findControls("check2").getFirst();
     assertEquals(Boolean.FALSE, check1.getValue(inspection));
     check1.setValue(inspection, true);
     assertEquals(Boolean.TRUE, check1.getValue(inspection));
@@ -114,13 +208,13 @@ public class OptControlTest {
   public void readWriteDelegate() {
     MyDelegateOptionInspection inspection = new MyDelegateOptionInspection();
     OptPane pane = inspection.getOptionsPane();
-    pane.findControl("box").setValue(inspection, true);
-    pane.findControl("value").setValue(inspection, 5);
-    pane.findControl("valueDouble").setValue(inspection, 11);
-    assertEquals(11, pane.findControl("valueDouble").getValue(inspection));
-    pane.findControl("adv.c1").setValue(inspection, true);
-    assertEquals(true, pane.findControl("adv.c1").getValue(inspection));
-    pane.findControl("adv.c2").setValue(inspection, false);
+    pane.findControls("box").getFirst().setValue(inspection, true);
+    pane.findControls("value").getFirst().setValue(inspection, 5);
+    pane.findControls("valueDouble").getFirst().setValue(inspection, 11);
+    assertEquals(11, pane.findControls("valueDouble").getFirst().getValue(inspection));
+    pane.findControls("adv.c1").getFirst().setValue(inspection, true);
+    assertEquals(true, pane.findControls("adv.c1").getFirst().getValue(inspection));
+    pane.findControls("adv.c2").getFirst().setValue(inspection, false);
     assertEquals(5, inspection.value);
     assertEquals(22, inspection.valueDouble);
     assertTrue(inspection.box);

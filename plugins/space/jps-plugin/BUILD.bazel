@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.space.java.jps` start
@@ -18,39 +19,19 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/util/base"],
     deps = [
         # do not sort,
         "//platform/util",
         "//jps/jps-builders:build",
-        "//platform/util/base",
-    ],
-)
-
-jvm_library(
-    name = "java-jps_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k11",
-    module_name = "intellij.space.java.jps",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":java-jps",
-        "//platform/util:util_test_lib",
-        "//jps/jps-builders:build_test_lib",
-        "//platform/util/base:base_test_lib",
     ],
 )
 ### auto-generated section `build intellij.space.java.jps` end
 
 ### auto-generated section `iml intellij.space.java.jps` start
-exports_files(
-    [
-        "intellij.space.java.jps.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.space.java.jps",
+    descriptors = ["resources/intellij.space.java.jps.xml"],
+    target = "java-jps",
 )
 ### auto-generated section `iml intellij.space.java.jps` end

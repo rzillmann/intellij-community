@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -56,52 +57,17 @@ jvm_library(
         ":platform_multiplatformSupport_provided",
     ],
 )
-
-jvm_library(
-    name = "i18n_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_i18n",
-    module_name = "intellij.platform.syntax.i18n",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":i18n",
-        "//platform/multiplatformSupport",
-        "//platform/multiplatformSupport:multiplatformSupport_test_lib",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit_test_lib",
-        "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.syntax.i18n` end
 
 ### auto-generated section `iml intellij.platform.syntax.i18n` start
-exports_files(
-    [
-        "intellij.platform.syntax.i18n.iml",
-        "resources/intellij.platform.syntax.i18n.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.syntax.i18n",
+    descriptors = ["resources/intellij.platform.syntax.i18n.xml"],
+    target = "i18n",
 )
 ### auto-generated section `iml intellij.platform.syntax.i18n` end
 
 ### auto-generated section `build intellij.platform.syntax.i18n.tests` start
-jvm_library(
-    name = "i18n-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.syntax.i18n.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "i18n-tests_test_lib",
     testonly = True,
@@ -113,34 +79,22 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/syntax/syntax-i18n:i18n",
-        "//platform/syntax/syntax-i18n:i18n_test_lib",
-    ],
+    associates = ["//platform/syntax/syntax-i18n:i18n"],
     visibility = ["//visibility:public"],
-    runtime_deps = [":i18n-tests"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/multiplatformSupport",
-        "//platform/multiplatformSupport:multiplatformSupport_test_lib",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit",
-        "//libraries/kotlin/test-junit:libraries-kotlin-test-junit_test_lib",
         "//libraries/kotlin/test:libraries-kotlinTest",
-        "//libraries/kotlin/test:libraries-kotlinTest_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
-        "//libraries/jetbrains/annotations",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.syntax.i18n.tests` end
 
 ### auto-generated section `iml intellij.platform.syntax.i18n.tests` start
-exports_files(
-    [
-        "intellij.platform.syntax.i18n.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.syntax.i18n.tests",
+    resources = False,
+    target = "i18n-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.syntax.i18n.tests` end

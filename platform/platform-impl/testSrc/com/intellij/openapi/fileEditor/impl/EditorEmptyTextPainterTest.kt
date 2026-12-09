@@ -5,6 +5,7 @@ package com.intellij.openapi.fileEditor.impl
 
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.impl.OpenProjectTask
+import com.intellij.internal.statistic.FUCollectorTestCase
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.KeyboardGestureAction
@@ -17,14 +18,13 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
+import com.intellij.openapi.fileEditor.history.HistoryEntry
 import com.intellij.openapi.keymap.Keymap
 import com.intellij.openapi.keymap.KeymapManager
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.impl.finishEmptyEditorStartupBeforeProjectView
 import com.intellij.openapi.project.impl.isReadmeLookupOnStartupEnabled
-import com.intellij.openapi.project.impl.presentProjectViewOnStartup
-import com.intellij.openapi.project.impl.shouldRestoreStartupEditorFocus
+import com.intellij.openapi.project.impl.presentEmptyEditorAfterStartupEditors
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesProvider
 import com.intellij.openapi.wm.ex.ProjectFrameCapabilitiesService
@@ -661,6 +661,59 @@ internal class EditorEmptyTextPainterTest {
   }
 
   @Test
+  fun releasingTheStartupHoldWithNoEditorsToRestoreLogsTheEmptyState(@TestDisposable disposable: Disposable) {
+    val splitters = manager.mainSplitters
+    manager.closeAllFiles()
+    maskProjectFrameCapabilities(setOf(ProjectFrameCapability.WELCOME_EXPERIENCE), disposable)
+    splitters.beginStartupEmptyStatePresentationHold()
+    splitters.markNoEditorsToRestore()
+
+    val events = collectEmptyStateEvents(disposable) {
+      splitters.endStartupEmptyStatePresentationHold()
+    }
+
+    assertThat(events).containsExactly(mapOf("empty_state_cause" to "NO_EDITORS_TO_RESTORE", "projectless" to true))
+  }
+
+  @Test
+  fun anEditorOpenedDuringTheStartupHoldWithNoEditorsToRestoreLogsNoEmptyState(@TestDisposable disposable: Disposable) {
+    val splitters = manager.mainSplitters
+    manager.closeAllFiles()
+    splitters.beginStartupEmptyStatePresentationHold()
+    splitters.markNoEditorsToRestore()
+    manager.openFile(LightVirtualFile("empty-state-no-editors-to-restore.txt", "content"), false)
+
+    val events = collectEmptyStateEvents(disposable) {
+      splitters.endStartupEmptyStatePresentationHold()
+    }
+
+    assertThat(events).isEmpty()
+  }
+
+  @Test
+  fun theEmptyStateWithNoEditorsToRestoreIsLoggedOnlyWhenTheLastStartupHoldIsReleased(@TestDisposable disposable: Disposable) {
+    val splitters = manager.mainSplitters
+    manager.closeAllFiles()
+    maskProjectFrameCapabilities(emptySet(), disposable)
+    // project open and a file named on the command line take one hold each
+    splitters.beginStartupEmptyStatePresentationHold()
+    splitters.beginStartupEmptyStatePresentationHold()
+    splitters.markNoEditorsToRestore()
+
+    var eventsAfterFirstRelease = -1
+    val events = collectEmptyStateEvents(disposable) { emptyStateEvents ->
+      splitters.endStartupEmptyStatePresentationHold()
+      eventsAfterFirstRelease = emptyStateEvents().size
+      splitters.endStartupEmptyStatePresentationHold()
+      // a release with no hold left to pair with must not log the empty state again
+      splitters.endStartupEmptyStatePresentationHold()
+    }
+
+    assertThat(eventsAfterFirstRelease).isZero()
+    assertThat(events).containsExactly(mapOf("empty_state_cause" to "NO_EDITORS_TO_RESTORE", "projectless" to false))
+  }
+
+  @Test
   fun theStartupHoldDoesNotHoldBackTheFallbackEmptyText(@TestDisposable disposable: Disposable) {
     resetShortcuts(PROVIDER_ACTION_ID, listOf(doubleCtrlShortcut))
     registerEmptyTextProvider(disposable)
@@ -940,20 +993,18 @@ internal class EditorEmptyTextPainterTest {
   }
 
   @Test
-  fun startupEmptyStateIsPresentedBeforeProjectViewIsOpened() {
+  fun startupEmptyEditorIsPresentedAfterTheStartupEditors() {
     runBlocking {
       val startupEvents = mutableListOf<String>()
 
-      finishEmptyEditorStartupBeforeProjectView(
+      presentEmptyEditorAfterStartupEditors(
         finishOpeningStartupEditors = { startupEvents.add("startup editors finished") },
         presentEmptyEditor = { startupEvents.add("empty editor presented") },
-        openProjectView = { startupEvents.add("Project view opened") },
       )
 
       assertThat(startupEvents).containsExactly(
         "startup editors finished",
         "empty editor presented",
-        "Project view opened",
       )
     }
   }
@@ -970,46 +1021,6 @@ internal class EditorEmptyTextPainterTest {
     maskProjectFrameCapabilities(setOf(ProjectFrameCapability.SUPPRESS_INDEXING_ACTIVITIES), disposable)
 
     assertThat(runBlocking { isReadmeLookupOnStartupEnabled(manager.project) }).isTrue()
-  }
-
-  @Test
-  fun startupProjectViewIsShownWithoutActivationWhenTheEditorKeepsFocus() {
-    val events = mutableListOf<String>()
-
-    presentProjectViewOnStartup(
-      focusProjectView = false,
-      showProjectView = { events.add("shown") },
-      activateProjectView = { events.add("activated") },
-    )
-
-    assertThat(events).containsExactly("shown")
-  }
-
-  @Test
-  fun startupProjectViewIsActivatedWhenItTakesFocus() {
-    val events = mutableListOf<String>()
-
-    presentProjectViewOnStartup(
-      focusProjectView = true,
-      showProjectView = { events.add("shown") },
-      activateProjectView = { events.add("activated") },
-    )
-
-    assertThat(events).containsExactly("activated")
-  }
-
-  @Test
-  fun startupEditorFocusIsRestoredOnlyWhenProjectViewTookIt() {
-    val startupFocusOwner = object : JPanel() {
-      override fun isShowing(): Boolean = true
-    }
-    val projectView = JPanel()
-    val projectViewFocusOwner = JPanel().also { projectView.add(it) }
-
-    assertThat(shouldRestoreStartupEditorFocus(startupFocusOwner, projectViewFocusOwner, projectView)).isTrue()
-    assertThat(shouldRestoreStartupEditorFocus(startupFocusOwner, null, projectView)).isTrue()
-    assertThat(shouldRestoreStartupEditorFocus(startupFocusOwner, JPanel(), projectView)).isFalse()
-    assertThat(shouldRestoreStartupEditorFocus(JPanel(), projectViewFocusOwner, projectView)).isFalse()
   }
 
   @Test
@@ -1174,6 +1185,26 @@ internal class EditorEmptyTextPainterTest {
     assertThat(focusRequests).isEmpty()
     assertThat(handedBack).hasValue(0)
     assertThat(splitters.isEmptyStateFocusRequestPending()).isFalse()
+  }
+
+  /**
+   * Returns the cause and the projectless value of each `file.editor.empty.state.shown` event that [action] logs.
+   *
+   * [action] gets a function that returns the events logged so far.
+   */
+  private fun collectEmptyStateEvents(
+    disposable: Disposable,
+    action: (emptyStateEvents: () -> List<Map<String, Any?>>) -> Unit,
+  ): List<Map<String, Any?>> {
+    val logged = CopyOnWriteArrayList<Map<String, Any?>>()
+    FUCollectorTestCase.listenForEvents("FUS", disposable, { event ->
+      if (event.group.id == "file.editor" && event.event.id == "file.editor.empty.state.shown") {
+        logged.add(event.event.data.filterKeys { it == "empty_state_cause" || it == "projectless" })
+      }
+    }) {
+      action { logged.toList() }
+    }
+    return logged.toList()
   }
 
   private fun maskProjectFrameCapabilities(capabilities: Set<ProjectFrameCapability>, disposable: Disposable) {

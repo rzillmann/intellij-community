@@ -3,7 +3,11 @@ package com.intellij.platform.workspace.storage.tests
 
 import com.intellij.platform.workspace.storage.impl.ImmutableEntityStorageImpl
 import com.intellij.platform.workspace.storage.impl.WorkspaceEntityBase
+import com.intellij.platform.workspace.storage.impl.createEntityId
+import com.intellij.platform.workspace.storage.impl.indices.TwoPropertiesVfu
+import com.intellij.platform.workspace.storage.impl.indices.VirtualFileIndex
 import com.intellij.platform.workspace.storage.impl.url.VirtualFileUrlManagerImpl
+import com.intellij.platform.workspace.storage.instrumentation.MutableEntityStorageInstrumentation
 import com.intellij.platform.workspace.storage.testEntities.entities.DataClassWithVfus
 import com.intellij.platform.workspace.storage.testEntities.entities.EntityWithDataClassWithVfu
 import com.intellij.platform.workspace.storage.testEntities.entities.EntityWithUnindexedVfu
@@ -11,6 +15,7 @@ import com.intellij.platform.workspace.storage.testEntities.entities.ListVFUEnti
 import com.intellij.platform.workspace.storage.testEntities.entities.NullableVFUEntity
 import com.intellij.platform.workspace.storage.testEntities.entities.SampleEntitySource
 import com.intellij.platform.workspace.storage.testEntities.entities.VFUEntity
+import com.intellij.platform.workspace.storage.testEntities.entities.VFUEntitySource
 import com.intellij.platform.workspace.storage.testEntities.entities.VFUWithTwoPropertiesEntity
 import com.intellij.platform.workspace.storage.testEntities.entities.modifyEntityWithDataClassWithVfu
 import com.intellij.platform.workspace.storage.testEntities.entities.modifyNullableVFUEntity
@@ -350,5 +355,113 @@ class VirtualFileIndexTest {
     assertEquals(0, vfuIndex.findEntitiesByUrl(unindexedDataClass.vfus.first()).count())
     assertEquals(1, vfuIndex.findEntitiesByUrl(indexedDataClass.vfu).count())
     assertEquals(0, vfuIndex.findEntitiesByUrl(unindexedDataClass.vfu).count())
+  }
+
+  @Test
+  fun `new urls are the urls that the original storage does not hold`() {
+    val oldUrl = virtualFileManager.storeAndGet("/user/opt/app/old.txt")
+    val newUrl = virtualFileManager.storeAndGet("/user/opt/app/new.txt")
+    val sourceUrl = virtualFileManager.storeAndGet("/user/opt/app/source.xml")
+    val original = createEmptyBuilder()
+    original addEntity VFUEntity("old", oldUrl, SampleEntitySource("test"))
+
+    val builder = original.toSnapshot().toBuilder() as MutableEntityStorageInstrumentation
+    builder.trackNewVirtualFileUrls()
+    builder.removeEntity(builder.entities(VFUEntity::class.java).single())
+    builder addEntity VFUEntity("old again", oldUrl, SampleEntitySource("test"))
+    builder addEntity VFUEntity("new", newUrl, VFUEntitySource(sourceUrl))
+
+    assertEquals(listOf(newUrl), builder.getNewVirtualFileUrls())
+  }
+
+  @Test
+  fun `new urls include the urls of applied changes`() {
+    val newUrl = virtualFileManager.storeAndGet("/user/opt/app/new.txt")
+    val changes = createEmptyBuilder()
+    changes addEntity VFUEntity("new", newUrl, SampleEntitySource("test"))
+
+    val builder = createEmptyBuilder().toSnapshot().toBuilder() as MutableEntityStorageInstrumentation
+    builder.trackNewVirtualFileUrls()
+    builder.applyChangesFrom(changes)
+
+    assertEquals(listOf(newUrl), builder.getNewVirtualFileUrls())
+  }
+
+  @Test
+  fun `a builder collects no new urls by default`() {
+    val builder = createEmptyBuilder()
+    builder addEntity VFUEntity("new", virtualFileManager.storeAndGet("/user/opt/app/new.txt"), SampleEntitySource("test"))
+
+    assertEquals(emptyList(), builder.getNewVirtualFileUrls())
+  }
+
+  @Test
+  fun `two indexed properties use TwoPropertiesVfu and compact on removal`() {
+    val index = VirtualFileIndex.MutableVirtualFileIndex.from(VirtualFileIndex())
+    val entityId = createEntityId(0, 1)
+    val url1 = virtualFileManager.storeAndGet("/user/opt/app/1.txt")
+    val url2 = virtualFileManager.storeAndGet("/user/opt/app/2.txt")
+    val url3 = virtualFileManager.storeAndGet("/user/opt/app/3.txt")
+    val url4 = virtualFileManager.storeAndGet("/user/opt/app/4.txt")
+
+    // 1 property -> Pair
+    index.index(entityId, "prop1", url1)
+    assertTrue(index.entityId2VirtualFileUrl[entityId] is Pair<*, *>)
+    index.assertConsistency()
+
+    // 2 properties -> TwoPropertiesVfu
+    index.index(entityId, "prop2", url2)
+    assertTrue(index.entityId2VirtualFileUrl[entityId] is TwoPropertiesVfu)
+    assertEquals(setOf(url1, url2), index.getVirtualFiles(entityId))
+    assertEquals(mapOf("prop1" to setOf(url1), "prop2" to setOf(url2)), index.getVirtualFileUrlInfoByEntityId(entityId))
+    index.assertConsistency()
+
+    // Updating a property with multiple URLs keeps TwoPropertiesVfu
+    index.index(entityId, "prop1", listOf(url1, url4))
+    assertTrue(index.entityId2VirtualFileUrl[entityId] is TwoPropertiesVfu)
+    assertEquals(setOf(url1, url2, url4), index.getVirtualFiles(entityId))
+    assertEquals(mapOf("prop1" to setOf(url1, url4), "prop2" to setOf(url2)), index.getVirtualFileUrlInfoByEntityId(entityId))
+    index.assertConsistency()
+
+    // 3 properties -> Map
+    index.index(entityId, "prop3", url3)
+    assertTrue(index.entityId2VirtualFileUrl[entityId] is Map<*, *>)
+    assertEquals(setOf(url1, url2, url3, url4), index.getVirtualFiles(entityId))
+    index.assertConsistency()
+
+    // Removing 3rd property compacts Map -> TwoPropertiesVfu
+    index.index(entityId, "prop3", null)
+    assertTrue(index.entityId2VirtualFileUrl[entityId] is TwoPropertiesVfu)
+    assertEquals(setOf(url1, url2, url4), index.getVirtualFiles(entityId))
+    index.assertConsistency()
+
+    // Removing a property with empty collection compacts TwoPropertiesVfu -> Pair
+    index.index(entityId, "prop1", emptyList())
+    assertTrue(index.entityId2VirtualFileUrl[entityId] is Pair<*, *>)
+    assertEquals(setOf(url2), index.getVirtualFiles(entityId))
+    index.assertConsistency()
+
+    // Removing remaining property clears the entry
+    index.index(entityId, "prop2", null)
+    assertNull(index.entityId2VirtualFileUrl[entityId])
+    assertTrue(index.getVirtualFiles(entityId).isEmpty())
+    index.assertConsistency()
+  }
+
+  @Test
+  fun `serialization round trip preserves TwoPropertiesVfu`() {
+    val fileUrl = virtualFileManager.storeAndGet("/user/opt/app/a.txt")
+    val secondUrl = virtualFileManager.storeAndGet("/user/opt/app/b.txt")
+    val builder = createEmptyBuilder()
+    val entity = builder addEntity VFUWithTwoPropertiesEntity("hello", fileUrl, secondUrl, SampleEntitySource("test"))
+    val entityId = (entity as WorkspaceEntityBase).id
+
+    val snapshot = builder.toSnapshot() as ImmutableEntityStorageImpl
+    assertTrue(snapshot.indexes.virtualFileIndex.entityId2VirtualFileUrl[entityId] is TwoPropertiesVfu)
+
+    val (_, deserialized) = SerializationRoundTripChecker.verifyPSerializationRoundTrip(snapshot, virtualFileManager)
+    deserialized as ImmutableEntityStorageImpl
+    assertTrue(deserialized.indexes.virtualFileIndex.entityId2VirtualFileUrl[entityId] is TwoPropertiesVfu)
+    assertEquals(setOf(fileUrl, secondUrl), deserialized.indexes.virtualFileIndex.getVirtualFiles(entityId))
   }
 }

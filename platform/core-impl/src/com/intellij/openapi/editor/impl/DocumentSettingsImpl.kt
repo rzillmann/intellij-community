@@ -10,7 +10,6 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.ReadOnlyModificationException
-import com.intellij.openapi.editor.actionSystem.ReadonlyFragmentModificationHandler
 import com.intellij.openapi.editor.ex.DocumentSettings
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.text.StringUtil
@@ -46,7 +45,6 @@ internal class DocumentSettingsImpl private constructor(
     val isGuardCheckSuppressed              : Boolean = false,
     val isGuardCheckSuppressedWholeTextOnly : Boolean = false,
     val isReadOnly                          : Boolean = false,
-    val readonlyHandler                     : ReadonlyFragmentModificationHandler? = null,
   )
   // @formatter:on
 
@@ -135,25 +133,8 @@ internal class DocumentSettingsImpl private constructor(
     return oldValue
   }
 
-  override fun readOnlyHandler(): ReadonlyFragmentModificationHandler? {
-    return mutableSettings.get().readonlyHandler
-  }
-
-  override fun setReadOnlyHandler(readonlyHandler: ReadonlyFragmentModificationHandler?) {
-    mutableSettings.getAndUpdate { it.copy(readonlyHandler=readonlyHandler) }
-  }
-
-  override fun isWritable(hostDocument: Document): Boolean {
-    if (mutableSettings.get().isReadOnly) {
-      return false
-    }
-    for (guard in DocumentWriteAccessGuard.EP_NAME.extensionList) {
-      val result = guard.isWritable(hostDocument)
-      if (!result.isSuccess) {
-        return false
-      }
-    }
-    return true
+  override fun isWritable(): Boolean {
+    return !mutableSettings.get().isReadOnly
   }
 
   override fun assertWriteAccess(hostDocument: Document) {
@@ -173,23 +154,11 @@ internal class DocumentSettingsImpl private constructor(
   }
 
   override fun assertWritable(hostDocument: Document) {
-    val settings = mutableSettings.get()
-    if (settings.isReadOnly) {
+    if (mutableSettings.get().isReadOnly) {
       throw ReadOnlyModificationException(
         hostDocument,
         CoreBundle.message("attempt.to.modify.read.only.document.error.message"),
       )
-    }
-    for (guard in DocumentWriteAccessGuard.EP_NAME.extensionsIfPointIsRegistered) {
-      val result = guard.isWritable(hostDocument)
-      if (!result.isSuccess) {
-        throw ReadOnlyModificationException(
-          hostDocument,
-          "${CoreBundle.message("attempt.to.modify.read.only.document.error.message")}: " +
-          "guardClass=${guard.javaClass.getName()}, " +
-          "failureReason=${result.failureReason}",
-        )
-      }
     }
   }
 

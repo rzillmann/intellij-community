@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -28,40 +29,18 @@ jvm_library(
         "//plugins/grazie",
         "//platform/core-api:core",
         "//python:python-community-impl",
+        "//python/python-psi-impl:psi-impl",
         "//platform/util",
         "@lib//:kotlin-stdlib",
         "//platform/core-impl",
     ],
 )
-
-jvm_library(
-    name = "grazie_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.python.grazie",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":grazie",
-        "//plugins/grazie:grazie_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//python:python-community-impl_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/backend:backend_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.python.grazie` end
 
 ### auto-generated section `iml intellij.python.grazie` start
-exports_files(
-    [
-        "intellij.python.grazie.iml",
-        "resources/intellij.python.grazie.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.python.grazie",
+    descriptors = ["resources/intellij.python.grazie.xml"],
+    target = "grazie",
 )
 ### auto-generated section `iml intellij.python.grazie` end

@@ -1,18 +1,19 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.terminal.frontend.toolwindow.impl
 
+import com.intellij.codeWithMe.ClientId
+import com.intellij.codeWithMe.asContextElement
+import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionGroup
-import com.intellij.openapi.actionSystem.ActionUpdateThread
-import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.ToolWindow
@@ -25,6 +26,8 @@ import com.intellij.terminal.TerminalTitle
 import com.intellij.terminal.frontend.action.TerminalEmulatorBadgeAction
 import com.intellij.terminal.frontend.action.TerminalRenameTabAction
 import com.intellij.terminal.frontend.fus.TerminalFocusFusService
+import com.intellij.terminal.frontend.session.persistentSessions.TerminalPersistentSessionsPolicy
+import com.intellij.terminal.frontend.session.terminatePersistentSessionOfClosedTab
 import com.intellij.terminal.frontend.toolwindow.TerminalRequestedProcessOptions
 import com.intellij.terminal.frontend.toolwindow.TerminalTabsManagerListener
 import com.intellij.terminal.frontend.toolwindow.TerminalToolWindowTab
@@ -35,6 +38,7 @@ import com.intellij.terminal.frontend.toolwindow.impl.dnd.TerminalToolWindowDrop
 import com.intellij.terminal.frontend.view.TerminalView
 import com.intellij.terminal.frontend.view.TerminalViewSessionState
 import com.intellij.terminal.frontend.view.impl.TerminalViewBuilderOptions
+import com.intellij.terminal.frontend.view.impl.awaitEditorClassesForTerminal
 import com.intellij.terminal.frontend.view.impl.createTerminalView
 import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentFactory
@@ -45,8 +49,14 @@ import com.intellij.util.cancelOnDispose
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.future.asCompletableFuture
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.VisibleForTesting
 import org.jetbrains.plugins.terminal.TerminalEmulatorType
@@ -58,13 +68,16 @@ import org.jetbrains.plugins.terminal.TerminalToolWindowPanel
 import org.jetbrains.plugins.terminal.fus.ReworkedTerminalUsageCollector
 import org.jetbrains.plugins.terminal.fus.TerminalStartupFusInfo
 import org.jetbrains.plugins.terminal.fus.TerminalTabOpeningWay
-import org.jetbrains.plugins.terminal.hyperlinks.TerminalSourceNavigationProjectResolver
+import org.jetbrains.plugins.terminal.persistentSessions.TerminalPersistentSessionId
 import org.jetbrains.plugins.terminal.settings.impl.TerminalSessionPersistedTab
 import org.jetbrains.plugins.terminal.settings.impl.TerminalTabsStorage
 import org.jetbrains.plugins.terminal.startup.TerminalProcessType
 import org.jetbrains.plugins.terminal.util.TerminalTitleUtils.buildSettingsAwareFullTitle
 import org.jetbrains.plugins.terminal.util.TerminalTitleUtils.buildSettingsAwareTitle
 import org.jetbrains.plugins.terminal.util.TerminalTitleUtils.createDefaultTabName
+import java.awt.event.InputEvent
+import java.util.concurrent.CompletableFuture
+import java.util.UUID
 
 @ApiStatus.Internal
 class TerminalToolWindowTabsManagerImpl(
@@ -81,11 +94,18 @@ class TerminalToolWindowTabsManagerImpl(
    */
   private var isTabsRestorePending: Boolean = false
 
+  private val defaultTabMutex = Mutex()
+
   init {
     project.messageBus.connect(coroutineScope).subscribe(ToolWindowManagerListener.TOPIC, object : ToolWindowManagerListener {
       override fun toolWindowShown(toolWindow: ToolWindow) {
-        if (toolWindow.id == TerminalToolWindowFactory.TOOL_WINDOW_ID) {
-          onToolWindowShown(toolWindow)
+        if (toolWindow.id != TerminalToolWindowFactory.TOOL_WINDOW_ID) {
+          return
+        }
+        // The listener runs inside the input event that shows the tool window, such as a click on its stripe button.
+        val startTimeMillis = (IdeEventQueue.getInstance().trueCurrentEvent as? InputEvent)?.`when` ?: System.currentTimeMillis()
+        coroutineScope.launch(Dispatchers.EDT + ModalityState.current().asContextElement()) {
+          onToolWindowShown(toolWindow, startTimeMillis)
         }
       }
     })
@@ -137,8 +157,15 @@ class TerminalToolWindowTabsManagerImpl(
   }
 
   @VisibleForTesting
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
-  internal fun onToolWindowShown(toolWindow: ToolWindow) {
+  @RequiresEdt
+  internal suspend fun onToolWindowShown(toolWindow: ToolWindow, startTimeMillis: Long = System.currentTimeMillis()) {
+    if (!toolWindow.isVisible || (!isTabsRestorePending && !toolWindow.contentManager.isEmpty)) {
+      return
+    }
+    awaitEditorClassesForTerminal()
+    if (project.isDisposed || !toolWindow.isVisible) {
+      return
+    }
     if (isTabsRestorePending) {
       isTabsRestorePending = false
       restoreTabs(toolWindow)
@@ -146,8 +173,13 @@ class TerminalToolWindowTabsManagerImpl(
       installTabsPersistence()
     }
 
-    if (toolWindow.isVisible && toolWindow.contentManager.isEmpty) {
-      createTerminalTab(project, startupFusInfo = TerminalStartupFusInfo(TerminalTabOpeningWay.OPEN_TOOLWINDOW))
+    defaultTabMutex.withLock {
+      if (toolWindow.isVisible && toolWindow.contentManager.isEmpty) {
+        createTerminalTab(
+          project,
+          startupFusInfo = TerminalStartupFusInfo(TerminalTabOpeningWay.OPEN_TOOLWINDOW, startTimeMillis = startTimeMillis),
+        )
+      }
     }
   }
 
@@ -155,7 +187,7 @@ class TerminalToolWindowTabsManagerImpl(
    * Adds the stored tabs as pending tabs (see [getPendingTerminalTab]) before the tabs that are already in the tool window.
    * The tab that becomes selected is built right away by [installPendingTabsBuilding].
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun restoreTabs(toolWindow: ToolWindow) {
     val contentManager = toolWindow.contentManager
     installPendingTabsBuilding(project, contentManager, coroutineScope.childScope("TerminalPendingTabsBuilding"))
@@ -177,18 +209,21 @@ class TerminalToolWindowTabsManagerImpl(
   }
 
   private fun createTab(builder: TerminalToolWindowTabBuilderImpl): TerminalToolWindowTab {
+    val processOptions = builder.getRequestedProcessOptions()
     val tabScope = coroutineScope.childScope("TerminalToolWindowTab")
-    val terminal = createTerminalViewAndStartSession(builder, tabScope.childScope("TerminalView"))
+    val terminal = createTerminalViewAndStartSession(builder, processOptions, tabScope.childScope("TerminalView"))
     project.messageBus.syncPublisher(TerminalTabsManagerListener.TOPIC).terminalViewCreated(terminal)
 
     val pendingContent = builder.pendingContent
+    // A pending content has its close listener since its add.
+    val content = pendingContent ?: createTabContent().also { TerminalTabCloseListenerImpl.install(it, project, parentDisposable = it) }
     val tab = doCreateTab(
       project = project,
       terminal = terminal,
-      content = pendingContent ?: createTabContent(),
+      content = content,
       closeOnProcessTermination = builder.closeOnProcessTermination,
       restoreOnProjectReopen = builder.restoreOnProjectReopen,
-      processOptions = builder.getRequestedProcessOptions(),
+      processOptions = processOptions,
       coroutineScope = tabScope,
     )
     if (pendingContent != null) {
@@ -219,7 +254,6 @@ class TerminalToolWindowTabsManagerImpl(
   ): TerminalToolWindowTab {
     (content.component as TerminalToolWindowPanel).setContent(terminal.component)
     content.setPreferredFocusedComponent { terminal.preferredFocusableComponent }
-    TerminalTabCloseListenerImpl.install(content, project, parentDisposable = content)
 
     content.displayName = terminal.getTitleText()
     updateTabNameOnTitleChange(terminal, content, coroutineScope.childScope("Tab name updating"))
@@ -278,12 +312,12 @@ class TerminalToolWindowTabsManagerImpl(
 
   private fun createTerminalViewAndStartSession(
     builder: TerminalToolWindowTabBuilderImpl,
+    processOptions: TerminalRequestedProcessOptions,
     coroutineScope: CoroutineScope,
   ): TerminalView {
     val viewOptions = TerminalViewBuilderOptions(
-      processOptions = builder.getRequestedProcessOptions(),
+      processOptions = processOptions,
       deferSessionStartUntilUiShown = builder.deferSessionStartUntilUiShown,
-      sourceNavigationProjectResolver = builder.sourceNavigationProjectResolver,
       startupFusInfo = builder.startupFusInfo,
     )
     val terminal = createTerminalView(
@@ -311,7 +345,7 @@ class TerminalToolWindowTabsManagerImpl(
    * Adds [storedTab] to the tool window at [index] as a pending tab (see [getPendingTerminalTab]) without selecting it.
    * The tab label and tooltip are the same as the built tab will have.
    */
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun addPendingTab(storedTab: TerminalSessionPersistedTab, index: Int) {
     val title = TerminalTitle()
     title.applyTabName(storedTab.name, storedTab.isUserDefinedName)
@@ -321,11 +355,23 @@ class TerminalToolWindowTabsManagerImpl(
     content.description = StringUtil.escapeXmlEntities(title.buildSettingsAwareFullTitle())
     // Keep the resolved default name, so the built tab gets the same name.
     content.setPendingTerminalTab(storedTab.copy(name = title.userDefinedTitle ?: title.defaultTitle))
+    TerminalTabCloseListenerImpl.install(content, project, parentDisposable = content)
+    endPersistentSessionOnClose(content, storedTab)
 
     val contentManager = getToolWindow().contentManager
     contentManager.addContent(content, index)
     val tabCount = contentManager.contentsRecursively.size
     logInBackground { ReworkedTerminalUsageCollector.logTabOpened(project, TerminalTabOpeningWay.TABS_RESTORE, tabCount) }
+  }
+
+  /** A pending tab has no session, so its close ends the persistent session of [storedTab] here. A built tab ends it through its session. */
+  private fun endPersistentSessionOnClose(content: Content, storedTab: TerminalSessionPersistedTab) {
+    val id = storedTab.persistentSessionId?.let(::TerminalPersistentSessionId) ?: return
+    Disposer.register(content) {
+      if (content.getPendingTerminalTab() != null) {
+        terminatePersistentSessionOfClosedTab(project, id)
+      }
+    }
   }
 
   /** The first FUS call initializes the collector, which is slow. Read the values on the EDT and log in the background. */
@@ -340,7 +386,7 @@ class TerminalToolWindowTabsManagerImpl(
     return toolWindow
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun installTabsPersistence() {
     val toolWindow = getToolWindow()
     installTerminalTabsPersistence(
@@ -360,7 +406,8 @@ class TerminalToolWindowTabsManagerImpl(
       }
       else manager.installTabsPersistence()
 
-      toolWindow.setAdditionalGearActions(LazyToolWindowActions())
+      val toolWindowActions = ActionManager.getInstance().getAction("Terminal.ToolWindowActions") as? ActionGroup
+      toolWindow.setAdditionalGearActions(toolWindowActions)
       toolWindow.setTitleActions(listOf(TerminalEmulatorBadgeAction()))
       toolWindow.setTabsSplittingAllowed(true)
       ToolWindowContentUi.setToolWindowInEditorSupport(toolWindow, TerminalInEditorSupport())
@@ -384,17 +431,7 @@ class TerminalToolWindowTabsManagerImpl(
     }
   }
 
-  /** Resolves the real group when the gear menu opens, because creating the group loads its actions. */
-  private class LazyToolWindowActions : ActionGroup() {
-    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
-
-    override fun getChildren(e: AnActionEvent?): Array<AnAction> {
-      val group = ActionManager.getInstance().getAction("Terminal.ToolWindowActions") as? ActionGroup
-      return group?.getChildren(e) ?: EMPTY_ARRAY
-    }
-  }
-
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun createDetachedTab(
     row: TerminalSessionPersistedTab,
   ): TerminalToolWindowTab {
@@ -431,12 +468,12 @@ class TerminalToolWindowTabsManagerImpl(
       private set
     var shouldAddToToolWindow: Boolean = true
       private set
-    var sourceNavigationProjectResolver: TerminalSourceNavigationProjectResolver? = null
-      private set
     var startupFusInfo: TerminalStartupFusInfo? = null
       private set
     var pendingContent: Content? = null
       private set
+    // The stored id of a restored tab.
+    private var persistentSessionId: TerminalPersistentSessionId? = null
 
     override fun workingDirectory(directory: String?): TerminalToolWindowTabBuilder {
       workingDirectory = directory
@@ -498,13 +535,13 @@ class TerminalToolWindowTabsManagerImpl(
       return this
     }
 
-    override fun shouldAddToToolWindow(addToToolWindow: Boolean): TerminalToolWindowTabBuilder {
-      shouldAddToToolWindow = addToToolWindow
+    override fun persistentSessionId(id: TerminalPersistentSessionId): TerminalToolWindowTabBuilder {
+      persistentSessionId = id
       return this
     }
 
-    override fun sourceNavigationProjectResolver(resolver: TerminalSourceNavigationProjectResolver?): TerminalToolWindowTabBuilder {
-      sourceNavigationProjectResolver = resolver
+    override fun shouldAddToToolWindow(addToToolWindow: Boolean): TerminalToolWindowTabBuilder {
+      shouldAddToToolWindow = addToToolWindow
       return this
     }
 
@@ -522,6 +559,22 @@ class TerminalToolWindowTabsManagerImpl(
       return createTab(this)
     }
 
+    override fun requestCreateTab(): CompletableFuture<TerminalToolWindowTab> {
+      val context = ClientId.current.asContextElement() + ModalityState.defaultModalityState().asContextElement()
+      return coroutineScope.async(context) {
+        createTabAsync()
+      }.asCompletableFuture()
+    }
+
+    override suspend fun createTabAsync(): TerminalToolWindowTab {
+      awaitEditorClassesForTerminal()
+      return withContext(Dispatchers.EDT) {
+        coroutineScope.ensureActive()
+        createTab(this@TerminalToolWindowTabBuilderImpl)
+      }
+    }
+
+    /** Each call makes a new id of a persistent session for a tab without a stored id. So call it once for each tab. */
     fun getRequestedProcessOptions(): TerminalRequestedProcessOptions {
       return TerminalRequestedProcessOptionsImpl(
         shellCommand = shellCommand,
@@ -529,7 +582,18 @@ class TerminalToolWindowTabsManagerImpl(
         envVariables = envVariables,
         processType = processType,
         emulatorType = emulatorType,
+        persistentSessionId = getPersistentSessionId(),
       )
+    }
+
+    private fun getPersistentSessionId(): TerminalPersistentSessionId? {
+      if (!restoreOnProjectReopen) return null
+      val policy = TerminalPersistentSessionsPolicy.getInstance()
+      if (policy.shouldUsePersistentSessions(emulatorType)) {
+        return persistentSessionId ?: TerminalPersistentSessionId(UUID.randomUUID().toString())
+      }
+      // The start ends the session of a stored id that the policy does not allow now, so that its shell does not run with no tab.
+      return persistentSessionId?.takeIf { policy.canReachPersistentSessions() }
     }
   }
 }

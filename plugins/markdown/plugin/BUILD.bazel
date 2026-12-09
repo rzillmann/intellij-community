@@ -1,4 +1,99 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:dist_plugin.bzl", "dist_plugin")
+
+### auto-generated section `dev intellij.markdown.plugin` start
+dist_plugin(
+    content_modules = {
+        "intellij.markdown": "//plugins/markdown/core:markdown",
+        "intellij.markdown.jcef": "//plugins/markdown/jcef",
+        "intellij.markdown.fenceInjection": "//plugins/markdown/fenceInjection",
+        "intellij.markdown.frontmatter": "//plugins/markdown/frontmatter",
+        "intellij.markdown.frontmatter.yaml": "//plugins/markdown/frontmatter/yaml",
+        "intellij.markdown.frontmatter.toml": "//plugins/markdown/frontmatter/toml",
+        "intellij.markdown.images": "//plugins/markdown/images",
+        "intellij.markdown.xml": "//plugins/markdown/xml",
+        "intellij.markdown.model": "//plugins/markdown/model",
+        "intellij.markdown.spellchecker": "//plugins/markdown/spellchecker",
+        "intellij.markdown.compose.preview": "//plugins/markdown/compose:compose-preview",
+        "intellij.markdown.jewel": "//plugins/markdown/jewel",
+        "intellij.markdown.frontend": "//plugins/markdown/core/frontend",
+        "intellij.markdown.frontend.execution": "//plugins/markdown/core/frontend/execution",
+        "intellij.markdown.execution": "//plugins/markdown/execution",
+        "intellij.markdown.backend": "//plugins/markdown/core/backend",
+        "intellij.markdown.java": "//plugins/markdown/java",
+        "intellij.markdown.fenceInjector.textMate": "//plugins/markdown/textMate",
+        "intellij.markdown.projectView": "//plugins/markdown/projectView",
+        "intellij.markdown.figmaAdvertiser": "//plugins/markdown/figmaAdvertiser",
+        "intellij.markdown.vcs": "//plugins/markdown/vcs",
+    },
+    main_module = "intellij.markdown.plugin",
+    module_labels = {"intellij.markdown.plugin": "//plugins/markdown/plugin"},
+)
+### auto-generated section `dev intellij.markdown.plugin` end
+
+### auto-generated section `build intellij.markdown.plugin` start
+jvm_library(
+    name = "plugin",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.markdown.plugin",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `build intellij.markdown.plugin` end
+
+### auto-generated section `plugin intellij.markdown.plugin` start
+ij_plugin(
+    name = "plugin_plugin",
+    descriptor_module = ":plugin",
+    content_modules = [
+        # do not sort,
+        "//plugins/markdown/core:markdown",
+        "//plugins/markdown/jcef",
+        "//plugins/markdown/fenceInjection",
+        "//plugins/markdown/frontmatter",
+        "//plugins/markdown/frontmatter/yaml",
+        "//plugins/markdown/frontmatter/toml",
+        "//plugins/markdown/images",
+        "//plugins/markdown/xml",
+        "//plugins/markdown/model",
+        "//plugins/markdown/spellchecker",
+        "//plugins/markdown/compose:compose-preview",
+        "//plugins/markdown/jewel",
+        "//plugins/markdown/core/frontend",
+        "//plugins/markdown/core/frontend/execution",
+        "//plugins/markdown/execution",
+        "//plugins/markdown/core/backend",
+        "//plugins/markdown/java",
+        "//plugins/markdown/textMate",
+        "//plugins/markdown/projectView",
+        "//plugins/markdown/figmaAdvertiser",
+        "//plugins/markdown/vcs",
+    ] + select({
+        "@community//build:is_inside_ultimate": [
+            "@@//remote-dev/cwm-guest/plugins/markdown:markdown-frontend-split",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `plugin intellij.markdown.plugin` end
+
+### auto-generated section `iml intellij.markdown.plugin` start
+jps_module(
+    name = "intellij.markdown.plugin",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "plugin",
+)
+### auto-generated section `iml intellij.markdown.plugin` end
 
 ### auto-generated section `build intellij.markdown.plugin.main` start
 jvm_library(
@@ -20,43 +115,18 @@ jvm_library(
         "//plugins/markdown/spellchecker",
         "//plugins/markdown/xml",
         "//plugins/markdown/compose:compose-preview",
+        "//plugins/markdown/jewel",
         "//plugins/markdown/core/frontend",
         "//plugins/markdown/java",
-    ],
-)
-
-jvm_library(
-    name = "plugin-main_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.markdown.plugin.main",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":plugin-main",
-        "//plugins/markdown/fenceInjection:fenceInjection_test_lib",
-        "//plugins/markdown/frontmatter:frontmatter_test_lib",
-        "//plugins/markdown/frontmatter/toml:toml_test_lib",
-        "//plugins/markdown/frontmatter/yaml:yaml_test_lib",
-        "//plugins/markdown/images:images_test_lib",
-        "//plugins/markdown/model:model_test_lib",
-        "//plugins/markdown/spellchecker:spellchecker_test_lib",
-        "//plugins/markdown/xml:xml_test_lib",
-        "//plugins/markdown/compose:compose-preview_test_lib",
-        "//plugins/markdown/core/frontend:frontend_test_lib",
-        "//plugins/markdown/java:java_test_lib",
+        "//plugins/markdown/plugin",
     ],
 )
 ### auto-generated section `build intellij.markdown.plugin.main` end
 
 ### auto-generated section `iml intellij.markdown.plugin.main` start
-exports_files(
-    [
-        "intellij.markdown.plugin.main.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.markdown.plugin.main",
+    resources = False,
+    target = "plugin-main",
 )
 ### auto-generated section `iml intellij.markdown.plugin.main` end

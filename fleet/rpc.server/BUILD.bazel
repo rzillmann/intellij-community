@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -9,16 +10,16 @@ fleet_wasmjs_module(
     module_name = "fleet.rpc.server",
     plugins = ["@community//fleet/compiler-plugins/rpc:rpc-plugin"],
     visibility = ["//visibility:public"],
+    runtime_deps = ["@community//fleet/reporting/api:wasmjs_module_lib"],
     deps = [
         "@community//fleet/multiplatform.shims:wasmjs_module_lib",
-        "@community//fleet/reporting/api:wasmjs_module_lib",
         "@community//fleet/reporting/shared:wasmjs_module_lib",
         "@community//fleet/rpc:wasmjs_module_lib",
         "@community//fleet/util/core:wasmjs_module_lib",
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@kmp_deps//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@kmp_deps_wasmjs//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -55,6 +56,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//fleet/reporting/api"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -62,44 +64,17 @@ jvm_library(
         "//fleet/rpc",
         "//libraries/kotlinx/serialization/core",
         "//libraries/kotlinx/serialization/json",
-        "//fleet/reporting/api",
         "//fleet/reporting/shared",
         "//fleet/multiplatform.shims",
         "//fleet/util/core",
     ],
 )
-
-jvm_library(
-    name = "rpc.server_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_rpc.server",
-    module_name = "fleet.rpc.server",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":rpc.server",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//fleet/rpc:rpc_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//fleet/reporting/api:api_test_lib",
-        "//fleet/reporting/shared:shared_test_lib",
-        "//fleet/multiplatform.shims:multiplatform.shims_test_lib",
-        "//fleet/util/core:core_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.rpc.server` end
 
 ### auto-generated section `iml fleet.rpc.server` start
-exports_files(
-    [
-        "fleet.rpc.server.iml",
-        "resources/fleet.rpc.server.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.rpc.server",
+    descriptors = ["resources/fleet.rpc.server.xml"],
+    target = "rpc.server",
 )
 ### auto-generated section `iml fleet.rpc.server` end

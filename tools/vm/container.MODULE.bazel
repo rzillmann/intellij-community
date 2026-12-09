@@ -1,5 +1,5 @@
 # Apple `container`, the engine of the UI-lane controller's Docker backend on a macOS host of macOS 26 or newer
-# (ADR 0222, ADR 0224). The pin removes the manual install.
+# (decision 2026-11-18-the-docker-backend-runs-on-the-host-engine-or-apple-container). The pin removes the manual install.
 #
 # No `BUILD` file may name `@air_container_darwin_arm64` in `data` or `deps`. The controller asks for the alias with
 # `bazel cquery` at its first command on this engine (`resolve_apple_executable` in
@@ -12,7 +12,7 @@
 # `http_archive` cannot read the `.pkg` itself, which is a xar archive with a cpio payload. The Mach-O signatures
 # survive the re-pack. The layout stays `bin/` and `libexec/`, because the CLI finds its plugins and its server from
 # its real path: the install root is the grandparent of `bin/container`. The cache redirector does not serve
-# `github.com/apple`, and `bazel_downloader.cfg` routes `packages.jetbrains.team/files/` through the redirector.
+# `github.com/apple`, and the URL below reaches the Space mirror through the redirector.
 #
 # To bump the pin:
 #   1. Download `container-<version>-installer-signed.pkg` of the release at https://github.com/apple/container and
@@ -40,5 +40,5 @@ air_container_archive(
     name = "air_container_darwin_arm64",
     build_file_content = _AIR_CONTAINER_BUILD_FILE,
     sha256 = "f7459d9f9fd5604259713d44da75f172828103ae3ec377ea2f1e78ccba84ef63",
-    url = "https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies/container/{v}/container-{v}-darwin-arm64.tar.gz".format(v = AIR_CONTAINER_VERSION),
+    url = "https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies/container/{v}/container-{v}-darwin-arm64.tar.gz".format(v = AIR_CONTAINER_VERSION),
 )

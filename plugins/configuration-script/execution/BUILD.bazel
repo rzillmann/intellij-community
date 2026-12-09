@@ -1,0 +1,49 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.configurationScript.execution` start
+content_module_jar(module = ":execution")
+### auto-generated section `dev intellij.configurationScript.execution` end
+
+### auto-generated section `build intellij.configurationScript.execution` start
+jvm_library(
+    name = "execution",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.configurationScript.execution",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//plugins/configuration-script",
+        "//libraries/snakeyaml-engine",
+        "//platform/core-api:core",
+        "//platform/execution",
+        "//platform/execution-impl",
+        "//platform/ide-core",
+        "//platform/platform-impl/json",
+        "//platform/projectModel-api:projectModel",
+        "//platform/projectModel-impl",
+        "//platform/util",
+    ],
+)
+### auto-generated section `build intellij.configurationScript.execution` end
+
+### auto-generated section `iml intellij.configurationScript.execution` start
+jps_module(
+    name = "intellij.configurationScript.execution",
+    descriptors = ["resources/intellij.configurationScript.execution.xml"],
+    target = "execution",
+)
+### auto-generated section `iml intellij.configurationScript.execution` end

@@ -1,661 +1,649 @@
 package com.intellij.database.run.ui.table;
 
-import com.intellij.application.options.EditorFontsConstants;
+import com.intellij.database.DatabaseDataKeys;
 import com.intellij.database.actions.ShowEditMaximizedAction;
 import com.intellij.database.datagrid.DataGrid;
 import com.intellij.database.datagrid.DataGridListener;
 import com.intellij.database.datagrid.DataGridWithNestedTables;
-import com.intellij.database.datagrid.GridCellRequest;
-import com.intellij.database.datagrid.GridCellRequestKt;
 import com.intellij.database.datagrid.GridColumn;
 import com.intellij.database.datagrid.GridColumnLayout;
 import com.intellij.database.datagrid.GridHelper;
 import com.intellij.database.datagrid.GridModel;
 import com.intellij.database.datagrid.GridRequestSource;
 import com.intellij.database.datagrid.GridRow;
-import com.intellij.database.datagrid.GridSortingModel;
 import com.intellij.database.datagrid.GridUtil;
-import com.intellij.database.datagrid.GridUtilCore;
-import com.intellij.database.datagrid.HierarchicalColumnsCollapseManager;
-import com.intellij.database.datagrid.HierarchicalColumnsDataGridModel.HierarchicalGridColumn;
-import com.intellij.database.datagrid.HierarchicalReader;
 import com.intellij.database.datagrid.ModelIndex;
 import com.intellij.database.datagrid.ModelIndexSet;
-import com.intellij.database.datagrid.NestedTable;
 import com.intellij.database.datagrid.RawIndexConverter;
 import com.intellij.database.datagrid.ResultView;
 import com.intellij.database.datagrid.ResultViewColumn;
+import com.intellij.database.datagrid.ResultViewSelectionListener;
 import com.intellij.database.datagrid.SelectionModel;
 import com.intellij.database.datagrid.SelectionModelUtil;
 import com.intellij.database.datagrid.ViewIndex;
-import com.intellij.database.datagrid.ViewIndexSet;
 import com.intellij.database.extractors.DisplayType;
-import com.intellij.database.remote.jdbc.LobInfo;
-import com.intellij.database.run.actions.ColumnLocalFilterAction;
-import com.intellij.database.run.ui.DataAccessType;
-import com.intellij.database.run.ui.DataGridRequestPlace;
-import com.intellij.database.run.ui.EditMaximizedView;
-import com.intellij.database.run.ui.GridTableCellEditor;
 import com.intellij.database.run.ui.ColumnMove;
 import com.intellij.database.run.ui.ColumnOrderRestorer;
+import com.intellij.database.run.ui.DataAccessType;
+import com.intellij.database.run.ui.DataGridRequestPlace;
+import com.intellij.database.run.ui.GridTableCellEditor;
 import com.intellij.database.run.ui.ResultViewWithCells;
 import com.intellij.database.run.ui.ResultViewWithColumns;
+import com.intellij.database.run.ui.ResultViewWithFrozenColumns;
 import com.intellij.database.run.ui.ResultViewWithRows;
 import com.intellij.database.run.ui.TableAggregatorWidgetHelper;
 import com.intellij.database.run.ui.ValueTabInfoProvider;
-import com.intellij.database.run.ui.grid.CellAttributes;
-import com.intellij.database.run.ui.grid.CellRenderingUtils;
+import com.intellij.database.run.ui.grid.ColumnLayoutContext;
 import com.intellij.database.run.ui.grid.DataGridSearchSession;
 import com.intellij.database.run.ui.grid.DummyGridColumnLayout;
-import com.intellij.database.run.ui.grid.GridColorsScheme;
 import com.intellij.database.run.ui.grid.GridRowHeader;
+import com.intellij.database.run.ui.grid.GridScrollPositionManager;
 import com.intellij.database.run.ui.grid.GridSearchSession;
-import com.intellij.database.run.ui.grid.JBTableWithResizableCells;
-import com.intellij.database.run.ui.grid.ResizableCellEditorsSupport;
 import com.intellij.database.run.ui.grid.TableCellImageCache;
-import com.intellij.database.run.ui.grid.editors.GridCellEditorFactory;
-import com.intellij.database.run.ui.grid.editors.GridCellEditorFactoryProvider;
-import com.intellij.database.run.ui.grid.renderers.GridCellRenderer;
 import com.intellij.database.run.ui.grid.renderers.GridCellRendererFactories;
 import com.intellij.database.run.ui.table.statisticsPanel.StatisticsPanelMode;
 import com.intellij.database.run.ui.table.statisticsPanel.StatisticsTableHeader;
 import com.intellij.database.settings.DataGridSettings;
 import com.intellij.database.settings.DataGridSettings.AutoTransposeMode;
+import com.intellij.database.util.GridActionUiState;
 import com.intellij.find.FindModel;
 import com.intellij.find.SearchSession;
-import com.intellij.icons.AllIcons;
 import com.intellij.ide.DataManager;
-import com.intellij.ide.bookmark.BookmarksManager;
 import com.intellij.ide.ui.UISettings;
 import com.intellij.ide.ui.UISettingsListener;
-import com.intellij.ide.ui.UISettingsUtils;
 import com.intellij.lang.Language;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.ActionGroup;
-import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionPlaces;
-import com.intellij.openapi.actionSystem.ActionPopupMenu;
 import com.intellij.openapi.actionSystem.ActionUiKind;
+import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.actionSystem.DataContext;
 import com.intellij.openapi.actionSystem.DataSink;
 import com.intellij.openapi.actionSystem.PlatformDataKeys;
-import com.intellij.openapi.actionSystem.UiDataProvider;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.WriteIntentReadAction;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.colors.EditorColorsListener;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
-import com.intellij.openapi.editor.colors.EditorFontType;
 import com.intellij.openapi.ui.popup.JBPopupFactory;
-import com.intellij.openapi.ui.popup.JBPopupListener;
-import com.intellij.openapi.ui.popup.LightweightWindowEvent;
-import com.intellij.openapi.ui.popup.ListPopup;
-import com.intellij.openapi.util.ActionCallback;
 import com.intellij.openapi.util.Comparing;
-import com.intellij.openapi.util.NlsSafe;
-import com.intellij.openapi.util.Pair;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.util.Ref;
-import com.intellij.openapi.util.registry.Registry;
-import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.wm.IdeFocusManager;
-import com.intellij.ui.CellRendererPanel;
 import com.intellij.ui.ClientProperty;
-import com.intellij.ui.ColorUtil;
-import com.intellij.ui.ComponentUtil;
-import com.intellij.ui.ComponentWithExpandableItems;
-import com.intellij.ui.ExpandableItemsHandler;
-import com.intellij.ui.IconManager;
-import com.intellij.ui.IdeBorderFactory;
-import com.intellij.ui.RelativeFont;
-import com.intellij.ui.SideBorder;
-import com.intellij.ui.TableCell;
-import com.intellij.ui.TableExpandableItemsHandler;
 import com.intellij.ui.TableUtil;
 import com.intellij.ui.awt.RelativePoint;
-import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.Magnificator;
-import com.intellij.ui.scale.JBUIScale;
-import com.intellij.util.Function;
+import com.intellij.ui.hover.TableHoverListener;
+import com.intellij.ui.table.AdditionalTableHeader;
+import com.intellij.ui.table.JBTable;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.ui.JBUI;
-import com.intellij.util.ui.SwingTextTrimmer;
 import com.intellij.util.ui.UIUtil;
-import com.intellij.util.ui.UpdateScaleHelper;
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import it.unimi.dsi.fastutil.ints.IntSet;
-import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import kotlin.Pair;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
 import javax.swing.AbstractAction;
 import javax.swing.Action;
-import javax.swing.ActionMap;
-import javax.swing.BoxLayout;
 import javax.swing.CellRendererPane;
-import javax.swing.DefaultRowSorter;
-import javax.swing.Icon;
+import javax.swing.DefaultListSelectionModel;
 import javax.swing.JComponent;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.JScrollBar;
-import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JViewport;
-import javax.swing.RowFilter;
-import javax.swing.RowSorter;
-import javax.swing.SortOrder;
-import javax.swing.SwingConstants;
+import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
-import javax.swing.event.ChangeEvent;
 import javax.swing.event.ListSelectionListener;
-import javax.swing.event.TableColumnModelEvent;
 import javax.swing.event.TableModelEvent;
+import javax.swing.event.TableModelListener;
 import javax.swing.table.DefaultTableColumnModel;
-import javax.swing.table.JTableHeader;
 import javax.swing.table.TableCellEditor;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
 import javax.swing.table.TableColumnModel;
-import javax.swing.table.TableModel;
-import javax.swing.table.TableRowSorter;
-import java.awt.BorderLayout;
 import java.awt.Color;
-import java.awt.Component;
 import java.awt.Container;
-import java.awt.Dimension;
+import java.awt.Component;
+import java.awt.ComponentOrientation;
 import java.awt.Font;
-import java.awt.GradientPaint;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.Insets;
-import java.awt.LayoutManager;
 import java.awt.Point;
 import java.awt.Rectangle;
-import java.awt.RenderingHints;
 import java.awt.event.ActionEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
-import java.awt.event.KeyEvent;
+import java.awt.event.FocusListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
-import java.awt.event.MouseMotionAdapter;
+import java.awt.event.MouseMotionListener;
+import java.beans.PropertyChangeEvent;
+import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.EventObject;
-import java.util.Iterator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.OptionalInt;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.IntUnaryOperator;
-import java.util.function.Supplier;
-
-import static com.intellij.database.datagrid.GridUtilKt.isArrayCell;
-import static com.intellij.database.datagrid.GridUtilKt.setupDynamicRowHeight;
-import static com.intellij.database.run.ui.DataAccessType.DATA_WITH_MUTATIONS;
-import static com.intellij.database.run.ui.EditMaximizedViewKt.EDIT_MAXIMIZED_GRID_KEY;
-import static com.intellij.database.run.ui.GridTableCellEditor.TABLE_CELL_EDITOR_PROPERTY;
-import static com.intellij.database.run.ui.grid.GridColorSchemeUtil.doGetBackground;
-import static com.intellij.database.run.ui.grid.GridColorSchemeUtil.doGetForeground;
-import static com.intellij.database.run.ui.grid.GridColorSchemeUtil.doGetGridColor;
-import static com.intellij.database.run.ui.grid.GridColorSchemeUtil.doGetSelectionBackground;
-import static com.intellij.database.run.ui.grid.GridColorSchemeUtil.doGetSelectionForeground;
-import static com.intellij.database.run.ui.grid.TableCellImageCache.MAX_COLUMNS;
-import static com.intellij.database.run.ui.grid.TableCellImageCache.MAX_ROWS;
-import static com.intellij.database.run.ui.table.UnparsedValueHoverListener.Companion.Place.CENTER;
-import static com.intellij.util.containers.ContainerUtil.all;
-import static com.intellij.util.containers.ContainerUtil.emptyList;
-import static com.intellij.util.containers.ContainerUtil.exists;
-import static com.intellij.util.containers.ContainerUtil.filter;
-import static com.intellij.util.containers.ContainerUtil.getFirstItem;
-import static com.intellij.util.ui.UIUtil.getFontWithFallback;
-import static java.awt.event.InputEvent.ALT_DOWN_MASK;
 
 /**
- * The table that renders the grid's data. A subclass gives it its role: every role-specific concern below is a
- * method with an inert body, so the subclass states what it does instead of the table asking which one it is.
- *
- * @author gregsh
+ * The grid's table presentation: the main table and, while a visible column is pinned, the pinned table beside it.
+ * <p>
+ * The view owns the models both tables show: the data model, the view's column model, the row selection, the row order and the row heights.
+ * It also owns the grid's selection model, scroll position manager, renderer adapters, header appearance and cell image cache. It hosts
+ * the statistics header it is given. It keeps the value of an open multi-cell edit, which both tables show. It sets up every table the same
+ * way, writes what cell editors commit, and gives grid actions their data. Each table shows its columns through a {@link GridColumnSlice}:
+ * the main table the unpinned ones, the pinned table the pinned ones.
+ * <p>
+ * A call that reaches only the main table is still right in two cases. Either the pinned table follows the change through a shared model.
+ * Or the call reads what both tables have alike: rows, row geometry or appearance. Any other main-only call says why it leaves out the
+ * pinned table.
+ * <p>
+ * The view's component is the scroll pane that holds both tables, the row numbers and the headers. The preferred focused component is the
+ * table that shows the lead cell. Ask for it at the moment of focus: the lead moves between the tables, and an unpin removes one.
  */
-public class TableResultView extends JBTableWithResizableCells
-  implements ResultView, ResultViewWithCells, ResultViewWithColumns, ResultViewWithRows,
-             EditorColorsListener, UISettingsListener, UiDataProvider {
-
-  private final DataGrid myResultPanel;
-  private final MyTableColumnCache myColumnCache;
-  private final Renderers myRenderers;
-  private final TableCellImageCache myCellImageCache;
-  private final TableRawIndexConverter myRawIndexConverter;
-  private final ActionGroup myColumnHeaderPopupActions;
-  private final ActionGroup myRowHeaderPopupActions;
-  private final GridColumnLayout<GridRow, GridColumn> myColumnLayout;
-  private final GridSelectionGrower myGrower;
-  private final List<Consumer<Boolean>> mySelectionListeners = new ArrayList<>();
-
-  private ModelIndex<GridColumn> myClickedHeaderColumnIdx;
-  private Point myClickedHeaderPoint;
-  private double myFontSizeIncrement = 0.0d;
-  private double myFontSizeScale = 1.0d;
-  private final UpdateScaleHelper myUpdateScaleHelper = new UpdateScaleHelper();
-
-  private int myColumnsHashCode;
-  private PaintingSession myPaintingSession;
-
-  private Ref<Object> myCommonValue;
-  private boolean myWasAutomaticallyTransposed = false;
-  private boolean myDisableSelectionListeners = false;
-  private Consumer<Boolean> myColumnHeaderBgListener;
-  private Boolean myIsTransparentColumnHeaderBg;
-  private boolean myAllowMultilineColumnLabel = false;
-  private final AtomicInteger editingBlocked = new AtomicInteger(0); // TODO: currently only locks column reordering
-  private HoveredRowBgHighlightMode myHoveredRowMode = HoveredRowBgHighlightMode.AUTO;
-  private TableFloatingToolbar myFloatingToolbar;
-  /** False once this view is disposed, after which it stops driving the column order of the grid. */
-  private boolean myDrivesColumnOrder = true;
-
-  private StatisticsTableHeader myStatisticsHeader;
-
+public final class TableResultView implements ResultView, ResultViewWithCells, ResultViewWithColumns, ResultViewWithRows,
+                                              ResultViewWithFrozenColumns, EditorColorsListener, UISettingsListener {
   private static final Logger LOG = Logger.getInstance(TableResultView.class);
 
+  private final DataGrid myGrid;
+  /** The grid's data with its unsaved changes, which every data model of the view reads. */
+  private final GridModel<GridRow, GridColumn> myGridModel;
+  private final GridColumns myColumns;
+  /** The grid's selection listeners, which hear of a change of the row or column selection once, after both tables took it. */
+  private final GridSelectionEvents myGridSelectionEvents;
+  /** The grid's selection model, which reads the view's models; the grid finds it on {@link #getComponent()}. */
+  private final TableSelectionModel mySelectionModel;
+  /** The view's columns in displayed order, which the slices, the header clicks and the controller share. */
+  private final DisplayedColumns myDisplayedColumns;
+  /** The main table's slice: the unpinned columns of the view's column model. */
+  private final GridColumnSlice myMainSlice;
+  /** The main table, the pinned table while a visible column is pinned, and the columns each shows. Only the view changes it. */
+  private final MutableViewTables myTables;
+  /** The header popups of both tables and of a transposed gutter, and the column the open column popup is about. */
+  private final TableHeaderPopups myHeaderPopups;
+  /** Decides what a click on a column header does; on the header of every table of the view, a pinned table created later too. */
+  private final TableHeaderClicks myHeaderClicks;
+  /** Which cells the view edits in the value editor instead of a cell editor, in every table of the view. */
+  private final ValueEditorCells myValueEditorCells;
+  /** Mouse listeners for every table of the view, which a pinned table created later gets too. */
+  private final List<MouseListener> myCellMouseListeners = new ArrayList<>();
+  private final List<MouseMotionListener> myCellMotionListeners = new ArrayList<>();
+  private final List<FocusListener> myCellFocusListeners = new ArrayList<>();
+  /** Applies a header drag in the pinned table to the grid's data, or null while there is no pinned table. */
+  private @Nullable MoveColumnListener myPinnedMoveColumnListener;
+  private final GridTable myMainTable;
+  /** Converts the grid's view and model indices: columns through the view's column model, rows through the main table. */
+  private final TableRawIndexConverter myRawIndexConverter;
   private final FrozenColumnsController myFrozenColumnsController;
-  private Int2ObjectMap<ColumnWidthState> myUntransposedColumnWidths;
+  private final TableFloatingToolbarController myFloatingToolbar;
+  private final TableScrollPane myScrollPane;
+  private GridColumnLayout<GridRow, GridColumn> myColumnLayout = new DummyGridColumnLayout();
+  private StatisticsTableHeader myStatisticsHeader;
+  private StatisticsHeaderHost myStatisticsHeaderHost;
+  /** The value of the open multi-cell edit, which both tables show in the selected cells. */
+  private final MultiCellEditValue myEditedValue = new MultiCellEditValue();
+  private final GridSelectionGrower myGrower;
+  private boolean myWasAutomaticallyTransposed;
+  private final TableCellImageCache myCellImageCache;
+  /** The adapters of the grid's cell renderers and the cell colors, which every table of the view shares. */
+  private final ViewCellRenderers myCellRenderers;
+  /** The grid's cell editors and what the grid allows an edit, which every table of the view shares. */
+  private final ViewCellEditors myCellEditors;
+  /** What the column headers of every table of the view show of the grid's state. */
+  private final ColumnHeaderAppearance myHeaderAppearance;
+  private final RowHeightModel myRowHeights = new RowHeightModel();
+  /** Blocks a column drag in the header of every table of the view while the grid writes a column move. */
+  private final ColumnReorderingBlock myColumnReorderingBlock = new ColumnReorderingBlock();
+  /** The data model both tables show, which the view replaces on a transpose. */
+  private GridTableModel myDataModel;
+  /** The row selection both tables share. */
+  private final ListSelectionModel myRowSelection = new DefaultListSelectionModel();
+  private final TableRowOrder myRowOrder;
+  /** What Escape does in every table of the view, once the grid has registered it. */
+  private @Nullable AbstractAction myEscapeAction;
+  /** Whether a check that the focus follows the lead is waiting for the event queue. */
+  private boolean myFocusCheckQueued;
+  /** Whether the view is taking new columns; the grid tells its listeners once it has applied them. */
+  private boolean myAddingColumns;
+  private boolean myDisposed;
+  private boolean myShowRowNumbers;
+  /** The row header the scroll pane shows, beside the pinned table while one shows; this view creates and disposes it. */
+  private @Nullable GridRowHeader myRowHeader;
+  /** Tells the grid of a new structure of the data model; the row order tells it of a change of rows. */
+  private final TableModelListener myDataStructureListener = this::dataModelChanged;
+  /** Reports the grid active when a cell editor of any table of the view starts or stops. */
+  private final PropertyChangeListener myCellEditorListener = this::cellEditorChanged;
 
-  private record ColumnWidthState(int width, boolean setByUser) {
-  }
-
-  /** The grid that owns the column order, or null while this view must arrange its columns itself. */
-  private @Nullable ColumnOrderRestorer columnOrderOwner() {
-    return myDrivesColumnOrder && myResultPanel instanceof ColumnOrderRestorer owner ? owner : null;
-  }
-
-  private boolean applyColumnsDisplayOrder() {
-    ColumnOrderRestorer owner = columnOrderOwner();
-    return owner != null && owner.applyColumnsDisplayOrder(this);
-  }
-
-  /**
-   * @param frozenColumnsController the controller the strip is given. The grid's own table passes null and builds one.
-   */
-  protected TableResultView(@NotNull DataGrid resultPanel,
-                            @NotNull ActionGroup columnHeaderPopupActions,
-                            @NotNull ActionGroup rowHeaderPopupActions,
-                            @Nullable FrozenColumnsController frozenColumnsController) {
-    super(new RegularGridTableModel(resultPanel), new MyTableColumnModel());
-    myFrozenColumnsController = frozenColumnsController == null
-                                ? new FrozenColumnsController(this, resultPanel, columnHeaderPopupActions, rowHeaderPopupActions)
-                                : frozenColumnsController;
-    myResultPanel = resultPanel;
-    myCellImageCache = new TableCellImageCache(this, this);
-    myColumnHeaderPopupActions = columnHeaderPopupActions;
-    myRowHeaderPopupActions = rowHeaderPopupActions;
-    myRawIndexConverter = new TableRawIndexConverter(this, () -> isTransposed());
-    myColumnCache = new MyTableColumnCache();
-    myRenderers = new Renderers(myResultPanel, this);
-    myClickedHeaderColumnIdx = ModelIndex.forColumn(myResultPanel, -1);
-    myColumnLayout = ApplicationManager.getApplication().isUnitTestMode()
-                     ? new DummyGridColumnLayout()
-                     : GridHelper.get(myResultPanel).createColumnLayout(this, myResultPanel);
-    myGrower = new GridSelectionGrower(myResultPanel, this, this);
-    getTableHeader().setDefaultRenderer(createHeaderRenderer());
-    ComponentWithExpandableItems<?> tableHeader = ObjectUtils.tryCast(getTableHeader(), ComponentWithExpandableItems.class);
-    if (tableHeader != null) tableHeader.setExpandableItemsEnabled(false);
-    putClientProperty(BookmarksManager.ALLOWED, true);
-
-    ResizableCellEditorsSupport.install(this);
-
-    setupFocusListener();
-    setupMagnificator();
-    setEnableAntialiasing(true);
-    setShowLastHorizontalLine(true);
-
-    setFont(getColorsScheme().getFont(EditorFontType.PLAIN));
-    updateFonts();
-
-    adjustDefaultActions();
-    addPropertyChangeListener(TABLE_CELL_EDITOR_PROPERTY, e -> GridUtil.activeGridChanged(resultPanel));
-    getColumnModel().getSelectionModel().addListSelectionListener(e -> myGrower.reset());
-
-    addSelectionChangedListener(isAdjusting -> {
-      JScrollPane scrollPane = getScrollPane();
-      if (scrollPane != null) scrollPane.repaint();
+  public TableResultView(@NotNull DataGrid grid, @NotNull ActionGroup columnHeaderActions, @NotNull ActionGroup rowHeaderActions) {
+    myGrid = grid;
+    myGridModel = grid.getDataModel(DataAccessType.DATA_WITH_MUTATIONS);
+    myHeaderPopups = new TableHeaderPopups(grid, columnHeaderActions, rowHeaderActions);
+    myDataModel = new RegularGridTableModel(myGridModel);
+    // Before any table listens: Swing tells the first listener last, so the grid hears of a new structure after every table took it.
+    myDataModel.addTableModelListener(myDataStructureListener);
+    myColumns = new GridColumns(grid, new ColumnsHost(), myDataModel);
+    // Every table selects through these two models, so their mode is set here once.
+    myRowSelection.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
+    myColumns.getColumnModel().getSelectionModel().setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
+    myDisplayedColumns = new DisplayedColumns(myColumns.getColumnModel(), myColumns);
+    myMainSlice = new GridColumnSlice(myColumns.getColumnModel(), myColumns, ColumnsToShow.UNPINNED, myDisplayedColumns);
+    myCellRenderers = new ViewCellRenderers(grid);
+    myCellEditors = new ViewCellEditors(grid, myEditedValue);
+    myHeaderAppearance = new ColumnHeaderAppearance(grid);
+    myMainTable = new GridTable(sharedTableParts(), myMainSlice);
+    myRawIndexConverter = new TableRawIndexConverter(myMainTable, myColumns.getColumnModel());
+    myTables = new MutableViewTables(grid, myMainTable, myMainSlice);
+    myGridSelectionEvents = new GridSelectionEvents(myRowSelection, myColumns.getColumnModel());
+    mySelectionModel = new TableSelectionModel(grid, myRowSelection, myColumns.getColumnModel(),
+                                               myGridSelectionEvents, myDataModel, this);
+    myRowOrder = new TableRowOrder(grid, myRowSelection, myColumns.getColumnModel(), myRowHeights, myTables, mySelectionModel);
+    // One cache for the cell images of every table of the view. It sizes itself by the main table's visible area, the cells that scroll.
+    myCellImageCache = new TableCellImageCache(myMainTable, this);
+    myFloatingToolbar = new TableFloatingToolbarController(grid, grid.getCoroutineScope());
+    myFrozenColumnsController =
+      new FrozenColumnsController(myTables, myColumns.getColumnModel(), myDisplayedColumns, myRowSelection, grid);
+    myHeaderClicks = new TableHeaderClicks(grid, mySelectionModel, myColumns.getColumnModel(), myDisplayedColumns, myMainTable,
+                                           myHeaderPopups);
+    myValueEditorCells = new ValueEditorCells(grid);
+    myMainTable.installHost(adoptTable(myMainTable), myRowHeights, myCellImageCache, myEditedValue, myRowOrder.getSorter());
+    MoveColumnListener mainMoveColumnListener = createMoveColumnListener();
+    myMainTable.getTableHeader().addMouseListener(mainMoveColumnListener);
+    myMainSlice.addColumnModelListener(mainMoveColumnListener);
+    myScrollPane = TableResultViewFactory.createScrollPane(grid, myMainTable, mySelectionModel, this);
+    // Every table selects through these two models, so one listener repaints the scroll pane for a change in either table.
+    ListSelectionListener scrollPaneRepaint = ignored -> myScrollPane.repaint();
+    myRowSelection.addListSelectionListener(scrollPaneRepaint);
+    myColumns.getColumnModel().getSelectionModel().addListSelectionListener(scrollPaneRepaint);
+    // The grid looks for both on the view's component.
+    getComponent().putClientProperty(SelectionModelUtil.SELECTION_MODEL_KEY, mySelectionModel);
+    getComponent().putClientProperty(GridScrollPositionManager.SCROLL_POSITION_MANAGER_KEY,
+                                     new TableScrollPositionManager(myMainTable, myRowSelection, grid));
+    myGrower = new GridSelectionGrower(grid, this);
+    // Both tables select through the view's column model, so this covers both.
+    myColumns.getColumnModel().getSelectionModel().addListSelectionListener(e -> myGrower.reset());
+    // The main table scrolls to the lead in its own columns only; a lead in the pinned table still needs its row in view.
+    myGridSelectionEvents.addListener(isAdjusting -> {
+      if (!isAdjusting) myFrozenColumnsController.revealPinnedLeadRow();
     });
-    new UnparsedValueHoverListener(CENTER, this).addTo(this);
-
-    setShowHorizontalLines(false);
-
-    installNestedTableClickHandler();
-  }
-
-  /**
-   * Wires the parts only the grid's own table has: grid-global helpers, the floating toolbar, the data-grid
-   * listener and column dragging. The strip shares the grid's data but none of these, so it leaves this alone.
-   * Called by the subclass after construction, because a constructor must not reach into a subclass that is not
-   * built yet.
-   */
-  final void installGridIntegration() {
-    TableSelectionModel.install(this, myResultPanel);
-    TableGoToRowHelper.install(this, myResultPanel);
-    TableAggregatorWidgetHelper.install(this, myResultPanel);
-    TablePositionWidgetHelper.install(this, myResultPanel);
-    TableScrollPositionManager.install(this, myResultPanel);
-    myFloatingToolbar = new TableFloatingToolbar(this, myResultPanel, myResultPanel.getCoroutineScope());
-
-    myResultPanel.addDataGridListener(new DataGridListener() {
+    // A lead that moves into the other table, as with Find Next or a header click there, takes the focus along.
+    // A column move or hide shifts the lead before the slices follow, so the lead's table is known only afterwards.
+    // Such a move requests no focus, so nothing asks getPreferredFocusedComponent for the lead's table.
+    myColumns.getColumnModel().getSelectionModel().addListSelectionListener(e -> {
+      if (e.getValueIsAdjusting() || myFocusCheckQueued) return;
+      myFocusCheckQueued = true;
+      ApplicationManager.getApplication().invokeLater(() -> {
+        myFocusCheckQueued = false;
+        moveFocusToLeadColumnTable();
+      }, ModalityState.any(), ignored -> myDisposed);
+    });
+    TableAggregatorWidgetHelper.install(this, grid);
+    TableGoToRowHelper.install(this, grid);
+    TablePositionWidgetHelper.install(this, grid);
+    grid.addDataGridListener(new DataGridListener() {
       @Override
       public void onValueEdited(DataGrid dataGrid, @Nullable Object object) {
-        myCommonValue = Ref.create(object);
+        myEditedValue.setValue(Ref.create(object));
+      }
+
+      @Override
+      public void onContentChanged(DataGrid dataGrid, @Nullable GridRequestSource.RequestPlace place) {
+        resizeRowHeader();
       }
     }, this);
-
-    var moveColumnListener = new MoveColumnListener(myResultPanel, this);
-    getTableHeader().addMouseListener(moveColumnListener);
-    columnModel.addColumnModelListener(moveColumnListener);
-    myFrozenColumnsController.installColumnResizeHandle();
-    ((MyTableColumnModel)getColumnModel()).setMoveTargetAdjuster(myFrozenColumnsController::adjustColumnMoveTarget);
-  }
-
-  private void installNestedTableClickHandler() {
-    if (!(myResultPanel instanceof DataGridWithNestedTables dataGridWithNestedTables) ||
-        !dataGridWithNestedTables.isNestedTableSupportEnabled()) {
-      return;
+    if (!ApplicationManager.getApplication().isUnitTestMode()) {
+      initializeColumnLayout();
     }
-    addMouseListener(new MouseAdapter() {
-      @Override
-      public void mouseClicked(MouseEvent e) {
-        if (e.getButton() == MouseEvent.BUTTON3) return;
-        int viewRow = rowAtPoint(e.getPoint());
-        int viewColumn = columnAtPoint(e.getPoint());
-        int modelRow = getRawIndexConverter().row2Model().applyAsInt(viewRow);
-        int modelColumn = getRawIndexConverter().column2Model().applyAsInt(viewColumn);
-        if (modelRow < 0 || modelColumn < 0) return;
-        if (dataGridWithNestedTables.onCellClick(ModelIndex.forRow(myResultPanel, modelRow),
-                                                 ModelIndex.forColumn(myResultPanel, modelColumn))) {
-          e.consume();
-        }
-      }
-    });
   }
 
-  @Override
-  public boolean isCellComponent(@Nullable Component component) {
-    return component == this;
-  }
-
-  /** The controller that pairs this table with the other one. Both roles hold the same instance. */
-  protected final @NotNull FrozenColumnsController getFrozenColumnsController() {
-    return myFrozenColumnsController;
-  }
-
-  /**
-   * The same controller, or null while the base constructor still runs. {@link javax.swing.JTable} calls back into
-   * this class from its own constructor, before the field is assigned, so a role method that Swing can reach that
-   * early reads it through here.
-   */
-  protected final @Nullable FrozenColumnsController getFrozenColumnsControllerIfBuilt() {
-    return myFrozenColumnsController;
-  }
-
-  /** Drops the frozen columns before a transpose. The strip has none of its own to drop. */
-  protected void dropFrozenColumns() {
-  }
-
-  /** Runs after the model was swapped for a transpose, so a role can refresh what it owns. */
-  protected void onTransposed() {
-  }
-
-  /** Where the hint for an expanded cell may reach. The strip clips it to its own width; the grid's own table does not. */
-  protected @NotNull Rectangle narrowExpandedCellHint(@NotNull Rectangle visible, @NotNull TableCell key) {
-    return visible;
-  }
-
-  /** Paints the divider the strip draws on its trailing edge. The grid's own table draws none. */
-  protected void paintTrailingDivider(@NotNull Graphics g, int bottom) {
-  }
-
-  /**
-   * Hands a column selection to the table that owns the unified column selection, and answers whether it took it.
-   */
-  protected boolean forwardColumnSelection(int viewColumn, @NotNull MouseEvent e, @NotNull TableResultView primaryView) {
-    return false;
-  }
-
-  /** The strip this table owns, or null while it owns none. */
-  public @Nullable TableResultView getFrozenView() {
-    return null;
-  }
-
-  /** The table this strip was cut from, or null when this table is not a strip. */
-  protected @Nullable TableResultView getOwningPrimaryView() {
-    return null;
-  }
-
-  /** The other table of the pinned pair, seen from either side. */
-  private @Nullable TableResultView getPairedView() {
-    TableResultView frozenView = getFrozenView();
-    return frozenView != null ? frozenView : getOwningPrimaryView();
-  }
-
-  /**
-   * Shares the main table's floating toolbar with the strip so pinned cells offer the same actions.
-   */
-  void shareFloatingToolbarWith(@NotNull TableResultView frozenStrip) {
-    if (myFloatingToolbar != null) myFloatingToolbar.attach(frozenStrip);
-  }
-
-  /** Stops offering the toolbar in a strip that is being discarded, so a stale one is neither shown nor held on to. */
-  void stopSharingFloatingToolbarWith(@NotNull TableResultView frozenStrip) {
-    if (myFloatingToolbar != null) myFloatingToolbar.detach(frozenStrip);
+  private void initializeColumnLayout() {
+    myColumnLayout = GridHelper.get(myGrid).createColumnLayout(new TableColumnLayoutContext(), myGrid);
+    myMainTable.installColumnLayout(myColumnLayout);
   }
 
   @TestOnly
-  public @Nullable TableFloatingToolbar getFloatingToolbar() {
-    return myFloatingToolbar;
+  void initializeColumnLayoutForTests() {
+    initializeColumnLayout();
   }
 
-  /** The table that owns the active cell editor: a pinned cell edits in the frozen strip rather than in this table. */
-  public @Nullable TableResultView getEditingView() {
-    if (isEditing()) return this;
-    TableResultView frozenView = getFrozenView();
-    return frozenView != null && frozenView.isEditing() ? frozenView : null;
+  /** What a new table shares with the view's other tables, built for each table: a transpose replaces the data model. */
+  private @NotNull SharedTableParts sharedTableParts() {
+    // Named as its parameter, since the grid model next to it has the same type.
+    GridModel<GridRow, GridColumn> databaseModel = myGrid.getDataModel(DataAccessType.DATABASE_DATA);
+    return new SharedTableParts(myDataModel, myGridModel, databaseModel, myRowSelection, myColumns.getColumnCache(), myCellRenderers,
+                                myCellEditors, myHeaderAppearance, myGrid.getColorsScheme(), myGrid.getAutoscrollLocker(),
+                                myColumnReorderingBlock);
   }
 
-  private @NotNull TableResultView getUnifiedSelectionView() {
-    TableResultView primaryView = getOwningPrimaryView();
-    return primaryView == null ? this : primaryView;
-  }
-
-  /** Unscaled width of the divider the pinned strip paints on its trailing edge. */
-  static final int PIN_DIVIDER_WIDTH = 1;
-
-  @Override
-  public boolean isEditingAnywhere() {
-    return isEditing();
-  }
-
-  @Override
-  public void uiDataSnapshot(@NotNull DataSink sink) {
-    sink.set(PlatformDataKeys.CONTEXT_MENU_POINT, myClickedHeaderPoint);
-  }
-
-  @Override
-  public void setShowHorizontalLines(boolean v) {
-    if (v) {
-      setIntercellSpacing(new Dimension(getIntercellSpacing().width, 1));
+  /** Sets up a table of this view, the main or the pinned one, and creates the host it reports to. */
+  private GridTableHost adoptTable(GridTable table) {
+    // First, before the view's other mouse listeners, so they get the click after it may have consumed it.
+    if (myGrid instanceof DataGridWithNestedTables nested && nested.isNestedTableSupportEnabled()) {
+      table.addMouseListener(new MouseAdapter() {
+        @Override
+        public void mouseClicked(MouseEvent e) {
+          if (e.getButton() == MouseEvent.BUTTON3) return;
+          int viewRow = table.rowAtPoint(e.getPoint());
+          int viewColumn = table.columnAtPoint(e.getPoint());
+          int modelRow = table.getRawIndexConverter().row2Model().applyAsInt(viewRow);
+          int modelColumn = table.getRawIndexConverter().column2Model().applyAsInt(viewColumn);
+          if (modelRow < 0 || modelColumn < 0) return;
+          if (nested.onCellClick(ModelIndex.forRow(myGrid, modelRow), ModelIndex.forColumn(myGrid, modelColumn))) {
+            e.consume();
+          }
+        }
+      });
     }
-    super.setShowHorizontalLines(v);
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setShowHorizontalLines(v);
+    table.putClientProperty(Magnificator.CLIENT_PROPERTY_KEY, (Magnificator)(scale, at) -> magnify(table, scale, at));
+    myFloatingToolbar.attach(table);
+    if (myEscapeAction != null) table.registerEscapeAction(myEscapeAction);
+    table.getEmptyText().setText(""); //DatabaseMessages.message("table.result.data.loading"));
+    table.setCellSelectionEnabled(true);
+    table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+    table.setBackground(myGrid.getColorsScheme().getDefaultBackground());
+    // fixes missing (or plain white) grid on mac
+    table.setShowGrid(true);
+    table.addPropertyChangeListener(GridTableCellEditor.TABLE_CELL_EDITOR_PROPERTY, myCellEditorListener);
+    // Focus that reaches a table which doesn't show the lead cell goes on to the table that does.
+    // This stays: Tab picks a table by its place, and an activated window restores a focus owner that may no longer show the lead.
+    table.addFocusListener(new FocusAdapter() {
+      @Override
+      public void focusGained(FocusEvent e) {
+        GridTable leadTable = leadColumnTable();
+        if (leadTable != table && !e.isTemporary()) {
+          IdeFocusManager.getInstance(myGrid.getProject()).requestFocus(leadTable, false);
+        }
+      }
+    });
+    table.addMouseListener(new MouseAdapter() {
+      @Override
+      public void mousePressed(@NotNull MouseEvent e) {
+        if (!SwingUtilities.isRightMouseButton(e)) return;
+        int rowIndex = table.isTransposed() ? table.columnAtPoint(e.getPoint()) : table.rowAtPoint(e.getPoint());
+        int columnIndex = table.isTransposed() ? table.rowAtPoint(e.getPoint()) : table.columnAtPoint(e.getPoint());
+        if (rowIndex < 0 || columnIndex < 0 || table.isCellSelected(rowIndex, columnIndex)) return;
+        int modelRow = table.getRawIndexConverter().row2Model().applyAsInt(rowIndex);
+        int modelColumn = table.getRawIndexConverter().column2Model().applyAsInt(columnIndex);
+        myGrid.getSelectionModel().setSelection(ModelIndexSet.forRows(myGrid, modelRow),
+                                                       ModelIndexSet.forColumns(myGrid, modelColumn));
+      }
+    });
+    myFrozenColumnsController.installColumnNavigationActions(table);
+    myFrozenColumnsController.addDragAnchorListener(table);
+    // Before the view's column drag listener, where the table's own header listener was.
+    table.getTableHeader().addMouseListener(myHeaderClicks);
+    return new TableHost(table);
   }
 
+  /** A header listener that applies a column drag in either table to the grid's data, in the order of the view's column model. */
+  private @NotNull MoveColumnListener createMoveColumnListener() {
+    return new MoveColumnListener(myGrid, myColumnReorderingBlock, myColumns, myRowOrder);
+  }
+
+  private List<GridTable> tables() {
+    return myTables.all();
+  }
+
+  private void forEachTable(Consumer<GridTable> operation) {
+    for (GridTable table : myTables.all()) operation.accept(table);
+  }
+
+  /** The scroll pane that holds both tables; {@link TableResultViewFactory#wrap} places it in the grid layout. */
   @Override
-  public void setShowVerticalLines(boolean showVerticalLines) {
-    if (showVerticalLines) {
-      setIntercellSpacing(new Dimension(1, getIntercellSpacing().height));
+  public @NotNull JComponent getComponent() { return myScrollPane; }
+
+  /** {@link #getComponent()}, typed. */
+  @NotNull TableScrollPane getScrollPane() { return myScrollPane; }
+
+  /** The table that shows the lead cell. A traversal policy rejects a scroll pane, so the platform focuses a table. */
+  @Override
+  public @NotNull JComponent getPreferredFocusedComponent() { return leadColumnTable(); }
+
+  /** Both tables, the row numbers and the headers are in the scroll pane. */
+  @Override
+  public boolean isViewComponent(@NotNull Component component) {
+    return SwingUtilities.isDescendingFrom(component, myScrollPane);
+  }
+
+  /** Whether either table has the focus; the pinned table shows cells of the view too. */
+  @Override
+  public boolean hasFocus() {
+    for (GridTable table : tables()) {
+      if (table.hasFocus()) return true;
     }
-    super.setShowVerticalLines(showVerticalLines);
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setShowVerticalLines(showVerticalLines);
+    return false;
   }
 
-  /** The trailing blank rows grow the preferred height, so a strip without them ends above the main view. */
+  /** A pinned table created later gets it too. */
   @Override
-  public void setAdditionalRowsCount(int additionalRowsCount) {
-    super.setAdditionalRowsCount(additionalRowsCount);
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setAdditionalRowsCount(additionalRowsCount);
+  public void registerEscapeAction(@NotNull AbstractAction action) {
+    myEscapeAction = action;
+    forEachTable(table -> table.registerEscapeAction(action));
   }
 
   @Override
-  public void setVisibleRowCount(int visibleRowCount) {
-    super.setVisibleRowCount(visibleRowCount);
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setVisibleRowCount(visibleRowCount);
+  public boolean isEditing() { return editingTable() != null; }
+
+  private @Nullable GridTable editingTable() {
+    if (myMainTable.isEditing()) return myMainTable;
+    GridTable pinned = myTables.getPinned();
+    return pinned != null && pinned.isEditing() ? pinned : null;
   }
 
   @Override
-  public void setStriped(boolean striped) {
-    super.setStriped(striped);
-    if (striped) {
-      setShowHorizontalLines(false);
-      setShowVerticalLines(true);
+  public @Nullable Component getEditorComponent() {
+    GridTable editing = editingTable();
+    return editing == null ? null : editing.getEditorComponent();
+  }
+
+  @Override
+  public @Nullable TableCellEditor getCellEditor() {
+    GridTable editing = editingTable();
+    return editing == null ? null : editing.getCellEditor();
+  }
+
+  /**
+   * Takes the pins of the grid. Each slice picks its columns again, so a pinned column moves between the main table and the pinned one. It
+   * keeps its place in the view's column model. The pinned table comes with its first visible pinned column and goes with the last one.
+   */
+  @Override
+  public void setFrozenColumns(@NotNull Set<ModelIndex<GridColumn>> columns) {
+    // A column that moves to the other table would take the open editor's cell out of its table.
+    if (isEditing() && !stopEditing()) cancelEditing();
+    myColumns.setPinnedColumns(columns);
+    myTables.pinsChanged();
+    updatePinnedTable();
+  }
+
+  /**
+   * Brings the pinned table in line with the visible pinned columns, without changing the pins. It creates the table for the first
+   * such column and removes it after the last. A pinned column that just came into view keeps its on-screen width, which the column
+   * layout then leaves alone. The slices follow shown, hidden and rebuilt columns themselves, but a returning pinned column needs a
+   * pinned table to show it.
+   */
+  private void updatePinnedTable() {
+    myColumns.lockNewlyShownPinnedColumns();
+    if (!myColumns.hasVisiblePinnedColumns()) {
+      removePinnedTable();
+      return;
     }
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setStriped(striped);
+    // A table created after dispose would stay registered for disposal with nothing to dispose it.
+    if (myDisposed) return;
+    GridTable pinned = myTables.getPinned();
+    if (pinned == null) pinned = addPinnedTable();
+    // Again after each change, so the pinned table follows the main table's fonts, lines and row height.
+    pinned.applyAppearance(myMainTable.captureAppearance());
+    // The new fonts may change the size of the grid.
+    myGrid.trueLayout();
+    myFrozenColumnsController.showPinnedTable();
+  }
+
+  /**
+   * Creates the pinned table, with a slice of its own. JTable's constructor clears the selection of the column model a table starts on.
+   * So the table starts on an empty one and gets its slice after the setup. Both tables share the data model, the row order, the row
+   * selection and, through their slices, the view's column model.
+   */
+  private @NotNull GridTable addPinnedTable() {
+    GridColumnSlice pinnedSlice = new GridColumnSlice(myColumns.getColumnModel(), myColumns, ColumnsToShow.PINNED, myDisplayedColumns);
+    FrozenStripTable table = new FrozenStripTable(sharedTableParts(), new DefaultTableColumnModel());
+    table.installHost(adoptTable(table), myRowHeights, myCellImageCache, myEditedValue, myRowOrder.getSorter());
+    table.setColumnModel(pinnedSlice);
+    for (MouseListener listener : myCellMouseListeners) table.addMouseListener(listener);
+    for (MouseMotionListener listener : myCellMotionListeners) table.addMouseMotionListener(listener);
+    for (FocusListener listener : myCellFocusListeners) table.addFocusListener(listener);
+    // Mutable document grids update their source on mouse release, when the slice has moved the column in the view's column model.
+    MoveColumnListener moveColumnListener = createMoveColumnListener();
+    table.getTableHeader().addMouseListener(moveColumnListener);
+    pinnedSlice.addColumnModelListener(moveColumnListener);
+    myPinnedMoveColumnListener = moveColumnListener;
+    myTables.setPinned(table, pinnedSlice);
+    return table;
+  }
+
+  /**
+   * Removes the pinned table and its slice. It removes what {@link #adoptTable} shared with the view: the header, cell and focus listeners
+   * and the controller's drag-anchor listener. Then it detaches the table and drops it. The cell image cache starts over, so it keeps no
+   * images of cells that no table shows.
+   */
+  private void removePinnedTable() {
+    GridTable table = myTables.getPinned();
+    if (table == null) return;
+    myFrozenColumnsController.pinnedTableDropping();
+    GridColumnSlice pinnedSlice = Objects.requireNonNull(myTables.removePinned());
+    MoveColumnListener moveColumnListener = myPinnedMoveColumnListener;
+    myPinnedMoveColumnListener = null;
+    if (moveColumnListener != null) {
+      table.getTableHeader().removeMouseListener(moveColumnListener);
+      pinnedSlice.removeColumnModelListener(moveColumnListener);
+    }
+    table.getTableHeader().removeMouseListener(myHeaderClicks);
+    for (MouseListener listener : myCellMouseListeners) table.removeMouseListener(listener);
+    for (MouseMotionListener listener : myCellMotionListeners) table.removeMouseMotionListener(listener);
+    for (FocusListener listener : myCellFocusListeners) table.removeFocusListener(listener);
+    myFrozenColumnsController.removeDragAnchorListener(table);
+    table.removePropertyChangeListener(GridTableCellEditor.TABLE_CELL_EDITOR_PROPERTY, myCellEditorListener);
+    // JTable and TableExpandableItemsHandler follow the row selection; a model of its own unregisters them.
+    table.setSelectionModel(new DefaultListSelectionModel());
+    // The same for the slice; both swaps also keep detachModel, which clears the table's selection, from clearing the view's.
+    table.setColumnModel(new DefaultTableColumnModel());
+    table.detachModel();
+    Disposer.dispose(table);
+    myFloatingToolbar.detach(table);
+    pinnedSlice.dispose();
+    myCellImageCache.reset();
+    updateCellImageCacheSize();
   }
 
   @Override
-  protected @Nullable Color getStripeColor() {
-    return myResultPanel.getStripeRowBackground();
+  public void showRowNumbers(boolean show) {
+    myShowRowNumbers = show;
+    setRowHeader(!showsRowHeader() ? null : myRowHeader != null ? myRowHeader : createRowHeader());
   }
 
-  @Override
-  public @NotNull JComponent getComponent() {
-    return this;
+  /** Whether the view shows a row header: the row numbers, or the column names of a transposed view. */
+  private boolean showsRowHeader() { return myShowRowNumbers || isTransposed(); }
+
+  /** A header listens to the data model it was made for, so a transpose, which replaces that model, needs a new one. */
+  private void replaceRowHeaderForNewDataModel() {
+    setRowHeader(showsRowHeader() ? createRowHeader() : null);
   }
 
-  @Override
-  public void showRowNumbers(boolean v) {
-    // The strip shows no gutter of its own. The grid's own table drives one through the controller.
+  /** Shows {@code header}, or no row header when null, through the pinned-column controller, and disposes the header it replaces. */
+  private void setRowHeader(@Nullable GridRowHeader header) {
+    GridRowHeader replaced = myRowHeader;
+    myRowHeader = header;
+    myFrozenColumnsController.showRowHeader(header);
+    if (replaced != null && replaced != header) Disposer.dispose(replaced);
   }
 
-  /** Row-number header with its width computed now: created after rows are loaded (e.g. gutter restore on unpin) it
-   *  misses the data event that sizes it and would stay 1px wide. */
-  @NotNull GridRowHeader createSizedRowHeader() {
-    GridRowHeader header = myResultPanel.createRowHeader(this);
+  /** The row numbers take the width their highest number needs, beside the pinned table too. */
+  private void resizeRowHeader() {
+    if (myRowHeader == null) return;
+    myRowHeader.updatePreferredSize();
+    myRowHeader.revalidate();
+    myRowHeader.repaint();
+  }
+
+  /** A row header with its width computed now: one made after the rows load misses the data event that sizes it, and stays 1px wide. */
+  private @NotNull GridRowHeader createRowHeader() {
+    GridRowHeader header = myGrid.createRowHeader(this);
+    // Disposed when replaced, and with the view at the latest; one made after the view is gone follows nothing.
+    if (!Disposer.tryRegister(this, header)) Disposer.dispose(header);
     header.updatePreferredSize();
     return header;
   }
 
-  void syncAppearanceToFrozenView(@NotNull TableResultView frozenView) {
-    frozenView.setStriped(isStriped());
-    frozenView.setShowHorizontalLines(getShowHorizontalLines());
-    frozenView.setShowVerticalLines(getShowVerticalLines());
-    if (myIsTransparentColumnHeaderBg != null) {
-      frozenView.setTransparentColumnHeaderBackground(myIsTransparentColumnHeaderBg);
-    }
-    frozenView.setAllowMultilineLabel(myAllowMultilineColumnLabel);
-    frozenView.setHoveredRowHighlightMode(myHoveredRowMode);
-    frozenView.myFontSizeIncrement = myFontSizeIncrement;
-    frozenView.myFontSizeScale = myFontSizeScale;
-    frozenView.updateFonts();
-    frozenView.setRowHeight(getRowHeight());
-    frozenView.setAdditionalRowsCount(getAdditionalRowsCount());
-    frozenView.setVisibleRowCount(getVisibleRowCount());
+  @Override
+  public void dispose() {
+    myDisposed = true;
+    setStatisticsHeader(null);
+    Disposer.dispose(myFrozenColumnsController);
+    removePinnedTable();
+    Disposer.dispose(myFloatingToolbar);
+    Disposer.dispose(myColumns);
+    Disposer.dispose(myMainTable);
+    myMainSlice.dispose();
+    myEditedValue.setValue(null);
   }
 
-  /** A plain gesture in the frozen view collapses to one cell across both regions by reducing the main column
-   * selection to the clicked pinned column; Ctrl/Shift gestures stay additive. */
-  @Override
-  public void changeSelection(int rowIndex, int columnIndex, boolean toggle, boolean extend) {
-    if (!myFrozenColumnsController.stopEditingBeforeSelectionChange(this, rowIndex, columnIndex)) return;
-    if (extend && myFrozenColumnsController.handleCellRangeSelection(this, rowIndex, columnIndex, toggle)) return;
-    super.changeSelection(rowIndex, columnIndex, toggle, extend);
-    myFrozenColumnsController.afterChangeSelection(this, columnIndex, toggle, extend);
-  }
+  /** The width the columns of both tables share: the scroll pane's width without the row numbers and the vertical scroll bar. */
+  int getAvailableColumnsWidth() { return myFrozenColumnsController.getAvailableColumnsWidth(); }
 
   @Override
-  protected void processMouseEvent(MouseEvent e) {
-    myFrozenColumnsController.processMouseEvent(this, e, () -> super.processMouseEvent(e));
-  }
+  public @NotNull ModelIndex<GridColumn> getContextColumn() { return myHeaderPopups.getContextColumn(); }
+
+  @TestOnly
+  public void setContextColumn(@NotNull ModelIndex<GridColumn> column) { myHeaderPopups.setContextColumnForTests(column); }
+
+  /** The main table, which shows the unpinned columns. */
+  @TestOnly
+  @NotNull GridTable getPrimaryTable() { return myMainTable; }
+
+  @TestOnly
+  GridTable getPinnedTable() { return myTables.getPinned(); }
 
   @Override
-  protected void processMouseMotionEvent(MouseEvent e) {
-    super.processMouseMotionEvent(e);
-    myFrozenColumnsController.processMouseMotionEvent(this, e);
+  public void setShowHorizontalLines(boolean show) {
+    forEachTable(table -> table.setShowHorizontalLines(show));
   }
 
   @Override
-  public void setTransparentColumnHeaderBackground(boolean v) {
-    myIsTransparentColumnHeaderBg = v;
-    if (myColumnHeaderBgListener != null) myColumnHeaderBgListener.accept(myIsTransparentColumnHeaderBg);
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setTransparentColumnHeaderBackground(v);
-  }
-
-  public void addColumnHeaderBackgroundChangedListener(@NotNull Consumer<Boolean> listener) {
-    myColumnHeaderBgListener = listener;
-    if (myIsTransparentColumnHeaderBg != null) myColumnHeaderBgListener.accept(myIsTransparentColumnHeaderBg);
+  public void setShowVerticalLines(boolean showVerticalLines) {
+    forEachTable(table -> table.setShowVerticalLines(showVerticalLines));
   }
 
   @Override
-  public void setAllowMultilineLabel(boolean v) {
-    myAllowMultilineColumnLabel = v;
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setAllowMultilineLabel(v);
+  public void setAdditionalRowsCount(int additionalRowsCount) {
+    forEachTable(table -> table.setAdditionalRowsCount(additionalRowsCount));
   }
 
   @Override
-  protected @NotNull ExpandableItemsHandler<TableCell> createExpandableItemsHandler() {
-    return new TableExpandableItemsHandler(this) {
-      @Override
-      public @Nullable Pair<Component, Rectangle> getCellRendererAndBounds(TableCell key) {
-        // A pinned column stays here as a zero-width placeholder, which always counts as truncated. Expanding it
-        // would draw the pinned value, selected, on top of the columns next to the strip.
-        if (isColumnFrozenHidden(key.column)) return null;
-        return super.getCellRendererAndBounds(key);
-      }
+  public void setVisibleRowCount(int visibleRowCount) {
+    forEachTable(table -> table.setVisibleRowCount(visibleRowCount));
+  }
 
-      @Override
-      public Rectangle getVisibleRect(TableCell key) {
-        return narrowExpandedCellHint(super.getVisibleRect(key), key);
-      }
+  @Override
+  public void setStriped(boolean striped) {
+    forEachTable(table -> table.setStriped(striped));
+  }
 
-      @Override
-      protected void handleSelectionChange(TableCell selected, boolean processIfUnfocused) {
-        if (selected == null) {
-          super.handleSelectionChange(null, processIfUnfocused);
-          return;
-        }
-        SelectionModel<GridRow, GridColumn> selectionModel = SelectionModelUtil.get(myResultPanel, TableResultView.this);
-        ViewIndex<GridRow> row = ViewIndex.forRow(myResultPanel, isTransposed() ? selected.column : selected.row);
-        ViewIndex<GridColumn> column = ViewIndex.forColumn(myResultPanel, isTransposed() ? selected.row : selected.column);
+  @Override
+  public void setTransparentColumnHeaderBackground(boolean transparent) {
+    forEachTable(table -> table.setTransparentColumnHeaderBackground(transparent));
+  }
 
-        Object val = myResultPanel.getDataModel(DATA_WITH_MUTATIONS)
-          .getValueAt(row.toModel(myResultPanel), toModelColumn(column.asInteger()));
-        if (val instanceof NestedTable) {
-          super.handleSelectionChange(null, processIfUnfocused);
-          return;
-        }
-
-        boolean isSelected = selectionModel.isSelected(row, column);
-        EditMaximizedView view = myResultPanel.getUserData(EDIT_MAXIMIZED_GRID_KEY);
-        boolean suppress = isSelected && view != null && view.getCurrentTabInfoProvider() instanceof ValueTabInfoProvider;
-        super.handleSelectionChange(suppress ? null : selected, processIfUnfocused);
-      }
-    };
+  @Override
+  public void setAllowMultilineLabel(boolean allow) {
+    forEachTable(table -> table.setAllowMultilineLabel(allow));
   }
 
   @Override
@@ -674,91 +662,108 @@ public class TableResultView extends JBTableWithResizableCells
                          boolean allowImmediateUpdate,
                          @NotNull GridRequestSource source,
                          @Nullable Object metadata) {
-    int viewRowIdx = isTransposed() ? column.toView(myResultPanel).asInteger() : row.toView(myResultPanel).asInteger();
-    int viewColumnIdx = isTransposed() ? row.toView(myResultPanel).asInteger() : column.toView(myResultPanel).asInteger();
-    setValueAt(v, viewRowIdx, viewColumnIdx, allowImmediateUpdate, source, metadata);
+    writeValue(v, row, column, allowImmediateUpdate, source, metadata, null);
+  }
+
+  /**
+   * Writes {@code v} to the cell, or to every selected cell while multi-cell editing is allowed. After a commit by
+   * {@code committingEditor}, the selection moves on unless the editor says otherwise.
+   */
+  private void writeValue(@Nullable Object v,
+                          @NotNull ModelIndex<GridRow> row,
+                          @NotNull ModelIndex<GridColumn> column,
+                          boolean allowImmediateUpdate,
+                          @NotNull GridRequestSource source,
+                          @Nullable Object metadata,
+                          @Nullable GridTableCellEditor committingEditor) {
+    SelectionModel<GridRow, GridColumn> selection = myGrid.getSelectionModel();
+    boolean multi = isMultiEditingAllowed();
+    ModelIndexSet<GridRow> rows = multi ? selection.getSelectedRows() : ModelIndexSet.forRows(myGrid, List.of(row));
+    ModelIndexSet<GridColumn> columns =
+      multi ? selection.getSelectedColumns() : ModelIndexSet.forColumns(myGrid, List.of(column));
+    ViewIndex<GridRow> lastRow = rows.toView(myGrid).last();
+    ViewIndex<GridColumn> lastColumn = columns.toView(myGrid).last();
+    Runnable moveToNextCell =
+      committingEditor != null && committingEditor.shouldMoveFocus() ? () -> moveToNextCellLater(lastRow, lastColumn) : null;
+    myGrid.setValueAt(rows, columns, v, allowImmediateUpdate, moveToNextCell, source, metadata);
+  }
+
+  private void moveToNextCellLater(@NotNull ViewIndex<GridRow> rowIndex, @NotNull ViewIndex<GridColumn> colIndex) {
+    IdeFocusManager.findInstanceByComponent(myScrollPane).doWhenFocusSettlesDown(
+      // doWhenFocusSettlesDown causes "Write-unsafe context" so we need to call invokeLater
+      () -> ApplicationManager.getApplication().invokeLater(() -> moveToNextCell(rowIndex, colIndex)));
+  }
+
+  private void moveToNextCell(@NotNull ViewIndex<GridRow> rowIndex, @NotNull ViewIndex<GridColumn> colIndex) {
+    SelectionModel<GridRow, GridColumn> selectionModel = myGrid.getSelectionModel();
+    if (selectionModel.getSelectedRowCount() != 1 || selectionModel.getSelectedColumnCount() != 1 ||
+        !ApplicationManager.getApplication().isUnitTestMode() && (!UIUtil.isFocusAncestor(myScrollPane) || isEditing())) {
+      return;
+    }
+
+    // if selection has already been changed by Tab or Shift-Tab we don't need to change it
+    if (!Comparing.equal(selectionModel.getSelectedRow(), rowIndex.toModel(myGrid)) ||
+        !Comparing.equal(selectionModel.getSelectedColumn(), colIndex.toModel(myGrid))) {
+      return;
+    }
+
+    if (GridUtil.isInsertedRow(myGrid, rowIndex.toModel(myGrid))) {
+      ViewIndex<GridColumn> nextColumn = ViewIndex.forColumn(myGrid, colIndex.asInteger() + 1);
+      colIndex = nextColumn.isValid(myGrid) ? nextColumn : colIndex;
+    }
+    else {
+      ViewIndex<GridRow> nextRow = ViewIndex.forRow(myGrid, rowIndex.asInteger() + 1);
+      rowIndex = nextRow.isValid(myGrid) ? nextRow : rowIndex;
+    }
+
+    GridUtil.scrollToLocally(myGrid, rowIndex, colIndex);
   }
 
   @Override
   public void setTransposed(boolean transposed) {
     myWasAutomaticallyTransposed = false;
+    transpose(transposed);
+  }
+
+  private void transpose(boolean transposed) {
     if (isTransposed() == transposed) return;
-    if (transposed) {
-      dropFrozenColumns();
-      rememberUntransposedColumnWidths();
-    }
-    GridUtil.saveAndRestoreSelection(myResultPanel, () -> {
-      doTranspose();
-      createDefaultColumnsFromModel();
+    // A transposed grid has no pinned columns by design: drop them first; the grid pins them again when its layout is refreshed.
+    if (transposed) setFrozenColumns(Set.of());
+    // The transpose replaces the data model, which a pinned table would go on showing.
+    LOG.assertTrue(myTables.getPinned() == null, "A transposed grid has no pinned table");
+    myDataModel.removeTableModelListener(myDataStructureListener);
+    myDataModel = transposed ? new TransposedGridTableModel(myGridModel) : new RegularGridTableModel(myGridModel);
+    myDataModel.addTableModelListener(myDataStructureListener);
+    GridUtil.saveAndRestoreSelection(myGrid, () -> {
+      myColumns.setDataModel(myDataModel);
+      mySelectionModel.setDataModel(myDataModel);
+      myMainTable.setDataModel(myDataModel);
+      myGrid.updateSortKeysFromColumnAttributes();
+      myDataModel.fireTableDataChanged();
+      // A header for the new model, before the grid pins columns again and the pinned table gets the row numbers beside it.
+      replaceRowHeaderForNewDataModel();
+      myColumns.createDefaultColumnsFromModel();
       if (!transposed) {
-        if (myResultPanel instanceof ColumnOrderRestorer grid) grid.refreshColumnLayout();
-        restoreUntransposedColumnWidths();
+        // The grid applies its column order, pins and widths again; then the untransposed widths come back.
+        if (myGrid instanceof ColumnOrderRestorer restorer) restorer.refreshColumnLayout();
+        myColumns.restoreUntransposedColumnWidths();
       }
     });
   }
 
-  private void rememberUntransposedColumnWidths() {
-    myUntransposedColumnWidths = new Int2ObjectOpenHashMap<>();
-    TableColumnModel columns = getColumnModel();
-    for (int i = 0; i < columns.getColumnCount(); i++) {
-      TableResultViewColumn column = (TableResultViewColumn)columns.getColumn(i);
-      int width = Math.max(column.getWidth(), column.getColumnWidth());
-      myUntransposedColumnWidths.put(column.getModelIndex(), new ColumnWidthState(width, column.isWidthSetByUser()));
-    }
-  }
-
-  private void restoreUntransposedColumnWidths() {
-    if (myUntransposedColumnWidths == null) return;
-    for (Int2ObjectMap.Entry<ColumnWidthState> entry : myUntransposedColumnWidths.int2ObjectEntrySet()) {
-      ResultViewColumn resultColumn = getColumnForPersistence(ModelIndex.forColumn(myResultPanel, entry.getIntKey()));
-      if (!(resultColumn instanceof TableResultViewColumn column)) continue;
-      ColumnWidthState state = entry.getValue();
-      if (state.setByUser()) {
-        column.setColumnWidthByUser(state.width());
-      }
-      else {
-        column.setColumnWidth(state.width());
-      }
-      column.setWidth(state.width());
-    }
-    myUntransposedColumnWidths = null;
-  }
-
-  public boolean isEditingBlocked() {
-    return editingBlocked.get() > 0;
-  }
-
-  public void setEditingBlocked(boolean editingBlocked) {
-    if (editingBlocked) {
-      this.editingBlocked.incrementAndGet();
-    }
-    else {
-      this.editingBlocked.decrementAndGet();
-    }
-  }
-
   @Override
   public @Nullable JScrollBar getVerticalScrollBar() {
-    JScrollPane scrollPane = getScrollPane();
-    return scrollPane == null ? null : scrollPane.getVerticalScrollBar();
-  }
-
-  private @Nullable JScrollPane getScrollPane() {
-    return ComponentUtil.getParentOfType((Class<? extends JScrollPane>)JScrollPane.class, this);
+    return myMainTable.getVerticalScrollBar();
   }
 
   @Override
   public @Nullable JScrollBar getHorizontalScrollBar() {
-    JScrollPane scrollPane = getScrollPane();
-    return scrollPane == null ? null : scrollPane.getHorizontalScrollBar();
+    return myMainTable.getHorizontalScrollBar();
   }
 
   @Override
   public void resetLayout() {
     myColumnLayout.resetLayout();
-    // The pinned strip has its own layout, so relayout it too.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.resetLayout();
   }
 
   @Override
@@ -771,225 +776,139 @@ public class TableResultView extends JBTableWithResizableCells
     myGrower.shrinkSelection();
   }
 
+  /** The cell at the top left of the visible area, in the grid's view indices: in the pinned strip while columns are pinned. */
+  @NotNull Pair<ViewIndex<GridRow>, ViewIndex<GridColumn>> firstVisibleCell() {
+    Point viewPosition = myScrollPane.getViewport().getViewPosition();
+    int row = indexOrZero(myMainTable.rowAtPoint(viewPosition), myMainTable.getRowCount());
+    int position =
+      indexOrZero(positionAt(myMainTable, myMainTable.columnAtPoint(viewPosition)), myColumns.getColumnModel().getColumnCount());
+    GridTable pinned = myTables.getPinned();
+    boolean transposed = isTransposed();
+    if (pinned != null && pinned.getColumnCount() > 0 && !transposed) {
+      // The strip scrolls sideways on its own when it overflows, so take its column at the left edge of its viewport.
+      JViewport stripViewport = ObjectUtils.tryCast(pinned.getParent(), JViewport.class);
+      int stripX = stripViewport == null ? 0 : stripViewport.getViewPosition().x;
+      int stripLocalIndex = indexOrZero(pinned.columnAtPoint(new Point(stripX, 0)), pinned.getColumnCount());
+      int stripPosition = positionAt(pinned, stripLocalIndex);
+      if (stripPosition >= 0) position = stripPosition;
+    }
+    return new Pair<>(ViewIndex.forRow(myGrid, transposed ? position : row),
+                      ViewIndex.forColumn(myGrid, transposed ? row : position));
+  }
+
+  private void updateCellImageCacheSize() {
+    int[] size = {0};
+    forEachTable(table -> size[0] += table.requestedCellImageCacheSize());
+    myCellImageCache.adjustCacheSize(size[0]);
+  }
+
+  private static int indexOrZero(int index, int count) {
+    return index < 0 || index >= count ? 0 : index;
+  }
+
   @Override
-  public void addSelectionChangedListener(@NotNull Consumer<Boolean> listener) {
-    ListSelectionListener l = e -> {
-      if (!myDisableSelectionListeners) {
-        WriteIntentReadAction.run(() -> {
-          listener.accept(e.getValueIsAdjusting());
-        });
-      }
-    };
-    getColumnModel().getSelectionModel().addListSelectionListener(l);
-    getSelectionModel().addListSelectionListener(l);
-    mySelectionListeners.add(listener);
+  public void addSelectionChangedListener(@NotNull ResultViewSelectionListener listener) {
+    myGridSelectionEvents.addListener(listener);
   }
 
   @Override
   public void restoreColumnsOrder(Map<Integer, ModelIndex<GridColumn>> expectedToModel) {
-    if (isTransposed()) return;
-    IntUnaryOperator column2View = getRawIndexConverter().column2View();
-    int columnsCount = myResultPanel.getVisibleColumnCount();
-    for (int expectedPos = 0; expectedPos < columnsCount; expectedPos++) {
-      ModelIndex<GridColumn> modelIndex = expectedToModel.get(expectedPos);
-      if (modelIndex == null) continue;
-      int actualPos = column2View.applyAsInt(modelIndex.value);
-      if (actualPos != -1 && actualPos != expectedPos) moveColumn(actualPos, expectedPos);
-    }
+    // The order lives in the view's columns, which both tables move.
+    myColumns.restoreColumnsOrder(expectedToModel);
   }
 
-  @Override
-  public void columnMoved(TableColumnModelEvent event) {
-    super.columnMoved(event);
-    ColumnOrderRestorer owner = columnOrderOwner();
-    if (owner != null && event.getFromIndex() != event.getToIndex()) {
-      int target = event.getToIndex() + (event.getFromIndex() < event.getToIndex() ? -1 : 1);
-      var column = ModelIndex.forColumn(myResultPanel, getColumnModel().getColumn(event.getToIndex()).getModelIndex());
-      var neighbour = ModelIndex.forColumn(myResultPanel, getColumnModel().getColumn(target).getModelIndex());
-      owner.columnMovedInView(this, new ColumnMove(column, neighbour, event.getFromIndex() > event.getToIndex()));
-    }
-  }
-
-  private void removeViewColumnFromColumnModel(ViewIndex<?> viewColumnIdx) {
-    getTableHeader().setDraggedColumn(null); // a workaround for JDK-6586009
-    myResultPanel.runWithIgnoreSelectionChanges(
-      () -> getColumnModel().removeColumn(getColumnModel().getColumn(viewColumnIdx.asInteger())));
-  }
-
-  private void addColumnAndMoveToTheCorrectPosition(ModelIndex<?> modelColumnIdx, boolean restoreOrder) {
-    addColumn(getColumnCache().getOrCreateColumn(modelColumnIdx.asInteger()));
-
-    if (!restoreOrder || applyColumnsDisplayOrder()) return;
-    int lastColumnIndex = getColumnCount() - 1;
-    myResultPanel.runWithIgnoreSelectionChanges(() -> {
-      for (int viewTargetColumnIdx = 0; viewTargetColumnIdx < lastColumnIndex; viewTargetColumnIdx++) {
-        if (getColumnModel().getColumn(viewTargetColumnIdx).getModelIndex() > modelColumnIdx.asInteger()) {
-          moveColumn(lastColumnIndex, viewTargetColumnIdx);
-          break;
-        }
-      }
-    });
-  }
-
-  public void setViewColumnVisible(ModelIndex<?> modelColumnIdx, boolean visible) {
-    setViewColumnVisible(modelColumnIdx, visible, true);
-  }
-
-  private void setViewColumnVisible(ModelIndex<?> modelColumnIdx, boolean visible, boolean restoreOrder) {
-    ViewIndex<?> viewColumnIdx = modelColumnIdx.toView(myResultPanel);
-    if (visible && viewColumnIdx.asInteger() < 0) {
-      boolean firstTimeShown = !getColumnCache().hasCachedColumn(modelColumnIdx.asInteger());
-      addColumnAndMoveToTheCorrectPosition(modelColumnIdx, restoreOrder);
-      if (firstTimeShown) {
-        myColumnLayout.columnsShown(
-          isTransposed() ?
-          ModelIndexSet.forRows(myResultPanel, modelColumnIdx.asInteger()) :
-          ModelIndexSet.forColumns(myResultPanel, modelColumnIdx.asInteger()));
-      }
-    }
-    else if (!visible && viewColumnIdx.asInteger() >= 0) {
-      removeViewColumnFromColumnModel(viewColumnIdx);
-    }
-  }
-
-  public @NotNull ModelIndex<GridColumn> uiColumn(int uiColumn) {
-    int modelIndex = uiColumn < 1 || uiColumn >= myResultPanel.getVisibleColumnCount() + 1
+  /**
+   * The model column at 1-based {@code columnNumber} among the visible columns, as the user types it in Go to Row; -1 when out of range.
+   */
+  @NotNull ModelIndex<GridColumn> modelColumnOfNumber(int columnNumber) {
+    int modelIndex = columnNumber < 1 || columnNumber >= getViewColumnCount() + 1
                      ? -1
-                     : getRawIndexConverter().column2Model().applyAsInt(uiColumn - 1);
-    return ModelIndex.forColumn(myResultPanel, modelIndex);
+                     : myRawIndexConverter.column2Model().applyAsInt(columnNumber - 1);
+    return ModelIndex.forColumn(myGrid, modelIndex);
   }
 
-  public int fromRealRowIdx(int uiRow) {
-    // produced model index can refer to pages other than current
-    return uiRow < 1 ? -1 : uiRow - 1;
+  /** The 0-based row index of 1-based {@code rowNumber}, as the user types it in Go to Row, or -1. The row may sit on another page. */
+  int rowIndexOfNumber(int rowNumber) {
+    return rowNumber < 1 ? -1 : rowNumber - 1;
   }
 
+  /**
+   * Selects and shows the row's cell in the first column the user sees, which is the first pinned one while columns are pinned. The caller
+   * can be a data request's thread, so the view's displayed column order is read on the EDT.
+   */
   @Override
   public void showFirstCell(int rowNumOnCurrentPage) {
-    myResultPanel.showCell(fromRealRowIdx(rowNumOnCurrentPage), uiColumn(0));
-  }
-
-  private @NotNull GridColorsScheme getColorsScheme() {
-    return myResultPanel.getColorsScheme();
+    ApplicationManager.getApplication().invokeLater(() -> {
+      Integer first = myDisplayedColumns.order().first();
+      int firstShown = first != null ? first : 0;
+      myGrid.showCell(rowIndexOfNumber(rowNumOnCurrentPage), ViewIndex.forColumn(myGrid, firstShown).toModel(myGrid));
+    }, ignored -> myDisposed);
   }
 
   @Override
   public void searchSessionUpdated() {
     updateRowFilter();
-    getComponent().repaint();
+    myScrollPane.repaint();
   }
 
+  @TestOnly
   public @Nullable JComponent getCellRendererComponent(@NotNull ViewIndex<GridRow> viewRow,
                                                        @NotNull ViewIndex<GridColumn> viewColumn,
                                                        boolean forDisplay) {
-    if (!viewRow.isValid(myResultPanel) || !viewColumn.isValid(myResultPanel)) {
-      return null;
-    }
+    return cellRendererComponent(viewRow, viewColumn, forDisplay);
+  }
 
-    int row = (isTransposed() ? viewColumn : viewRow).asInteger();
-    int column = (isTransposed() ? viewRow : viewColumn).asInteger();
-    TableCellRenderer renderer = getCellRenderer(row, column);
-    if (renderer == null) {
-      return null;
-    }
-
-    return (JComponent)prepareRenderer(renderer, row, column, forDisplay);
+  /** Renders the cell in the table that shows its column. */
+  private @Nullable JComponent cellRendererComponent(@NotNull ViewIndex<GridRow> viewRow,
+                                                     @NotNull ViewIndex<GridColumn> viewColumn,
+                                                     boolean forDisplay) {
+    if (!viewRow.isValid(myGrid) || !viewColumn.isValid(myGrid)) return null;
+    boolean transposed = isTransposed();
+    int tableRow = (transposed ? viewColumn : viewRow).asInteger();
+    int position = (transposed ? viewRow : viewColumn).asInteger();
+    GridTable table = tableAt(position);
+    int localIndex = localIndexAt(table, position);
+    return localIndex < 0 ? null : table.getCellRendererComponent(tableRow, localIndex, forDisplay);
   }
 
   @Override
-  public void setColumnEnabled(@NotNull ModelIndex<GridColumn> columnIdx, boolean state) {
-    if (isTransposed()) {
-      getModel().fireTableDataChanged();
-    }
-    else {
-      setViewColumnVisible(columnIdx, state);
-    }
+  public void setColumnEnabled(@NotNull ModelIndex<GridColumn> columnIdx, boolean enabled) {
+    myGridSelectionEvents.runAsOneChange(() -> {
+      // The table that shows the column gains or loses it through its slice.
+      myColumns.setColumnEnabled(columnIdx, enabled);
+      updatePinnedTable();
+    });
   }
 
   @Override
-  public void setColumnsEnabled(@NotNull List<ModelIndex<GridColumn>> columns, boolean state) {
-    if (columns.isEmpty()) return;
-    if (isTransposed()) {
-      getModel().fireTableDataChanged();
-      return;
-    }
-    boolean deferOrder = state && myResultPanel.getResultView() == this && columnOrderOwner() != null;
-    for (var column : columns) setViewColumnVisible(column, state, !deferOrder);
-    if (deferOrder) applyColumnsDisplayOrder();
+  public void setColumnsEnabled(@NotNull List<ModelIndex<GridColumn>> columns, boolean enabled) {
+    myGridSelectionEvents.runAsOneChange(() -> {
+      myColumns.setColumnsEnabled(columns, enabled);
+      updatePinnedTable();
+    });
   }
 
   @Override
-  public void setRowEnabled(@NotNull ModelIndex<GridRow> rowIdx, boolean state) {
-    if (isTransposed()) {
-      setViewColumnVisible(rowIdx, state);
-    }
-    else {
-      getModel().fireTableDataChanged();
-    }
+  public void setRowEnabled(@NotNull ModelIndex<GridRow> rowIdx, boolean enabled) {
+    myGridSelectionEvents.runAsOneChange(() -> myColumns.setRowEnabled(rowIdx, enabled));
   }
 
-  private @NotNull MyCellRenderer createHeaderRenderer() {
-    return new MyCellRenderer(this);
+  void startPaintingSession() {
+    forEachTable(table -> table.startPaintingSession());
   }
 
-  public void startPaintingSession() {
-    myPaintingSession = new PaintingSession();
-  }
-
-  public void endPaintingSession() {
-    myPaintingSession = null;
-  }
-
-  private void dropCaches() {
-    myCellImageCache.reset();
-  }
-
-  public MyTableColumnCache getColumnCache() {
-    return myColumnCache;
-  }
-
-  @Override
-  public @NotNull ModelIndex<GridColumn> getContextColumn() {
-    return myClickedHeaderColumnIdx;
-  }
-
-  /** Only the column popup sets this, and a test cannot show one. */
-  @TestOnly
-  public void setContextColumn(@NotNull ModelIndex<GridColumn> columnIdx) {
-    myClickedHeaderColumnIdx = columnIdx;
+  void endPaintingSession() {
+    forEachTable(table -> table.endPaintingSession());
   }
 
   @Override
   public void updateSortKeysFromColumnAttributes() {
-    RowSorter<? extends TableModel> rowSorter = getRowSorter();
-    if (rowSorter != null) {
-      rowSorter.setSortKeys(isTransposed() || myResultPanel.isSortViaOrderBy() ? null : createSortKeys());
-    }
-    // Mirror sort keys to the frozen view's own sorter so pinned rows stay aligned.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.updateSortKeysFromColumnAttributes();
+    myRowOrder.updateSortKeys();
   }
 
   @Override
   public void orderingAndVisibilityChanged() {
-    getModel().fireTableDataChanged();
-  }
-
-  private @NotNull List<RowSorter.SortKey> createSortKeys() {
-    if (isTransposed()) return emptyList();
-
-    TreeMap<Integer, GridColumn> sortOrderMap = myResultPanel.getSortOrderMap();
-    int orderIdx = 0;
-    RowSorter.SortKey[] keys = new RowSorter.SortKey[sortOrderMap.size()];
-    for (GridColumn column : sortOrderMap.values()) {
-      RowSorter.SortKey key = new RowSorter.SortKey(column.getColumnNumber(),
-                                                    myResultPanel.getSortOrder(column) < 0
-                                                    ? SortOrder.ASCENDING
-                                                    : SortOrder.DESCENDING);
-      keys[orderIdx++] = key;
-    }
-
-    return List.of(keys);
+    myMainTable.orderingAndVisibilityChanged();
   }
 
   @Override
@@ -999,10 +918,33 @@ public class TableResultView extends JBTableWithResizableCells
 
   @Override
   public void addMouseListenerToComponents(@NotNull MouseListener listener) {
-    JScrollPane scrollPane = getScrollPane();
-    if (scrollPane != null) scrollPane.addMouseListener(listener);
-    addMouseListener(listener);
-    myFrozenColumnsController.addMouseListenerToComponents(listener);
+    myScrollPane.addMouseListener(listener);
+    addMouseListenerToCells(listener);
+  }
+
+  /** Every table gets the listener, a pinned table created later too. */
+  @Override
+  public void addMouseListenerToCells(@NotNull MouseListener listener) {
+    myCellMouseListeners.add(listener);
+    forEachTable(table -> table.addMouseListener(listener));
+  }
+
+  /** Every table gets the listener, a pinned table created later too. */
+  @Override
+  public void addMouseMotionListenerToCells(@NotNull MouseMotionListener listener) {
+    myCellMotionListeners.add(listener);
+    forEachTable(table -> table.addMouseMotionListener(listener));
+  }
+
+  /** Every table gets the listener, a pinned table created later too, until {@code parent} goes. */
+  @Override
+  public void addFocusListenerToCells(@NotNull FocusListener listener, @NotNull Disposable parent) {
+    myCellFocusListeners.add(listener);
+    forEachTable(table -> table.addFocusListener(listener));
+    Disposer.register(parent, () -> {
+      myCellFocusListeners.remove(listener);
+      forEachTable(table -> table.removeFocusListener(listener));
+    });
   }
 
   @Override
@@ -1014,168 +956,33 @@ public class TableResultView extends JBTableWithResizableCells
   public @NotNull DataGridSearchSession createSearchSession(@Nullable FindModel findModel, @Nullable Component previousFilterComponent) {
     FindModel newFindModel = new FindModel();
     if (findModel != null) newFindModel.copyFrom(findModel);
-    DataGridSearchSession.configureFindModel(myResultPanel, newFindModel);
-    return new DataGridSearchSession(myResultPanel.getProject(), myResultPanel, newFindModel, previousFilterComponent);
+    DataGridSearchSession.configureFindModel(myGrid, newFindModel);
+    return new DataGridSearchSession(myGrid.getProject(), myGrid, newFindModel, previousFilterComponent);
   }
 
   @Override
   public void searchSessionStarted(@NotNull SearchSession searchSession) {
-    if (!(searchSession instanceof GridSearchSession<?, ?>)) return;
-    ((GridSearchSession<?, ?>)searchSession).addListener(this, this);
+    if (!(searchSession instanceof GridSearchSession<?, ?> session)) return;
+    session.addListener(this, this);
   }
 
-  public void doTranspose() {
-    myColumnCache.retainColumns(emptyList());
-    myColumnLayout.invalidateCache();
-    setModel(isTransposed() ? new RegularGridTableModel(myResultPanel) : new TransposedGridTableModel(myResultPanel));
-    onTransposed();
-    myResultPanel.updateSortKeysFromColumnAttributes();
-    getModel().fireTableDataChanged();
-  }
-
-  @Override
-  public void addNotify() {
-    super.addNotify();
-    layoutColumnsIfNeeded();
-  }
-
-  @Override
-  public void doLayout() {
-    super.doLayout();
-    if (getWidth() != 0) {
-      layoutColumnsIfNeeded();
-    }
-  }
-
-  private void layoutColumnsIfNeeded() {
-    if (myColumnsHashCode != 0) return;
-    int hash = computeColumnsHashCode();
-    if (hash == 0) return;
-    layoutColumns().doWhenDone(() -> myColumnsHashCode = hash);
-  }
-
-  @Override
-  protected void paintComponent(@NotNull Graphics g) {
-    adjustCacheSize();
-    super.paintComponent(g);
-    paintCellsEffects(g);
-  }
-
-  @Override
-  public void paint(@NotNull Graphics g) {
-    super.paint(g);
-    paintTrailingDivider(g, getLastRowBottom());
-  }
-
-  private int getLastRowBottom() {
-    if (getRowCount() == 0) return 0;
-    Rectangle lastRow = getCellRect(getRowCount() - 1, 0, true);
-    return lastRow.y + lastRow.height;
-  }
-
-  /**
-   * The pinned strip owns the pixel column the divider occupies, so any partial repaint that starts inside the strip
-   * paints the divider again. An overlay in an ancestor is skipped by such repaints and gets erased or ghosted. The
-   * line follows the visible rect, so the hosting viewport must not blit, or a scroll copies it along.
-   */
-  static void paintPinDivider(@NotNull Graphics g, @NotNull JComponent c, int height) {
-    int width = JBUIScale.scale(PIN_DIVIDER_WIDTH);
-    Rectangle visibleRect = c.getVisibleRect();
-    int leadingEdge = Math.max(0, visibleRect.x);
-    int trailingEdge = Math.min(c.getWidth(), visibleRect.x + visibleRect.width);
-    int x = c.getComponentOrientation().isLeftToRight()
-            ? Math.max(leadingEdge, trailingEdge - width)
-            : leadingEdge;
-    g.setColor(JBUI.CurrentTheme.EditorTabs.underlineColor());
-    g.fillRect(x, 0, width, Math.min(height, c.getHeight()));
-  }
-
-  private void adjustCacheSize() {
-    if (!myCellImageCache.isCacheEnabled()) return;
-    TableColumnModel columnModel = getColumnModel();
-    int columnCount = columnModel == null ? 0 : columnModel.getColumnCount();
-    int rowCount = getRowCount();
-    Rectangle visibleRect = getVisibleRect();
-    if (columnCount == 0 || rowCount == 0 || visibleRect.isEmpty()) return;
-
-    int minColumnWidth = Integer.MAX_VALUE;
-    for (int i = 0; i < columnCount; i++) {
-      TableColumn column = columnModel.getColumn(i);
-      minColumnWidth = Math.min(minColumnWidth, column.getMinWidth());
-    }
-    int rowHeight = getRowHeight();
-
-    int rowsMax = rowHeight == 0 ? rowCount : Math.min(rowCount, (int)Math.ceil(visibleRect.height / (float)rowHeight));
-    rowsMax = Math.min(MAX_ROWS, rowsMax);
-    int colsMax = minColumnWidth == 0 ? columnCount : Math.min(columnCount, (int)Math.ceil(visibleRect.width / (float)minColumnWidth));
-    colsMax = Math.min(MAX_COLUMNS, colsMax);
-    int factor = Math.max(1, Registry.intValue("database.grid.cache.factor"));
-    myCellImageCache.adjustCacheSize(rowsMax * colsMax * factor);
-  }
-
-  @Override
+  /** Takes a point in the main table's coordinates; the tables share their rows, so the row is the same in both. */
   public int rowAtPoint(@NotNull Point point) {
-    int y = point.y;
-
-    var result = super.rowAtPoint(point);
-    if (result == -1 && y >= 0) { // we detect that the point is below all rows, not above
-      return getRowCount() - 1;
-    }
-    return result;
-  }
-
-  private void paintCellsEffects(Graphics g) {
-    Rectangle visibleArea = g.getClipBounds();
-    int fromRow, fromColumn, toRow, toColumn;
-    Point at = new Point((int)visibleArea.getMinX(), (int)visibleArea.getMinY());
-    fromRow = rowAtPoint(at);
-    fromColumn = columnAtPoint(at);
-    at.setLocation(visibleArea.getMaxX(), visibleArea.getMaxY());
-    toRow = rowAtPoint(at);
-    toColumn = columnAtPoint(at);
-    if (fromColumn == -1) fromColumn = 0;
-    if (toRow == -1) toRow = 0;
-    if (toColumn == -1) toColumn = getColumnCount() - 1;
-    if (fromRow == -1) toRow = getRowCount() - 1;
-
-    for (int row = fromRow; row <= toRow; ++row) {
-      for (int column = fromColumn; column <= toColumn; ++column) {
-        paintCellEffects(g, row, column);
-      }
-    }
-  }
-
-  private void paintCellEffects(Graphics g, int row, int column) {
-    CellAttributes attributes = myResultPanel.getMarkupModel().getCellAttributes(
-      ViewIndex.forRow(myResultPanel, isTransposed() ? column : row).toModel(myResultPanel),
-      toModelColumn(isTransposed() ? row : column),
-      getColorsScheme());
-    if (attributes != null) {
-      CellRenderingUtils.paintCellEffect(g, getCellRect(row, column, true), attributes);
-    }
-  }
-
-  private int computeColumnsHashCode() {
-    int hash = 0;
-    List<GridColumn> columns = myResultPanel.getDataModel(DataAccessType.DATABASE_DATA).getColumns();
-    for (GridColumn column : columns) {
-      hash = System.identityHashCode(column) + 31 * hash;
-    }
-    return hash;
+    return myMainTable.rowAtPoint(point);
   }
 
   @Override
   public boolean isViewModified() {
-    for (int viewColumnIdx = 0; viewColumnIdx < getColumnCount(); viewColumnIdx++) {
+    for (int position = 0; position < myColumns.getColumnModel().getColumnCount(); position++) {
       ViewIndex<?> viewIndex =
-        isTransposed() ? ViewIndex.forRow(myResultPanel, viewColumnIdx) : ViewIndex.forColumn(myResultPanel, viewColumnIdx);
-      ModelIndex<?> modelIndex = viewIndex.toModel(myResultPanel);
-      if (modelIndex.isValid(myResultPanel) && viewIndex.isValid(myResultPanel) && modelIndex.asInteger() != viewIndex.asInteger()) {
+        isTransposed() ? ViewIndex.forRow(myGrid, position) : ViewIndex.forColumn(myGrid, position);
+      ModelIndex<?> modelIndex = viewIndex.toModel(myGrid);
+      if (modelIndex.isValid(myGrid) && viewIndex.isValid(myGrid) && modelIndex.asInteger() != viewIndex.asInteger()) {
         return true;
       }
     }
 
-    for (TableResultViewColumn tableColumn : myColumnCache) {
+    for (TableResultViewColumn tableColumn : myColumns.getColumnCache()) {
       if (!tableColumn.isWidthSetByLayout()) {
         return true;
       }
@@ -1193,196 +1000,97 @@ public class TableResultView extends JBTableWithResizableCells
 
   @Override
   public void contentLanguageUpdated(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull Language language) {
-    clearCache(columnIdx);
+    columnRenderingChanged(columnIdx);
   }
 
   @Override
   public void displayTypeUpdated(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull DisplayType displayType) {
-    clearCache(columnIdx);
+    columnRenderingChanged(columnIdx);
   }
 
-  private void clearCache(@NotNull ModelIndex<GridColumn> columnIdx) {
-    if (isTransposed() ? getColumnCount() == 0 : getRowCount() == 0) return;
-    int viewRow = isTransposed() ? columnIdx.toView(myResultPanel).asInteger() : 0;
-    int viewColumn = isTransposed() ? 0 : columnIdx.toView(myResultPanel).asInteger();
-
-    if (viewRow == -1 || viewColumn == -1) {
-      // this can happen when column exist in grid model but is not yet created in table
-      // when this method is called from createDefaultColumnsFromModel via methods updating binary display type
-      // DBE-16996
-      return;
-    }
-
-    TableCellImageCache.CachingCellRendererWrapper renderer =
-      ObjectUtils.tryCast(getCellRenderer(viewRow, viewColumn), TableCellImageCache.CachingCellRendererWrapper.class);
-    if (renderer != null) {
-      renderer.clearCache();
-      GridCellRendererWrapper rendererWrapper = ObjectUtils.tryCast(renderer.getDelegate(), GridCellRendererWrapper.class);
-      if (rendererWrapper != null) rendererWrapper.delegate.clearCache();
-    }
-    revalidate();
-    repaint();
-    // Rendering changes must invalidate the strip's separate cell-image cache too.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) {
-      frozenView.dropCaches();
-      frozenView.repaint();
-    }
+  /**
+   * Drops the renderer cache of the column's first displayed cell and the whole cell image cache. Then lays out and repaints the table
+   * that shows the column. A column that no table shows changes nothing.
+   */
+  private void columnRenderingChanged(@NotNull ModelIndex<GridColumn> column) {
+    // While transposed, the column is a table row, and the first cell is in the first table column.
+    int position = myRawIndexConverter.column2View().applyAsInt(column.value);
+    int firstRow = myRawIndexConverter.row2Model().applyAsInt(0);
+    // -1 without rows, or while createDefaultColumnsFromModel sets a binary display type before creating the column (DBE-16996).
+    if (position < 0 || firstRow < 0) return;
+    myCellRenderers.clearRendererCache(ModelIndex.forRow(myGrid, firstRow), column);
+    myCellImageCache.reset();
+    GridTable table = myTables.tableOf(ViewIndex.forColumn(myGrid, position));
+    table.revalidate();
+    table.repaint();
   }
 
-  private void setupFocusListener() {
-    addFocusListener(new FocusAdapter() {
-      @Override
-      public void focusGained(@NotNull FocusEvent e) {
-        if (isEditing()) {
-          Component component = getEditorComponent();
-          if (component != null) {
-            IdeFocusManager.getGlobalInstance()
-              .doWhenFocusSettlesDown(() -> IdeFocusManager.getGlobalInstance().requestFocus(component, true));
-          }
-        }
-      }
-    });
+  /** Takes a row of the main table; both tables show the same rows. */
+  void setRowHeight(int row, int rowHeight) {
+    if (row < 0 || row >= myMainTable.getRowCount()) return;
+    myRowHeights.setHeight(myMainTable.convertRowIndexToModel(row), rowHeight);
   }
 
-  private void setupMagnificator() {
-    putClientProperty(Magnificator.CLIENT_PROPERTY_KEY, (Magnificator)(scale, at) -> {
-      int column = columnAtPoint(at);
-      int row = rowAtPoint(at);
-      Rectangle r1 = column < 0 || row < 0 ? getBounds() : getCellRect(row, column, true);
-      if (r1.width == 0 || r1.height == 0) return at;
-
-      double xPerc = (at.x - r1.x) / (double)r1.width;
-      double yPerc = (at.y - r1.y) / (double)r1.height;
-
-      changeFontSize(0, scale);
-
-      Rectangle r2 = column < 0 || row < 0 ? getBounds() : getCellRect(row, column, true);
-      return new Point((int)(r2.x + r2.width * xPerc), (int)(r2.y + r2.height * yPerc));
-    });
-  }
-
-  private void adjustDefaultActions() {
-    ActionMap actionMap = getActionMap();
-    Action selectPreviousRowCell = actionMap.get("selectPreviousRowCell");
-    actionMap.put("selectPreviousRowCell", new AbstractAction() {
-      @Override
-      public boolean isEnabled() {
-        return false;
-      }
-
-      @Override
-      public void actionPerformed(ActionEvent e) {
-        selectPreviousRowCell.actionPerformed(e);
-      }
-    });
-    Action startEditing = actionMap.get("startEditing");
-    actionMap.put("startEditing", new AbstractAction() {
-      @Override
-      public boolean isEnabled() {
-        return false;
-      }
-
-      @Override
-      public void actionPerformed(ActionEvent e) {
-        startEditing.actionPerformed(e);
-      }
-    });
-    myFrozenColumnsController.installColumnNavigationActions(this, actionMap);
-  }
-
-  @Override
-  public void columnMarginChanged(ChangeEvent e) {
-    // same as JTable#columnMarginChanged except for it doesn't stop editing
-    JTableHeader tableHeader = getTableHeader();
-    TableColumn resizingColumn = tableHeader != null ? tableHeader.getResizingColumn() : null;
-    if (resizingColumn != null && autoResizeMode == AUTO_RESIZE_OFF) {
-      if (resizingColumn instanceof TableResultViewColumn column) {
-        int width = myFrozenColumnsController == null
-                    ? resizingColumn.getWidth()
-                    : myFrozenColumnsController.constrainFrozenColumnResize(this, column, resizingColumn.getWidth());
-        if (resizingColumn.getWidth() != width) resizingColumn.setWidth(width);
-        column.setColumnWidthByUser(width);
-      }
-      else {
-        resizingColumn.setPreferredWidth(resizingColumn.getWidth());
+  /** The height that fits every cell of {@code row} in every table, which share their rows, and at least the default row height. */
+  int expandedRowHeight(int row) {
+    int height = myMainTable.getRowHeight();
+    for (GridTable table : tables()) {
+      for (int column = 0; column < table.getColumnCount(); column++) {
+        TableCellRenderer renderer = table.getCellRenderer(row, column);
+        if (renderer != null) height = Math.max(height, table.prepareRenderer(renderer, row, column).getPreferredSize().height);
       }
     }
-    resizeAndRepaint();
-    if (myFrozenColumnsController != null) myFrozenColumnsController.columnMarginChanged(this);
+    return height;
   }
 
-  @Override
-  public String getToolTipText(@NotNull MouseEvent event) {
-    return "";
-  }
-
-  @Override
-  public void setRowHeight(int row, int rowHeight) {
-    if (row < 0 || row >= getRowCount()) {
-      return;
-    }
-
-    super.setRowHeight(row, rowHeight);
-
-    if (myFrozenColumnsController != null) myFrozenColumnsController.syncRowHeight(this, row, rowHeight);
-
-    Container parent = getParent();
-    if (parent instanceof JViewport) {
-      Container grandParent = parent.getParent();
-      if (grandParent instanceof JScrollPane) {
-        JViewport rowHeader = ((JScrollPane)grandParent).getRowHeader();
-        if (rowHeader != null) {
-          rowHeader.revalidate();
-          rowHeader.repaint();
-        }
-      }
-    }
-  }
-
-  @Override
-  protected @NotNull JTableHeader createDefaultTableHeader() {
-    return new MyTableHeader();
+  /** Ends a column drag in the header of every table, before the column the drag holds is removed. */
+  void clearDraggedColumns() {
+    forEachTable(table -> table.getTableHeader().setDraggedColumn(null));
   }
 
   @Override
   public void columnsAdded(ModelIndexSet<GridColumn> columnIndices) {
-    columnAttributesUpdated();
-    getModel().columnsAdded(columnIndices);
-    dropCaches();
-    myColumnLayout.newColumnsAdded(columnIndices);
-  }
-
-  @Override
-  public void columnAttributesUpdated() {
-    List<GridColumn> columns = myResultPanel.getDataModel(DataAccessType.DATABASE_DATA).getColumns();
-    if (!isTransposed()) {
-      getColumnCache().retainColumns(columns);
-      createDefaultColumnsFromModel();
+    myAddingColumns = true;
+    try {
+      // The pinned table gets the model event from the shared data model, and the new columns through its slice.
+      myColumns.columnAttributesUpdated();
+      myMainTable.columnsAdded(columnIndices);
+      myCellImageCache.reset();
+      updatePinnedTable();
+    }
+    finally {
+      myAddingColumns = false;
     }
   }
 
   @Override
+  public void columnAttributesUpdated() {
+    myColumns.columnAttributesUpdated();
+    updatePinnedTable();
+  }
+
+  @Override
   public void columnsRemoved(ModelIndexSet<GridColumn> columns) {
-    getModel().columnsRemoved(columns);
-    if (!isTransposed()) createDefaultColumnsFromModel();
-    dropCaches();
+    myMainTable.columnsRemoved(columns);
+    if (!isTransposed()) myColumns.createDefaultColumnsFromModel();
+    myCellImageCache.reset();
+    updatePinnedTable();
   }
 
   @Override
   public void rowsAdded(ModelIndexSet<GridRow> rows) {
-    getModel().rowsAdded(rows);
-    if (isTransposed()) createDefaultColumnsFromModel();
+    // The pinned table gets the model event from the shared data model.
+    myMainTable.rowsAdded(rows);
+    if (isTransposed()) myColumns.createDefaultColumnsFromModel();
     myColumnLayout.newRowsAdded(rows);
   }
 
   @Override
   public void afterLastRowAdded() {
-    DataGridSettings settings = GridUtil.getSettings(myResultPanel);
-    if (!isTransposed() &&
-        getViewRowCount() == 1 &&
+    DataGridSettings settings = GridUtil.getSettings(myGrid);
+    if (!isTransposed() && getViewRowCount() == 1 &&
         settings != null && settings.getAutoTransposeMode() == AutoTransposeMode.ONE_ROW) {
-      setTransposed(true);
+      transpose(true);
       myWasAutomaticallyTransposed = true;
       return;
     }
@@ -1390,116 +1098,75 @@ public class TableResultView extends JBTableWithResizableCells
       setTransposed(false);
       return;
     }
-
-    SingleRowModeHelper.expandRowIfNeeded(myResultPanel);
-
-    JComponent mainResultViewComponent = myResultPanel.getMainResultViewComponent();
-    JViewport header = mainResultViewComponent instanceof JScrollPane ? ((JScrollPane)mainResultViewComponent).getRowHeader() : null;
-    Component rowHeader = header == null ? null : header.getView();
-    if (rowHeader == null) return;
-    if (rowHeader instanceof TableResultRowHeader) {
-      ((TableResultRowHeader)rowHeader).updatePreferredSize();
-    }
-    rowHeader.revalidate();
-    rowHeader.repaint();
+    SingleRowModeHelper.expandRowIfNeeded(myGrid);
+    // Every row is loaded, so the row numbers take their final width.
+    resizeRowHeader();
   }
 
   @Override
-  public void addSpaceForHorizontalScrollbar(boolean v) {
-    if (myResultPanel.getMainResultViewComponent() instanceof TableScrollPane scrollPane) {
-      scrollPane.addSpaceForHorizontalScrollbar(v);
-    }
+  public void addSpaceForHorizontalScrollbar(boolean addSpace) {
+    myScrollPane.addSpaceForHorizontalScrollbar(addSpace);
   }
 
   @Override
-  public void expandMultilineRows(boolean v) {
-    if (v) {
-      setupDynamicRowHeight(this);
-    }
+  public void expandMultilineRows(boolean expand) {
+    myMainTable.expandMultilineRows(expand);
   }
 
   @Override
   public void rowsRemoved(ModelIndexSet<GridRow> rows) {
-    getModel().rowsRemoved(rows);
-    if (isTransposed()) createDefaultColumnsFromModel();
+    myMainTable.rowsRemoved(rows);
+    if (isTransposed()) myColumns.createDefaultColumnsFromModel();
   }
 
   @Override
   public void cellsUpdated(ModelIndexSet<GridRow> rows, ModelIndexSet<GridColumn> columns, @Nullable GridRequestSource.RequestPlace place) {
-    getModel().cellsUpdated(rows, columns, place);
-    myColumnLayout.newRowsAdded(rows);
-  }
-
-  @Override
-  public void dispose() {
-    myDrivesColumnOrder = false;
-    removeEditor();
+    myMainTable.cellsUpdated(rows, columns, place);
   }
 
   @Override
   public void changeSelectedColumnsWidth(int delta) {
-    int[] selectedColumns = getSelectedColumns();
-    int constrainedDelta = myFrozenColumnsController == null
-                           ? delta
-                           : myFrozenColumnsController.constrainSelectedColumnWidthDelta(this, selectedColumns, delta);
-    for (int column : selectedColumns) {
-      if (column < 0) continue;
-      ResultViewColumn tableColumn = renderedColumnAt(column);
-      if (tableColumn == null) continue;
+    ViewColumnModel columnModel = myColumns.getColumnModel();
+    int[] selectedPositions = Arrays.stream(columnModel.getSelectedColumns())
+      .filter(position -> position >= 0 && position < columnModel.getColumnCount()).toArray();
+    int pinnedCount = 0;
+    for (int position : selectedPositions) {
+      if (isPinnedColumn(position)) pinnedCount++;
+    }
+    int constrainedDelta =
+      myFrozenColumnsController.constrainSelectedColumnWidthDelta(pinnedCount, selectedPositions.length - pinnedCount, delta);
+    for (int position : selectedPositions) {
+      TableResultViewColumn tableColumn = columnModel.getColumn(position);
       tableColumn.setColumnWidthByUser(Math.max(0, tableColumn.getColumnWidth() + constrainedDelta));
     }
   }
 
   @Override
   public void fitColumnsToViewport() {
-    int totalColumns = renderedColumnCount();
-    if (totalColumns == 0) return;
-    int availableWidth = getAvailableColumnsWidth();
-    if (availableWidth <= 0) return;
-    int columnWidth = Math.max(JBUI.scale(40), availableWidth / totalColumns);
-    forEachRenderedColumn(column -> column.setColumnWidthByUser(columnWidth));
+    List<TableResultViewColumn> columns = myColumns.visibleColumns();
+    int width = getAvailableColumnsWidth();
+    if (columns.isEmpty() || width <= 0) return;
+    int columnWidth = Math.max(JBUI.scale(40), width / columns.size());
+    for (TableResultViewColumn column : columns) column.setColumnWidthByUser(columnWidth);
   }
 
-  /** Returns the viewport width, or the table width when it has no viewport. */
-  public int getAvailableColumnsWidth() {
-    int mainWidth = getParent() instanceof JViewport viewport ? viewport.getExtentSize().width : getWidth();
-    return mainWidth;
+  @Override
+  public void scrollColumnsIntoView(@NotNull List<ModelIndex<GridColumn>> columns) {
+    myMainTable.scrollColumnsIntoView(columns);
   }
 
   /**
-   * Aligns the leftmost requested column with the visible area in an untransposed table.
-   * Keeps the current vertical scroll position.
+   * Each unpinned column that, pinned alone beside {@code pinnedColumns}, leaves the main table a usable width; every one before the grid
+   * has a width.
    */
   @Override
-  public void scrollColumnsIntoView(@NotNull List<ModelIndex<GridColumn>> columns) {
-    if (isTransposed()) return;
-    IntUnaryOperator column2View = getRawIndexConverter().column2View();
-    int target = -1;
-    for (ModelIndex<GridColumn> column : columns) {
-      int viewColumn = column2View.applyAsInt(column.value);
-      if (viewColumn >= 0 && (target < 0 || viewColumn < target)) target = viewColumn;
-    }
-    if (target < 0) return;
-    Rectangle visible = getVisibleRect();
-    Rectangle cell = getCellRect(Math.max(0, getSelectionModel().getLeadSelectionIndex()), target, true);
-    // Use the viewport width to show the start of a column wider than the viewport.
-    cell.setBounds(cell.x, visible.y, visible.width, visible.height);
-    scrollRectToVisible(cell);
-  }
-
-  /** Returns the unpinned columns that fit in the pinned strip. */
-  public @NotNull IntSet columnsThatCanBePinned(@NotNull Set<ModelIndex<GridColumn>> pinnedColumns) {
-    IntSet pinned = new IntOpenHashSet(pinnedColumns.size());
-    for (ModelIndex<GridColumn> column : pinnedColumns) pinned.add(column.value);
+  public @NotNull Set<ModelIndex<GridColumn>> columnsThatCanBePinned(@NotNull Set<ModelIndex<GridColumn>> pinnedColumns) {
     var candidates = new ArrayList<TableResultViewColumn>();
     int pinnedWidth = 0;
     int unpinnedWidth = 0;
-    TableColumnModel columnModel = getColumnModel();
-    for (int viewColumn = 0; viewColumn < columnModel.getColumnCount(); viewColumn++) {
-      if (!(renderedColumnAt(viewColumn) instanceof TableResultViewColumn column)) continue;
-      int modelIndex = columnModel.getColumn(viewColumn).getModelIndex();
-      int width = column.getFrozenStripWidth();
-      if (pinned.contains(modelIndex)) {
+    for (TableResultViewColumn column : myColumns.visibleColumns()) {
+      int width = column.getPinnedWidth();
+      if (pinnedColumns.contains(modelIndexOf(column))) {
         pinnedWidth += width;
       }
       else {
@@ -1507,1176 +1174,270 @@ public class TableResultView extends JBTableWithResizableCells
         candidates.add(column);
       }
     }
-    IntSet result = new IntOpenHashSet(candidates.size());
+    Set<ModelIndex<GridColumn>> result = new HashSet<>();
     int availableWidth = getAvailableColumnsWidth();
     for (var column : candidates) {
-      int width = column.getFrozenStripWidth();
+      int width = column.getPinnedWidth();
       if (availableWidth <= 0 || PinnedColumnsFit.fits(pinnedWidth + width, unpinnedWidth - width, availableWidth)) {
-        result.add(column.getModelIndex());
+        result.add(modelIndexOf(column));
       }
     }
     return result;
   }
 
-  /** Checks whether the visible pinned columns leave enough width for the unpinned columns. */
+  private @NotNull ModelIndex<GridColumn> modelIndexOf(@NotNull TableResultViewColumn column) {
+    return ModelIndex.forColumn(myGrid, column.getModelIndex());
+  }
+
+  /** Whether the visible columns of {@code pinnedColumns} leave the main table a usable width. */
+  @Override
   public boolean canFitPinnedColumns(@NotNull Set<ModelIndex<GridColumn>> pinnedColumns) {
     int availableWidth = getAvailableColumnsWidth();
     if (availableWidth <= 0) return true;
-    IntSet pinned = new IntOpenHashSet(pinnedColumns.size());
-    for (ModelIndex<GridColumn> column : pinnedColumns) pinned.add(column.value);
-    TableColumnModel columnModel = getColumnModel();
     int pinnedWidth = 0;
     int unpinnedWidth = 0;
-    for (int viewColumn = 0; viewColumn < columnModel.getColumnCount(); viewColumn++) {
-      if (!(renderedColumnAt(viewColumn) instanceof TableResultViewColumn column)) continue;
-      int width = column.getFrozenStripWidth();
-      if (pinned.contains(columnModel.getColumn(viewColumn).getModelIndex())) pinnedWidth += width;
+    for (TableResultViewColumn column : myColumns.visibleColumns()) {
+      int width = column.getPinnedWidth();
+      if (pinnedColumns.contains(modelIndexOf(column))) pinnedWidth += width;
       else unpinnedWidth += width;
     }
     return PinnedColumnsFit.fits(pinnedWidth, unpinnedWidth, availableWidth);
   }
 
-  /** Runs the operation over the pinned strip columns plus the visible main columns, so column actions span both. */
-  private void forEachRenderedColumn(@NotNull Consumer<ResultViewColumn> op) {
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) {
-      TableColumnModel frozenModel = frozenView.getColumnModel();
-      for (int i = 0; i < frozenModel.getColumnCount(); i++) op.accept((ResultViewColumn)frozenModel.getColumn(i));
-    }
-    TableColumnModel columnModel = getColumnModel();
-    for (int i = 0; i < columnModel.getColumnCount(); i++) {
-      if (isColumnFrozenHidden(i)) continue;
-      op.accept((ResultViewColumn)columnModel.getColumn(i));
-    }
-  }
-
-  private int renderedColumnCount() {
-    TableResultView frozenView = getFrozenView();
-    int count = frozenView == null ? 0 : frozenView.getColumnModel().getColumnCount();
-    TableColumnModel columnModel = getColumnModel();
-    for (int i = 0; i < columnModel.getColumnCount(); i++) {
-      if (!isColumnFrozenHidden(i)) count++;
-    }
-    return count;
-  }
-
-  /** The column controlling the rendered width at this view index: its frozen counterpart if pinned, else the main one. */
-  private @Nullable ResultViewColumn renderedColumnAt(int viewColumn) {
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null && isColumnFrozenHidden(viewColumn)) {
-      int frozenColumn = toViewColumnIn(viewColumn, frozenView);
-      return frozenColumn < 0 ? null : (ResultViewColumn)frozenView.getColumnModel().getColumn(frozenColumn);
-    }
-    TableColumnModel columnModel = getColumnModel();
-    return viewColumn < columnModel.getColumnCount() ? (ResultViewColumn)columnModel.getColumn(viewColumn) : null;
-  }
-
   @Override
   public void resetColumnWidths() {
-    for (TableResultViewColumn column : myColumnCache) {
-      column.clearWidthSetByUser();
-    }
-    // The frozen strip keeps its own column cache, so reset it too.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.resetColumnWidths();
+    myColumns.resetColumnWidths();
   }
 
   @Override
   public void resetRowHeights() {
-    int defaultRowHeight = getRowHeight();
-    for (int i = 0; i < getRowCount(); i++) {
-      if (getRowHeight(i) != defaultRowHeight) {
-        setRowHeight(i, defaultRowHeight);
-      }
-    }
-  }
-
-  public void disableSelectionListeners(Runnable runnable) {
-    try {
-      myDisableSelectionListeners = true;
-      runnable.run();
-    }
-    finally {
-      myDisableSelectionListeners = false;
-    }
-  }
-
-  public void fireSelectionChanged() {
-    for (Consumer<Boolean> listener : mySelectionListeners) {
-      listener.accept(false);
-    }
-  }
-
-  public @NotNull LocalFilterState getLocalFilterState() {
-    return myResultPanel.getLocalFilterState();
-  }
-
-  public static class MyCellRenderer extends MyHeaderCellComponent implements TableCellRenderer {
-    private final TableCellRenderer myOriginalRenderer;
-
-    public MyCellRenderer(@NotNull TableResultView table) {
-      super(table);
-      myOriginalRenderer = table.getTableHeader().getDefaultRenderer();
-    }
-
-    @Override
-    public @NotNull Component getTableCellRendererComponent(@NotNull JTable table,
-                                                            Object value,
-                                                            boolean isSelected,
-                                                            boolean hasFocus,
-                                                            int row,
-                                                            int column) {
-      return row == -1 ?
-             getHeaderCellRendererComponent(table.convertColumnIndexToModel(column), true) :
-             myOriginalRenderer.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-    }
-
-    public Component getHeaderCellRendererComponent(int columnDataIdx, boolean forDisplay) {
-      GridModel<?, GridColumn> model = myTable.myResultPanel.getDataModel(DATA_WITH_MUTATIONS);
-      HierarchicalReader reader = model.getHierarchicalReader();
-
-      return prepare(columnDataIdx, forDisplay, reader);
-    }
-  }
-
-  /** Constrains where a column move may land; see {@link FrozenColumnsController#adjustColumnMoveTarget}. */
-  interface MoveTargetAdjuster {
-    int adjust(int targetIndex);
-  }
-
-  static class MyTableColumnModel extends DefaultTableColumnModel {
-    private @Nullable MoveTargetAdjuster myMoveTargetAdjuster;
-
-    private void setMoveTargetAdjuster(@NotNull MoveTargetAdjuster adjuster) {
-      myMoveTargetAdjuster = adjuster;
-    }
-
-    @Override
-    public void moveColumn(int columnIndex, int newIndex) {
-      int adjusted = myMoveTargetAdjuster == null ? newIndex : myMoveTargetAdjuster.adjust(newIndex);
-      super.moveColumn(columnIndex, adjusted);
-    }
-
-    @Override
-    public void addColumn(TableColumn aColumn) {
-      if (!(aColumn instanceof TableResultViewColumn)) {
-        throw new IllegalArgumentException("Unexpected column type");
-      }
-      super.addColumn(aColumn);
-    }
-
-    @Override
-    public TableResultViewColumn getColumn(int columnIndex) {
-      return (TableResultViewColumn)super.getColumn(columnIndex);
-    }
-
-    /**
-     * Deletes all columns from this model.
-     * <p>
-     * Causes selection model to be changed only once as opposed to
-     * multiple invocations of {@link #removeColumn}.
-     *
-     * @see #removeColumn
-     */
-    public void removeAllColumns() {
-      int columnCount = tableColumns.size();
-      if (columnCount == 0) return;
-
-      if (selectionModel != null) {
-        selectionModel.removeIndexInterval(0, columnCount - 1);
-      }
-      for (TableColumn column : tableColumns) {
-        column.removePropertyChangeListener(this);
-      }
-      totalColumnWidth = -1; // javax.swing.table.DefaultTableColumnModel.invalidateWidthCache
-      for (int i = columnCount - 1; i >= 0; i--) {
-        tableColumns.remove(i);
-        fireColumnRemoved(new TableColumnModelEvent(this, i, 0));
-      }
-    }
-  }
-
-  protected class MyTableHeader extends JBTableHeader {
-    private int myLastPositiveHeight = 0;
-    private @Nullable ModelIndex<GridColumn> hoveredFilterLabelIdx = null;
-    private @Nullable ModelIndex<GridColumn> hoveredSortLabelIdx = null;
-
-    @Override
-    public void setExpandableItemsEnabled(boolean enabled) {
-      super.setExpandableItemsEnabled(false); // we never want this
-    }
-
-    private void onColumnHeaderMouseMoved(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull MouseEvent e) {
-      var gridColumn = myResultPanel.getDataModel(DATA_WITH_MUTATIONS).getColumn(columnIdx);
-      var isHierarchicalColumn = gridColumn instanceof HierarchicalGridColumn;
-
-      // Map to this view's own column index; the grid-level index would overrun the smaller frozen column model.
-      var currentViewIdx = myRawIndexConverter.column2View().applyAsInt(columnIdx.value);
-      if (currentViewIdx < 0 || currentViewIdx >= columnModel.getColumnCount()) return;
-      var headerRect = tableHeader.getHeaderRect(currentViewIdx);
-
-      MyHeaderCellComponent currentHeader = renderWithActualBounds(tableHeader, currentViewIdx);
-
-      var point = e.getPoint();
-      var relativePoint = new Point(point.x - headerRect.x, point.y);
-      var filterLabel = currentHeader.filterLabel;
-      var sortLabel = currentHeader.myIconLabels.isEmpty() ?
-                      null :
-                      currentHeader.myIconLabels.getLast();
-
-      var previousFilterLabelIdx = hoveredFilterLabelIdx;
-      if (filterLabel.getBounds().contains(relativePoint)) {
-        hoveredFilterLabelIdx = columnIdx;
-      }
-      else {
-        hoveredFilterLabelIdx = null;
-      }
-
-      var previousSortLabelIdx = hoveredSortLabelIdx;
-      if (!isHierarchicalColumn && sortLabel != null && sortLabel.getBounds().contains(relativePoint)) {
-        hoveredSortLabelIdx = columnIdx;
-      }
-      else {
-        hoveredSortLabelIdx = null;
-      }
-
-      if (!Objects.equals(previousFilterLabelIdx, hoveredFilterLabelIdx) ||
-          !Objects.equals(previousSortLabelIdx, hoveredSortLabelIdx)) {
-        tableHeader.repaint();
-      }
-    }
-
-    {
-      setOpaque(false);
-      setFocusable(false);
-      addMouseListener(new MouseAdapter() {
-        @Override
-        public void mouseClicked(final @NotNull MouseEvent e) {
-          processEvent(e);
-        }
-
-        @Override
-        public void mousePressed(final @NotNull MouseEvent e) {
-          processEvent(e);
-        }
-
-        @Override
-        public void mouseReleased(final @NotNull MouseEvent e) {
-          processEvent(e);
-        }
-
-        @Override
-        public void mouseExited(MouseEvent e) {
-          if (isTransposed()) {
-            return;
-          }
-
-          if (MyTableHeader.this.hoveredFilterLabelIdx != null || MyTableHeader.this.hoveredSortLabelIdx != null) {
-            MyTableHeader.this.hoveredFilterLabelIdx = null;
-            MyTableHeader.this.hoveredSortLabelIdx = null;
-            MyTableHeader.this.repaint();
-          }
-        }
-
-        private void processEvent(MouseEvent e) {
-          if (isTransposed()) {
-            int modelRow = myRawIndexConverter.row2Model().applyAsInt(columnAtPoint(e.getPoint()));
-            if (modelRow >= 0) {
-              onRowHeaderClicked(ModelIndex.forRow(myResultPanel, modelRow), e);
-            }
-          }
-          else {
-            int modelColumn = myRawIndexConverter.column2Model().applyAsInt(columnAtPoint(e.getPoint()));
-            if (modelColumn >= 0) {
-              onColumnHeaderClicked(ModelIndex.forColumn(myResultPanel, modelColumn), e);
-            }
-          }
-        }
-      });
-      addMouseMotionListener(new MouseMotionAdapter() {
-        @Override
-        public void mouseMoved(MouseEvent e) {
-          if (isTransposed()) {
-            return;
-          }
-
-          int modelColumn = myRawIndexConverter.column2Model().applyAsInt(columnAtPoint(e.getPoint()));
-          if (modelColumn >= 0) {
-            onColumnHeaderMouseMoved(ModelIndex.forColumn(myResultPanel, modelColumn), e);
-          }
-        }
-      });
-    }
-
-    @Override
-    public boolean getReorderingAllowed() {
-      if (isTransposed() || isEditingBlocked()) return false;
-
-      List<GridColumn> columns = myResultPanel
-        .getDataModel(DATA_WITH_MUTATIONS)
-        .getColumns();
-
-      return !exists(
-        columns,
-        c -> c instanceof HierarchicalGridColumn hierarchicalColumn && !hierarchicalColumn.isTopLevelColumn()
-      );
-    }
-
-    @Override
-    public Dimension getPreferredSize() {
-      Dimension d = super.getPreferredSize();
-      if (!isPreferredSizeSet() && d.height > 0 && myAllowMultilineColumnLabel) {
-        // DS-4208
-        // Here we need to calculate maximum height of column header because
-        // BasicTableHeaderUI.getHeaderHeight returns first column's height when
-        // columns use default renderer
-        int maxHeight = d.height;
-        for (int idx = 0; idx < columnModel.getColumnCount(); ++idx) {
-          Component comp = getHeaderRenderer(idx);
-          int rendererHeight = comp.getPreferredSize().height;
-          maxHeight = Math.max(maxHeight, rendererHeight);
-        }
-        d.height = maxHeight;
-      }
-      else if (d.height <= 0) {
-        d.height = myLastPositiveHeight;
-      }
-      return d;
-    }
-
-    // similar to javax.swing.plaf.basic.BasicTableHeaderUI.getHeaderRenderer
-    private Component getHeaderRenderer(int idx) {
-      TableColumn column = columnModel.getColumn(idx);
-      TableCellRenderer renderer = column.getHeaderRenderer();
-      if (renderer == null) {
-        renderer = getDefaultRenderer();
-      }
-
-      return renderer.getTableCellRendererComponent(getTable(), column.getHeaderValue(), false, false, -1, idx);
-    }
-
-    @Override
-    public void setSize(int width, int height) {
-      super.setSize(width, height);
-      if (height > 0) {
-        myLastPositiveHeight = height;
-      }
-    }
-
-    @Override
-    public void paint(@NotNull Graphics g) {
-      Rectangle clip = g.getClipBounds();
-      if (clip == null) {
-        return;
-      }
-      clip.width = Math.max(0, Math.min(clip.width, getTable().getWidth() - clip.x));
-      g.setClip(clip);
-      super.paint(g);
-      paintTrailingDivider(g, getHeight());
-    }
-  }
-
-  @Override
-  public void setModel(@NotNull TableModel model) {
-    super.setModel(model);
-
-    final TableRowSorter<TableModel> rowSorter = createRowSorter(model);
-    rowSorter.setMaxSortKeys(1);
-    rowSorter.setSortsOnUpdates(isSortOnUpdates());
-
-    SwingUtilities.invokeLater(() -> {
-      if (getRowSorter() == rowSorter) {
-        // row sorter will be set after the table is updated from passed model
-        updateRowFilter();
-      }
-    });
-
-    setRowSorter(rowSorter);
+    myRowHeights.clear();
   }
 
   public void updateRowFilter() {
-    DefaultRowSorter<? extends TableModel, Integer> sorter = (DefaultRowSorter<? extends TableModel, Integer>)getRowSorter();
-    sorter.setRowFilter(createFilter());
-    // The frozen region is a separate table with its own sorter; keep its row filtering in step so rows stay aligned.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.updateRowFilter();
-  }
-
-  private @NotNull RowFilter<TableModel, Integer> createFilter() {
-    RowFilter<TableModel, Integer> baseFilter = isTransposed() ?
-                                                new MyTransposedViewColumnFilter(myResultPanel) :
-                                                new MySearchRowFilter(myResultPanel, getLocalFilterState());
-    return new RowFilter<>() {
-      @Override
-      public boolean include(Entry<? extends TableModel, ? extends Integer> entry) {
-        if (!baseFilter.include(entry)) return false;
-        int intIdx = entry.getIdentifier().intValue();
-        ModelIndex<?> rowIdx = isTransposed() ? ModelIndex.forColumn(myResultPanel, intIdx) : ModelIndex.forRow(myResultPanel, intIdx);
-        return !myResultPanel.isRowFilteredOut(rowIdx);
-      }
-    };
-  }
-
-  @Override
-  public @NotNull Component prepareRenderer(@NotNull TableCellRenderer renderer, int row, int column) {
-    return prepareRenderer(renderer, row, column, true);
-  }
-
-  public @NotNull Component prepareRenderer(@NotNull TableCellRenderer renderer, int row, int column, boolean forDisplay) {
-    Component component = super.prepareRenderer(renderer, row, column);
-
-    ViewIndex<GridRow> rowIdx = ViewIndex.forRow(myResultPanel, isTransposed() ? column : row);
-    ViewIndex<GridColumn> columnIdx = ViewIndex.forColumn(myResultPanel, isTransposed() ? row : column);
-    return ResultViewWithCells.prepareComponent(component, myResultPanel, this, rowIdx, columnIdx, forDisplay);
+    myRowOrder.updateRowFilter();
   }
 
   @Override
   public @Nullable Color getCellBackground(@NotNull ViewIndex<GridRow> row, @NotNull ViewIndex<GridColumn> column, boolean selected) {
-    return selected ?
-           getSelectionBackground() :
-           myResultPanel.getColorModel().getCellBackground(row.toModel(myResultPanel), toModelColumn(column.asInteger()));
-  }
-
-  /** The strip shows a subset of the columns, so its indices are not the grid's and must go through the model. */
-  private @NotNull ModelIndex<GridColumn> toModelColumn(int viewColumn) {
-    return ModelIndex.forColumn(myResultPanel, myRawIndexConverter.column2Model().applyAsInt(viewColumn));
-  }
-
-  /** The view index of a model column here, or -1 when this view does not show it. */
-  int viewColumnOf(int modelColumn) {
-    return myRawIndexConverter.column2View().applyAsInt(modelColumn);
-  }
-
-  /** The column at {@code viewColumn} here, as a view index in {@code target}. */
-  int toViewColumnIn(int viewColumn, @NotNull TableResultView target) {
-    int modelColumn = myRawIndexConverter.column2Model().applyAsInt(viewColumn);
-    return modelColumn < 0 ? -1 : target.viewColumnOf(modelColumn);
-  }
-
-  /** This view's column index in the grid's own space, which is the main table's. */
-  private int toGridViewColumn(int viewColumn) {
-    TableResultView owner = getUnifiedSelectionView();
-    return owner == this ? viewColumn : toViewColumnIn(viewColumn, owner);
+    return selected ? myMainTable.getSelectionBackground() : myCellRenderers.cellBackground(row.toModel(myGrid), column.toModel(myGrid));
   }
 
   @Override
   public @NotNull Color getCellForeground(boolean selected) {
-    return selected ? getSelectionForeground() : getForeground();
+    return myMainTable.getCellForeground(selected);
   }
 
   @Override
   public void reinitSettings() {
-    GridCellRendererFactories.get(myResultPanel).reinitSettings();
-    dropCaches();
-    updateFonts();
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) {
-      frozenView.dropCaches();
-      frozenView.updateFonts();
-    }
+    // Once for every table, which share the grid's renderer factories and the cell image cache.
+    GridCellRendererFactories.get(myGrid).reinitSettings();
+    myCellImageCache.reset();
+    forEachTable(table -> table.reinitSettings());
+    myGrid.trueLayout();
   }
 
-  @Override
-  public boolean isCellEditable(int row, int column) {
-    return myResultPanel.isCellEditingAllowed();
-  }
-
-  public void withCurrentValue(@Nullable Object value, boolean shouldMoveFocus, @NotNull Runnable r) {
-    ClientProperty.put(this, GridTableCellEditor.CURRENT_VALUE_CLIENT_PROPERTY_KEY, value);
-    ClientProperty.put(this, GridTableCellEditor.SUPPRESS_MOVE_FOCUS_CLIENT_PROPERTY_KEY, !shouldMoveFocus);
-    try {
-      r.run();
-    }
-    finally {
-      ClientProperty.remove(this, GridTableCellEditor.CURRENT_VALUE_CLIENT_PROPERTY_KEY);
-      ClientProperty.remove(this, GridTableCellEditor.SUPPRESS_MOVE_FOCUS_CLIENT_PROPERTY_KEY);
-    }
-  }
-
-  @Override
+  /** Takes view indices of the main table. */
+  @TestOnly
   public boolean editCellAt(int row, int column, EventObject e) {
-    // JTable finishes only its own editor; commit the paired table's editor before opening another.
-    if (!stopPairedViewEditing()) return false;
-    ClientProperty.put(this, GridTableCellEditor.EDITING_STARTER_CLIENT_PROPERTY_KEY, e);
-    if (shouldDisplayValueEditor(row, column)) {
-      showValueEditor(e);
-      return false;
-    }
-    try {
-      return WriteIntentReadAction.compute(() -> super.editCellAt(row, column, e));
-    }
-    finally {
-      ClientProperty.put(this, GridTableCellEditor.EDITING_STARTER_CLIENT_PROPERTY_KEY, null);
-    }
-  }
-
-  /** @return false when the other table keeps its editor, which leaves this cell out of edit mode as well. */
-  private boolean stopPairedViewEditing() {
-    TableResultView paired = getPairedView();
-    TableCellEditor editor = paired == null ? null : paired.getCellEditor();
-    return editor == null || editor.stopCellEditing();
-  }
-
-  private boolean shouldDisplayValueEditor(int row, int column) {
-    var tableModel = getModel();
-    var cellValue = tableModel.getValueAt(row, column);
-    if ((cellValue instanceof LobInfo.ClobInfo clob && clob.isFullyReloaded()) ||
-        (cellValue instanceof LobInfo.BlobInfo blob && blob.isFullyReloaded()) ||
-        isArrayViewCell(row, column)) {
-      return true;
-    }
-    return false;
-  }
-
-  private boolean isArrayViewCell(int row, int column) {
-    var settings = GridUtil.getSettings(myResultPanel);
-    if (Registry.is("database.new.arrays.editor", false) && (settings != null && !settings.isEditArrayAsText())) {
-      int modelColumnIdx = convertColumnIndexToModel(column);
-      int modelRowIdx = convertRowIndexToModel(row);
-      var columnIndex = ModelIndex.forColumn(myResultPanel, modelColumnIdx);
-      var rowIndex = ModelIndex.forRow(myResultPanel, modelRowIdx);
-      return isArrayCell(GridCellRequestKt.request(myResultPanel, rowIndex, columnIndex));
-    }
-    return false;
-  }
-
-  private void showValueEditor(EventObject e) {
-    if (e instanceof MouseEvent mouseEvent && mouseEvent.getClickCount() < 2) return;
-    if (e instanceof KeyEvent && !UIUtil.isReallyTypedEvent((KeyEvent)e)) return;
-
-    var action = ActionUtil.wrap("Console.TableResult.EditValueMaximized");
-    var dataContext = DataManager.getInstance().getDataContext(this);
-    AnActionEvent event = AnActionEvent.createEvent(action, dataContext, null, ActionPlaces.UNKNOWN, ActionUiKind.NONE, null);
-    var view = ShowEditMaximizedAction.getView(this.myResultPanel, event);
-    view.open(tabInfoProvider -> tabInfoProvider instanceof ValueTabInfoProvider);
+    return myMainTable.editCellAt(row, column, e);
   }
 
   @Override
   public void createDefaultColumnsFromModel() {
-    GridTableModel model = getModel();
-    if (model == null) return;
-
-    getTableHeader().setDraggedColumn(null); // EA-59152
-
-    ((MyTableColumnModel)getColumnModel()).removeAllColumns();
-
-    IntList newColumnIndices = new IntArrayList();
-    for (int columnDataIdx = 0; columnDataIdx < model.getColumnCount(); columnDataIdx++) {
-      boolean notShownEarlier = !myColumnCache.hasCachedColumn(columnDataIdx);
-      TableResultViewColumn tableColumn = myColumnCache.getOrCreateColumn(columnDataIdx);
-      HierarchicalColumnsCollapseManager collapseManager = myResultPanel.getHierarchicalColumnsCollapseManager();
-      // prevents myColumnLayout.columnsShown call in setColumnEnabled
-      boolean enabled = isTransposed() ||
-                        myResultPanel.isColumnEnabled(ModelIndex.forColumn(myResultPanel, columnDataIdx)) &&
-                        !(collapseManager != null &&
-                          collapseManager.isColumnHiddenDueToCollapse(ModelIndex.forColumn(myResultPanel, columnDataIdx)));
-      if (enabled) {
-        addColumn(tableColumn);
-        if (notShownEarlier) {
-          newColumnIndices.add(columnDataIdx);
-        }
-      }
-    }
-
-    applyColumnsDisplayOrder();
-    if (!newColumnIndices.isEmpty()) {
-      ModelIndexSet<?> dataIndices = isTransposed() ?
-                                     ModelIndexSet.forRows(myResultPanel, newColumnIndices.toIntArray()) :
-                                     ModelIndexSet.forColumns(myResultPanel, newColumnIndices.toIntArray());
-      myColumnLayout.columnsShown(dataIndices);
-    }
+    myColumns.createDefaultColumnsFromModel();
+    updatePinnedTable();
   }
 
+  /** Both tables share the main table's zoomed font. */
   @Override
-  public int getScrollableUnitIncrement(@NotNull Rectangle visibleRect, int orientation, int direction) {
-    if (orientation == SwingConstants.VERTICAL) {
-      // use original font size and ignore magnification!
-      return getColorsScheme().getEditorFontSize();
-    }
-    return super.getScrollableUnitIncrement(visibleRect, orientation, direction);
+  public @NotNull Font getCellFont() {
+    return myMainTable.getFont();
   }
 
-  @Override
-  public Font getFont() {
-    return myPaintingSession != null ? myPaintingSession.getFont() :
-           myResultPanel == null ? super.getFont() :
-           doGetFont();
-  }
-
+  /** Applies the scheme to every table and lays the grid out. The platform also tells each table directly. */
   @Override
   public void globalSchemeChange(@Nullable EditorColorsScheme scheme) {
-    updateFonts();
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.globalSchemeChange(scheme);
+    forEachTable(table -> table.globalSchemeChange(scheme));
+    myGrid.trueLayout();
   }
 
-  @Override
-  public void updateUI() {
-    super.updateUI();
-    if (getParent() != null) {
-      myUpdateScaleHelper.saveScaleAndRunIfChanged(() -> {
-        updateFonts();
-      });
-    }
+  /** A pinch at {@code at} in {@code table} zooms every table, and returns where the pinched cell's point is after the zoom. */
+  private @NotNull Point magnify(@NotNull GridTable table, double scale, @NotNull Point at) {
+    int column = table.columnAtPoint(at);
+    int row = table.rowAtPoint(at);
+    Rectangle cellBefore = column < 0 || row < 0 ? table.getBounds() : table.getCellRect(row, column, true);
+    if (cellBefore.width == 0 || cellBefore.height == 0) return at;
+
+    double xFraction = (at.x - cellBefore.x) / (double)cellBefore.width;
+    double yFraction = (at.y - cellBefore.y) / (double)cellBefore.height;
+
+    changeFontSize(0, scale);
+
+    Rectangle cellAfter = column < 0 || row < 0 ? table.getBounds() : table.getCellRect(row, column, true);
+    return new Point((int)(cellAfter.x + cellAfter.width * xFraction), (int)(cellAfter.y + cellAfter.height * yFraction));
   }
 
-  public void changeFontSize(int increment, double scale) {
-    double newIncrement = myFontSizeIncrement * scale + increment;
-    double newScale = myFontSizeScale * scale;
-    int newFontSize = fontSize(newIncrement, newScale);
-
-    int oldFontSize = getFont().getSize();
-    if (newFontSize == oldFontSize) return;
-
-    myFontSizeIncrement = newIncrement;
-    myFontSizeScale = newScale;
-
-    updateFonts();
-    // Zoom the pinned strip in step so both tables keep the same font and row height.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.changeFontSize(increment, scale);
+  void changeFontSize(int increment, double scale) {
+    forEachTable(table -> table.changeFontSize(increment, scale));
+    myGrid.trueLayout();
   }
 
-  private void updateFonts() {
-    Font font = getFont();
-    setFont(font);
-    setRowHeight(getRowHeight());
-    JTableHeader tableHeader = getTableHeader();
-    if (tableHeader != null) tableHeader.setFont(getScaledFont(font));
-    myResultPanel.trueLayout();
-    layoutColumns();
-  }
-
+  /** Applies the settings to every table and lays the grid out. The platform also tells each table directly. */
   @Override
   public void uiSettingsChanged(@NotNull UISettings uiSettings) {
-    if (changeHeaderFont(uiSettings)) {
-      myResultPanel.trueLayout();
-      layoutColumns();
-    }
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.uiSettingsChanged(uiSettings);
-  }
-
-  private boolean changeHeaderFont(UISettings settings) {
-    JTableHeader header = getTableHeader();
-    if (settings == null || header == null || header.getFont() == null) return false;
-    int fontSize = header.getFont().getSize();
-    float scaledFontSize = UISettingsUtils.with(settings).getPresentationModeFontSize();
-    boolean presentationMode = settings.getPresentationMode() && fontSize != scaledFontSize;
-    if (presentationMode) header.setFont(header.getFont().deriveFont(scaledFontSize));
-    boolean normalMode = !settings.getPresentationMode() && fontSize == scaledFontSize;
-    if (normalMode) header.setFont(getScaledFont(header.getFont()));
-    return presentationMode || normalMode;
-  }
-
-  private int fontSize(double fontSizeIncrement, double fontSizeScale) {
-    int baseFontSize = Math.round(UISettingsUtils.getInstance().scaleFontSize(getColorsScheme().getEditorFontSize()));
-    int newFontSize = (int)Math.max(fontSizeScale * baseFontSize + fontSizeIncrement, 8);
-    return Math.min(Math.max(EditorFontsConstants.getMaxEditorFontSize(), baseFontSize), newFontSize);
+    forEachTable(table -> table.uiSettingsChanged(uiSettings));
+    myGrid.trueLayout();
   }
 
   @Override
   public int getRowHeight() {
-    return myPaintingSession != null ? myPaintingSession.getRowHeight() : doGetRowHeight();
+    return myMainTable.getRowHeight();
   }
 
-  public int getTextLineHeight() {
-    return (int)Math.ceil(getFontMetrics(getFont()).getHeight() * getColorsScheme().getLineSpacing());
+  /** Both tables take their colors from the grid's color scheme. */
+  @Override
+  public @NotNull Color getForeground() {
+    return myMainTable.getForeground();
   }
 
   @Override
-  public Color getSelectionForeground() {
-    return myPaintingSession != null ? myPaintingSession.getSelectionForeground() :
-           myResultPanel == null ? super.getSelectionForeground() :
-           doGetSelectionForeground(getColorsScheme());
+  public @NotNull Color getBackground() {
+    return myMainTable.getBackground();
   }
 
+  /** The main table fills its viewport while there are no columns, so the empty grid paints its background there. */
   @Override
-  public Color getSelectionBackground() {
-    return myPaintingSession != null ? myPaintingSession.getSelectionBackground() :
-           myResultPanel == null ? super.getSelectionBackground() :
-           doGetSelectionBackground(getColorsScheme());
+  public void updateCellsPreferredSize(boolean noColumns) {
+    Container viewport = myMainTable.getParent();
+    if (viewport != null) myMainTable.setPreferredSize(noColumns ? viewport.getSize() : null);
   }
 
-  @Override
-  public Color getForeground() {
-    return myPaintingSession != null ? myPaintingSession.getForeground() :
-           myResultPanel == null ? super.getBackground() :
-           doGetForeground(getColorsScheme());
-  }
-
-  @Override
-  public Color getBackground() {
-    return myPaintingSession != null ? myPaintingSession.getBackground() :
-           myResultPanel == null ? super.getForeground() :
-           doGetBackground(getColorsScheme());
-  }
-
-  @Override
-  public void setBackground(@NotNull Color bg) {
-    // prevent background change events from being fired
-  }
-
-  @Override
+  /** The color of the lines between cells. */
   public Color getGridColor() {
-    return myPaintingSession != null ? myPaintingSession.getGridColor() :
-           myResultPanel == null ? super.getGridColor() :
-           doGetGridColor(getColorsScheme());
+    return myMainTable.getGridColor();
   }
 
-  /**
-   * Reveals a pinned placeholder's row without scrolling horizontally to the zero-width column.
-   */
-  @Override
-  public void scrollRectToVisible(@NotNull Rectangle rect) {
-    if (rect.width <= 0 && getFrozenView() != null) {
-      Rectangle visible = getVisibleRect();
-      rect = new Rectangle(visible.x, rect.y, visible.width, rect.height);
-    }
-    super.scrollRectToVisible(rect);
-  }
-
-  @Override
-  public void tableChanged(TableModelEvent e) {
-    if (myResultPanel == null) {
-      super.tableChanged(e);
-      return;
-    }
-    myResultPanel.getAutoscrollLocker().runWithLock(() -> super.tableChanged(e));
-    myResultPanel.fireContentChanged(
-      e instanceof GridTableModel.RequestedTableModelEvent ? ((GridTableModel.RequestedTableModelEvent)e).getPlace() : null);
-  }
-
-  @Override
+  /** The data model both tables show. */
   public GridTableModel getModel() {
-    return (GridTableModel)super.getModel();
-  }
-
-  @Override
-  public Object getValueAt(int row, int column) {
-    Ref<Object> commonValue = getSharedCommonValue();
-    boolean useCommonValue = commonValue != null && isEditing() && isCellSelected(row, column) && isMultiEditingAllowed();
-    return useCommonValue ? commonValue.get() : super.getValueAt(row, column);
-  }
-
-  @Override
-  public void removeEditor() {
-    try {
-      super.removeEditor();
-    }
-    finally {
-      myCommonValue = null;
-      TableResultView primaryView = getOwningPrimaryView();
-      if (primaryView != null) primaryView.myCommonValue = null;
-    }
-  }
-
-  private @Nullable Ref<Object> getSharedCommonValue() {
-    TableResultView primaryView = getOwningPrimaryView();
-    return primaryView != null ? primaryView.myCommonValue : myCommonValue;
+    return myDataModel;
   }
 
   @Override
   public boolean isTransposed() {
-    return getModel() instanceof TransposedGridTableModel;
-  }
-
-  private void onRowHeaderClicked(ModelIndex<GridRow> rowIdx, MouseEvent e) {
-    if (e.getID() != MouseEvent.MOUSE_PRESSED) return;
-
-    if (myResultPanel.isHeaderSelecting() && isTransposed()) {
-      int tableViewColumnIdx = myRawIndexConverter.row2View().applyAsInt(rowIdx.value);
-      selectViewColumnInterval(tableViewColumnIdx, e);
-    }
-
-    if (e.isPopupTrigger()) {
-      invokeRowPopup(e.getComponent(), e.getX(), e.getY());
-    }
-  }
-
-  void invokeRowPopup(@NotNull Component component, int x, int y) {
-    if (myRowHeaderPopupActions != ActionGroup.EMPTY_GROUP) {
-      ActionPopupMenu popupMenu = ActionManager.getInstance().createActionPopupMenu("TableResultViewHeader", myRowHeaderPopupActions);
-      popupMenu.getComponent().show(component, x, y);
-    }
-  }
-
-  private void onColumnHeaderClicked(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull MouseEvent e) {
-    if (e.getID() == MouseEvent.MOUSE_CLICKED && e.getButton() == MouseEvent.BUTTON1) {
-      handleClickOnColumnHeader(columnIdx, e);
-      return;
-    }
-    if (e.getID() != MouseEvent.MOUSE_CLICKED && e.getButton() == MouseEvent.BUTTON2 && e.getClickCount() == 1) {
-      if (columnIdx.value >= 0) {
-        myResultPanel.setColumnEnabled(columnIdx, false);
-      }
-      return;
-    }
-    if (e.isPopupTrigger()) {
-      if (myResultPanel.isHeaderSelecting() && !isTransposed()) {
-        int tableViewColumnIdx = myRawIndexConverter.column2View().applyAsInt(columnIdx.value);
-        // Right-clicking a column already in the selection keeps it; only a click outside collapses to that column.
-        if (!isSelectedColumnInOwner(tableViewColumnIdx)) selectViewColumnInterval(tableViewColumnIdx, e);
-      }
-
-      invokeColumnPopup(columnIdx, e.getComponent(), new Point(e.getX(), e.getY()));
-    }
-  }
-
-  private void handleClickOnColumnHeader(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull MouseEvent e) {
-    GridColumn column = myResultPanel.getDataModel(DATA_WITH_MUTATIONS).getColumn(columnIdx);
-    if (column instanceof HierarchicalGridColumn hierarchicalColumn) {
-      handleClickOnHierarchicalColumnHeader(hierarchicalColumn, columnIdx, e);
-    }
-    else {
-      // Map to this view's own column index; the grid-level index would overrun the smaller frozen column model.
-      var currentViewIdx = myRawIndexConverter.column2View().applyAsInt(columnIdx.value);
-      if (currentViewIdx < 0 || currentViewIdx >= columnModel.getColumnCount()) return;
-      var headerRect = tableHeader.getHeaderRect(currentViewIdx);
-
-      MyHeaderCellComponent currentHeader = renderWithActualBounds(tableHeader, currentViewIdx);
-
-      var point = e.getPoint();
-      var relativePoint = new Point(point.x - headerRect.x, point.y);
-      var filterLabel = currentHeader.filterLabel;
-      var sortLabel = currentHeader.myIconLabels.isEmpty() ?
-                      null :
-                      currentHeader.myIconLabels.getLast();
-
-      if (filterLabel.getBounds().contains(relativePoint)) {
-        var popup = ColumnLocalFilterAction.createFilterPopup(myResultPanel, columnIdx);
-        if (popup != null) {
-          popup.show(new RelativePoint(e.getComponent(), point));
-        }
-      }
-      else if (sortLabel != null && sortLabel.getBounds().contains(relativePoint)) {
-        handleClickToSortColumn(columnIdx, e);
-      }
-      else {
-        selectViewColumnInterval(currentViewIdx, e);
-      }
-    }
-  }
-
-  private void handleClickOnHierarchicalColumnHeader(@NotNull HierarchicalGridColumn hierarchicalColumn,
-                                                     @NotNull ModelIndex<GridColumn> columnIdx,
-                                                     @NotNull MouseEvent e) {
-    OptionalInt clickedHeaderLineIndex = getIndexOfClickedHeaderLine(columnIdx, e);
-    if (clickedHeaderLineIndex.isEmpty()) return;
-
-    if (isLeafColumnHeaderLineClicked(hierarchicalColumn, clickedHeaderLineIndex.getAsInt())) {
-      // Handle sorting if the clicked header line corresponds to a leaf column.
-      handleClickToSortColumn(columnIdx, e);
-    }
-    else {
-      // Collapse the columns subtree for any other clicked header line.
-      myResultPanel.getAutoscrollLocker()
-        .runWithLock(() -> GridUtil.collapseColumnsSubtree(myResultPanel, columnIdx, clickedHeaderLineIndex.getAsInt(),
-          /* onCollapseCompleted */ () -> onColumnHierarchyChanged()));
-    }
+    return myMainTable.isTransposed();
   }
 
   @Override
   public void onColumnHierarchyChanged() {
-    GridModel<?, GridColumn> model = myResultPanel.getDataModel(DATA_WITH_MUTATIONS);
-    HierarchicalReader hierarchicalReader = model.getHierarchicalReader();
-    HierarchicalColumnsCollapseManager collapseManager = myResultPanel.getHierarchicalColumnsCollapseManager();
-    if (hierarchicalReader != null && collapseManager != null) {
-      hierarchicalReader.updateDepthOfHierarchy((column) -> {
-        return isColumnDisabledOrCollapsed(column, myResultPanel) || collapseManager.isColumnCollapsedSubtree(column);
-      });
-    }
+    GridColumnHeaderActions.updateColumnHierarchyDepth(myGrid);
   }
 
-  private static boolean isColumnDisabledOrCollapsed(@NotNull HierarchicalGridColumn column, @NotNull DataGrid grid) {
-    return !isColumnEnabled(column, grid) || isSubtreeHiddenDueToCollapse(column, grid);
+  /**
+   * Tells the grid of a new structure; Swing calls this listener after every table. The row order reports row changes, and the grid
+   * reports new columns itself.
+   */
+  private void dataModelChanged(@NotNull TableModelEvent event) {
+    if (event.getFirstRow() != TableModelEvent.HEADER_ROW || myAddingColumns) return;
+    myGrid.fireContentChanged(event instanceof GridTableModel.RequestedTableModelEvent requested ? requested.getPlace() : null);
   }
 
-  private static boolean isColumnEnabled(@NotNull HierarchicalGridColumn column, @NotNull DataGrid grid) {
-    if (column.isLeaf()) {
-      return grid.isColumnEnabled(modelIndexOf(column, grid));
-    }
-
-    return grid.isColumnEnabled(modelIndexOf(getFirstItem(column.getChildren()), grid));
-  }
-
-  private static @NotNull ModelIndex<GridColumn> modelIndexOf(@NotNull GridColumn column, @NotNull DataGrid grid) {
-    return ModelIndex.forColumn(grid, column.getColumnNumber());
-  }
-
-  private static boolean isSubtreeHiddenDueToCollapse(@NotNull HierarchicalGridColumn column, @NotNull DataGrid grid) {
-    HierarchicalColumnsCollapseManager collapseManager = grid.getHierarchicalColumnsCollapseManager();
-    if (collapseManager == null) return false;
-
-    if (column.isLeaf()) {
-      return collapseManager.isColumnHiddenDueToCollapse(column);
-    }
-
-    return collapseManager.isColumnHiddenDueToCollapse(getFirstItem(column.getLeaves()));
-  }
-
-  private boolean isLeafColumnHeaderLineClicked(@NotNull HierarchicalGridColumn hierarchicalColumn, int clickedLineIdx) {
-    int leafColumnHeaderLineIdx = hierarchicalColumn.getPathFromRoot().length - 1;
-    return leafColumnHeaderLineIdx == clickedLineIdx;
-  }
-
-  private void handleClickToSortColumn(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull MouseEvent e) {
-    if (!GridHelper.get(myResultPanel).isSortingApplicable(columnIdx)) return;
-    boolean alt = e.getModifiersEx() == ALT_DOWN_MASK;
-    DataGridSettings settings = GridUtil.getSettings(myResultPanel);
-    GridSortingModel<GridRow, GridColumn> model = myResultPanel.getDataHookup().getSortingModel();
-    boolean supportsAdditiveSorting = model == null || !model.isSortingEnabled() || model.supportsAdditiveSorting();
-    toggleSortOrder(columnIdx, supportsAdditiveSorting && (settings == null || settings.isAddToSortViaAltClick()) == alt);
-  }
-
-  private OptionalInt getIndexOfClickedHeaderLine(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull MouseEvent e) {
-    int viewIdx = myRawIndexConverter.column2View().applyAsInt(columnIdx.value);
-    if (viewIdx < 0 || viewIdx >= getColumnModel().getColumnCount()) return OptionalInt.empty();
-    Component headerRenderer = getHeaderRenderer(this, viewIdx);
-
-    if (!(headerRenderer instanceof MyHeaderCellComponent customHeaderComponent)) {
-      return OptionalInt.empty();
-    }
-
-    Rectangle headerRect = getTableHeader().getHeaderRect(viewIdx);
-
-    return findIndexOfClickedHeaderLineWithNonEmptyLabel(e, customHeaderComponent, headerRect.x, headerRect.width);
-  }
-
-  private static Component getHeaderRenderer(@NotNull TableResultView table, int viewIdx) {
-    TableColumn column = table.getColumnModel().getColumn(viewIdx);
-    return table
-      .getTableHeader()
-      .getDefaultRenderer()
-      .getTableCellRendererComponent(table, column.getHeaderValue(), false, false, -1, viewIdx);
-  }
-
-  private MyHeaderCellComponent renderWithActualBounds(JTableHeader header, int columnViewIndex) {
-
-    MyHeaderCellComponent currentHeaderCell = (MyHeaderCellComponent)getHeaderRenderer(this, columnViewIndex);
-    var cellRendererPane = new CellRendererPane();
-    cellRendererPane.add(currentHeaderCell);
-    header.add(cellRendererPane);
-    // The same rectangle `BasicTableHeaderUI` gives the renderer when it paints. Another width moves the
-    // right-anchored sort and filter labels away from where the user sees them.
-    Rectangle headerRect = header.getHeaderRect(columnViewIndex);
-    currentHeaderCell.setBounds(0, 0, headerRect.width, headerRect.height);
-    currentHeaderCell.validate();
-    header.remove(cellRendererPane);
-
-    return currentHeaderCell;
-  }
-
-  private OptionalInt findIndexOfClickedHeaderLineWithNonEmptyLabel(@NotNull MouseEvent e,
-                                                                    @NotNull MyHeaderCellComponent customHeaderComponent,
-                                                                    int clickedColumnX,
-                                                                    int columnWidth) {
-    for (int idx = 0; idx < customHeaderComponent.myNameLabels.size(); ++idx) {
-      JLabel nameLabel = customHeaderComponent.myNameLabels.get(idx);
-      if (isColumnNameLabelNotEmpty(nameLabel) && isClickedWithinHeaderLine(e, clickedColumnX, columnWidth, idx)) {
-        return OptionalInt.of(idx);
-      }
-    }
-    return OptionalInt.empty();
-  }
-
-  private static boolean isColumnNameLabelNotEmpty(@NotNull JLabel nameLabel) {
-    String labelText = nameLabel.getText();
-    return labelText != null && !labelText.isBlank();
-  }
-
-  private boolean isClickedWithinHeaderLine(@NotNull MouseEvent e, int clickedColumnX, int columnWidth, int idx) {
-    Rectangle bounds = getHeaderLineBounds(clickedColumnX, columnWidth, idx);
-    return bounds.contains(e.getPoint());
-  }
-
-  private Rectangle getHeaderLineBounds(int clickedColumnX, int columnWidth, int idx) {
-    Rectangle headerLineBounds = new Rectangle();
-    int rowHeight = getRowHeight();
-    headerLineBounds.setLocation(clickedColumnX, rowHeight * idx);
-    headerLineBounds.height = rowHeight;
-    headerLineBounds.width = columnWidth;
-
-    return headerLineBounds;
-  }
-
-  void invokeColumnPopup(@NotNull ModelIndex<GridColumn> columnIdx, @NotNull Component component, @NotNull Point point) {
-    if (myColumnHeaderPopupActions != ActionGroup.EMPTY_GROUP) {
-      // The panel reads the context column from the primary view, so a frozen (secondary) header must set it there.
-      TableResultView primaryView = getOwningPrimaryView();
-      TableResultView contextOwner = primaryView != null ? primaryView : this;
-      contextOwner.myClickedHeaderColumnIdx = columnIdx;
-      myClickedHeaderPoint = point;
-      ListPopup popupMenu = JBPopupFactory.getInstance()
-        .createActionGroupPopup(null, myColumnHeaderPopupActions, DataManager.getInstance().getDataContext(getComponent()),
-                                JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true);
-      popupMenu.addListener(new JBPopupListener() {
-        @Override
-        public void onClosed(@NotNull LightweightWindowEvent event) {
-          SwingUtilities.invokeLater(() -> {
-            if (contextOwner.myClickedHeaderColumnIdx.equals(columnIdx)) {
-              // if not clicked on another column
-              contextOwner.myClickedHeaderColumnIdx = ModelIndex.forColumn(myResultPanel, -1);
-              myClickedHeaderPoint = null;
-            }
-          });
-        }
-      });
-      popupMenu.show(new RelativePoint(component, point));
-    }
-  }
-
-  // Whether the view column is selected in the view owning the real selection model (the primary view for a frozen strip).
-  private boolean isSelectedColumnInOwner(int viewColumn) {
-    if (viewColumn < 0) return false;
-    TableResultView owner = getUnifiedSelectionView();
-    int ownerColumn = owner == this ? viewColumn : toViewColumnIn(viewColumn, owner);
-    return ownerColumn >= 0 && owner.getColumnModel().getSelectionModel().isSelectedIndex(ownerColumn);
-  }
-
-  void selectViewColumnInterval(int viewColumn, @NotNull MouseEvent e) {
-    boolean interval = GridUtil.isIntervalModifierSet(e);
-    boolean exclusive = GridUtil.isExclusiveModifierSet(e);
-    TableResultView primaryView = getUnifiedSelectionView();
-    TableSelectionModel selectionModel =
-      ObjectUtils.tryCast(SelectionModelUtil.get(myResultPanel, primaryView), TableSelectionModel.class);
-    if (interval && selectionModel != null &&
-        myFrozenColumnsController.selectDisplayedColumnRange(this, viewColumn, exclusive)) {
-      if (exclusive) selectionModel.addRowSelectionInterval(primaryView.getRowCount() - 1, 0);
-      else selectionModel.setRowSelectionInterval(primaryView.getRowCount() - 1, 0);
-      return;
-    }
-    if (forwardColumnSelection(viewColumn, e, primaryView)) return;
-    if (selectionModel == null) return;
-    if (interval) {
-      int lead = getColumnModel().getSelectionModel().getLeadSelectionIndex();
-      // Shift-click can be the first column selection gesture; use the clicked column as the range anchor.
-      if (lead == -1) lead = viewColumn;
-      if (exclusive) {
-        selectionModel.addRowSelectionInterval(getRowCount() - 1, 0);
-        selectionModel.addColumnSelectionInterval(viewColumn, lead);
-      }
-      else {
-        selectionModel.setRowSelectionInterval(getRowCount() - 1, 0);
-        selectionModel.setColumnSelectionInterval(viewColumn, lead);
-      }
-    }
-    else if (exclusive) {
-      if (isColumnSelected(viewColumn)) {
-        removeColumnSelectionInterval(viewColumn, viewColumn);
-      }
-      else {
-        selectionModel.addRowSelectionInterval(getRowCount() - 1, 0);
-        selectionModel.addColumnSelectionInterval(viewColumn, viewColumn);
-      }
-    }
-    else {
-      selectionModel.setRowSelectionInterval(getRowCount() - 1, 0);
-      selectionModel.setColumnSelectionInterval(viewColumn, viewColumn);
-    }
+  private void cellEditorChanged(@NotNull PropertyChangeEvent event) {
+    GridUtil.activeGridChanged(myGrid);
   }
 
   @Override
   public @Nullable ResultViewColumn getLayoutColumn(@NotNull ModelIndex<?> column) {
-    return getLayoutColumn(column, column.toView(myResultPanel));
+    return myColumns.shownColumn(column);
   }
 
+  /** The same column as {@link #getLayoutColumn}: the table that shows a column shows the view's own column object. */
   @Override
   public @Nullable ResultViewColumn getColumnForPersistence(@NotNull ModelIndex<?> column) {
-    ResultViewColumn layoutColumn = getLayoutColumn(column);
-    TableResultView frozenView = getFrozenView();
-    if (layoutColumn == null || !layoutColumn.isFrozenHidden() || frozenView == null) return layoutColumn;
-    int frozenViewIndex = frozenView.getRawIndexConverter().column2View().applyAsInt(column.asInteger());
-    return frozenViewIndex < 0 ? layoutColumn : (ResultViewColumn)frozenView.getColumnModel().getColumn(frozenViewIndex);
-  }
-
-  public @Nullable ResultViewColumn getLayoutColumn(@NotNull ModelIndex<?> column, @NotNull ViewIndex<?> viewColumnIdx) {
-    return viewColumnIdx.asInteger() != -1 ? getColumnCache().getOrCreateColumn(column.asInteger()) : null;
+    return myColumns.shownColumn(column);
   }
 
   @Override
   public @Nullable ResultViewColumn getLayoutColumnForDataColumn(@NotNull ModelIndex<GridColumn> column) {
-    // Layout columns of a transposed table are backed by rows, so a data column has no layout column of its own.
-    return isTransposed() ? null : getLayoutColumn(column);
+    // Layout columns of a transposed view are backed by rows, so a data column has no layout column of its own.
+    return isTransposed() ? null : myColumns.shownColumn(column);
   }
 
+  /** The model rows the view shows. A view index past the shown rows, as a row filter leaves, converts to no valid model row. */
   @Override
   public @NotNull ModelIndexSet<GridRow> getVisibleRows() {
-    int rowCount = isTransposed() ? getModel().getColumnCount() : getModel().getRowCount();
-    int[] viewRowIndices = new int[rowCount];
+    int rowCount = isTransposed() ? myDataModel.getColumnCount() : myDataModel.getRowCount();
+    IntUnaryOperator toModel = myRawIndexConverter.row2Model();
+    int[] modelIndices = new int[rowCount];
     for (int i = 0; i < rowCount; i++) {
-      viewRowIndices[i] = i;
+      modelIndices[i] = toModel.applyAsInt(i);
     }
-    ModelIndexSet<GridRow> rowIndices = ViewIndexSet.forRows(myResultPanel, viewRowIndices).toModel(myResultPanel);
-    return validIndexSet(rowIndices, rowIndices1 -> ModelIndexSet.forRows(myResultPanel, rowIndices1));
+    return ModelIndexSet.forRows(myGrid, validIndices(ModelIndexSet.forRows(myGrid, modelIndices)));
   }
 
   @Override
   public @NotNull ModelIndexSet<GridColumn> getVisibleColumns() {
-    int visibleColumns = getViewColumnCount();
-    int[] viewIndices = new int[visibleColumns];
-    for (int i = 0; i < visibleColumns; i++) {
-      viewIndices[i] = i;
+    int columnCount = getViewColumnCount();
+    IntUnaryOperator toModel = myRawIndexConverter.column2Model();
+    int[] modelIndices = new int[columnCount];
+    for (int i = 0; i < columnCount; i++) {
+      modelIndices[i] = toModel.applyAsInt(i);
     }
-    ModelIndexSet<GridColumn> columnIndices = ViewIndexSet.forColumns(myResultPanel, viewIndices).toModel(myResultPanel);
-    return validIndexSet(columnIndices, columnIndices1 -> ModelIndexSet.forColumns(myResultPanel, columnIndices1));
+    return ModelIndexSet.forColumns(myGrid, validIndices(ModelIndexSet.forColumns(myGrid, modelIndices)));
+  }
+
+  /** The indices of {@code indices} that are valid in the grid's data. */
+  private int @NotNull [] validIndices(@NotNull ModelIndexSet<?> indices) {
+    IntList validIndices = new IntArrayList(indices.size());
+    for (ModelIndex<?> idx : indices.asIterable()) {
+      if (idx.isValid(myGrid)) {
+        validIndices.add(idx.asInteger());
+      }
+    }
+    return validIndices.toIntArray();
   }
 
   @Override
   public int getViewColumnCount() {
-    return isTransposed() ? getRowCount() : getColumnCount();
+    return isTransposed() ? getRowCount() : myColumns.getColumnModel().getColumnCount();
   }
 
   @Override
   public int getViewRowCount() {
-    return isTransposed() ? getColumnCount() : getRowCount();
+    return myMainTable.getViewRowCount();
   }
 
-  private @NotNull <T> ModelIndexSet<T> validIndexSet(@NotNull ModelIndexSet<T> indexSet,
-                                                      @NotNull Function<int[], ModelIndexSet<T>> factory) {
-    IntList validIndices = new IntArrayList(indexSet.size());
-    for (ModelIndex<T> idx : indexSet.asIterable()) {
-      if (idx.isValid(myResultPanel)) {
-        validIndices.add(idx.asInteger());
-      }
-    }
-    return factory.fun(validIndices.toIntArray());
-  }
-
+  /**
+   * Commits the open cell editor. The grid first checks the write and may ask the user to drop unsubmitted changes. A refusal keeps the
+   * editor open.
+   */
   @Override
   public boolean stopEditing() {
-    // A pinned cell edits in the frozen view while stopEditing() routes here, so that editor is committed as well.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null && frozenView.isEditing() && !frozenView.stopEditing()) return false;
-    TableCellEditor editor = getCellEditor();
+    GridTable editing = editingTable();
+    TableCellEditor editor = editing == null ? null : editing.getCellEditor();
     if (editor == null) return true;
 
-    boolean multiEditingAllowed = isMultiEditingAllowed();
-    TableResultView selectionView = getUnifiedSelectionView();
-    TableResultView columnIndexView = multiEditingAllowed ? selectionView : this;
-    int[] columnDataIdx = Arrays.stream(
-      !multiEditingAllowed ? new int[]{getEditingColumn()} : selectionView.getSelectedColumns()
-    ).map(columnIndexView::convertColumnIndexToModel).toArray();
+    ModelIndexSet<GridRow> editedRows;
+    ModelIndexSet<GridColumn> editedColumns;
+    if (myCellEditors.allowsMultiEdit(editor)) {
+      // The grid's selection covers both tables of the view, in model indices.
+      editedRows = myGrid.getSelectionModel().getSelectedRows();
+      editedColumns = myGrid.getSelectionModel().getSelectedColumns();
+    }
+    else {
+      int row = editing.getEditingRow();
+      int localIndex = editing.getEditingColumn();
+      editedRows = ModelIndexSet.forRows(myGrid, List.of(editing.modelRowAt(row, localIndex)));
+      editedColumns = ModelIndexSet.forColumns(myGrid, List.of(editing.modelColumnAt(row, localIndex)));
+    }
 
-    TableResultView rowIndexView = multiEditingAllowed ? selectionView : this;
-    int[] rowDataIdx = Arrays.stream(
-      !multiEditingAllowed ? new int[]{getEditingRow()} : selectionView.getSelectedRows()
-    ).map(rowIndexView::convertRowIndexToModel).toArray();
-
-    ModelIndexSet<GridRow> myEditingRowIdx = ModelIndexSet.forRows(myResultPanel, isTransposed() ? columnDataIdx : rowDataIdx);
-    ModelIndexSet<GridColumn> myEditingColumnIdx = ModelIndexSet.forColumns(myResultPanel, isTransposed() ? rowDataIdx : columnDataIdx);
-
-    return myResultPanel.isSafeToUpdate(myEditingRowIdx, myEditingColumnIdx, editor.getCellEditorValue()) && editor.stopCellEditing();
+    // Only asks the grid; the commit itself writes through the table's host.
+    return myGrid.isSafeToUpdate(editedRows, editedColumns, editor.getCellEditorValue()) && editor.stopCellEditing();
   }
 
   @Override
   public void cancelEditing() {
-    TableCellEditor editor = getCellEditor();
-    if (editor != null) {
-      editor.cancelCellEditing();
-    }
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null && frozenView.isEditing()) frozenView.cancelEditing();
+    forEachTable(GridTable::cancelEditing);
   }
 
   @Override
@@ -2684,20 +1445,49 @@ public class TableResultView extends JBTableWithResizableCells
     return true;
   }
 
+  /** Gives the focus to the table that shows the lead column when the other table of the view has it. */
+  private void moveFocusToLeadColumnTable() {
+    if (myColumns.getColumnModel().getSelectionModel().getLeadSelectionIndex() < 0 || isEditing() || myTables.getPinned() == null) return;
+    IdeFocusManager focusManager = IdeFocusManager.getInstance(myGrid.getProject());
+    Component owner = focusManager.getFocusOwner();
+    GridTable leadTable = leadColumnTable();
+    if (owner != null && owner != leadTable && tables().contains(owner)) focusManager.requestFocus(leadTable, false);
+  }
+
+  /** Points at the lead cell in the table that shows it, which may be the pinned table. */
+  @Override
+  public @NotNull RelativePoint getBestPopupLocation() {
+    return JBPopupFactory.getInstance().guessBestPopupLocation(leadColumnTable());
+  }
+
+  /** The table that shows the lead column, or the main table while there is no lead. */
+  @NotNull GridTable leadColumnTable() {
+    int leadPosition = myColumns.getColumnModel().getSelectionModel().getLeadSelectionIndex();
+    return leadPosition < 0 ? myMainTable : tableAt(leadPosition);
+  }
+
+  /** Runs the table action for {@code move} in the table that shows the lead, as its key binding does. */
+  @Override
+  public void moveLead(@NotNull LeadMove move) {
+    GridTable table = leadColumnTable();
+    String actionName = switch (move) {
+      case NEXT_ROW -> "selectNextRow";
+      case PREVIOUS_ROW -> "selectPreviousRow";
+      case NEXT_CELL -> "selectNextColumnCell";
+      case PREVIOUS_CELL -> "selectPreviousColumnCell";
+    };
+    Action action = table.getActionMap().get(actionName);
+    if (action != null) action.actionPerformed(new ActionEvent(table, ActionEvent.ACTION_PERFORMED, actionName));
+  }
+
   @Override
   public void editSelectedCell() {
-    int leadRow = getSelectionModel().getLeadSelectionIndex();
-    int leadColumn = getColumnModel().getSelectionModel().getLeadSelectionIndex();
-    if (leadRow == -1 || leadColumn == -1) return;
-    // A pinned column is hidden here, so edit it in the strip, at the lead cell rather than the strip's own lead,
-    // which can differ with several pinned columns selected.
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null && isColumnFrozenHidden(leadColumn)) {
-      int frozenColumn = toViewColumnIn(leadColumn, frozenView);
-      if (frozenColumn >= 0) TableUtil.editCellAt(frozenView, leadRow, frozenColumn);
-      return;
-    }
-    TableUtil.editCellAt(this, leadRow, leadColumn);
+    int row = myRowSelection.getLeadSelectionIndex();
+    int position = myColumns.getColumnModel().getSelectionModel().getLeadSelectionIndex();
+    if (row < 0 || position < 0) return;
+    GridTable target = tableAt(position);
+    int localIndex = localIndexAt(target, position);
+    if (localIndex >= 0) TableUtil.editCellAt(target, row, localIndex);
   }
 
   @Override
@@ -2706,1051 +1496,58 @@ public class TableResultView extends JBTableWithResizableCells
   }
 
   public void editSelectedCellWithValue(Object value, boolean shouldMoveFocus) {
-    int leadColumn = getColumnModel().getSelectionModel().getLeadSelectionIndex();
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null && isColumnFrozenHidden(leadColumn)) {
-      int leadRow = getSelectionModel().getLeadSelectionIndex();
-      int frozenColumn = toViewColumnIn(leadColumn, frozenView);
-      if (leadRow < 0 || frozenColumn < 0) return;
-      frozenView.withCurrentValue(value, shouldMoveFocus, () -> TableUtil.editCellAt(frozenView, leadRow, frozenColumn));
-      return;
+    int position = myColumns.getColumnModel().getSelectionModel().getLeadSelectionIndex();
+    if (position < 0) return;
+    // A cell editor opened in the table starts with value rather than the cell's value, and moves the focus on commit only if asked.
+    GridTable table = tableAt(position);
+    ClientProperty.put(table, GridTableCellEditor.CURRENT_VALUE_CLIENT_PROPERTY_KEY, value);
+    ClientProperty.put(table, GridTableCellEditor.SUPPRESS_MOVE_FOCUS_CLIENT_PROPERTY_KEY, !shouldMoveFocus);
+    try {
+      editSelectedCell();
     }
-    withCurrentValue(value, shouldMoveFocus, this::editSelectedCell);
-  }
-
-  private boolean isColumnFrozenHidden(int viewColumn) {
-    return viewColumn >= 0 && viewColumn < getColumnModel().getColumnCount() &&
-           getColumnModel().getColumn(viewColumn) instanceof TableResultViewColumn column && column.isFrozenHidden();
+    finally {
+      ClientProperty.remove(table, GridTableCellEditor.CURRENT_VALUE_CLIENT_PROPERTY_KEY);
+      ClientProperty.remove(table, GridTableCellEditor.SUPPRESS_MOVE_FOCUS_CLIENT_PROPERTY_KEY);
+    }
   }
 
   @Override
   public boolean isMultiEditingAllowed() {
-    TableResultView selectionView = getUnifiedSelectionView();
-    int[] selectedColumns = isTransposed() ? selectionView.getSelectedRows() : selectionView.getSelectedColumns();
-    int[] selectedRows = isTransposed() ? selectionView.getSelectedColumns() : selectionView.getSelectedRows();
-    ModelIndexSet<GridColumn> indexSet = ViewIndexSet.forColumns(myResultPanel, selectedColumns).toModel(myResultPanel);
-    List<GridColumn> columns = myResultPanel.getDataModel(DataAccessType.DATABASE_DATA).getColumns(indexSet);
-    GridColumn uniqueColumn = GridHelper.get(myResultPanel).findUniqueColumn(myResultPanel, columns);
-    GridTableCellEditor editor = ObjectUtils.tryCast(getCellEditor(), GridTableCellEditor.class);
-    boolean uniqueOk = uniqueColumn == null || selectedRows.length == 1 || (editor != null && editor.allowsUniqueMultiEdit());
-    return getSharedCommonValue() != null &&
-           uniqueOk &&
-           GridHelper.get(myResultPanel).canEditTogether(myResultPanel, columns);
+    GridTable editing = editingTable();
+    return myCellEditors.allowsMultiEdit(editing == null ? null : editing.getCellEditor());
   }
 
-  void toggleSortOrder(@NotNull ModelIndex<GridColumn> idx, boolean additive) {
-    myResultPanel.getAutoscrollLocker().runWithLock(() -> myResultPanel.toggleSortColumns(Collections.singletonList(idx), additive));
-  }
-
-  @Override
-  protected TableRowSorter<TableModel> createRowSorter(final TableModel model) {
-    final GridTableModel m = getModel();
-    return new TableRowSorter<>(m) {
-      {
-        setModelWrapper(new ModelWrapper<>() {
-          @Override
-          public TableModel getModel() {
-            return m;
-          }
-
-          @Override
-          public int getColumnCount() {
-            return m.getColumnCount();
-          }
-
-          @Override
-          public int getRowCount() {
-            return m.getRowCount();
-          }
-
-          @Override
-          public Object getValueAt(int row, int column) {
-            return getRow(row);
-          }
-
-          @Override
-          public Integer getIdentifier(int row) {
-            return row;
-          }
-        });
-      }
-
-      @Override
-      public void toggleSortOrder(int columnDataIdx) {
-        // this method is triggered only once on double click
-        // so I moved sorting toggle to onColumnHeaderClicked
-      }
-
-      @Override
-      protected boolean useToString(int column) {
-        return false;
-      }
-
-      @Override
-      public Comparator<?> getComparator(int modelColumnIdx) {
-        Comparator<?> comparator = null;
-        if (!isTransposed()) {
-          comparator = myResultPanel.getComparator(ModelIndex.forColumn(myResultPanel, modelColumnIdx));
-        }
-        return comparator != null ? comparator : super.getComparator(modelColumnIdx);
-      }
-
-      @Override
-      public boolean isSortable(int columnDataIdx) {
-        return !isTransposed() && myResultPanel.getComparator(ModelIndex.forColumn(myResultPanel, columnDataIdx)) != null;
-      }
-    };
-  }
-
-  @Override
-  public TableCellEditor getCellEditor(int row, int column) {
-    ModelIndex<GridRow> rowIdx = ViewIndex.forRow(myResultPanel, isTransposed() ? column : row).toModel(myResultPanel);
-    ModelIndex<GridColumn> columnIdx = toModelColumn(isTransposed() ? row : column);
-    GridCellRequest<GridRow, GridColumn> request = GridCellRequestKt.request(myResultPanel, rowIdx, columnIdx);
-    Object currentValue = ClientProperty.get(this, GridTableCellEditor.CURRENT_VALUE_CLIENT_PROPERTY_KEY);
-    if (currentValue != null) {
-      request = GridCellRequestKt.overrideValue(request, currentValue);
-    }
-    GridCellEditorFactory editorFactory = GridCellEditorFactoryProvider.provideEditorFactory(request);
-    GridColumn dataColumn = request.getColumn();
-    return dataColumn != null && !GridUtilCore.isRowId(dataColumn) && !GridUtilCore.isVirtualColumn(dataColumn) && editorFactory != null ?
-           new GridTableCellEditor(myResultPanel, rowIdx, columnIdx, editorFactory) :
-           null;
-  }
-
-  @Override
-  public TableCellRenderer getCellRenderer(int row, int column) {
-    TableCellRenderer renderer = myRenderers.getRenderer(row, column);
-    return myCellImageCache.wrapCellRenderer(renderer);
-  }
-
-  @Override
+  /** Takes view indices of the main table. */
+  @TestOnly
   public void setValueAt(Object value, int viewRowIdx, int viewColumnIdx) {
-    setValueAt(value, viewRowIdx, viewColumnIdx, true, new GridRequestSource(new DataGridRequestPlace(myResultPanel)), null);
-  }
-
-  private void setValueAt(Object value,
-                          int viewRowIdx,
-                          int viewColumnIdx,
-                          boolean allowImmediateUpdate,
-                          @NotNull GridRequestSource source,
-                          @Nullable Object metadata) {
-    boolean allowed = isMultiEditingAllowed();
-    TableResultView selectionView = getUnifiedSelectionView();
-    // The selection is read from the view the grid selects in, so a single cell of the strip has to be named there too.
-    int gridColumn = allowed ? viewColumnIdx : toGridViewColumn(viewColumnIdx);
-    if (gridColumn < 0) return;
-    int[] rows = allowed ? selectionView.getSelectedRows() : new int[]{viewRowIdx};
-    int[] columns = allowed ? selectionView.getSelectedColumns() : new int[]{gridColumn};
-    ViewIndexSet<GridRow> rowsSet = ViewIndexSet.forRows(myResultPanel, isTransposed() ? columns : rows);
-    ViewIndexSet<GridColumn> columnsSet = ViewIndexSet.forColumns(myResultPanel, isTransposed() ? rows : columns);
-    GridTableCellEditor editor = ObjectUtils.tryCast(getCellEditor(), GridTableCellEditor.class);
-    Runnable moveToNextCellRunnable = editor != null && editor.shouldMoveFocus()
-                                      ? () -> IdeFocusManager.findInstanceByComponent(this).doWhenFocusSettlesDown(
-      // doWhenFocusSettlesDown causes "Write-unsafe context" so we need to call invokeLater
-      () -> ApplicationManager.getApplication().invokeLater(() -> moveToNextCell(rowsSet.last(), columnsSet.last())))
-                                      : null;
-    myResultPanel.setValueAt(rowsSet.toModel(myResultPanel),
-                             columnsSet.toModel(myResultPanel),
-                             value,
-                             allowImmediateUpdate,
-                             moveToNextCellRunnable,
-                             source,
-                             metadata);
-  }
-
-  private void moveToNextCell(@NotNull ViewIndex<GridRow> rowIndex, @NotNull ViewIndex<GridColumn> colIndex) {
-    SelectionModel<GridRow, GridColumn> selectionModel = myResultPanel.getSelectionModel();
-    if (selectionModel.getSelectedRowCount() != 1 || selectionModel.getSelectedColumnCount() != 1 ||
-        !ApplicationManager.getApplication().isUnitTestMode() && (!UIUtil.isFocusAncestor(this) || isEditing())) {
-      return;
-    }
-
-    // if selection has already been changed by Tab or Shift-Tab we don't need to change it
-    if (!Comparing.equal(selectionModel.getSelectedRow(), rowIndex.toModel(myResultPanel)) ||
-        !Comparing.equal(selectionModel.getSelectedColumn(), colIndex.toModel(myResultPanel))) {
-      return;
-    }
-
-    if (GridUtil.isInsertedRow(myResultPanel, rowIndex.toModel(myResultPanel))) {
-      ViewIndex<GridColumn> nextColumn = ViewIndex.forColumn(myResultPanel, colIndex.asInteger() + 1);
-      colIndex = nextColumn.isValid(myResultPanel) ? nextColumn : colIndex;
-    }
-    else {
-      ViewIndex<GridRow> nextRow = ViewIndex.forRow(myResultPanel, rowIndex.asInteger() + 1);
-      rowIndex = nextRow.isValid(myResultPanel) ? nextRow : rowIndex;
-    }
-
-    GridUtil.scrollToLocally(myResultPanel, rowIndex, colIndex);
-  }
-
-  private Font doGetFont() {
-    return getScaledFont(getColorsScheme().getFont(EditorFontType.PLAIN));
-  }
-
-  private Font getScaledFont(Font font) {
-    return UISettings.getInstance().getPresentationMode() ? font :
-           font == null ? null : font.deriveFont((float)fontSize(myFontSizeIncrement, myFontSizeScale));
-  }
-
-  private int doGetRowHeight() {
-    return getTextLineHeight() + getRowMargin() + (isStriped() || !showHorizontalLines ? 1 : 0) + JBUI.scale(4);
-  }
-
-  public static Rectangle getLabelTextRect(JLabel label) {
-    Dimension pref = label.getPreferredSize();
-    Rectangle bounds = label.getBounds();
-    Insets insets = label.getInsets();
-    int w = Math.min(pref.width, bounds.width);
-    bounds.setSize(w - insets.left - insets.right, bounds.height - insets.top - insets.bottom);
-    bounds.translate(insets.left, insets.top);
-    return bounds;
-  }
-
-  private @Nullable GridRow getRow(int modelRowIdx) {
-    return myResultPanel.getDataModel(DATA_WITH_MUTATIONS).getRow(ModelIndex.forRow(myResultPanel, modelRowIdx));
-  }
-
-  private @Nullable GridColumn getColumn(int modelColumnIdx) {
-    return myResultPanel.getDataModel(DATA_WITH_MUTATIONS).getColumn(ModelIndex.forColumn(myResultPanel, modelColumnIdx));
-  }
-
-  public static @NotNull Icon getSortOrderIcon(int sortOrder) {
-    return sortOrder < 0 ? AllIcons.General.ArrowUp :
-           sortOrder > 0 ? AllIcons.General.ArrowDown :
-           AllIcons.General.ArrowSplitCenterV;
-  }
-
-  private @NotNull ActionCallback layoutColumns() {
-    ActionCallback callback = new ActionCallback();
-    SwingUtilities.invokeLater(() -> {
-      if (SwingUtilities.getWindowAncestor(this) != null && myColumnLayout.resetLayout()) callback.setDone();
-    });
-    return callback;
-  }
-
-  public static @NlsSafe String getSortOrderText(int sortOrder) {
-    return sortOrder != 0 ? String.valueOf(Math.abs(sortOrder)) : "";
-  }
-
-  private class PaintingSession {
-    private Font myFont;
-    private Color myGridColor;
-    private Color myForeground;
-    private Color myBackground;
-    private Color mySelectionForeground;
-    private Color mySelectionBackground;
-    private int myRowHeight = -1;
-
-    public Font getFont() {
-      return myFont != null ? myFont : (myFont = doGetFont());
-    }
-
-    public int getRowHeight() {
-      return myRowHeight != -1 ? myRowHeight : (myRowHeight = doGetRowHeight());
-    }
-
-    public Color getGridColor() {
-      return myGridColor != null ? myGridColor : (myGridColor = doGetGridColor(getColorsScheme()));
-    }
-
-    public Color getForeground() {
-      return myForeground != null ? myForeground : (myForeground = doGetForeground(getColorsScheme()));
-    }
-
-    public Color getBackground() {
-      return myBackground != null ? myBackground : (myBackground = doGetBackground(getColorsScheme()));
-    }
-
-    public Color getSelectionForeground() {
-      return mySelectionForeground != null ? mySelectionForeground : (mySelectionForeground = doGetSelectionForeground(getColorsScheme()));
-    }
-
-    public Color getSelectionBackground() {
-      return mySelectionBackground != null ? mySelectionBackground : (mySelectionBackground = doGetSelectionBackground(getColorsScheme()));
-    }
-  }
-
-
-  private static final class Renderers {
-    private final DataGrid myGrid;
-    final TableResultView myResultView;
-    final Map<GridCellRenderer, TableCellRenderer> myTableCellRenderers = new Reference2ObjectOpenHashMap<>();
-
-    Renderers(DataGrid grid, TableResultView resultView) {
-      myGrid = grid;
-      myResultView = resultView;
-    }
-
-    public @NotNull TableCellRenderer getRenderer(int row, int column) {
-      ModelIndex<GridRow> rowIdx = ViewIndex.forRow(myGrid, myResultView.isTransposed() ? column : row).toModel(myGrid);
-      ModelIndex<GridColumn> columnIdx = myResultView.toModelColumn(myResultView.isTransposed() ? row : column);
-      GridCellRequest<GridRow, GridColumn> request = GridCellRequestKt.request(myGrid, rowIdx, columnIdx);
-      GridCellRenderer gridCellRenderer = GridCellRenderer.getRenderer(request);
-
-      TableCellRenderer renderer = myTableCellRenderers.get(gridCellRenderer);
-      if (renderer == null) {
-        renderer = new GridCellRendererWrapper(gridCellRenderer, myResultView);
-        myTableCellRenderers.put(gridCellRenderer, renderer);
-      }
-      return renderer;
-    }
-  }
-
-  private static final class GridCellRendererWrapper implements TableCellRenderer {
-    final GridCellRenderer delegate;
-    final TableResultView myResultView;
-
-    private GridCellRendererWrapper(GridCellRenderer renderer, TableResultView resultView) {
-      delegate = renderer;
-      myResultView = resultView;
-    }
-
-    @Override
-    public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-      DataGrid grid = delegate.myGrid;
-      ViewIndex<GridRow> rowIdx = ViewIndex.forRow(grid, myResultView.isTransposed() ? column : row);
-      // The renderer works in the grid's column space, which is the main table's, not the frozen strip's.
-      ViewIndex<GridColumn> columnIdx =
-        ViewIndex.forColumn(grid, myResultView.toGridViewColumn(myResultView.isTransposed() ? row : column));
-      return delegate.getComponent(rowIdx, columnIdx, value);
-    }
-  }
-
-  protected static class MyHeaderCellComponent extends CellRendererPanel {
-    private static final String HEADER_PLACEHOLDER = "    ";
-
-    protected final TableResultView myTable;
-    private final List<JLabel> myNameLabels;
-    private final JPanel myCompositeLabel;
-    private final List<JLabel> myIconLabels;
-    private JLabel filterLabel;
-    private final Icon filterIconEnabled =
-      IconManager.getInstance().withIconBadge(AllIcons.General.Filter, JBUI.CurrentTheme.IconBadge.SUCCESS);
-
-    private final List<JPanel> myHeaderLinePanels;
-    private TableResultViewColumn myCurrentColumn;
-
-    private boolean isInitialized = false;
-
-    public MyHeaderCellComponent(@NotNull TableResultView table) {
-      myTable = table;
-      myCompositeLabel = new JPanel();
-      myCompositeLabel.setLayout(new BoxLayout(myCompositeLabel, BoxLayout.Y_AXIS));
-      myNameLabels = new ArrayList<>();
-      myIconLabels = new ArrayList<>();
-      myHeaderLinePanels = new ArrayList<>();
-      setLayout(new BorderLayout());
-      add(myCompositeLabel, BorderLayout.CENTER);
-    }
-
-    @Override
-    protected void paintComponent(Graphics g) {
-      UISettings.setupAntialiasing(g);
-      ((Graphics2D)g).setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
-      setSelected(true);
-      super.paintComponent(g);
-    }
-
-    protected Rectangle getNameRect() {
-      return getLabelTextRect(myNameLabels.getFirst());
-    }
-
-    protected int getModelIdx() {
-      return myCurrentColumn.getModelIndex();
-    }
-
-    /** Roughly four visible column-name characters. */
-    private int headerNameMinWidth() {
-      var fm = myTable.getFontMetrics(myTable.getFont());
-      return fm.charWidth('W') * 4 + JBUI.scale(6);
-    }
-
-    /** Label that fades overflowing content into the header background. */
-    private static class FadingLabel extends LabelWithFallbackFont {
-      private static final SwingTextTrimmer NO_TRIM =
-        SwingTextTrimmer.createCustomTrimmer((text, _, _) -> text);
-
-      private final Supplier<Color> myBackground;
-
-      FadingLabel(@NotNull TableResultView table, @NotNull Supplier<Color> background) {
-        super(table);
-        myBackground = background;
-        putClientProperty(SwingTextTrimmer.KEY, NO_TRIM);
-      }
-
-      /** Icon and text width, excluding insets. */
-      private int contentWidth() {
-        int width = 0;
-        Icon icon = getIcon();
-        if (icon != null) width += icon.getIconWidth();
-        String text = getText();
-        if (text != null && !text.isEmpty() && !text.startsWith("<html")) {
-          if (icon != null) width += getIconTextGap();
-          width += getFontMetrics(getFont()).stringWidth(text);
-        }
-        return width;
-      }
-
-      @Override
-      protected void paintComponent(Graphics g) {
-        super.paintComponent(g);
-        String text = getText();
-        if (text != null && text.startsWith("<html")) return;
-        Insets insets = getInsets();
-        int available = getWidth() - insets.left - insets.right;
-        // Avoid premature blur on tiny overflows.
-        if (available <= 0 || contentWidth() <= available + JBUI.scale(4)) return;
-        // Keep hover highlights crisp.
-        if (isOpaque()) return;
-        Color bg = myBackground.get();
-        if (bg == null) return;
-        // Fade to the true right edge; JLabel icons may paint into the right inset.
-        int fadeWidth = Math.min(JBUI.scale(12), getWidth() - insets.left);
-        int x = getWidth() - fadeWidth;
-        Graphics2D g2 = (Graphics2D)g.create();
-        try {
-          g2.setPaint(new GradientPaint(x, 0, ColorUtil.withAlpha(bg, 0), x + fadeWidth, 0, bg));
-          g2.fillRect(x, insets.top, fadeWidth, getHeight() - insets.top - insets.bottom);
-        }
-        finally {
-          g2.dispose();
-        }
-      }
-    }
-
-    /** Lays out one header line, shrinking sort first, then filter, to preserve the name. */
-    private final class HeaderLineLayout implements LayoutManager {
-      private final JLabel myName;
-      private final JLabel mySort;
-      private final @Nullable JLabel myFilter;
-
-      private HeaderLineLayout(@NotNull JLabel name, @NotNull JLabel sort, @Nullable JLabel filter) {
-        myName = name;
-        mySort = sort;
-        myFilter = filter;
-      }
-
-      @Override public void addLayoutComponent(String name, Component comp) { }
-      @Override public void removeLayoutComponent(Component comp) { }
-
-      private boolean hasSort() { return mySort.getIcon() != null || !StringUtil.isEmpty(mySort.getText()); }
-      private boolean hasFilter() { return myFilter != null && myFilter.getIcon() != null; }
-
-      private int sortPrefWidth() { return hasSort() ? mySort.getPreferredSize().width : 0; }
-      private int filterPrefWidth() { return myFilter != null && myFilter.getIcon() != null ? myFilter.getPreferredSize().width : 0; }
-      private int nameFilterGap() { return hasFilter() ? JBUI.scale(2) : 0; }
-
-      @Override
-      public Dimension preferredLayoutSize(Container parent) {
-        int width = myName.getPreferredSize().width + JBUI.scale(6) + sortPrefWidth();
-        if (hasFilter()) width += nameFilterGap() + filterPrefWidth();
-        return new Dimension(width, myTable.getRowHeight());
-      }
-
-      @Override
-      public Dimension minimumLayoutSize(Container parent) {
-        return new Dimension(JBUI.scale(10), myTable.getRowHeight());
-      }
-
-      @Override
-      public void layoutContainer(Container parent) {
-        int total = parent.getWidth();
-        int height = parent.getHeight();
-        int[] d = distribute(total);
-        int sortW = d[0], filterW = d[1], trail = d[2];
-        int gap = nameFilterGap();
-        int nameW = Math.max(0, total - gap - filterW - sortW - trail);
-
-        myName.setBounds(0, 0, nameW, height);
-        if (myFilter != null) myFilter.setBounds(nameW + gap, 0, filterW, height);
-        // Pin the sort by its kept width (the flexible space sits to its left), so its slot never overlaps the filter.
-        mySort.setBounds(total - trail - sortW, 0, sortW, height);
-      }
-
-      /** Name slot left after trailing gap and icon slots. */
-      int nameWidth(int total) {
-        int[] d = distribute(total);
-        return Math.max(0, total - nameFilterGap() - d[1] - d[0] - d[2]);
-      }
-
-      /** {sortWidth, filterWidth, trailingGap}, shrunk in priority order. */
-      private int[] distribute(int total) {
-        int gap = nameFilterGap();
-        int sortW = sortPrefWidth();
-        int filterW = filterPrefWidth();
-        int trail = JBUI.scale(6);
-
-        // Remove trailing padding first, so sort can sit flush right.
-        int trailDeficit = myName.getPreferredSize().width + gap + filterW + sortW + trail - total;
-        if (trailDeficit > 0) trail -= Math.min(trailDeficit, trail);
-
-        int deficit = headerNameMinWidth() - (total - gap - filterW - sortW - trail);
-        if (deficit > 0) { int d = Math.min(deficit, sortW); sortW -= d; deficit -= d; }
-        if (deficit > 0) { int d = Math.min(deficit, filterW); filterW -= d; }
-        return new int[]{sortW, filterW, trail};
-      }
-    }
-
-    private static int getHeaderLineNum(@Nullable HierarchicalReader reader) {
-      return reader == null ? 1 : reader.getDepthOfHierarchy();
-    }
-
-    public MyHeaderCellComponent prepare(int columnDataIdx, boolean forDisplay, @Nullable HierarchicalReader reader) {
-      myCurrentColumn = myTable.getColumnCache().getOrCreateColumn(columnDataIdx);
-
-      if (!isInitialized) {
-        initializeLabelsForEachHeaderLine(getHeaderLineNum(reader));
-        isInitialized = true;
-      }
-
-      resetLabelsValues(myNameLabels);
-      resetLabelsValues(myIconLabels);
-      resetHeaderLinesBg();
-      setBorder(null);
-
-      List<String> headerLineValues = myCurrentColumn.getMultilineHeaderValues();
-      if (headerLineValues.size() > myNameLabels.size()) {
-        clearAllLabelsAndPanels();
-        initializeLabelsForEachHeaderLine(getHeaderLineNum(reader));
-      }
-      else if (myNameLabels.size() != getHeaderLineNum(reader)) {
-        clearAllLabelsAndPanels();
-        initializeLabelsForEachHeaderLine(getHeaderLineNum(reader));
-      }
-
-      if (headerLineValues.isEmpty()) return this;
-
-      GridColumn column = myTable.getColumn(columnDataIdx);
-      boolean isHierarchicalColumn = column instanceof HierarchicalGridColumn;
-
-      if (isHierarchicalColumn) {
-        HierarchicalColumnsCollapseManager collapseManager =
-          myTable.myResultPanel.getHierarchicalColumnsCollapseManager();
-        boolean isCollapsedSubtree = collapseManager != null
-                                     && collapseManager.isColumnCollapsedSubtree(column);
-
-        for (int i = 0; i < myHeaderLinePanels.size(); ++i) {
-          if (isCollapsedSubtree) {
-            prepareHeaderLineForCollapsedColumn(i, headerLineValues, (HierarchicalGridColumn)column, forDisplay);
-          }
-          else {
-            prepareHeaderLineForExpandedColumn(i, headerLineValues, (HierarchicalGridColumn)column, forDisplay);
-          }
-
-          myHeaderLinePanels.get(i).setBackground(getHeaderCellBackground(i));
-        }
-      }
-      else {
-        setValueForLastNonEmptyHeaderLine(myCurrentColumn.getHeaderValue().trim(), 0, columnDataIdx, forDisplay);
-        setBorder(IdeBorderFactory.createBorder(SideBorder.RIGHT));
-      }
-
-      myCompositeLabel.revalidate();
-      return this;
-    }
-
-    private void clearAllLabelsAndPanels() {
-      myCompositeLabel.removeAll();
-      myIconLabels.clear();
-      myNameLabels.clear();
-      myHeaderLinePanels.clear();
-    }
-
-    private void prepareHeaderLineForCollapsedColumn(int headerLineIdx,
-                                                     @NotNull List<String> headerLineValues,
-                                                     @NotNull HierarchicalGridColumn column,
-                                                     boolean forDisplay) {
-      setHeaderLineContentForCollapsedColumn(headerLineIdx, headerLineValues, forDisplay, column);
-      setHeaderLineBorderForCollapsedColumn(headerLineIdx, headerLineValues, column);
-    }
-
-    private void setHeaderLineContentForCollapsedColumn(int headerLineIdx,
-                                                        @NotNull List<String> headerLineValues,
-                                                        boolean forDisplay,
-                                                        @NotNull HierarchicalGridColumn column) {
-      boolean isLeafColumnName = headerLineIdx == headerLineValues.size() - 1;
-      boolean isResidualLine = headerLineIdx >= headerLineValues.size();
-
-      setPlaceholderIntoHeaderLine(headerLineIdx);
-
-      HierarchicalGridColumn ancestorCorrespondingToHeaderLine = column.getAncestorAtDepth(headerLineIdx);
-      if (ancestorCorrespondingToHeaderLine == null || ancestorCorrespondingToHeaderLine.isLeaf()) {
-        return;
-      }
-      List<HierarchicalGridColumn> siblings =
-        filter(ancestorCorrespondingToHeaderLine.getSiblings(), (col) -> col != ancestorCorrespondingToHeaderLine);
-      boolean allSiblingsCollapsed =
-        !siblings.isEmpty() && all(siblings, (col) -> isSubtreeHiddenDueToCollapse(col, myTable.myResultPanel));
-      if (allSiblingsCollapsed) {
-        setPlaceholderIntoHeaderLine(headerLineIdx);
-        return;
-      }
-
-      if (!isLeafColumnName && !isResidualLine) {
-        String headerLineValue = headerLineValues.get(headerLineIdx);
-        setHeaderLineValueExceptLast(headerLineValue, headerLineIdx, forDisplay);
-        if (!headerLineValue.isBlank()) {
-          myIconLabels.get(headerLineIdx).setIcon(forDisplay ? AllIcons.Actions.ArrowExpand : null);
-        }
-      }
-    }
-
-    private void setHeaderLineBorderForCollapsedColumn(int headerLineIdx,
-                                                       @NotNull List<String> headerLineValues,
-                                                       @NotNull HierarchicalGridColumn column) {
-      boolean isLeafColumnName = headerLineIdx == headerLineValues.size() - 1;
-      boolean isResidualLine = headerLineIdx >= headerLineValues.size();
-      boolean isLastLine = headerLineIdx == myHeaderLinePanels.size() - 1;
-
-      if (isLeafColumnName || isResidualLine || isLastLine) {
-        myHeaderLinePanels.get(headerLineIdx).setBorder(IdeBorderFactory.createBorder(SideBorder.RIGHT));
-        return;
-      }
-
-      int border = SideBorder.NONE;
-      boolean nextLineIsLeafColumnName = headerLineIdx == headerLineValues.size() - 2;
-      if (!nextLineIsLeafColumnName) {
-        border |= SideBorder.BOTTOM;
-      }
-
-      HierarchicalGridColumn ancestorCorrespondingToHeaderLine = column.getAncestorAtDepth(headerLineIdx);
-      if (column.isRightMostChildOfAncestor(ancestorCorrespondingToHeaderLine,
-                                            (col) -> isColumnDisabledOrCollapsed(col, myTable.myResultPanel))) {
-        border |= SideBorder.RIGHT;
-      }
-
-      myHeaderLinePanels.get(headerLineIdx).setBorder(IdeBorderFactory.createBorder(border));
-    }
-
-    private void prepareHeaderLineForExpandedColumn(int headerLineIdx,
-                                                    @NotNull List<String> headerLineValues,
-                                                    @NotNull HierarchicalGridColumn column,
-                                                    boolean forDisplay) {
-      setHeaderLineContentForExpandedColumn(headerLineIdx, headerLineValues, column, forDisplay);
-      setHeaderLineBorderForExpandedColumn(headerLineIdx, headerLineValues, column);
-    }
-
-    private void setHeaderLineContentForExpandedColumn(int headerLineIdx,
-                                                       @NotNull List<String> headerLineValues,
-                                                       @NotNull HierarchicalGridColumn column,
-                                                       boolean forDisplay) {
-      boolean isLeafColumnName = headerLineIdx == headerLineValues.size() - 1;
-      boolean isResidualLine = headerLineIdx >= headerLineValues.size();
-
-      if (isLeafColumnName) {
-        setValueForLastNonEmptyHeaderLine(headerLineValues.get(headerLineIdx), headerLineIdx, column.getColumnNumber(), forDisplay);
-        return;
-      }
-
-      if (isResidualLine) {
-        setPlaceholderIntoHeaderLine(headerLineIdx);
-        return;
-      }
-
-      String value = headerLineValues.get(headerLineIdx);
-      setHeaderLineValueExceptLast(headerLineValues.get(headerLineIdx), headerLineIdx, forDisplay);
-      if (!value.isBlank()) {
-        myIconLabels.get(headerLineIdx).setIcon(forDisplay ? AllIcons.Actions.ArrowCollapse : null);
-      }
-    }
-
-    private void setHeaderLineBorderForExpandedColumn(int headerLineIdx,
-                                                      @NotNull List<String> headerLineValues,
-                                                      @NotNull HierarchicalGridColumn column) {
-      boolean isLeafColumnName = headerLineIdx == headerLineValues.size() - 1;
-      boolean isResidualLine = headerLineIdx >= headerLineValues.size();
-
-      if (isLeafColumnName || isResidualLine) {
-        myHeaderLinePanels.get(headerLineIdx).setBorder(IdeBorderFactory.createBorder(SideBorder.RIGHT));
-        return;
-      }
-
-      int border = SideBorder.BOTTOM;
-      HierarchicalGridColumn ancestorCorrespondingToHeaderLine = column.getAncestorAtDepth(headerLineIdx);
-      if (column.isRightMostChildOfAncestor(ancestorCorrespondingToHeaderLine,
-                                            (col) -> isColumnDisabledOrCollapsed(col, myTable.myResultPanel))) {
-        border |= SideBorder.RIGHT;
-      }
-
-      int[] path = column.getPathFromRoot();
-      int nextSiblingIndex = path[path.length - 1] + 1;
-      if (ancestorCorrespondingToHeaderLine == column.getParent() &&
-          hasAllSiblingsFromIndexDisabled(column, nextSiblingIndex)) {
-        border |= SideBorder.RIGHT;
-      }
-
-      myHeaderLinePanels.get(headerLineIdx).setBorder(IdeBorderFactory.createBorder(border));
-    }
-
-    private boolean hasAllSiblingsFromIndexDisabled(@NotNull HierarchicalGridColumn column, int startIdx) {
-      List<HierarchicalGridColumn> siblings = column.getSiblings();
-
-      if (startIdx < 0 || startIdx >= siblings.size()) return false;
-
-      for (int i = startIdx; i < siblings.size(); ++i) {
-        HierarchicalGridColumn sibling = siblings.get(i);
-
-        if (sibling.isLeaf()) {
-          if (isColumnEnabled(sibling, myTable.myResultPanel)) return false;
-        }
-        else {
-          HierarchicalGridColumn leftMostChildOfSibling = sibling.getChildren().getFirst();
-          if (isColumnEnabled(leftMostChildOfSibling, myTable.myResultPanel)) return false;
-          // We do not check every descendant down to the leaf level.
-          // It is not possible to disable all child columns without disabling the leftmost column, and vice versa,
-          // disabling the leftmost column automatically disables all sibling columns.
-        }
-      }
-
-      return true;
-    }
-
-    private void setPlaceholderIntoHeaderLine(int headerLineIdx) {
-      if (headerLineIdx < 0 || headerLineIdx >= myNameLabels.size()) {
-        LOG.error("Header line index out of bounds: idx=" + headerLineIdx +
-                  ", myNameLabels.size()=" + myNameLabels.size() +
-                  ", myHeaderLinePanels.size()=" + myHeaderLinePanels.size());
-        return;
-      }
-      myNameLabels.get(headerLineIdx).setText(HEADER_PLACEHOLDER);
-    }
-
-    private void initializeLabelsForEachHeaderLine(int headerLineNum) {
-      filterLabel = new FadingLabel(myTable, this::getHeaderCellBackground);
-      filterLabel.setVerticalAlignment(SwingConstants.CENTER);
-      filterLabel.setHorizontalAlignment(SwingConstants.LEFT);
-      filterLabel.setBorder(JBUI.Borders.empty(0, 5));
-
-      for (int i = 0; i < headerLineNum; ++i) {
-        JLabel nameLabel = new FadingLabel(myTable, this::getHeaderCellBackground);
-        nameLabel.setHorizontalAlignment(SwingConstants.LEFT);
-        nameLabel.setBorder(IdeBorderFactory.createEmptyBorder(CellRenderingUtils.NAME_LABEL_INSETS));
-        myNameLabels.add(nameLabel);
-
-        JLabel sortLabel = new FadingLabel(myTable, this::getHeaderCellBackground) {
-          @Override
-          public Font getFont() {
-            return RelativeFont.TINY.derive(super.getFont());
-          }
-        };
-        sortLabel.setVerticalAlignment(SwingConstants.CENTER);
-        sortLabel.setHorizontalAlignment(SwingConstants.LEFT);
-        sortLabel.setIconTextGap(JBUI.scale(0));
-        sortLabel.setBorder(IdeBorderFactory.createEmptyBorder(CellRenderingUtils.SORT_LABEL_INSETS));
-        myIconLabels.add(sortLabel);
-
-        JLabel filterForLine = i + 1 == headerLineNum ? filterLabel : null;
-        JPanel panel = new JPanel(new HeaderLineLayout(nameLabel, sortLabel, filterForLine));
-        panel.add(nameLabel);
-        panel.add(sortLabel);
-        if (filterForLine != null) panel.add(filterForLine);
-
-        myHeaderLinePanels.add(panel);
-        myCompositeLabel.add(panel);
-      }
-    }
-
-    private void setHeaderLineValueExceptLast(@NlsSafe String value, int lineIdx, boolean forDisplay) {
-      myNameLabels.get(lineIdx).setText(myTable.myAllowMultilineColumnLabel && StringUtil.containsLineBreak(value)
-                                        ? "<html>" + StringUtil.replace(value, "\n", "<br>") + "</html>"
-                                        : value);
-      if (!value.isBlank()) {
-        myNameLabels.get(lineIdx).setIcon(forDisplay ? AllIcons.Json.Object : null);
-        myNameLabels.get(lineIdx).setHorizontalTextPosition(SwingConstants.RIGHT);
-        myNameLabels.get(lineIdx).setVerticalTextPosition(SwingConstants.CENTER);
-        myNameLabels.get(lineIdx).setHorizontalAlignment(SwingConstants.LEFT);
-      }
-    }
-
-    private void setValueForLastNonEmptyHeaderLine(@NlsSafe String value, int lineIdx, int columnDataIdx, boolean forDisplay) {
-      JLabel nameLabel = myNameLabels.get(lineIdx);
-      JLabel sortLabel = myIconLabels.get(lineIdx);
-
-      Icon columnIcon = myCurrentColumn.getIcon(forDisplay);
-      nameLabel.setIcon(columnIcon);
-      nameLabel.setForeground(getHeaderCellForeground());
-      nameLabel.setText(myTable.myAllowMultilineColumnLabel && StringUtil.containsLineBreak(value)
-                        ? "<html>" + StringUtil.replace(value, "\n", "<br>") + "</html>"
-                        : value);
-
-      Icon sortLabelIcon = null;
-      String sortLabelText = "";
-      Icon filterLabelIcon = null;
-      GridColumn column = myTable.getColumn(columnDataIdx);
-      if (!myTable.isTransposed()) {
-        if (column != null) {
-          ModelIndex<GridColumn> columnIdx = ModelIndex.forColumn(myTable.myResultPanel, columnDataIdx);
-          if (GridHelper.get(myTable.myResultPanel).isSortingApplicable(columnIdx)) {
-            if (myTable.myResultPanel.getComparator(columnIdx) != null) {
-              int sortOrder = myTable.myResultPanel.getSortOrder(column);
-              sortLabelIcon = getSortOrderIcon(sortOrder);
-              sortLabelText = myTable.myResultPanel.countSortedColumns() > 1 ? getSortOrderText(sortOrder) : "";
-            }
-          }
-
-          LocalFilterState localFilterState = myTable.myResultPanel.getLocalFilterState();
-          if (localFilterState.isEnabled()) {
-            if (localFilterState.columnFilterEnabled(columnIdx)) {
-              filterLabelIcon = filterIconEnabled;
-            }
-            else {
-              filterLabelIcon = AllIcons.General.Filter;
-            }
-          }
-        }
-      }
-
-      nameLabel.setHorizontalAlignment(SwingConstants.LEFT);
-      sortLabel.setIcon(sortLabelIcon);
-      sortLabel.setText(sortLabelText);
-      if (forDisplay) {
-        myHeaderLinePanels.get(lineIdx).setBackground(getHeaderCellBackground());
-        if (myTable.tableHeader instanceof MyTableHeader tableHeader &&
-            columnDataIdx == (tableHeader.hoveredSortLabelIdx != null ? tableHeader.hoveredSortLabelIdx.value : -1)) {
-          sortLabel.setOpaque(true);
-          sortLabel.setBackground(UIUtil.getTableSelectionBackground(false));
-        }
-        else {
-          sortLabel.setOpaque(false);
-        }
-      }
-
-      boolean filterLabelNeeded = !(column instanceof HierarchicalGridColumn) && (filterLabelIcon != null);
-      filterLabel.setVisible(filterLabelNeeded);
-      if (filterLabelNeeded) {
-        filterLabel.setIcon(filterLabelIcon);
-        if (myTable.tableHeader instanceof MyTableHeader tableHeader &&
-            columnDataIdx == (tableHeader.hoveredFilterLabelIdx != null ? tableHeader.hoveredFilterLabelIdx.value : -1)) {
-          filterLabel.setOpaque(true);
-          filterLabel.setBackground(UIUtil.getTableSelectionBackground(false));
-        }
-        else {
-          filterLabel.setOpaque(false);
-        }
-      }
-      else {
-        filterLabel.setIcon(null);
-      }
-
-      // Drop the type icon once the name slot falls below its minimum width.
-      if (forDisplay && columnIcon != null &&
-          ((HeaderLineLayout)myHeaderLinePanels.get(lineIdx).getLayout()).nameWidth(myCurrentColumn.getWidth()) < headerNameMinWidth()) {
-        nameLabel.setIcon(null);
-      }
-    }
-
-    private void resetHeaderLinesBg() {
-      for (JPanel panel : myHeaderLinePanels) {
-        panel.setBackground(null);
-        panel.setBorder(null);
-      }
-    }
-
-    private static void resetLabelsValues(List<JLabel> labels) {
-      for (JLabel l : labels) {
-        l.setText(null);
-        l.setIcon(null);
-      }
-    }
-
-    @Override
-    public String getToolTipText(MouseEvent event) {
-      return myCurrentColumn != null ? myCurrentColumn.getTooltipText() : super.getToolTipText(event);
-    }
-
-    private Color getHeaderCellForeground() {
-      if (myCurrentColumn == null) return super.getForeground();
-      return myTable.isTransposed() ?
-             myTable.myResultPanel.getColorModel().getRowHeaderForeground(
-               ModelIndex.forRow(myTable.myResultPanel, myCurrentColumn.getModelIndex())
-             ) :
-             myTable.myResultPanel.getColorModel().getColumnHeaderForeground(
-               ModelIndex.forColumn(myTable.myResultPanel, myCurrentColumn.getModelIndex())
-             );
-    }
-
-    private Color getHeaderCellBackground() {
-      return getHeaderCellBackground(0);
-    }
-
-    private Color getHeaderCellBackground(int headerLine) {
-      if (myCurrentColumn == null) return super.getBackground();
-      Color color = myTable.isTransposed() ?
-                    myTable.myResultPanel.getColorModel().getRowHeaderBackground(
-                      ModelIndex.forRow(myTable.myResultPanel, myCurrentColumn.getModelIndex())
-                    ) :
-                    myTable.myResultPanel.getColorModel().getColumnHeaderBackground(
-                      ModelIndex.forColumn(myTable.myResultPanel, myCurrentColumn.getModelIndex()),
-                      headerLine
-                    );
-      return color == null ? myTable.getBackground() : color;
-    }
-  }
-
-  public static class LabelWithFallbackFont extends JBLabel {
-    private final TableResultView myTable;
-
-    public LabelWithFallbackFont(@NotNull TableResultView table) {
-      myTable = table;
-    }
-
-    @Override
-    public Font getFont() {
-      return myTable == null ? super.getFont() : getFontWithFallback(myTable.getTableHeader().getFont());
-    }
-  }
-
-  public class MyTableColumnCache implements Iterable<TableResultViewColumn> {
-    private static final class Entry {
-      public final @NotNull Object myColumnData;
-      public final @NotNull TableResultViewColumn myTableColumn;
-
-      Entry(@NotNull Object columnData, @NotNull TableResultViewColumn tableColumn) {
-        myColumnData = columnData;
-        myTableColumn = tableColumn;
-      }
-    }
-
-    private final Int2ObjectMap<Entry> myColumnDataIndicesToEntries = new Int2ObjectOpenHashMap<>();
-
-    public boolean hasCachedColumn(int columnDataIdx) {
-      boolean isCached = hasValidEntry(columnDataIdx);
-      if (!isCached) {
-        myColumnDataIndicesToEntries.remove(columnDataIdx);
-        return false;
-      }
-      return true;
-    }
-
-    public TableResultViewColumn getOrCreateColumn(int columnDataIdx) {
-      Entry e = myColumnDataIndicesToEntries.get(columnDataIdx);
-      if (!hasCachedColumn(columnDataIdx) || e == null) {
-        e = createEntry(columnDataIdx);
-        myColumnDataIndicesToEntries.put(columnDataIdx, e);
-      }
-      return e.myTableColumn;
-    }
-
-    private @NotNull Entry createEntry(int columnDataIdx) {
-      TableResultViewColumn tableColumn = getModel().createColumn(columnDataIdx);
-      Object columnData = getColumnData(columnDataIdx);
-      return new Entry(Objects.requireNonNull(columnData), tableColumn);
-    }
-
-    public void retainColumns(final Collection<? extends GridColumn> columnsToRetain) {
-      myColumnDataIndicesToEntries.values().removeIf(entry -> !columnsToRetain.contains(entry.myColumnData));
-    }
-
-    @Override
-    public Iterator<TableResultViewColumn> iterator() {
-      return myColumnDataIndicesToEntries.values().stream().map(entry -> entry.myTableColumn).iterator();
-    }
-
-    private boolean hasValidEntry(int columnDataIdx) {
-      Entry e = myColumnDataIndicesToEntries.get(columnDataIdx);
-      if (e == null) return false;
-
-      Object cachedColumnData = e.myColumnData;
-      Object currentColumnData = getColumnData(columnDataIdx);
-      if (Comparing.equal(cachedColumnData, currentColumnData)) return true;
-
-      // let's attempt to detect if it's the same column data
-      //TODO try using primary keys and ROWID columns for it
-      if (cachedColumnData instanceof GridRow cachedRow && currentColumnData instanceof GridRow currentRow) {
-        if (cachedRow.getRowNum() == currentRow.getRowNum() && cachedRow.getSize() == currentRow.getSize()) {
-          int mismatchedValuesCount = 0;
-          for (int i = 0; i < cachedRow.getSize(); i++) {
-            if (!Comparing.equal(cachedRow.getValue(i), currentRow.getValue(i))) {
-              mismatchedValuesCount++;
-            }
-          }
-          if (mismatchedValuesCount < 2) return true;
-        }
-      }
-      return false;
-    }
-
-    private Object getColumnData(int columnDataIdx) {
-      return isTransposed() ? getRow(columnDataIdx) : getColumn(columnDataIdx);
-    }
-  }
-
-  private static class MyTransposedViewColumnFilter extends RowFilter<TableModel, Integer> {
-    final DataGrid myGrid;
-
-    MyTransposedViewColumnFilter(@NotNull DataGrid grid) {
-      myGrid = grid;
-    }
-
-    @Override
-    public boolean include(Entry<? extends TableModel, ? extends Integer> entry) {
-      ModelIndex<GridColumn> column = ModelIndex.forColumn(myGrid, entry.getIdentifier().intValue());
-      return column.isValid(myGrid) && myGrid.isColumnEnabled(column);
-    }
-  }
-
-  private static class MySearchRowFilter extends RowFilter<TableModel, Integer> {
-    private final DataGrid myGrid;
-    private final LocalFilterState myLocalFilterState;
-
-    MySearchRowFilter(@NotNull DataGrid grid, @NotNull LocalFilterState state) {
-      myGrid = grid;
-      myLocalFilterState = state;
-    }
-
-    @Override
-    public boolean include(Entry<? extends TableModel, ? extends Integer> entry) {
-      final ModelIndex<GridRow> row = ModelIndex.forRow(myGrid, entry.getIdentifier().intValue());
-      if (!myLocalFilterState.include(myGrid, row, null)) {
-        return false;
-      }
-      //noinspection unchecked
-      GridSearchSession<GridRow, GridColumn> searchSession = ObjectUtils.tryCast(myGrid.getSearchSession(), GridSearchSession.class);
-      if (searchSession == null || !searchSession.isFilteringEnabled() ||
-          StringUtil.isEmpty(searchSession.getFindModel().getStringToFind()) || searchSession.isSearchInProgress()) {
-        return true;
-      }
-
-      return !myGrid.getVisibleColumns().asIterable().filter(column -> searchSession.isMatchedCell(row, column)).isEmpty();
-    }
-  }
-
-  @Override
-  protected @Nullable Color getHoveredRowBackground() {
-    return myResultPanel.getHoveredRowBackground();
+    myMainTable.setValueAt(value, viewRowIdx, viewColumnIdx);
   }
 
   @Override
   public void resetScroll() {
-    JScrollBar horizontal = getHorizontalScrollBar();
-    if (horizontal != null) horizontal.setValue(0);
-    JScrollBar vertical = getVerticalScrollBar();
-    if (vertical != null) vertical.setValue(0);
+    myMainTable.resetScroll();
   }
 
   @Override
   public boolean isHoveredRowBgHighlightingEnabled() {
-    if (isStriped()) {
-      return false;
-    }
-
-    return switch (myHoveredRowMode) {
-      case AUTO -> ResultView.super.isHoveredRowBgHighlightingEnabled();
-      case HIGHLIGHT -> true;
-      case NOT_HIGHLIGHT -> false;
-    };
+    return myMainTable.isHoveredRowBgHighlightingEnabled();
   }
 
   @Override
   public void setHoveredRowHighlightMode(HoveredRowBgHighlightMode mode) {
-    myHoveredRowMode = mode;
-    TableResultView frozenView = getFrozenView();
-    if (frozenView != null) frozenView.setHoveredRowHighlightMode(mode);
+    forEachTable(table -> table.setHoveredRowHighlightMode(mode));
   }
 
   public void setStatisticsHeader(StatisticsTableHeader statisticsHeader) {
+    if (myStatisticsHeaderHost != null) myStatisticsHeaderHost.installTable(null);
+    if (myStatisticsHeader != null) myStatisticsHeader.installView(null);
     myStatisticsHeader = statisticsHeader;
+    if (statisticsHeader == null) {
+      myStatisticsHeaderHost = null;
+    }
+    else {
+      myStatisticsHeaderHost = new StatisticsHeaderHost(myMainTable, this, statisticsHeader);
+    }
   }
 
   public StatisticsTableHeader getStatisticsHeader() {
@@ -3759,25 +1556,289 @@ public class TableResultView extends JBTableWithResizableCells
 
   public void setStatisticsPanelMode(StatisticsPanelMode newPanelMode) {
     StatisticsPanelMode previousPanelMode = getStatisticsPanelMode();
-    if (previousPanelMode == newPanelMode) return;
-    if (myStatisticsHeader == null) return;
-
+    if (previousPanelMode == newPanelMode || myStatisticsHeader == null) return;
     myStatisticsHeader.setStatisticsPanelMode(newPanelMode);
-
-    if (previousPanelMode != null) {
-      myColumnLayout.resetLayout();
-    }
+    if (previousPanelMode != null) myColumnLayout.resetLayout();
   }
 
   public StatisticsPanelMode getStatisticsPanelMode() {
-    if (myStatisticsHeader != null) {
-      return myStatisticsHeader.getStatisticsPanelMode();
-    }
-    return null;
+    return myStatisticsHeader == null ? null : myStatisticsHeader.getStatisticsPanelMode();
   }
 
   @Override
   public void onLocalFilterStateChanged() {
     updateRowFilter();
   }
+
+  /** The table whose rows the row-number gutter follows, for row geometry, paint settings and the Swing row selection. */
+  @NotNull JBTable rowHeaderTable() { return myMainTable; }
+
+  /**
+   * The view's column model: the shown columns in display order, pinned ones too. A position in it is a grid column's view index, or a grid
+   * row's while transposed.
+   */
+  @NotNull TableColumnModel getViewColumnModel() { return myColumns.getColumnModel(); }
+
+  void toggleSortOrder(@NotNull ModelIndex<GridColumn> column, boolean additive) {
+    GridColumnHeaderActions.toggleSortOrder(myGrid, column, additive);
+  }
+
+  /** Opens the column popup of a transposed gutter, whose actions get the main table's data. */
+  void invokeColumnPopup(@NotNull ModelIndex<GridColumn> column, @NotNull Component component, @NotNull Point point) {
+    myHeaderPopups.showColumnPopup(column, myMainTable, component, point);
+  }
+
+  void invokeRowPopup(@NotNull Component component, int x, int y) { myHeaderPopups.showRowPopup(component, new Point(x, y)); }
+
+  int getTextLineHeight() { return myMainTable.getTextLineHeight(); }
+
+  /** The grid's selection model, which the view owns. */
+  @NotNull TableSelectionModel selectionModel() { return mySelectionModel; }
+
+  /*
+   * The helpers below take positions in the view's column model, as Swing gives them. They ask the view's tables which table shows
+   * which column. Untransposed, a position is a grid column's view index; transposed, the columns are the grid's rows, and nothing is
+   * pinned.
+   */
+
+  private @NotNull GridTable tableAt(int position) { return myTables.tableAt(position); }
+
+  private boolean isPinnedColumn(int position) { return tableAt(position) != myMainTable; }
+
+  /** The index in {@code table} of the column at {@code position}, or -1 when the table doesn't show it. */
+  private int localIndexAt(@NotNull GridTable table, int position) { return myTables.localIndexAt(table, position); }
+
+  /** The position in the view's column model of the column at {@code localIndex} of {@code table}, or -1. */
+  private int positionAt(@NotNull GridTable table, int localIndex) { return myTables.positionAt(table, localIndex); }
+
+  /** The position of model column {@code modelColumn} in the view's column model, or -1. */
+  private int positionOfModel(int modelColumn) {
+    return myRawIndexConverter.columnIndexToView(modelColumn);
+  }
+
+  /**
+   * What one table asks of the view. Its input goes through the pinned-column controller; edits and the value editor go to the view and
+   * the grid.
+   */
+  private final class TableHost implements GridTableHost {
+    private final GridTable myTable;
+
+    private TableHost(GridTable table) { myTable = table; }
+
+    @Override
+    public boolean stopEditingBeforeSelectionChange(@Nullable ModelCell target) {
+      return myFrozenColumnsController.stopEditingBeforeSelectionChange(myTable, target);
+    }
+
+    @Override
+    public boolean beforeMouseEvent(@NotNull MouseEvent event) {
+      return myFrozenColumnsController.beforeMouseEvent(myTable, event);
+    }
+
+    @Override
+    public void processMouseMotionEvent(@NotNull MouseEvent event) {
+      myFrozenColumnsController.processMouseMotionEvent(myTable, event);
+    }
+
+    @Override
+    public int constrainColumnResize(@NotNull TableResultViewColumn column, int requestedWidth) {
+      return myFrozenColumnsController.constrainColumnResize(myTable, column, requestedWidth);
+    }
+
+    @Override
+    public void columnMarginChanged() { myFrozenColumnsController.columnMarginChanged(myTable); }
+
+    @Override
+    public void aboutToPaint() { updateCellImageCacheSize(); }
+
+    @Override
+    public void uiDataSnapshot(@NotNull DataSink sink) {
+      sink.set(PlatformDataKeys.CONTEXT_MENU_POINT, myHeaderPopups.contextMenuPoint(myTable));
+      // An open cell editor sits inside a table, and its own shortcuts must win over cell actions bound to F2 or Alt+Enter.
+      sink.set(DatabaseDataKeys.DATA_GRID_ACTION_UI_STATE_KEY, GridActionUiState.capture(myGrid, !isEditing()));
+    }
+
+    @Override
+    public void commitEditedValue(@Nullable Object value, @NotNull ModelCell cell) {
+      // The table still holds its editor here: Swing writes the committed value before it removes the editor.
+      GridTableCellEditor editor = ObjectUtils.tryCast(myTable.getCellEditor(), GridTableCellEditor.class);
+      writeValue(value, cell.getRow(), cell.getColumn(), true, new GridRequestSource(new DataGridRequestPlace(myGrid)), null, editor);
+    }
+
+    @Override
+    public @NotNull EditStart startEdit(@Nullable ModelCell cell, @Nullable EventObject startingEvent) {
+      // JTable finishes only its own editor.
+      for (GridTable other : tables()) {
+        TableCellEditor editor = other == myTable ? null : other.getCellEditor();
+        if (editor != null && !editor.stopCellEditing()) return EditStart.REFUSED;
+      }
+      if (cell == null || !myValueEditorCells.isValueEditorCell(cell.getRow(), cell.getColumn())) return EditStart.IN_CELL_EDITOR;
+      if (myValueEditorCells.opensValueEditor(startingEvent)) openValueEditor();
+      return EditStart.IN_VALUE_EDITOR;
+    }
+
+    private void openValueEditor() {
+      AnAction action = ActionUtil.wrap("Console.TableResult.EditValueMaximized");
+      // The cell's own table, so the action sees the data the table gives.
+      AnActionEvent event = AnActionEvent.createEvent(action, DataManager.getInstance().getDataContext(myTable), null, ActionPlaces.UNKNOWN,
+                                                      ActionUiKind.NONE, null);
+      ShowEditMaximizedAction.getView(myGrid, event).open(provider -> provider instanceof ValueTabInfoProvider);
+    }
+  }
+
+  /**
+   * Passes requests from the view's columns to the grid, which keeps a column order for each view, and to the column layout. A removal
+   * first ends any header drag.
+   */
+  private final class ColumnsHost implements GridColumnsHost {
+    @Override
+    public boolean applyColumnsDisplayOrder() {
+      return myGrid instanceof ColumnOrderRestorer restorer && restorer.applyColumnsDisplayOrder(TableResultView.this);
+    }
+
+    @Override
+    public void columnMoved(@NotNull ColumnMove move) {
+      if (myGrid instanceof ColumnOrderRestorer restorer) restorer.columnMovedInView(TableResultView.this, move);
+    }
+
+    @Override
+    public void columnsShown(@NotNull ModelIndexSet<?> columns) { myColumnLayout.columnsShown(columns); }
+
+    @Override
+    public void columnsRemoving() { clearDraggedColumns(); }
+  }
+
+  /**
+   * What the column layout reads from the view: transpose, statistics mode, and header and cell widths from the table that shows each
+   * column.
+   */
+  private final class TableColumnLayoutContext implements ColumnLayoutContext {
+    @Override
+    public boolean isTransposed() { return TableResultView.this.isTransposed(); }
+
+    @Override
+    public ResultViewColumn getLayoutColumn(@NotNull ModelIndex<?> column) { return getColumnForPersistence(column); }
+
+    @Override
+    public int getHeaderWidth(@NotNull ResultViewColumn column) {
+      int position = positionOfModel(column.getModelIndex());
+      GridTable table = tableAt(position);
+      TableCellRenderer renderer = table.getTableHeader().getDefaultRenderer();
+      Component component = renderer instanceof GridTable.MyCellRenderer header
+                            ? header.getHeaderCellRendererComponent(column.getModelIndex(), false)
+                            : renderer.getTableCellRendererComponent(table, column.getHeaderValue(), false, false, -1,
+                                                                     localIndexAt(table, position));
+      CellRendererPane pane = new CellRendererPane();
+      pane.add(component);
+      component.validate();
+      int width = component.getPreferredSize().width + column.getAdditionalWidth();
+      pane.removeAll();
+      return width;
+    }
+
+    @Override
+    public int getCellPreferredWidth(@NotNull ViewIndex<GridRow> row, @NotNull ViewIndex<GridColumn> column) {
+      JComponent component = cellRendererComponent(row, column, false);
+      return component == null ? 0 : component.getPreferredSize().width;
+    }
+
+    @Override
+    public StatisticsPanelMode getStatisticsPanelMode() { return TableResultView.this.getStatisticsPanelMode(); }
+  }
+
+  public void repaint() { myScrollPane.repaint(); }
+
+  public void revalidate() { myScrollPane.revalidate(); }
+
+  /** The component and the point the floating toolbar is requested at, or null while none is requested. */
+  @TestOnly
+  @Nullable Pair<JComponent, Point> getRequestedToolbarDisplay() {
+    return myFloatingToolbar.getRequestedDisplay();
+  }
+
+  /** The data context the actions of the floating toolbar get. */
+  @TestOnly
+  @NotNull DataContext getToolbarActionDataContext() {
+    return myFloatingToolbar.getActionDataContext();
+  }
+
+  public void setStatisticsHeaderPosition(AdditionalTableHeader.Position position) {
+    if (myStatisticsHeaderHost != null) myStatisticsHeaderHost.setPosition(position);
+  }
+
+  public void setColumnHeaderPainter(@Nullable ColumnHeaderPainter painter) {
+    forEachTable(table -> table.setColumnHeaderPainter(painter));
+  }
+
+  /** Listens to the main table's header only, so a pinned column's header goes unheard; for grids that pin no columns. */
+  public void addColumnHeaderMouseListener(@NotNull MouseListener listener) {
+    myMainTable.getTableHeader().addMouseListener(listener);
+  }
+
+  /*
+   * The JTable-like getters from here on answer for the main table, unless one says otherwise. Rows, colors and the data model are the same
+   * in both tables. Column counts, widths and the header drag leave out the pinned columns.
+   */
+
+  public int getColumnHeaderHeight() { return myMainTable.getTableHeader().getHeight(); }
+
+  /** The column that a drag in the main table's header holds, or null; a drag in the pinned table's header doesn't count. */
+  public @Nullable TableColumn getDraggedColumn() { return myMainTable.getTableHeader().getDraggedColumn(); }
+
+  public int getHeaderDraggedDistance() { return myMainTable.getTableHeader().getDraggedDistance(); }
+
+  /** Refreshes the tables as for a new structure of the data, which also forgets the row order and the row heights. */
+  public void refreshCells() {
+    myRowOrder.structureChanged();
+    forEachTable(table -> table.tableChanged(null));
+    myGrid.fireContentChanged(null);
+  }
+
+  /** Takes a point in the main table's coordinates and returns a main-table column index, which is not a grid index. */
+  public int columnAtPoint(@NotNull Point point) { return myMainTable.columnAtPoint(point); }
+
+  @Override
+  public int getHoveredRow() {
+    GridTable pinned = myTables.getPinned();
+    int row = pinned == null ? -1 : TableHoverListener.getHoveredRow(pinned);
+    return row >= 0 ? row : TableHoverListener.getHoveredRow(myMainTable);
+  }
+
+  @TestOnly
+  public void removeEditor() { forEachTable(GridTable::removeEditor); }
+
+  @Override
+  public void setFitColumnsToWidth(boolean fit) {
+    // The pinned table keeps its own widths: the columns that fit are the ones the main table shows.
+    myMainTable.setAutoResizeMode(fit ? JTable.AUTO_RESIZE_ALL_COLUMNS : JTable.AUTO_RESIZE_OFF);
+  }
+
+  /** The main table's slice: the unpinned columns of the view's column model. */
+  public TableColumnModel getColumnModel() { return myMainTable.getColumnModel(); }
+
+  public ComponentOrientation getComponentOrientation() { return myMainTable.getComponentOrientation(); }
+
+  /** The main table's width, not the scroll pane's. */
+  public int getWidth() { return myMainTable.getWidth(); }
+
+  /** The main table's rows: the grid's rows, or the grid's columns while transposed. */
+  public int getRowCount() { return myMainTable.getRowCount(); }
+
+  /** The columns the main table shows, without the pinned ones; {@link #getViewColumnCount} counts the grid's. */
+  public int getColumnCount() { return myMainTable.getColumnCount(); }
+
+  /** Takes positions in the view's column model. */
+  @TestOnly
+  public void moveColumn(int from, int to) { myColumns.getColumnModel().moveColumn(from, to); }
+
+  public int getRowHeight(int row) { return myMainTable.getRowHeight(row); }
+
+  @Override
+  public boolean getShowHorizontalLines() { return myMainTable.getShowHorizontalLines(); }
+
+  @Override
+  public boolean isStriped() { return myMainTable.isStriped(); }
+
+  /** Takes a main-table column index, as {@link #columnAtPoint} returns. */
+  public Rectangle getCellRect(int row, int column, boolean includeSpacing) { return myMainTable.getCellRect(row, column, includeSpacing); }
 }

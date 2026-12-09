@@ -2,9 +2,14 @@ package com.intellij.platform.lsp
 
 import com.intellij.codeInsight.hints.InlayDumpUtil
 import com.intellij.codeInsight.hints.presentation.PresentationRenderer
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.command.writeCommandAction
 import com.intellij.openapi.editor.Inlay
-import com.intellij.platform.lsp.common.configureServerSession
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspDocumentColorCustomizer
+import com.intellij.platform.lsp.api.customization.LspDocumentColorSupport
+import com.intellij.platform.lsp.common.FakeLspServerSession
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
 import com.intellij.testFramework.common.timeoutRunBlocking
@@ -15,7 +20,9 @@ import com.intellij.testFramework.junit5.fixture.moduleFixture
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.eclipse.lsp4j.Color
 import org.eclipse.lsp4j.ColorInformation
 import org.eclipse.lsp4j.Position
@@ -37,12 +44,18 @@ internal class LspDocumentColorTest {
 
     @Suppress("unused")
     private val moduleFixture = projectFixture.moduleFixture(tempDirFixture, addPathToSourceRoot = true)
+
+    private const val DECLINED_FILE_NAME: String = "documentColorsDeclined.txt"
   }
 
   private val codeInsightFixture by codeInsightFixture(projectFixture, tempDirFixture)
 
-  @Suppress("unused")
   private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
+    lspCustomization = object : LspCustomization() {
+      override val documentColorCustomizer: LspDocumentColorCustomizer = object : LspDocumentColorSupport() {
+        override fun shouldAskServerForDocumentColors(file: VirtualFile): Boolean = file.name != DECLINED_FILE_NAME
+      }
+    },
     configureServerCapabilities = {
       colorProvider = Either.forLeft(true)
     },
@@ -55,10 +68,7 @@ internal class LspDocumentColorTest {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
       val sourceText = "color: red"
-      val virtualFile = codeInsightFixture.configureByText("test.txt", sourceText).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-
-      serverSession.expectRequest(serverSession.DOCUMENT_COLOR, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
+      val (_, serverSession) = openFileWithColors(sourceText) {
         listOf(ColorInformation(Range(Position(0, 7), Position(0, 10)), Color(1.0, 0.0, 0.0, 1.0)))
       }
 
@@ -75,10 +85,7 @@ internal class LspDocumentColorTest {
       (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
       val sourceText = "background: red; color: blue"
-      val virtualFile = codeInsightFixture.configureByText("test.txt", sourceText).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-
-      serverSession.expectRequest(serverSession.DOCUMENT_COLOR, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
+      val (_, serverSession) = openFileWithColors(sourceText) {
         listOf(
           ColorInformation(Range(Position(0, 12), Position(0, 15)), Color(1.0, 0.0, 0.0, 1.0)),
           ColorInformation(Range(Position(0, 24), Position(0, 28)), Color(0.0, 0.0, 1.0, 1.0)),
@@ -92,6 +99,55 @@ internal class LspDocumentColorTest {
       codeInsightFixture.doHighlighting()
       serverSession.awaitExpected()
     }
+
+    @Test
+    fun `colors show without a highlighting pass when the file opens before the server runs`(): Unit = timeoutRunBlocking {
+      val sourceText = "color: red"
+      val (_, serverSession) = openFileWithColors(sourceText) {
+        listOf(ColorInformation(Range(Position(0, 7), Position(0, 10)), Color(1.0, 0.0, 0.0, 1.0)))
+      }
+
+      waitUntilAssertSucceeds(message = "Inlays don't match expected") {
+        withContext(Dispatchers.EDT) {
+          assertEquals("color: /*<# <image> #>*/red", dumpInlays(sourceText).trim())
+        }
+      }
+      serverSession.awaitExpected()
+    }
+  }
+
+  @Nested
+  inner class ShouldAskServerForDocumentColorsFalse {
+    @Suppress("AssertBetweenInconvertibleTypes") // Qodana bug
+    @Test
+    fun `no color inlays in a file that the customizer declines`(): Unit = timeoutRunBlocking {
+      (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
+
+      val sourceText = "color: red"
+      val virtualFile = codeInsightFixture.configureByText(DECLINED_FILE_NAME, sourceText).virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+
+      codeInsightFixture.doHighlighting()
+
+      assertEquals(sourceText, withContext(Dispatchers.EDT) { dumpInlays(sourceText) }.trim())
+      assertEquals(emptyList<Any>(), serverSession.receivedRequests(serverSession.DOCUMENT_COLOR))
+    }
+  }
+
+  /**
+   * Creates the test file, expects the first `textDocument/documentColor` request for it, then opens it.
+   * The client may request the colors of the open files as soon as it starts, so the expectation is set up before the file opens.
+   * The handler answers with [colors]. Returns once the server got `didOpen` for the file.
+   */
+  private suspend fun openFileWithColors(sourceText: String, colors: () -> List<ColorInformation>): Pair<VirtualFile, FakeLspServerSession> {
+    val serverSession = fakeLspIntegration.unstartedServerSession()
+    val virtualFile = codeInsightFixture.addFileToProject("test.txt", sourceText).virtualFile
+    serverSession.expectRequest(serverSession.DOCUMENT_COLOR, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
+      colors()
+    }
+    codeInsightFixture.configureFromExistingVirtualFile(virtualFile)
+    fakeLspIntegration.serverSession(virtualFile)
+    return virtualFile to serverSession
   }
 
   private suspend fun checkInlaysRetrying(sourceText: String, expected: String) {
@@ -106,16 +162,13 @@ internal class LspDocumentColorTest {
     (codeInsightFixture as CodeInsightTestFixtureImpl).canChangeDocumentDuringHighlighting(true)
 
     val sourceText = "red blue"
-    val virtualFile = codeInsightFixture.configureByText("test.txt", sourceText).virtualFile
-    val serverSession = configureServerSession(project, virtualFile)
-    val fileUri = serverSession.fileUri(virtualFile)
-
-    serverSession.expectRequest(serverSession.DOCUMENT_COLOR, { it.textDocument.uri == fileUri }) {
+    val (virtualFile, serverSession) = openFileWithColors(sourceText) {
       listOf(
         ColorInformation(Range(Position(0, 0), Position(0, 3)), Color(1.0, 0.0, 0.0, 1.0)),
         ColorInformation(Range(Position(0, 4), Position(0, 8)), Color(0.0, 0.0, 1.0, 1.0)),
       )
     }
+    val fileUri = serverSession.fileUri(virtualFile)
     checkInlaysRetrying(sourceText, "/*<# <image> #>*/red /*<# <image> #>*/blue")
 
     val redSwatchBefore = colorSwatchAt(0)

@@ -1,14 +1,18 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.core.script.definitions
 
+import com.intellij.openapi.application.impl.NonBlockingReadActionImpl
 import com.intellij.openapi.module.JavaModuleType
 import com.intellij.openapi.module.Module
 import com.intellij.openapi.util.io.IoTestUtil
 import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.testFramework.HeavyPlatformTestCase
 import com.intellij.testFramework.PsiTestUtil
+import com.intellij.testFramework.runInEdtAndWait
+import kotlinx.coroutines.runBlocking
 import org.jetbrains.jps.model.java.JavaResourceRootType
 import org.jetbrains.kotlin.idea.base.test.InTextDirectivesUtils
 import org.jetbrains.kotlin.idea.test.JUnit3RunnerWithInners
@@ -35,7 +39,7 @@ abstract class AbstractDefinitionFromDependenciesProviderTest : HeavyPlatformTes
         )
 
         val testModules = testDataDir.listFiles { f -> f.name.startsWith("module") }
-            ?.map { createTestModule(it) }
+            ?.map { createTestModule(it, projectRoot) }
             .orEmpty()
 
         val jars = testDataDir.listFiles { f -> f.name.startsWith("jar") }
@@ -47,10 +51,11 @@ abstract class AbstractDefinitionFromDependenciesProviderTest : HeavyPlatformTes
                 PsiTestUtil.addLibrary(module, jar.absolutePath)
             }
         }
+        awaitDefinitions()
 
-        val provider = DefinitionFromDependenciesProvider(project)
+        val provider = DefinitionFromDependenciesProvider.getInstance(project)
         val discoveredFqns = provider.definitionClasses()
-        val discoveredClasspath = provider.getTemplateClasspath().map { it.pathString }
+        val discoveredClasspath = provider.templateClasspath().map { it.pathString }
 
         val fileText = File(path, "test.kts").readText()
         val expectedNames = InTextDirectivesUtils.findListWithPrefixes(fileText, "// NAME:").sorted()
@@ -64,9 +69,15 @@ abstract class AbstractDefinitionFromDependenciesProviderTest : HeavyPlatformTes
         )
     }
 
+    /** Waits for the checks after the roots changes and for the loads that they asked for. */
+    protected fun awaitDefinitions() {
+        runInEdtAndWait { NonBlockingReadActionImpl.waitForAsyncTaskCompletion() }
+        runBlocking { ScriptDefinitionProviderImpl.getInstance(project).awaitLoading() }
+    }
+
     private fun String.removeTestDirPrefix(): String = substringAfterLast(getTestName(true))
 
-    private fun createTestModule(dir: File): Module {
+    private fun createTestModule(dir: File, projectRoot: VirtualFile): Module {
         val newModule = createModuleAt("${name}_${dir.name}", project, JavaModuleType.getModuleType(), dir.toPath())
         dir.listFiles()?.forEach {
             val root = VfsUtil.findFileByIoFile(it, true) ?: return@forEach
@@ -74,6 +85,10 @@ abstract class AbstractDefinitionFromDependenciesProviderTest : HeavyPlatformTes
                 "src" -> PsiTestUtil.addSourceRoot(newModule, root)
                 "test" -> PsiTestUtil.addSourceRoot(newModule, root, true)
                 "resources" -> PsiTestUtil.addSourceRoot(newModule, root, JavaResourceRootType.RESOURCE)
+                "classes" -> {
+                    val outputRoot = projectRoot.findFileByRelativePath("${dir.name}/${it.name}") ?: return@forEach
+                    PsiTestUtil.setCompilerOutputPath(newModule, outputRoot.url, false)
+                }
             }
         }
         return newModule

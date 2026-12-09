@@ -2,10 +2,11 @@
 package com.intellij.mcpserver.settings
 
 import com.intellij.mcpserver.McpServerBundle
-import com.intellij.mcpserver.frontend.settings.McpServerSettingsConfigurable
-import com.intellij.mcpserver.frontend.settings.TerminalPromotionSetting
-import com.intellij.mcpserver.frontend.settings.openFileInEditor
+import com.intellij.mcpserver.configurables.McpServerSettingsConfigurable
+import com.intellij.mcpserver.configurables.TerminalPromotionSetting
+import com.intellij.mcpserver.configurables.requestOpenFileInEditor
 import com.intellij.mcpserver.impl.McpServerService
+import com.intellij.mcpserver.impl.McpServerServiceImpl
 import com.intellij.mcpserver.impl.McpServerTerminalPromotionDismissalState
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.runWriteAction
@@ -22,8 +23,10 @@ import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.util.ui.UIUtil
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.assertj.core.api.Assertions.assertThat
@@ -48,23 +51,23 @@ class McpServerSettingsConfigurableTest {
   }
 
   @Test
-  fun `openFileInEditor opens existing file`(): Unit = timeoutRunBlocking(context = Dispatchers.EDT) {
+  fun `requestOpenFileInEditor opens existing file`(): Unit = timeoutRunBlocking(context = Dispatchers.EDT) {
     val existingPath = projectRoot.resolve(".mcp/settings.json")
     val existingFile = runWriteAction {
       VfsUtil.createDirectories(existingPath.parent.toString()).findOrCreateFile(existingPath.fileName.toString())
     }
 
-    openFileInEditor(existingPath, project)
+    checkNotNull(requestOpenFileInEditor(existingPath, project)).await()
 
     assertThat(FileEditorManager.getInstance(project).isFileOpen(existingFile)).isTrue()
   }
 
   @Test
-  fun `openFileInEditor creates missing file and opens it`(): Unit = timeoutRunBlocking(context = Dispatchers.EDT) {
+  fun `requestOpenFileInEditor creates missing file and opens it`(): Unit = timeoutRunBlocking(context = Dispatchers.EDT) {
     val missingPath = projectRoot.resolve(".codex/config.toml")
     assertThat(missingPath.exists()).isFalse()
 
-    openFileInEditor(missingPath, project)
+    checkNotNull(requestOpenFileInEditor(missingPath, project)).await()
 
     val createdFile = VirtualFileManager.getInstance().refreshAndFindFileByNioPath(missingPath)
     assertThat(missingPath.exists()).isTrue()
@@ -156,13 +159,16 @@ class McpServerSettingsConfigurableTest {
       assertThat(enableCheckBox.isSelected).isFalse()
 
       var modifiedWhileAsking: Boolean? = null
+      val consentAsked = CompletableDeferred<Unit>()
       TestDialogManager.setTestDialog(TestDialog {
         modifiedWhileAsking = configurable.isModified()
+        consentAsked.complete(Unit)
         Messages.NO
       })
 
       enableCheckBox.doClick()
-      UIUtil.dispatchAllInvocationEvents()
+      consentAsked.await()
+      configurable.joinEnableChanges()
 
       assertThat(modifiedWhileAsking).describedAs("the page while the consent is asked").isFalse()
       assertThat(configurable.isModified()).isFalse()
@@ -184,7 +190,7 @@ class McpServerSettingsConfigurableTest {
     val settings = McpServerSettings.getInstance()
     val original = settings.enableMcpServer
     settings.enableMcpServer = false
-    withContext(Dispatchers.Default) { McpServerService.getInstance().settingsChanged(false) }
+    withContext(Dispatchers.Default) { McpServerServiceImpl.getInstance().settingsChanged(false) }
     val previousDialog = TestDialogManager.setTestDialog(TestDialog.YES)
     val configurable = McpServerSettingsConfigurable()
     try {
@@ -211,7 +217,7 @@ class McpServerSettingsConfigurableTest {
       TestDialogManager.setTestDialog(previousDialog)
       configurable.disposeUIResources()
       settings.enableMcpServer = original
-      withContext(Dispatchers.Default) { McpServerService.getInstance().settingsChanged(original) }
+      withContext(Dispatchers.Default) { McpServerServiceImpl.getInstance().settingsChanged(original) }
     }
   }
 
@@ -225,7 +231,7 @@ class McpServerSettingsConfigurableTest {
     val settings = McpServerSettings.getInstance()
     val original = settings.enableMcpServer
     settings.enableMcpServer = false
-    val service = McpServerService(this)
+    val service = McpServerServiceImpl(this)
     try {
       service.settingsChanged(false)
 

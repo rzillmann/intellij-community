@@ -7,6 +7,7 @@ import com.intellij.ide.HelpTooltipManager
 import com.intellij.ide.IdeEventQueue
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.soundSignals.ProgressSoundSignalTracker
+import com.intellij.ide.welcomeScreen.WelcomeUtils
 import com.intellij.internal.statistic.eventLog.events.FusInputEvent
 import com.intellij.internal.statistic.service.fus.collectors.UIEventLogger
 import com.intellij.internal.statistic.service.fus.collectors.UIEventLogger.StatusBarPopupShown
@@ -615,7 +616,7 @@ open class IdeStatusBarImpl @Internal constructor(
   }
 
   //=== CREATE CHILD: New child gets all existing widgets ===
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Internal
   override fun createChild(coroutineScope: CoroutineScope, frame: IdeFrame, currentFileEditorFlow: StateFlow<FileEditor?>): StatusBar {
     return childManager.createChild(coroutineScope, currentFileEditorFlow)
@@ -712,7 +713,11 @@ open class IdeStatusBarImpl @Internal constructor(
   internal fun initialize() {
     LOG.info("Initializing status bar")
 
-    registerCloneTasks()
+    // The welcome screen shows a clone on the row of the project it clones, so its own status bar must not show it a second time. Any
+    // other frame still does, because the welcome screen closes when a project opens and its row goes with it.
+    if (project?.let(WelcomeUtils::isWelcomeProject) != true) {
+      registerCloneTasks()
+    }
     project?.service<PerProjectTaskInfoEntityCollector>()?.startCollectingActiveTasks()
   }
 
@@ -775,7 +780,7 @@ open class IdeStatusBarImpl @Internal constructor(
   }
 
   @ApiStatus.Experimental
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   fun setCentralWidget(id: String, component: JComponent?) {
     if (component == null) {
       widgetRegistry.remove(id)
@@ -804,7 +809,7 @@ open class IdeStatusBarImpl @Internal constructor(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   @Internal
   fun addWidget(widget: StatusBarWidget, anchor: LoadingOrder) {
     addWidget(widget, Position.RIGHT, anchor)
@@ -912,7 +917,7 @@ open class IdeStatusBarImpl @Internal constructor(
   }
 
   //=== CORE: Add widget to THIS status bar only (no propagation) ===
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   internal fun addWidgetToSelf(bean: WidgetBean, parentDisposable: Disposable? = null) {
     LOG.debug { "addWidgetToSelf: ${bean.widget.ID()}" }
 
@@ -995,7 +1000,7 @@ open class IdeStatusBarImpl @Internal constructor(
   }
 
   //=== PUBLIC API: Add widget + propagate to all children ===
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun addWidget(widget: StatusBarWidget, position: Position, anchor: LoadingOrder) {
     val component = wrap(widget)
     if (component is StatusBarWidgetWrapper) {
@@ -1418,7 +1423,7 @@ open class IdeStatusBarImpl @Internal constructor(
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 internal fun createComponentByWidgetPresentation(presentation: WidgetPresentation, project: Project, scope: CoroutineScope): JComponent {
   val toolTipTextSupplier = { runWithModalProgressBlocking(project, title = "") { presentation.getTooltipText() } }
   return when (presentation) {
@@ -1468,7 +1473,7 @@ internal fun createComponentByWidgetPresentation(presentation: WidgetPresentatio
   }
 }
 
-@RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+@RequiresEdt
 private fun createComponentByWidgetPresentation(widget: StatusBarWidget): JComponent {
   val presentation = widget.getPresentation() ?: throw IllegalStateException("Widget $widget getPresentation() method must not return null")
   return when (presentation) {

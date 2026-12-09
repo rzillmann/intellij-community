@@ -11,8 +11,10 @@ import com.jetbrains.python.PyBundle
 import com.jetbrains.python.packaging.PyRequirement
 import com.jetbrains.python.packaging.management.ui.PythonPackageManagerUI
 import com.jetbrains.python.packaging.utils.PyPackageCoroutine
+import org.jetbrains.annotations.ApiStatus
 
-internal class InstallAllRequirementsQuickFix(val requirements: List<PyRequirement>) : LocalQuickFix, PriorityAction {
+@ApiStatus.Internal
+class InstallAllRequirementsQuickFix(val requirements: List<PyRequirement>) : LocalQuickFix, PriorityAction {
   override fun getFamilyName(): String {
     return PyBundle.message("QFIX.NAME.install.all.requirements")
   }
@@ -25,8 +27,8 @@ internal class InstallAllRequirementsQuickFix(val requirements: List<PyRequireme
     PyPackageCoroutine.launch(project) {
       val evoPyProject = project.findEvoPyProject(file, mainForOrphans = false) ?: return@launch
       val interpreter = evoPyProject.interpreter ?: return@launch
-      PythonPackageManagerUI.forPythonInterpreter(project, interpreter)
-        .installPyRequirementsWithConfirmation(requirements, evoPyProject.pyProject.residesOnModule)
+      PythonPackageManagerUI.forPythonInterpreter(interpreter)
+        .installPyRequirementsWithConfirmation(requirements, evoPyProject.pyProject)
     }
   }
 

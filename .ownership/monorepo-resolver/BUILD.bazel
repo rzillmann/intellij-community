@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.codeowners.monorepo.resolver` start
@@ -26,37 +27,12 @@ jvm_library(
         "//libraries/kotlinx/serialization/core",
     ],
 )
-
-jvm_library(
-    name = "codeowners-monorepo-resolver_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.codeowners.monorepo.resolver",
-    visibility = ["//visibility:public"],
-    exports = [
-        # do not sort,
-        "//.ownership:codeowners",
-        "//.ownership:codeowners_test_lib",
-    ],
-    runtime_deps = [
-        # do not sort,
-        ":codeowners-monorepo-resolver",
-        "//.ownership:codeowners_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.codeowners.monorepo.resolver` end
 
 ### auto-generated section `iml intellij.codeowners.monorepo.resolver` start
-exports_files(
-    [
-        "intellij.codeowners.monorepo.resolver.iml",
-        "resources/intellij.codeowners.monorepo.resolver.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.codeowners.monorepo.resolver",
+    descriptors = ["resources/intellij.codeowners.monorepo.resolver.xml"],
+    target = "codeowners-monorepo-resolver",
 )
 ### auto-generated section `iml intellij.codeowners.monorepo.resolver` end

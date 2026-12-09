@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.libraries.oshi.core` start
@@ -16,28 +17,12 @@ jvm_library(
     exports = ["@lib//:libraries-oshi-core-github-oshi-core"],
     runtime_deps = ["@lib//:libraries-oshi-core-github-oshi-core"],
 )
-
-jvm_library(
-    name = "oshi-core_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.libraries.oshi.core",
-    visibility = ["//visibility:public"],
-    exports = ["@lib//:libraries-oshi-core-github-oshi-core"],
-    runtime_deps = [":oshi-core"],
-)
 ### auto-generated section `build intellij.libraries.oshi.core` end
 
 ### auto-generated section `iml intellij.libraries.oshi.core` start
-exports_files(
-    [
-        "intellij.libraries.oshi.core.iml",
-        "resources/intellij.libraries.oshi.core.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.libraries.oshi.core",
+    descriptors = ["resources/intellij.libraries.oshi.core.xml"],
+    target = "oshi-core",
 )
 ### auto-generated section `iml intellij.libraries.oshi.core` end

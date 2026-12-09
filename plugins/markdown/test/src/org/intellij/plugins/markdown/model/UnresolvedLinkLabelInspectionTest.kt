@@ -1,14 +1,20 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.intellij.plugins.markdown.model
 
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightModuleFixture
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
 import org.intellij.plugins.markdown.model.psi.labels.UnresolvedLinkLabelInspection
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.junit.runners.JUnit4
+import org.junit.jupiter.api.Test
 
-@RunWith(JUnit4::class)
-class UnresolvedLinkLabelInspectionTest: BasePlatformTestCase() {
+@TestApplication
+class UnresolvedLinkLabelInspectionTest {
+  companion object {
+    private val projectFixture = projectFixture(openAfterCreation = true)
+  }
+
+  private val myFixture by codeInsightModuleFixture(projectFixture)
+
   @Test
   fun `test unresolved label of full reference link is reported`() {
     doTest("""
@@ -63,9 +69,9 @@ class UnresolvedLinkLabelInspectionTest: BasePlatformTestCase() {
   }
 
   @Test
-  fun `case and whitespace mismatched shortcut label is reported`() {
+  fun `case and whitespace mismatched shortcut label is not reported`() {
     doTest("""
-      [<warning descr="Cannot resolve link label foo">foo </warning>]
+      [foo ]
 
       [FOO]: https://google.com
     """)
@@ -81,30 +87,38 @@ class UnresolvedLinkLabelInspectionTest: BasePlatformTestCase() {
   }
 
   @Test
-  fun `test standalone bracketed text is reported`() {
+  fun `test unresolved shortcut reference link is not reported`() {
     doTest("""
-      T030 [<warning descr="Cannot resolve link label P">P</warning>] Implement the thing
+      ## [Unreleased]
+      ## [2.7.18] - 2026-11-04
     """)
   }
 
   @Test
-  fun `test bracketed text separated by a space is reported`() {
+  fun `test standalone bracketed text is not reported`() {
     doTest("""
-      T030 [<warning descr="Cannot resolve link label P">P</warning>] [<warning descr="Cannot resolve link label US3">US3</warning>] Implement the thing
+      T030 [P] Implement the thing
     """)
   }
 
   @Test
-  fun `test several bracketed texts separated by spaces are reported`() {
+  fun `test bracketed text separated by a space is not reported`() {
     doTest("""
-      T030 [<warning descr="Cannot resolve link label P">P</warning>] [<warning descr="Cannot resolve link label US3">US3</warning>] [<warning descr="Cannot resolve link label US4">US4</warning>] Implement the thing
+      T030 [P] [US3] Implement the thing
     """)
   }
 
   @Test
-  fun `an image and a reference separated by a space have separate labels`() {
+  fun `test several bracketed texts separated by spaces are not reported`() {
     doTest("""
-      ![<warning descr="Cannot resolve link label P">P</warning>] [<warning descr="Cannot resolve link label US3">US3</warning>]
+      T030 [P] [US3] [US4] Implement the thing
+    """)
+  }
+
+  @Test
+  fun `an image and bracketed text separated by a space have separate labels`() {
+    doTest("""
+      ![<warning descr="Cannot resolve link label P">P</warning>] [US3]
     """)
   }
 
@@ -141,9 +155,9 @@ class UnresolvedLinkLabelInspectionTest: BasePlatformTestCase() {
   }
 
   @Test
-  fun `a comment wrapper does not define a link label`() {
+  fun `a link definition comment does not define a link label`() {
     doTest("""
-      [<warning descr="Cannot resolve link label //">//</warning>]
+      [//]
 
       [//]: # (A comment)
     """)
@@ -154,14 +168,14 @@ class UnresolvedLinkLabelInspectionTest: BasePlatformTestCase() {
     doTest("""
       [text][<warning descr="Cannot resolve link label label">label</warning>]
 
-      [<warning descr="Cannot resolve link label label">label</warning>]:
+      [label]:
     """)
   }
 
   @Test
-  fun `test bracketed text separated by a space inside a list item is reported`() {
+  fun `test bracketed text separated by a space inside a list item is not reported`() {
     doTest("""
-      - [ ] T030 [<warning descr="Cannot resolve link label P">P</warning>] [<warning descr="Cannot resolve link label US3">US3</warning>] Implement the thing
+      - [ ] T030 [P] [US3] Implement the thing
     """)
   }
 
@@ -185,11 +199,11 @@ class UnresolvedLinkLabelInspectionTest: BasePlatformTestCase() {
   @Test
   fun `test markers without a test link remain reference labels`() {
     doTest("""
-      [<warning descr="Cannot resolve link label @test">@test</warning>]
+      [@test]
 
       [text][<warning descr="Cannot resolve link label @test">@test</warning>]
 
-      [<warning descr="Cannot resolve link label other">other</warning>] path/to/ExampleTest.kt
+      [other] path/to/ExampleTest.kt
     """, fileName = "example.spec.md")
   }
 

@@ -1,0 +1,127 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+package org.jetbrains.intellij.build.impl
+
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.assertj.core.api.Assertions.entry
+import org.jetbrains.intellij.build.JvmArchitecture
+import org.jetbrains.intellij.build.OsFamily
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
+
+private const val APP_INFO_MODULE = "intellij.product.customization"
+private const val PLUGIN_MODULE = "intellij.my.plugin"
+private const val CONTENT_MODULE = "intellij.my.plugin.optional"
+
+class BazelDistInstallersTest {
+  @Test
+  fun `the platform token names the OS as Bazel does`() {
+    assertThat(bazelDistPlatform(OsFamily.MACOS, JvmArchitecture.aarch64)).isEqualTo("darwin_aarch64")
+    assertThat(bazelDistPlatform(OsFamily.LINUX, JvmArchitecture.x64)).isEqualTo("linux_x64")
+    assertThat(bazelDistPlatform(OsFamily.WINDOWS, JvmArchitecture.aarch64)).isEqualTo("windows_aarch64")
+  }
+
+  @Test
+  fun `the content of an export names each jar with its modules, without the frontend-only plugins`(@TempDir tempDir: Path) {
+    val content = readBazelDistContent(writeLayout(tempDir.resolve("layout.json"), LAYOUT))
+
+    assertThat(content.core.mainModule).isEqualTo(APP_INFO_MODULE)
+    assertThat(content.bundledPlugins.map { it.mainModule }).containsExactly(PLUGIN_MODULE)
+    assertThat(content.jarModules()).containsExactly(
+      entry("lib/product.jar", listOf(APP_INFO_MODULE)),
+      entry("lib/util.jar", listOf("intellij.platform.util")),
+      entry("lib/util_rt.jar", emptyList()),
+      entry("plugins/my/lib/modules/optional.jar", listOf(CONTENT_MODULE)),
+      entry("plugins/my/lib/my.jar", listOf(PLUGIN_MODULE)),
+    )
+    assertThat(content.moduleNames().toList()).containsExactly(APP_INFO_MODULE, "intellij.platform.util", PLUGIN_MODULE, CONTENT_MODULE)
+    assertThat(content.bundledPlugins.single().entries.filter { it.kind == BazelDistContentEntry.Kind.MODULE_LIBRARY }.map { it.name to it.path })
+      .containsExactly(PLUGIN_MODULE to "plugins/my/lib/my.jar")
+  }
+
+  @Test
+  fun `the content of an export starts with the core plugin`(@TempDir tempDir: Path) {
+    val layout = """{"plugins": [{"descriptorModule": "$PLUGIN_MODULE", "additionalFrontendOnlyPlugin": false, "entries": [""" +
+                 """{"kind": "module", "name": "$PLUGIN_MODULE", "path": "plugins/my/lib/my.jar", "relativeOutputFile": "my.jar"}]}]}"""
+    assertThatThrownBy { readBazelDistContent(writeLayout(tempDir.resolve("layout.json"), layout)) }
+      .hasMessageContaining("is not the core plugin")
+  }
+
+  @Test
+  fun `jars group by content across homes`(@TempDir tempDir: Path) {
+    val linuxShared = writeJar(tempDir.resolve("linux/lib/lz4.jar"), "darwin/liblz4.dylib" to "mac binary")
+    val macShared = writeJar(tempDir.resolve("mac/lib/lz4.jar"), "darwin/liblz4.dylib" to "mac binary")
+    val macOwn = writeJar(tempDir.resolve("mac/plugins/air/lib/air.jar"), "darwin/libair.dylib" to "air")
+    val plain = writeJar(tempDir.resolve("mac/lib/app.jar"), "a/A.class" to "a")
+
+    assertThat(listHomeJars(tempDir.resolve("mac"))).containsExactly("lib/app.jar", "lib/lz4.jar", "plugins/air/lib/air.jar")
+    assertThat(hasNativeBinaryEntry(macShared)).isTrue()
+    assertThat(hasNativeBinaryEntry(plain)).isFalse()
+    assertThat(groupFilesByContent(listOf(linuxShared, macOwn, macShared)).values.toList())
+      .containsExactly(listOf(linuxShared, macShared), listOf(macOwn))
+  }
+
+  @Test
+  fun `the manifest of the published plugins names the zip of each line of the index`(@TempDir tempDir: Path) {
+    val manifest = tempDir.resolve("published.tsv")
+    manifest.writeText(
+      "intellij.nativeDebug.plugin\tnativeDebug\tdarwin_aarch64\tauto-uploading/nativeDebug-271.1.0-mac-arm64.zip\n" +
+      "intellij.platform.scratch.plugin\tplatform-scratch\t\tplatform-scratch-271.1.0.zip\n\n"
+    )
+    assertThat(readPublishedPluginManifest(manifest).map { listOf(it.module, it.directory, it.platform, it.path) }).containsExactly(
+      listOf("intellij.nativeDebug.plugin", "nativeDebug", "darwin_aarch64", "auto-uploading/nativeDebug-271.1.0-mac-arm64.zip"),
+      listOf("intellij.platform.scratch.plugin", "platform-scratch", "", "platform-scratch-271.1.0.zip"),
+    )
+
+    manifest.writeText("intellij.python.plugin\tpython\t\n")
+    assertThatThrownBy { readPublishedPluginManifest(manifest) }.hasMessageContaining("has 3 fields, not 4")
+  }
+}
+
+/**
+ * A runtime module repository layout as Bazel writes it: the core plugin, a bundled plugin with a content module and a module
+ * library, and a frontend-only plugin without paths.
+ */
+private val LAYOUT = """
+  {"plugins": [
+    {"descriptorModule": "$APP_INFO_MODULE", "additionalFrontendOnlyPlugin": false, "entries": [
+      {"kind": "module", "name": "$APP_INFO_MODULE", "path": "lib/product.jar", "relativeOutputFile": "product.jar"},
+      {"kind": "module", "name": "intellij.platform.util", "path": "lib/util.jar", "relativeOutputFile": "util.jar"},
+      {"kind": "projectLibrary", "name": "kotlinx-coroutines-core", "path": "lib/util.jar", "relativeOutputFile": "util.jar"},
+      {"kind": "projectLibrary", "name": "trove", "path": "lib/util_rt.jar", "relativeOutputFile": "util_rt.jar"}
+    ]},
+    {"descriptorModule": "$PLUGIN_MODULE", "additionalFrontendOnlyPlugin": false, "entries": [
+      {"kind": "module", "name": "$PLUGIN_MODULE", "path": "plugins/my/lib/my.jar", "relativeOutputFile": "my.jar"},
+      {"kind": "moduleLibrary", "name": "$PLUGIN_MODULE", "path": "plugins/my/lib/my.jar", "relativeOutputFile": "my.jar"},
+      {"kind": "module", "name": "$CONTENT_MODULE", "path": "plugins/my/lib/modules/optional.jar", "relativeOutputFile": "modules/optional.jar"}
+    ]},
+    {"descriptorModule": "intellij.frontend.customization", "additionalFrontendOnlyPlugin": true, "entries": [
+      {"kind": "module", "name": "intellij.frontend.customization", "relativeOutputFile": "frontend.jar"}
+    ]}
+  ]}
+""".trimIndent()
+
+private fun writeLayout(file: Path, layout: String): Path {
+  file.parent.createDirectories()
+  file.writeText(layout)
+  return file
+}
+
+private fun writeJar(file: Path, vararg entries: Pair<String, String>): Path {
+  file.parent.createDirectories()
+  ZipOutputStream(Files.newOutputStream(file)).use { out ->
+    for ((name, content) in entries) {
+      // a fixed time, so the same entries give the same bytes
+      out.putNextEntry(ZipEntry(name).also { it.time = 0 })
+      out.write(content.encodeToByteArray())
+      out.closeEntry()
+    }
+  }
+  return file
+}

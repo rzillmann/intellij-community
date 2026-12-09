@@ -1,35 +1,48 @@
 // Copyright 2000-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
 package com.siyeh.ig.threading;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.intellij.testFramework.LightProjectDescriptor;
+import com.intellij.testFramework.fixtures.JavaLightProjectDescriptors;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
 import com.siyeh.InspectionGadgetsBundle;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.NotNull;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class DoubleCheckedLockingInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class DoubleCheckedLockingInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture(JavaLightProjectDescriptors.JAVA_11);
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new DoubleCheckedLockingInspection());
 
+  @Test
   public void testDoubleCheckedLocking() {
-    doTest();
-    assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testQuickFix() {
-    doTest();
-    checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFix(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   public void testQuickFixNotAvailable() {
-    doTest();
-    assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().assertQuickFixNotAvailable(InspectionGadgetsBundle.message("introduce.holder.class.quickfix"));
   }
 
+  @Test
   @SuppressWarnings("DoubleCheckedLocking")
   public void testSimple() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class A {    private  boolean initialized;
                  private void initialize() {
                      /*Double-checked locking*/if/**/ (initialized == false) {
@@ -43,8 +56,9 @@ public class DoubleCheckedLockingInspectionTest extends LightJavaInspectionTestC
              }""");
   }
 
+  @Test
   public void testVolatile() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class X {    private volatile boolean initialized;
                  private void initialize() {
                      if (initialized == false) {
@@ -58,8 +72,9 @@ public class DoubleCheckedLockingInspectionTest extends LightJavaInspectionTestC
              }""");
   }
 
+  @Test
   public void testVolatile2() {
-    doTest("""
+    inspectionFixture.get().doTest("""
              class Main654 {
                private volatile int myListenPort = -1;
                private void ensureListening() {
@@ -75,15 +90,5 @@ public class DoubleCheckedLockingInspectionTest extends LightJavaInspectionTestC
                  return 0;
                }
              }""");
-  }
-
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new DoubleCheckedLockingInspection();
-  }
-
-  @Override
-  protected @NotNull LightProjectDescriptor getProjectDescriptor() {
-    return JAVA_11;
   }
 }

@@ -28,6 +28,7 @@ import java.util.Objects;
 public final class EditorModificationUtil extends EditorModificationUtilEx {
   private static final Key<ReadOnlyHint> READ_ONLY_VIEW_HINT_KEY = Key.create("READ_ONLY_VIEW_HINT_KEY");
   private static final Key<Boolean> IGNORE_READ_ONLY_HINT_KEY = Key.create("IGNORE_READ_ONLY_HINT_KEY");
+  private static final Key<Boolean> KEEP_LINES_WITHOUT_SELECTION_IN_BLOCK_KEY = Key.create("KEEP_LINES_WITHOUT_SELECTION_IN_BLOCK_KEY");
 
   private EditorModificationUtil() { }
 
@@ -121,17 +122,43 @@ public final class EditorModificationUtil extends EditorModificationUtilEx {
       else {
         LogicalPosition startPos = new LogicalPosition(line, editor.isColumnMode() ? startColumn : Math.min(startColumn, lineWidth));
         LogicalPosition endPos = new LogicalPosition(line, editor.isColumnMode() ? endColumn : Math.min(endColumn, lineWidth));
+        if (startPos.column < endPos.column) {
+          endPos = leanToNextLogicalPosition(editor, endPos);
+        }
+        else if (endPos.column < startPos.column) {
+          startPos = leanToNextLogicalPosition(editor, startPos);
+        }
         int startOffset = editor.logicalPositionToOffset(startPos);
         int endOffset = editor.logicalPositionToOffset(endPos);
         caretStates.add(new CaretState(endPos, startPos, endPos));
         hasSelection |= startOffset != endOffset;
       }
     }
-    if (hasSelection && !editor.isColumnMode()) {
+    if (hasSelection && !editor.isColumnMode() && !KEEP_LINES_WITHOUT_SELECTION_IN_BLOCK_KEY.isIn(editor)) {
       // filtering out lines without selection
       caretStates.removeIf(state -> Objects.equals(state.getSelectionStart(), state.getSelectionEnd()));
     }
     return caretStates;
+  }
+
+  /**
+   * Makes a block selection in the editor keep a caret on each line, also on a line that has no selected text.
+   * By default, {@link #calcBlockSelectionState} removes the carets of such lines when other lines have selected text.
+   * Use it for an editor that does not change its text through carets.
+   */
+  @ApiStatus.Internal
+  public static void setKeepLinesWithoutSelectionInBlock(@NotNull Editor editor, boolean keep) {
+    editor.putUserData(KEEP_LINES_WITHOUT_SELECTION_IN_BLOCK_KEY, keep ? true : null);
+  }
+
+  @ApiStatus.Internal
+  public static @NotNull LogicalPosition leanToNextLogicalPosition(@NotNull Editor editor, @NotNull LogicalPosition rightEdge) {
+    int offset = editor.logicalPositionToOffset(rightEdge);
+    if (offset < editor.getDocument().getLineEndOffset(rightEdge.line) &&
+        editor.offsetToLogicalPosition(offset).column < rightEdge.column) {
+      return editor.offsetToLogicalPosition(offset + 1);
+    }
+    return rightEdge;
   }
 
   public static boolean requestWriting(@NotNull Editor editor) {

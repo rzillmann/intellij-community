@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,6 +23,7 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = ["//platform/platform-frontend:frontend"],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -39,51 +41,15 @@ jvm_library(
         "//java/debugger/shared",
         "//plugins/stream-debugger/shared",
         "//platform/kernel/rpc",
-        "//fleet/rhizomedb",
-        "//platform/platform-frontend:frontend",
         "//platform/statistics",
-    ],
-)
-
-jvm_library(
-    name = "frontend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.debugger.streams.java.frontend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":frontend",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/util:util_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/platform-api:ide_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/lang-impl:lang-impl_test_lib",
-        "//platform/xdebugger-api:debugger_test_lib",
-        "//platform/xdebugger-impl/rpc:rpc_test_lib",
-        "//platform/xdebugger-impl/shared:shared_test_lib",
-        "//java/debugger/shared:shared_test_lib",
-        "//plugins/stream-debugger/shared:shared_test_lib",
-        "//platform/kernel/rpc:rpc_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
-        "//platform/platform-frontend:frontend_test_lib",
-        "//platform/statistics:statistics_test_lib",
     ],
 )
 ### auto-generated section `build intellij.debugger.streams.java.frontend` end
 
 ### auto-generated section `iml intellij.debugger.streams.java.frontend` start
-exports_files(
-    [
-        "intellij.debugger.streams.java.frontend.iml",
-        "resources/intellij.debugger.streams.java.frontend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.debugger.streams.java.frontend",
+    descriptors = ["resources/intellij.debugger.streams.java.frontend.xml"],
+    target = "frontend",
 )
 ### auto-generated section `iml intellij.debugger.streams.java.frontend` end

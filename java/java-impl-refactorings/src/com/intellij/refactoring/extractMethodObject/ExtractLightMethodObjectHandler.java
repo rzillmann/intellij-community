@@ -42,6 +42,8 @@ import com.intellij.psi.PsiNameIdentifierOwner;
 import com.intellij.psi.PsiPrimitiveType;
 import com.intellij.psi.PsiReturnStatement;
 import com.intellij.psi.PsiStatement;
+import com.intellij.psi.PsiSwitchLabeledRuleStatement;
+import com.intellij.psi.PsiThrowStatement;
 import com.intellij.psi.PsiType;
 import com.intellij.psi.PsiTypes;
 import com.intellij.psi.PsiVariable;
@@ -59,6 +61,7 @@ import com.intellij.psi.util.PsiUtil;
 import com.intellij.refactoring.extractMethod.AbstractExtractDialog;
 import com.intellij.refactoring.extractMethod.InputVariables;
 import com.intellij.refactoring.extractMethod.PrepareFailedException;
+import com.intellij.refactoring.extractMethodObject.reflect.PsiReflectionAccessUtil;
 import com.intellij.refactoring.extractMethodObject.reflect.ReflectionAccessorToEverything;
 import com.intellij.refactoring.util.VariableData;
 import com.intellij.usageView.UsageInfo;
@@ -67,6 +70,7 @@ import com.intellij.util.CommonJavaRefactoringUtil;
 import com.intellij.util.IncorrectOperationException;
 import com.intellij.util.VisibilityUtil;
 import com.intellij.util.containers.ContainerUtil;
+import com.siyeh.ig.psiutils.CodeBlockSurrounder;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -106,6 +110,13 @@ public final class ExtractLightMethodObjectHandler {
     if (originalContext == null) {
       return null;
     }
+
+    boolean useReflection = javaVersion == null || javaVersion.isAtLeast(JavaSdkVersion.JDK_1_9) ||
+                            javaVersion.isAtLeast(JavaSdkVersion.JDK_1_7) &&
+                            Registry.is("debugger.compiling.evaluator.reflection.access.with.java8");
+    boolean shouldExtractGeneratedClass = useReflection &&
+                                          (javaVersion == null || javaVersion.isAtLeast(JavaSdkVersion.JDK_11) ||
+                                           Registry.is("debugger.compiling.evaluator.extract.generated.class"));
 
     PsiFile file = originalContext.getContainingFile();
 
@@ -176,6 +187,33 @@ public final class ExtractLightMethodObjectHandler {
       container = codeBlock;
     }
 
+    // Add a code block for a single-statement switch rule body if needed.
+    // This case is different from the one above because a single expression
+    // as the body of a switch rule is not a valid statement elsewhere
+    // and so it should be used with `yield`.
+    // For example, the line below
+    //
+    // case PsiExpressionStatement statement -> statement.getExpression();
+    //
+    // should become
+    //
+    // case PsiExpressionStatement statement -> { yield statement.getExpression(); }
+    //
+    // CodeBlockSurrounder takes care of a proper transformation.
+    if (container instanceof PsiSwitchLabeledRuleStatement) {
+      PsiExpression bodyExpression = switch (anchor) {
+        case PsiExpressionStatement statement -> statement.getExpression();
+        case PsiThrowStatement statement -> statement.getException();
+        default -> null;
+      };
+      CodeBlockSurrounder surrounder = bodyExpression == null ? null : CodeBlockSurrounder.forExpression(bodyExpression);
+      if (surrounder != null) {
+        anchor = surrounder.surround().getAnchor();
+        originalAnchor = anchor;
+        container = anchor.getParent();
+      }
+    }
+
     for (PsiVariable variable : contextVariables) {
       PsiType type = variable.getType();
       String declaration = "final " + type.getCanonicalText() + " " + variable.getName() + " = " +
@@ -199,12 +237,12 @@ public final class ExtractLightMethodObjectHandler {
     PsiElement lastElement = ArrayUtil.getLastElement(elementsCopy);
     if (lastElement instanceof PsiExpressionStatement expressionStatement) {
       PsiExpression expr = expressionStatement.getExpression();
-      generateResult(project, expr, elementsCopy, elementFactory);
+      generateResult(project, expr, elementsCopy, elementFactory, shouldExtractGeneratedClass);
     }
     else if (lastElement instanceof PsiReturnStatement returnStatement) {
       PsiExpression expr = returnStatement.getReturnValue();
       if (expr != null) {
-        generateResult(project, expr, elementsCopy, elementFactory);
+        generateResult(project, expr, elementsCopy, elementFactory, shouldExtractGeneratedClass);
       }
     }
 
@@ -316,8 +354,6 @@ public final class ExtractLightMethodObjectHandler {
     final PsiClass inner = extractMethodObjectProcessor.getInnerClass();
     final PsiMethod[] methods = inner.findMethodsByName("invoke", false);
 
-    boolean useReflection = javaVersion == null || javaVersion.isAtLeast(JavaSdkVersion.JDK_1_9) ||
-                            Registry.is("debugger.compiling.evaluator.reflection.access.with.java8");
     PsiClass generatedClass = extractMethodObjectProcessor.getInnerClass();
     if (useReflection && methods.length == 1) {
       final PsiMethod method = methods[0];
@@ -325,8 +361,7 @@ public final class ExtractLightMethodObjectHandler {
       if (callExpression != null) {
         LOG.info("Use reflection to evaluate inaccessible members");
         new ReflectionAccessorToEverything(generatedClass, elementFactory).grantAccessThroughReflection(callExpression);
-        boolean isJdkAtLeast11 = javaVersion == null || javaVersion.isAtLeast(JavaSdkVersion.JDK_11);
-        if (isJdkAtLeast11 || Registry.is("debugger.compiling.evaluator.extract.generated.class")) {
+        if (shouldExtractGeneratedClass) {
           generatedClass = ExtractGeneratedClassUtil.extractGeneratedClass(generatedClass, elementFactory, anchor, explicitGeneratedEvaluationClassName);
         }
       }
@@ -344,14 +379,19 @@ public final class ExtractLightMethodObjectHandler {
   private static void generateResult(@NotNull Project project,
                                      @NotNull PsiExpression expr,
                                      PsiElement[] elementsCopy,
-                                     @NotNull PsiElementFactory elementFactory) {
+                                     @NotNull PsiElementFactory elementFactory,
+                                     boolean useAccessibleResultType) {
     PsiType expressionType = GenericsUtil.getVariableTypeByExpressionType(expr.getType());
     if (expressionType instanceof PsiDisjunctionType) {
       expressionType = ((PsiDisjunctionType)expressionType).getLeastUpperBound();
     }
     if (isValidVariableType(expressionType)) {
       String uniqueResultName = JavaCodeStyleManager.getInstance(project).suggestUniqueVariableName("result", elementsCopy[0], true);
-      String text = PsiTypes.nullType().equals(expressionType) ? CommonClassNames.JAVA_LANG_OBJECT : expressionType.getCanonicalText();
+      PsiType resultType = expressionType;
+      if (useAccessibleResultType && !PsiTypes.nullType().equals(resultType)) {
+        resultType = PsiReflectionAccessUtil.nearestAccessibleType(resultType, expr);
+      }
+      String text = PsiTypes.nullType().equals(resultType) ? CommonClassNames.JAVA_LANG_OBJECT : resultType.getCanonicalText();
       String statementText = text + " " + uniqueResultName + " = " + expr.getText() + ";";
       elementsCopy[elementsCopy.length - 1] = elementsCopy[elementsCopy.length - 1]
         .replace(elementFactory.createStatementFromText(statementText, elementsCopy[elementsCopy.length - 1]));

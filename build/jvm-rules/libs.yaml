@@ -1,4 +1,4 @@
-- url: https://cache-redirector.jetbrains.com/repo1.maven.org/maven2
+- url: https://cache-redirector.jetbrains.com/maven-central
   libs:
     # protobuf
     - id: com.google.protobuf:protobuf-java
@@ -124,7 +124,7 @@
   libs:
     - id: androidx.collection:collection-jvm
       version: 1.5.0
-- url: https://cache-redirector.jetbrains.com/packages.jetbrains.team/maven/p/ij/intellij-dependencies
+- url: https://cache-redirector.jetbrains.com/maven/ultimate-public
   libs:
     - id: com.intellij.platform:kotlinx-coroutines-core-jvm
       version: 1.10.1-intellij-4
@@ -133,7 +133,7 @@
     - id: org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil
       version: 8.5.15-jb1
 # https://github.com/netty/netty/pull/15131
-- url: https://packages.jetbrains.team/files/p/ij/intellij-build-dependencies
+- url: https://cache-redirector.jetbrains.com/files/ij/intellij-build-dependencies
   libs:
     # Netty
     - id: io.netty:netty-common

@@ -14,8 +14,6 @@ import com.intellij.ide.PasteProvider;
 import com.intellij.ide.actions.DistractionFreeModeController;
 import com.intellij.ide.dnd.DnDManager;
 import com.intellij.ide.dnd.DnDManagerImpl;
-import com.intellij.ide.lightEdit.LightEdit;
-import com.intellij.ide.lightEdit.LightEditCompatible;
 import com.intellij.ide.plugins.DynamicPluginListener;
 import com.intellij.ide.plugins.IdeaPluginDescriptor;
 import com.intellij.ide.ui.UISettings;
@@ -54,11 +52,9 @@ import com.intellij.openapi.editor.CustomWrapModel;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorBundle;
-import com.intellij.openapi.editor.EditorCoreUtil;
 import com.intellij.openapi.editor.EditorDropHandler;
 import com.intellij.openapi.editor.EditorGutter;
 import com.intellij.openapi.editor.EditorKind;
-import com.intellij.openapi.editor.EditorLinePainter;
 import com.intellij.openapi.editor.EditorModificationUtil;
 import com.intellij.openapi.editor.EditorModificationUtilEx;
 import com.intellij.openapi.editor.EditorSettings;
@@ -98,11 +94,11 @@ import com.intellij.openapi.editor.event.EditorMouseListener;
 import com.intellij.openapi.editor.event.EditorMouseMotionListener;
 import com.intellij.openapi.editor.event.VisibleAreaEvent;
 import com.intellij.openapi.editor.ex.DocumentEx;
+import com.intellij.openapi.editor.ex.DocumentText;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.ex.EditorGutterComponentEx;
 import com.intellij.openapi.editor.ex.EditorModel;
 import com.intellij.openapi.editor.ex.EditorPopupHandler;
-import com.intellij.openapi.editor.ex.EditorSettingsExternalizable;
 import com.intellij.openapi.editor.ex.ErrorStripeEvent;
 import com.intellij.openapi.editor.ex.ErrorStripeListener;
 import com.intellij.openapi.editor.ex.FocusChangeListener;
@@ -121,7 +117,6 @@ import com.intellij.openapi.editor.impl.caret.EditorCaretMutator;
 import com.intellij.openapi.editor.impl.caret.model.CaretCursor;
 import com.intellij.openapi.editor.impl.caret.model.CaretRectangle;
 import com.intellij.openapi.editor.impl.caret.model.CaretRepaintMetrics;
-import com.intellij.openapi.editor.impl.event.MarkupModelListener;
 import com.intellij.openapi.editor.impl.stickyLines.StickyLinesManager;
 import com.intellij.openapi.editor.impl.stickyLines.StickyLinesModel;
 import com.intellij.openapi.editor.impl.stickyLines.VisualStickyLines;
@@ -131,18 +126,24 @@ import com.intellij.openapi.editor.impl.stickyLines.ui.StickyLineShadowPainter;
 import com.intellij.openapi.editor.impl.stickyLines.ui.StickyLinesPanel;
 import com.intellij.openapi.editor.impl.view.CharacterGrid;
 import com.intellij.openapi.editor.impl.view.CharacterGridImpl;
+import com.intellij.openapi.editor.impl.view.CharacterGridSpec;
+import com.intellij.openapi.editor.impl.view.EditorLineExtensions;
+import com.intellij.openapi.editor.impl.view.EditorPainter;
 import com.intellij.openapi.editor.impl.view.EditorView;
 import com.intellij.openapi.editor.impl.view.animation.EditorPainterCache;
+import com.intellij.openapi.editor.markup.FontFamilies;
 import com.intellij.openapi.editor.markup.GutterDraggableObject;
 import com.intellij.openapi.editor.markup.GutterIconRenderer;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.editor.rd.LocalEditorSupportUtil;
+import com.intellij.openapi.editor.registry.EditorRegistry;
+import com.intellij.openapi.editor.registry.EditorRegistryListener;
 import com.intellij.openapi.editor.state.ObservableStateListener;
 import com.intellij.openapi.editor.toolbar.floating.EditorFloatingToolbar;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.TextEditor;
-import com.intellij.openapi.fileEditor.ex.IdeDocumentHistory;
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistory;
 import com.intellij.openapi.fileEditor.impl.text.TextEditorProvider;
 import com.intellij.openapi.keymap.Keymap;
 import com.intellij.openapi.keymap.KeymapManager;
@@ -163,7 +164,6 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.util.TextRangeScalarUtil;
 import com.intellij.openapi.util.TraceableDisposable;
 import com.intellij.openapi.util.UserDataHolderBase;
-import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.IdeFocusManager;
@@ -194,17 +194,14 @@ import com.intellij.ui.paint.PaintUtil.RoundingMode;
 import com.intellij.ui.scale.JBUIScale;
 import com.intellij.util.DocumentUtil;
 import com.intellij.util.IJSwingUtilities;
-import com.intellij.util.MathUtil;
 import com.intellij.util.ObjectUtils;
 import com.intellij.util.Processor;
 import com.intellij.util.SingleEdtTaskScheduler;
 import com.intellij.util.SlowOperations;
-import com.intellij.util.SmartList;
 import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.concurrency.annotations.RequiresEdt;
 import com.intellij.util.containers.ContainerUtil;
 import com.intellij.util.ui.ButtonlessScrollBarUI;
-import com.intellij.util.ui.EdtInvocationManager;
 import com.intellij.util.ui.FocusUtil;
 import com.intellij.util.ui.GraphicsUtil;
 import com.intellij.util.ui.ImageUtil;
@@ -298,9 +295,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TooManyListenersException;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
@@ -313,11 +310,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   static final float MIN_FONT_SIZE = 4;
   private static final Logger LOG = Logger.getInstance(EditorImpl.class);
   static final Logger EVENT_LOG = Logger.getInstance("editor.input.events");
-  // IJPL-52267 diagnostics: traces the full lifecycle of myLastMousePressedLocation (set on press,
-  // cleared on release, read by EditorComponentImpl.uiDataSnapshot for EDITOR_VIRTUAL_SPACE) so we can
-  // observe, from real usage, exactly when/how the field is left stale (e.g. a press whose release is
-  // never delivered to the editor). Off by default; enable #editor.mouse.pressed.location:trace.
-  static final Logger MOUSE_PRESS_LOG = Logger.getInstance("editor.mouse.pressed.location");
   static final Object DND_COMMAND_GROUP = ObjectUtils.sentinel("DndCommand");
   private static final Object MOUSE_DRAGGED_COMMAND_GROUP = ObjectUtils.sentinel("MouseDraggedGroup");
   private static final Key<JComponent> PERMANENT_HEADER = Key.create("PERMANENT_HEADER");
@@ -336,6 +328,14 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   // E.g., it is not a valid replacement for CodeStyle.getSettings(myProject).
   @ApiStatus.Internal
   public static final Key<CodeStyleSettings> CODE_STYLE_SETTINGS = Key.create("editor.code.style.settings");
+  /**
+   * Marks a viewer with a custom {@link com.intellij.openapi.editor.actionSystem.TypedActionHandler}, such as a console.
+   * The editor then makes no document modifications. For example, it shows composed
+   * Input Method text as inlays instead of inserting it. Has no effect on non-viewer editors.
+   */
+  @ApiStatus.Internal
+  public static final Key<Boolean> VIEWER_WITH_TYPED_HANDLER = Key.create("editor.viewer.with.typed.handler");
+
   private final @NotNull DocumentEx myDocument;
   private final @Nullable DocumentEx myElfDocument;
 
@@ -369,9 +369,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     Cursor emptyCursor = null;
     if (!GraphicsEnvironment.isHeadless()) {
       try {
-        emptyCursor = Toolkit.getDefaultToolkit().createCustomCursor(ImageUtil.createImage(1, 1, BufferedImage.TYPE_INT_ARGB),
-                                                                     new Point(),
-                                                                     "Empty cursor");
+        emptyCursor = Toolkit.getDefaultToolkit().createCustomCursor(
+          ImageUtil.createImage(1, 1, BufferedImage.TYPE_INT_ARGB),
+          new Point(),
+          "Empty cursor"
+        );
       }
       catch (Exception e) {
         LOG.warn("Couldn't create an empty cursor", e);
@@ -412,11 +414,14 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   private final PropertyChangeSupport myPropertyChangeSupport = new PropertyChangeSupport(this);
   private final EditorCopyPastProvider myEditable = new EditorCopyPastProvider(this);
 
-  private @NotNull EditorColorSchemeDelegate myScheme;
+  /**
+   * Volatile, because readers on other threads ask the scheme, for example the metrics of {@link EditorView}.
+   */
+  private volatile @NotNull EditorColorSchemeDelegate myScheme;
   private final @NotNull SelectionModelImpl mySelectionModel;
   private final @NotNull EditorMarkupModelImpl myMarkupModel;
-  private final @NotNull EditorFilteringMarkupModelEx myEditorFilteringMarkupModel;
-  private final @NotNull MarkupModelListener myMarkupModelListener;
+  private final @NotNull EditorFilteringMarkupModelEx myDocumentFilteringMarkupModel;
+  private final @NotNull EditorMarkupRepainter myMarkupRepainter;
   private final @NotNull List<HighlighterListener> myHighlighterListeners = ContainerUtil.createLockFreeCopyOnWriteList();
 
   private final @NotNull FoldingModelImpl myFoldingModel;
@@ -498,10 +503,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private List<CaretState> myCaretStateBeforeLastPress;
   LogicalPosition myLastMousePressedLocation;
-  // IJPL-52267 diagnostics: correlate every touch of myLastMousePressedLocation. Incremented on each
-  // press; the timestamp lets uiDataSnapshot report how long a (possibly stale) value has been retained.
-  int myMousePressSeq;
-  long myMousePressTimestampNanos;
 
   private Point myLastMousePressedPoint;
   private boolean myLastPressedOnGutter;
@@ -528,12 +529,13 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private final TextDrawingCallback myTextDrawingCallback;
 
-  private @Nullable CharacterGridImpl myCharacterGrid;
+  private volatile @Nullable CharacterGridSpec myCharacterGridSpec;
+  private volatile @Nullable CharacterGridImpl myCharacterGrid;
 
   private boolean myCharKeyPressed;
   private boolean myNeedToSelectPreviousChar;
 
-  boolean myDocumentChangeInProgress;
+  private boolean myDocumentChangeInProgress;
   /**
    * A text range of the current repaint request for {@link #myMarkupModel}.{@link EditorMarkupModelImpl#repaint(int, int)}.
    * Offsets are packed into a long for atomicity, because range highlighters can be changed in BGT.
@@ -546,8 +548,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private final ImmediatePainter myImmediatePainter;
 
-  /// @noinspection TypeParameterExtendsFinalClass -- leaked to public api
-  private final List<IntFunction<? extends @NotNull Collection<? extends LineExtensionInfo>>> myLineExtensionPainters = new SmartList<>();
+  private final EditorLineExtensions myLineExtensions;
 
   private volatile int myExpectedCaretOffset = -1;
 
@@ -597,7 +598,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     mySelectionModel = new SelectionModelImpl(this);
     myMarkupModel = new EditorMarkupModelImpl(this);
-    myEditorFilteringMarkupModel = new EditorFilteringMarkupModelEx(this, documentMarkup);
+    myDocumentFilteringMarkupModel = new EditorFilteringMarkupModelEx(this, documentMarkup);
     myFoldingModel = new FoldingModelImpl(this);
     myCaretModel = new CaretModelImpl(this);
     myScrollingModel = new ScrollingModelImpl(this);
@@ -617,30 +618,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     myImmediatePainter = new ImmediatePainter(this);
 
-    myMarkupModelListener = new MarkupModelListener() {
-      @Override
-      public void afterAdded(@NotNull RangeHighlighterEx highlighter) {
-        TextAttributes attributes = highlighter.getTextAttributes(getColorsScheme());
-        onHighlighterChanged(highlighter,
-                             myGutterComponent.canImpactSize(highlighter),
-                             EditorUtil.attributesImpactFontStyle(attributes),
-                             EditorUtil.attributesImpactForegroundColor(attributes));
-      }
-
-      @Override
-      public void afterRemoved(@NotNull RangeHighlighterEx highlighter) {
-        TextAttributes attributes = highlighter.getTextAttributes(getColorsScheme());
-        onHighlighterChanged(highlighter, myGutterComponent.canImpactSize(highlighter),
-                             EditorUtil.attributesImpactFontStyle(attributes),
-                             EditorUtil.attributesImpactForegroundColor(attributes));
-      }
-
-      @Override
-      public void attributesChanged(@NotNull RangeHighlighterEx highlighter,
-                                    boolean renderersChanged, boolean fontStyleChanged, boolean foregroundColorChanged) {
-        onHighlighterChanged(highlighter, renderersChanged, fontStyleChanged, foregroundColorChanged);
-      }
-    };
+    myMarkupRepainter = new EditorMarkupRepainter(this);
 
     myIndentsModel = new IndentsModelImpl(this);
 
@@ -707,6 +685,8 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     myGutterComponent.updateSize();
     myEditorComponent.setSize(getPreferredSize());
 
+    myLineExtensions = new EditorLineExtensions(myView, myProject, myVirtualFile);
+
     updateCaretCursor();
 
     if (!ApplicationManager.getApplication().isHeadlessEnvironment() && SystemInfoRt.isMac && SystemInfo.isJetBrainsJvm) {
@@ -719,6 +699,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     Disposer.register(myDisposable, myScrollingPositionKeeper);
 
     addListeners();
+    myMarkupRepainter.resolveExistingFontFamilies(myDocumentFilteringMarkupModel.getDelegate());
   }
 
   private void addListeners() {
@@ -729,8 +710,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       }
     }, myCaretModel);
 
-    myEditorFilteringMarkupModel.addMarkupModelListener(myCaretModel, myMarkupModelListener);
-    myMarkupModel.addMarkupModelListener(myCaretModel, myMarkupModelListener);
+    myDocumentFilteringMarkupModel.addMarkupModelListener(myCaretModel, myMarkupRepainter);
+    myMarkupModel.addMarkupModelListener(myCaretModel, myMarkupRepainter);
+    getDocument().addDocumentListener(myMarkupRepainter, myCaretModel);
     getDocument().addDocumentListener(myFoldingModel, myCaretModel);
     getDocument().addDocumentListener(myCaretModel, myCaretModel);
 
@@ -803,6 +785,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     }, myCaretModel);
 
     myScrollingModel.addVisibleAreaListener(this::moveCaretIntoViewIfCoveredByToolWindowBelow);
+    myScrollingModel.addVisibleAreaListener(this::repaintVisibleAreaOnHorizontalScroll);
     myScrollingModel.addVisibleAreaListener(myMarkupModel);
 
     PropertyChangeListener propertyChangeListener = e -> {
@@ -813,9 +796,26 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     myDocument.addPropertyChangeListener(propertyChangeListener);
     Disposer.register(myDisposable, () -> myDocument.removePropertyChangeListener(propertyChangeListener));
 
-    CodeStyleSettingsListener codeStyleSettingsListener = e -> {
-      codeStyleSettingsChanged(e);
-    };
+    ApplicationManager.getApplication().getMessageBus().connect(myDisposable).subscribe(
+      EditorRegistryListener.TOPIC,
+      (oldSnapshot, newSnapshot) -> {
+        if (EditorPainter.needsRepaint(oldSnapshot, newSnapshot)) {
+          myEditorComponent.repaint();
+        }
+        if (EditorGutterComponentImpl.needsRepaint(oldSnapshot, newSnapshot)) {
+          myGutterComponent.repaint();
+        }
+        if (oldSnapshot.isFontFamiliesEnabled() != newSnapshot.isFontFamiliesEnabled()) {
+          ApplicationManager.getApplication().invokeLater(
+            () -> reinitSettings(true, true, true),
+            ModalityState.stateForComponent(myEditorComponent),
+            _ -> isDisposed()
+          );
+        }
+      }
+    );
+
+    CodeStyleSettingsListener codeStyleSettingsListener = this::codeStyleSettingsChanged;
     CodeStyleSettingsManager.getInstance(myProject).subscribe(codeStyleSettingsListener, myDisposable);
 
     myState.addPropertyChangeListener((event) -> {
@@ -886,11 +886,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     @Override
     public void focusGained(@NotNull FocusEvent e) {
-      if (MOUSE_PRESS_LOG.isTraceEnabled() && myLastMousePressedLocation != null) {
-        MOUSE_PRESS_LOG.trace("[press #" + myMousePressSeq + "] focusGained with stale pressedLoc=" + myLastMousePressedLocation +
-                              " virtualSpace=" + EditorCoreUtil.inVirtualSpace(EditorImpl.this, myLastMousePressedLocation) +
-                              " opposite=" + (e.getOppositeComponent() == null ? "null" : e.getOppositeComponent().getClass().getSimpleName()));
-      }
       caretMutator.setVisible(true);
       for (Caret caret : myCaretModel.getAllCarets()) {
         int caretLine = caret.getLogicalPosition().line;
@@ -910,16 +905,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     @Override
     public void focusLost(@NotNull FocusEvent e) {
-      // IJPL-52267: if this fires while myLastMousePressedLocation is a non-null (virtual-space) value, the
-      // press's MOUSE_RELEASED was never delivered here — this is exactly the point where the proposed fix
-      // would clear the field. Logging it proves the stale value survives across focus loss without the fix.
-      if (MOUSE_PRESS_LOG.isTraceEnabled() && myLastMousePressedLocation != null) {
-        MOUSE_PRESS_LOG.trace("[press #" + myMousePressSeq + "] focusLost with stale pressedLoc=" + myLastMousePressedLocation +
-                              " virtualSpace=" + EditorCoreUtil.inVirtualSpace(EditorImpl.this, myLastMousePressedLocation) +
-                              " caret=" + myCaretModel.getLogicalPosition() +
-                              " ageMs=" + (System.nanoTime() - myMousePressTimestampNanos) / 1_000_000 +
-                              " opposite=" + (e.getOppositeComponent() == null ? "null" : e.getOppositeComponent().getClass().getSimpleName()));
-      }
+      // IJPL-52267: a non-null value here means that the press's MOUSE_RELEASED was never delivered to this
+      // editor. A stale value makes uiDataSnapshot report EDITOR_VIRTUAL_SPACE from the old press, which
+      // disables the keyboard Go To Declaration and Find Usages. An in-editor drag keeps the focus, so this
+      // clear only affects a press whose gesture has already ended.
+      myLastMousePressedLocation = null;
       updateFocus();
       myFocusKeepSelectionOnMousePress = false;
       mySelectionModel.reinitSettings();
@@ -1017,9 +1007,10 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   private void queueErrorStipeRepaintRequest(int start, int end) {
     long requested = TextRangeScalarUtil.toScalarRange(start, end);
     // merge existing request with the new
-    myErrorStripeNeedsRepaintRange.accumulateAndGet(requested,
-                                                    (existing, added) -> existing == -1 ? added
-                                                                                        : TextRangeScalarUtil.union(existing, added));
+    myErrorStripeNeedsRepaintRange.accumulateAndGet(
+      requested,
+      (existing, added) -> existing == -1 ? added : TextRangeScalarUtil.union(existing, added)
+    );
     // Throttle rather than debounce: the range above is what the repaint reads when it fires, so re-arming the alarm
     // carries no extra information and only pushes the repaint out. A burst of highlighter changes - highlighting every
     // match of a search over a big file adds tens of thousands - would otherwise cancel and relaunch a coroutine per
@@ -1033,72 +1024,15 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     int end = highlighter.getAffectedAreaEndOffset();
     queueErrorStipeRepaintRequest(start, end);
   }
-  private record HighlighterChange(int affectedStart,
-                                   int affectedEnd,
-                                   boolean canImpactGutterSize,
-                                   boolean fontStyleChanged,
-                                   boolean foregroundColorChanged,
-                                   boolean isAccessibleGutterElement,
-                                   boolean needRestart) {}
-  private final AtomicReference<HighlighterChange> myCompositeHighlighterChange = new AtomicReference<>();
-  private void onHighlighterChanged(@NotNull RangeHighlighterEx highlighter,
-                                    boolean canImpactGutterSize, boolean fontStyleChanged, boolean foregroundColorChanged) {
-    DocumentEx document = getElfDocument();
-    int textLength = document.getTextLength();
-    int hstart = MathUtil.clamp(highlighter.getAffectedAreaStartOffset(), 0, textLength);
-    int hend = MathUtil.clamp(highlighter.getAffectedAreaEndOffset(), hstart, textLength);
-    boolean isAccessibleGutterElement = AccessibleGutterLine.isAccessibleGutterElement(highlighter.getGutterIconRenderer());
-    HighlighterChange change = new HighlighterChange(hstart, hend, canImpactGutterSize, fontStyleChanged, foregroundColorChanged, isAccessibleGutterElement, false);
-    HighlighterChange oldChange = myCompositeHighlighterChange.getAndAccumulate(change, (change1, change2) -> {
-      if (change1 == null) return change2;
-      if (change2 == null) return change1;
-      int start2 = MathUtil.clamp(Math.min(change1.affectedStart, change2.affectedStart), 0, textLength);
-      int end2 = MathUtil.clamp(Math.max(change1.affectedEnd, change2.affectedEnd), 0, textLength);
-      return new HighlighterChange(start2, end2,
-                                   change1.canImpactGutterSize() || change2.canImpactGutterSize(),
-                                   change1.fontStyleChanged() || change2.fontStyleChanged(),
-                                   change1.foregroundColorChanged() || change2.foregroundColorChanged(),
-                                   change1.isAccessibleGutterElement() || change2.isAccessibleGutterElement(),
-                                   change1.needRestart() || change2.needRestart());
-    });
-    if (oldChange == null || oldChange.needRestart()) {
-      EdtInvocationManager.invokeLaterIfNeeded(() -> {
-        if (isDisposed() || document.isInBulkUpdate() || myInlayModel.isInBatchMode() || myDocumentChangeInProgress) {
-          myCompositeHighlighterChange.getAndUpdate(old -> old == null ? null : new HighlighterChange(old.affectedStart(), old.affectedEnd(), old.canImpactGutterSize(), old.fontStyleChanged(), old.foregroundColorChanged(), old.isAccessibleGutterElement(), true));
-          return; // will be repainted later
-        }
-
-        HighlighterChange newChange = myCompositeHighlighterChange.getAndSet(null);
-        if (newChange == null) return;
-
-        if (newChange.canImpactGutterSize()) {
-          updateGutterSize();
-        }
-
-        int docTextLength = document.getTextLength();
-        int start = MathUtil.clamp(newChange.affectedStart(), 0, docTextLength);
-        int end = MathUtil.clamp(newChange.affectedEnd(), start, docTextLength);
-
-        if (myGutterComponent.getCurrentAccessibleLine() != null && newChange.isAccessibleGutterElement()) {
-          escapeGutterAccessibleLine(start, end);
-        }
-        int startLine = document.getLineNumber(start);
-        int endLine = document.getLineNumber(end);
-        if (start != end && (newChange.fontStyleChanged() || newChange.foregroundColorChanged())) {
-          myView.invalidateRange(start, end, newChange.fontStyleChanged());
-        }
-        if (!myFoldingModel.isInBatchFoldingOperation()) { // at the end of the batch folding operation everything is repainted
-          repaintLines(Math.max(0, startLine - 1), Math.min(endLine + 1, getDocument().getLineCount()));
-        }
-        updateCaretCursor();
-      });
-    }
-  }
 
   private void onInlayUpdated(@NotNull Inlay<?> inlay, int changeFlags) {
     DocumentEx document = getElfDocument();
-    if (document.isInBulkUpdate() || myInlayModel.isInBatchMode()) return;
-    if ((changeFlags & InlayModel.ChangeFlags.GUTTER_ICON_PROVIDER_CHANGED) != 0) updateGutterSize();
+    if (document.isInBulkUpdate() || myInlayModel.isInBatchMode()) {
+      return;
+    }
+    if ((changeFlags & InlayModel.ChangeFlags.GUTTER_ICON_PROVIDER_CHANGED) != 0) {
+      updateGutterSize();
+    }
     if (document.isInEventsHandling() ||
         (changeFlags & (InlayModel.ChangeFlags.WIDTH_CHANGED | InlayModel.ChangeFlags.HEIGHT_CHANGED)) == 0) {
       return;
@@ -1121,13 +1055,16 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   private void onInlayBatchModeFinish() {
-    if (isDocumentInBulkUpdate()) return;
+    if (isDocumentInBulkUpdate()) {
+      return;
+    }
     validateSize();
     updateGutterSize();
     myEditorComponent.repaint();
     myGutterComponent.repaint();
     myMarkupModel.repaint();
     updateCaretCursor();
+    myMarkupRepainter.applyBlockedRequest();
   }
 
   private void moveCaretIntoViewIfCoveredByToolWindowBelow(@NotNull VisibleAreaEvent e) {
@@ -1138,7 +1075,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         oldRectangle.height != newRectangle.height &&
         oldRectangle.y == newRectangle.y &&
         newRectangle.height > 0) {
-      int caretY = myView.visualLineToY(myCaretModel.getVisualPosition().line);
+      int caretY = myView.visualLineToYRange(myCaretModel.getVisualPosition().line)[0];
       if (caretY < oldRectangle.getMaxY() && caretY > newRectangle.getMaxY()) {
         myScrollingToCaret = true;
         ApplicationManager.getApplication().invokeLater(() -> {
@@ -1151,6 +1088,18 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           }
         }, ModalityState.any());
       }
+    }
+  }
+
+  /**
+   * Repaints the whole visible area when its x changes while the editor rounds.
+   * So a background that fills the line keeps its rounded corner only at the side of the visible area.
+   */
+  private void repaintVisibleAreaOnHorizontalScroll(@NotNull VisibleAreaEvent e) {
+    Rectangle oldRectangle = e.getOldRectangle();
+    Rectangle newRectangle = e.getNewRectangle();
+    if (oldRectangle != null && oldRectangle.x != newRectangle.x && isRoundedHighlighting()) {
+      myEditorComponent.repaintEditorComponent(newRectangle.x, newRectangle.y, newRectangle.width, newRectangle.height);
     }
   }
 
@@ -1172,7 +1121,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    * @return {@code true} if a scrollbar should be opaque, {@code false} otherwise
    */
   boolean shouldScrollBarBeOpaque() {
-    return !myBackgroundImageSet && !Registry.is("editor.transparent.scrollbar");
+    return !myBackgroundImageSet && !EditorRegistry.current().isScrollBarTransparent();
   }
 
   static @NotNull Color adjustThumbColor(@NotNull Color base, boolean dark) {
@@ -1199,7 +1148,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public int getPrefixTextWidthInPixels() {
-    return EditorThreading.compute(() -> myView.getPrefixTextWidthInPixels()).intValue();
+    return EditorThreading.compute(myView::getPrefixTextWidthInPixels).intValue();
   }
 
   @RequiresEdt
@@ -1221,34 +1170,16 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public void registerLineExtensionPainter(@NotNull IntFunction<? extends @NotNull Collection<? extends LineExtensionInfo>> lineExtensionPainter) {
-    myLineExtensionPainters.add(lineExtensionPainter);
+    myLineExtensions.registerLineExtensionPainter(lineExtensionPainter);
   }
 
   public boolean processLineExtensions(int line, @NotNull Processor<? super LineExtensionInfo> processor) {
-    for (IntFunction<? extends @NotNull Collection<? extends LineExtensionInfo>> painter : myLineExtensionPainters) {
-      for (LineExtensionInfo extension : painter.apply(line)) {
-        if (!processor.process(extension)) {
-          return false;
-        }
-      }
-    }
-    if (myProject != null && myVirtualFile != null) {
-      for (EditorLinePainter painter : EditorLinePainter.EP_NAME.getExtensionList()) {
-        if (LightEdit.owns(myProject) && !(painter instanceof LightEditCompatible)) {
-          continue;
-        }
+    return myLineExtensions.processLineExtensions(line, processor);
+  }
 
-        Collection<LineExtensionInfo> extensions = painter.getLineExtensions(myProject, myVirtualFile, line);
-        if (extensions != null) {
-          for (LineExtensionInfo extension : extensions) {
-            if (!processor.process(extension)) {
-              return false;
-            }
-          }
-        }
-      }
-    }
-    return true;
+  @ApiStatus.Internal
+  public @NotNull EditorLineExtensions getLineExtensions() {
+    return myLineExtensions;
   }
 
   @Override
@@ -1293,9 +1224,14 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       for (int i = myPopupHandlers.size() - 1; i >= 0; i--) {
         EditorPopupHandler handler = myPopupHandlers.get(i);
         ActionGroup group = handler instanceof ContextMenuPopupHandler o ? o.getActionGroup(event) : null;
-        if (group instanceof DefaultActionGroup o && o.getChildrenCount() == 0 &&
-            group.getClass() == DefaultActionGroup.class) return group;
-        if (group != null) return new EditorMousePopupActionGroup(group, event);
+        if (group instanceof DefaultActionGroup o &&
+            o.getChildrenCount() == 0 &&
+            group.getClass() == DefaultActionGroup.class) {
+          return group;
+        }
+        if (group != null) {
+          return new EditorMousePopupActionGroup(group, event);
+        }
       }
       return null;
     }
@@ -1333,7 +1269,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public boolean isRendererMode() {
-    return myState.isRendererMode();
+    return getStateSnapshot().isRendererMode();
   }
 
   @Override
@@ -1347,6 +1283,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     //noinspection UseVirtualFileEquals
     if (vFile != myVirtualFile) {
       myVirtualFile = vFile;
+      myLineExtensions.setVirtualFile(vFile);
       reinitSettings();
     }
   }
@@ -1370,7 +1307,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public @NotNull MarkupModelEx getFilteredDocumentMarkupModel() {
-    return myEditorFilteringMarkupModel;
+    return myDocumentFilteringMarkupModel;
   }
 
   @Override
@@ -1432,6 +1369,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     return mySettings;
   }
 
+  @ApiStatus.Internal
+  public @NotNull SettingsSnapshot getSettingsSnapshot() {
+    return mySettings.getSnapshot();
+  }
+
   public void resetSizes() {
     myView.reset();
   }
@@ -1444,7 +1386,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   @ApiStatus.Internal
   @RequiresEdt
   public void recreateEditorFloatingToolbar() {
-    if (isReleased) return;
+    if (isReleased) {
+      return;
+    }
     UiNotifyConnector.doWhenFirstShown(myPanel, () -> {
       if (myEditorFloatingToolbar != null) {
         Disposer.dispose(myEditorFloatingToolbar);
@@ -1458,9 +1402,40 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     }, getDisposable());
   }
 
+  /**
+   * Reinitializes the settings after a change of the global colors scheme.
+   */
+  @RequiresEdt
+  void reinitSettingsAfterColorsSchemeChange() {
+    reinitSettings(true, true, true);
+  }
+
   @RequiresEdt
   void reinitSettings(boolean updateGutterSize, boolean reinitSettings) {
+    reinitSettings(updateGutterSize, reinitSettings, false);
+  }
+
+  @RequiresEdt
+  void reinitSettingsAfterFontChange(boolean reinitSettings) {
+    myView.runWithCachedSizeDuringInlayBatch(() -> reinitSettings(true, reinitSettings, false, true));
+  }
+
+  @RequiresEdt
+  private void reinitSettings(boolean updateGutterSize, boolean reinitSettings, boolean highlightingChanged) {
+    reinitSettings(updateGutterSize, reinitSettings, highlightingChanged, false);
+  }
+
+  /**
+   * @param highlightingChanged true when the editor highlighter, the colors scheme, the font families registry key or
+   *                            the character grid spec changed. The text can then get other widths, so all soft wraps
+   *                            are recalculated.
+   * @param fontOnly true when only font settings change
+   */
+  @RequiresEdt
+  private void reinitSettings(boolean updateGutterSize, boolean reinitSettings, boolean highlightingChanged, boolean fontOnly) {
     myScheme.updateGlobalScheme();
+    // before the soft wraps, so that their recalculation reads the text attributes of the current scheme
+    myHighlighter.setColorScheme(myScheme);
 
     boolean softWrapsUsedBefore = mySoftWrapModel.isSoftWrappingEnabled();
 
@@ -1468,21 +1443,22 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       mySettings.reinitSettings();
     }
     mySoftWrapModel.reinitSettings();
+    if (highlightingChanged) {
+      mySoftWrapModel.onTextWidthsChanged();
+    }
     myCaretModel.reinitSettings();
     mySelectionModel.reinitSettings();
 
     myView.reinitSettings();
     // After the view, because the mutator adopts the caret measurements that the view reinit recomputes.
     caretMutator.reinitSettings();
-    myFoldingModel.refreshSettings();
-    myFoldingModel.rebuild();
-    myInlayModel.reinitSettings();
+    myFoldingModel.refreshSettings(fontOnly);
+    myInlayModel.execute(fontOnly, myInlayModel::reinitSettings);
 
     if (softWrapsUsedBefore ^ mySoftWrapModel.isSoftWrappingEnabled()) {
       validateSize();
     }
 
-    myHighlighter.setColorScheme(myScheme);
     myGutterComponent.reinitSettings(updateGutterSize);
     myGutterComponent.revalidate();
 
@@ -1516,8 +1492,8 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     myTraceableDisposable.throwDisposalError(msg);
   }
 
-  @ApiStatus.Internal
-  public String getDisposalStackTrace() {
+  @NotNull
+  String getDisposalStackTrace() {
     return myTraceableDisposable.getStackTrace();
   }
 
@@ -1541,6 +1517,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       if (isReleased) {
         throwDisposalError("Double release of editor:");
       }
+      String insetsMismatchBeforeRelease = myView.findInsetsMismatch();
       RMTreeReference.processQueue(); // document maybe stuck in RangeMarkerTree queue
       myTraceableDisposable.kill(null);
 
@@ -1587,6 +1564,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       myVerticalScrollBar.setPersistentUI(JBScrollBar.createDefaultUI());
       mouseSelectionStateAlarm.dispose();
       errorStripeDelayedRepaintAlarm.dispose();
+      EditorView.reportInsetsMismatch(insetsMismatchBeforeRelease);
     });
   }
 
@@ -1673,7 +1651,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           @Override
           public void dragOver(@NotNull DropTargetDragEvent e) {
             Point location = e.getLocation();
-
             final CaretImpl caret = getCaretModel().getCurrentCaret();
             caret.moveToVisualPosition(getTargetPosition(location.x, location.y, true, caret));
             getScrollingModel().scrollToCaret(ScrollType.RELATIVE);
@@ -1706,7 +1683,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (parent instanceof PanelWithFloatingToolbar layeredPane) {
       // likely just one, but we need to locate it anyway
       for (Component componentInScrollPaneLayer : layeredPane.getComponentsInLayer(SCROLL_PANE_LAYER)) {
-        if (componentInScrollPaneLayer instanceof MyScrollPane) return componentInScrollPaneLayer;
+        if (componentInScrollPaneLayer instanceof MyScrollPane) {
+          return componentInScrollPaneLayer;
+        }
       }
     }
     return parent;
@@ -1724,17 +1703,17 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public void setFontSize(int fontSize) {
-    EditorThreading.run(() -> setFontSizeImpl(fontSize, null, false));
+    setFontSizeImpl(fontSize, null, false);
   }
 
   @Override
   public void setFontSize(float fontSize) {
-    EditorThreading.run(() -> setFontSizeImpl(fontSize, null, false));
+    setFontSizeImpl(fontSize, null, false);
   }
 
   @ApiStatus.Internal
   public void setFontSize(float fontSize, @Nullable Point zoomCenter, boolean validateImmediately) {
-    EditorThreading.run(() -> setFontSizeImpl(fontSize, zoomCenter, validateImmediately));
+    setFontSizeImpl(fontSize, zoomCenter, validateImmediately);
   }
 
   /**
@@ -1796,7 +1775,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   public @NotNull ActionCallback type(@NotNull String text) {
     ActionCallback result = new ActionCallback();
-
     for (int i = 0; i < text.length(); i++) {
       myLastTypedActionTimestamp = System.currentTimeMillis();
       char c = text.charAt(i);
@@ -1806,9 +1784,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         return result;
       }
     }
-
     result.setDone();
-
     return result;
   }
 
@@ -1832,9 +1808,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         return false;
       }
     }
-
     DataContext context = getDataContext();
-
     Graphics graphics = GraphicsUtil.safelyGetGraphics(myEditorComponent);
     if (graphics != null) {
       PaintUtil.use(graphics, g -> {
@@ -1845,12 +1819,10 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     else {
       // the editor component is not showing
     }
-
     ActionManagerEx.getInstanceEx().fireBeforeEditorTyping(c, context);
     EditorUIUtil.hideCursorInEditor(this);
     processKeyTypedNormally(c, context);
     ActionManagerEx.getInstanceEx().fireAfterEditorTyping(c, context);
-
     return true;
   }
 
@@ -1869,9 +1841,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   @ApiStatus.Internal
   public void processKeyTypedNormally(char c, @NotNull DataContext dataContext) {
     EditorActionManager.getInstance();
-    EditorThreading.runWritable(() -> {
-      TypedAction.getInstance().actionPerformed(this, c, dataContext);
-    });
+    EditorThreading.runWritable(() -> TypedAction.getInstance().actionPerformed(this, c, dataContext));
   }
 
   private void fireFocusLost(@NotNull FocusEvent event) {
@@ -1919,7 +1889,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     myPropertyChangeSupport.firePropertyChange(PROP_HIGHLIGHTER, oldHighlighter, highlighter);
 
     if (myPanel != null) {
-      WriteIntentReadAction.run(() -> reinitSettings());
+      WriteIntentReadAction.run(() -> reinitSettings(true, true, true));
     }
   }
 
@@ -1969,7 +1939,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public boolean isInsertMode() {
-    return myState.isInsertMode();
+    return getStateSnapshot().isInsertMode();
   }
 
   @Override
@@ -1980,7 +1950,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private void isColumnModeChanged(ObservableStateListener.PropertyChangeEvent event) {
     assertIsDispatchThread();
-
     Object oldValue = extractOldValueOrLog(event, false);
     myPropertyChangeSupport.firePropertyChange(PROP_COLUMN_MODE, oldValue, event.getNewValue());
   }
@@ -2073,7 +2042,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   int logicalLineToY(int line) {
     int visualLine = logicalToVisualLine(line);
-    return visualLineToY(visualLine);
+    return visualLineToYRange(visualLine)[0];
   }
 
   @Override
@@ -2098,8 +2067,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    * This method is used to scale editors elements such as gutter icons, folding elements, and others
    */
   public float getScale() {
-    if (Registry.is("editor.scale.gutter.icons")) {
-      float newUINormLineHeight = (float)Registry.doubleValue("ide.new.ui.editor.normalized.line.height");
+    EditorRegistry registry = EditorRegistry.current();
+    if (registry.isGutterIconScaled()) {
+      float newUINormLineHeight = (float)registry.newUiNormalizedLineHeight();
       float standardNormalizedLineHeight = ExperimentalUI.isNewUI() ? newUINormLineHeight : 16.0f;
       float normLineHeight = getLineHeight() / myScheme.getLineSpacing(); // normalized, as for 1.0f line spacing
       return normLineHeight / JBUIScale.scale(standardNormalizedLineHeight);
@@ -2107,6 +2077,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     return 1.0f;
   }
 
+  @ApiStatus.Internal
   public int findNearestDirectionBoundary(int offset, boolean lookForward) {
     return myView.findNearestDirectionBoundary(offset, lookForward);
   }
@@ -2123,6 +2094,15 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public void repaint(int startOffset, int endOffset) {
+    if (myView != null) {
+      Set<FontFamilies> fontFamilies = myHighlighter.getTextAttributesFontFamilies();
+      if (!fontFamilies.isEmpty()) {
+        myMarkupRepainter.resolveHighlighterFontFamilies(fontFamilies, startOffset, endOffset);
+      }
+    }
+    if (myDocumentChangeInProgress) {
+      mySoftWrapModel.onHighlighterRepaint(endOffset);
+    }
     repaint(startOffset, endOffset, true);
     myHighlighterListeners.forEach(listener -> listener.highlighterChanged(startOffset, endOffset));
   }
@@ -2140,10 +2120,16 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       return;
     }
     assertIsDispatchThread();
-    int minEndOffset = Math.min(endOffset, getEditorModel().getDocument().getTextLength());
+    DocumentText documentText = getEditorModel().getDocument().getDocumentText();
+    int minEndOffset = Math.min(endOffset, documentText.length());
 
     if (invalidateTextLayout) {
-      myView.invalidateRange(startOffset, minEndOffset, true);
+      myView.invalidateRange(
+        documentText,
+        startOffset,
+        minEndOffset,
+        true
+      );
     }
 
     if (!isShowing()) {
@@ -2152,8 +2138,12 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     if (myDocumentChangeInProgress) {
       // at this point soft wrap model might be in an invalid state, so the following calculations cannot be performed correctly
-      if (startOffset < myRangeToRepaintStart) myRangeToRepaintStart = startOffset;
-      if (minEndOffset > myRangeToRepaintEnd) myRangeToRepaintEnd = minEndOffset;
+      if (startOffset < myRangeToRepaintStart) {
+        myRangeToRepaintStart = startOffset;
+      }
+      if (minEndOffset > myRangeToRepaintEnd) {
+        myRangeToRepaintEnd = minEndOffset;
+      }
       return;
     }
 
@@ -2170,11 +2160,19 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     return getElfDocument().isInBulkUpdate();
   }
 
+  /**
+   * Whether the editor processes a document change.
+   * It is true from {@link #beforeChangedUpdate} to {@link #changedUpdate}.
+   */
+  boolean isDocumentChangeInProgress() {
+    return myDocumentChangeInProgress;
+  }
+
   private boolean isShowing() {
     return myGutterComponent.isShowing();
   }
 
-  private void repaintToScreenBottom(int startLine) {
+  void repaintToScreenBottom(int startLine) {
     int yStartLine = logicalLineToY(startLine);
     repaintToScreenBottomStartingFrom(yStartLine);
   }
@@ -2195,8 +2193,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    * @param endLine   end logical line to repaint (inclusive)
    */
   void repaintLines(int startLine, int endLine) {
-    if (!isShowing()) return;
-
+    if (!isShowing()) {
+      return;
+    }
     int startVisualLine = logicalToVisualLine(startLine);
     DocumentEx document = getEditorModel().getDocument();
     int endVisualLine = document.getTextLength() <= 0
@@ -2210,7 +2209,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    */
   private void doRepaint(int startVisualLine, int endVisualLine) {
     Rectangle visibleArea = getScrollingModel().getVisibleArea();
-    int yStart = visualLineToY(startVisualLine);
+    int yStart = visualLineToYRange(startVisualLine)[0];
     int height = visualLineToYRange(endVisualLine)[1] + 2 - yStart;
     myEditorComponent.repaintEditorComponent(visibleArea.x, yStart, visibleArea.x + visibleArea.width, height);
     myGutterComponent.repaint(0, yStart, myGutterComponent.getWidth(), height);
@@ -2220,37 +2219,36 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   private void bulkUpdateStarted() {
-    if (myInlayModel.isInBatchMode()) LOG.error("Document bulk mode shouldn't be started from batch inlay operation");
-
+    if (myInlayModel.isInBatchMode()) {
+      LOG.error("Document bulk mode shouldn't be started from batch inlay operation");
+    }
     myView.getPreferredSize(); // make sure size is calculated (in case it will be required while bulk mode is active)
-
     myScrollingModel.onBulkDocumentUpdateStarted();
-
-    if (myScrollingPositionKeeper != null) myScrollingPositionKeeper.savePosition();
-
+    if (myScrollingPositionKeeper != null) {
+      myScrollingPositionKeeper.savePosition();
+    }
     mySoftWrapModel.onBulkDocumentUpdateStarted();
     myFoldingModel.onBulkDocumentUpdateStarted();
   }
 
   private void bulkUpdateFinished() {
-    if (myInlayModel.isInBatchMode()) LOG.error("Document bulk mode shouldn't be finished from batch inlay operation");
-
+    if (myInlayModel.isInBatchMode()) {
+      LOG.error("Document bulk mode shouldn't be finished from batch inlay operation");
+    }
     myFoldingModel.onBulkDocumentUpdateFinished();
     mySoftWrapModel.onBulkDocumentUpdateFinished();
     myView.reset();
     myCaretModel.onBulkDocumentUpdateFinished();
-
     setMouseSelectionState(MOUSE_SELECTION_STATE_NONE);
-
     validateSize();
-
     updateGutterSize();
     repaintToScreenBottom(0);
     updateCaretCursor();
-
     if (!Boolean.TRUE.equals(getUserData(DISABLE_CARET_POSITION_KEEPING)) && myScrollingPositionKeeper != null) {
       myScrollingPositionKeeper.restorePosition(true);
     }
+    myMarkupRepainter.applyBlockedRequest();
+    myFocusModeModel.applyPendingFocusMode();
   }
 
   private void beforeChangedUpdate(@NotNull DocumentEvent e) {
@@ -2289,28 +2287,21 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   private void changedUpdate(@NotNull DocumentEvent e) {
     myDocumentChangeInProgress = false;
     Document document = e.getDocument();
-    if (document.isInBulkUpdate()) return;
-
+    if (document.isInBulkUpdate()) {
+      return;
+    }
     if (myErrorStripeNeedsRepaintRange.get() != -1) {
       queueErrorStipeRepaintRequest(e.getOffset(), e.getOffset() + e.getNewLength());
       invokeDelayedErrorStripeRepaint();
     }
-
     setMouseSelectionState(MOUSE_SELECTION_STATE_NONE);
-
-    if (myGutterComponent.getCurrentAccessibleLine() != null) {
-      escapeGutterAccessibleLine(e.getOffset(), e.getOffset() + e.getNewLength());
-    }
-
+    escapeGutterAccessibleLine(e.getOffset(), e.getOffset() + e.getNewLength());
     validateSize();
-
     int startLine = offsetToLogicalLine(e.getOffset());
     int endLine = offsetToLogicalLine(e.getOffset() + e.getNewLength());
-
     if (startLine != endLine || StringUtil.indexOf(e.getOldFragment(), '\n') != -1) {
       myGutterComponent.clearLineToGutterRenderersCache();
     }
-
     if (myRangeToRepaintStart < document.getLineStartOffset(startLine)) {
       startLine = document.getLineNumber(myRangeToRepaintStart);
     }
@@ -2324,17 +2315,23 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     else {
       repaintLines(startLine, endLine);
     }
-
     updateCaretCursor();
-
     if (myRestoreScrollingPosition &&
         !Boolean.TRUE.equals(getUserData(DISABLE_CARET_POSITION_KEEPING)) &&
         myScrollingPositionKeeper != null) {
       myScrollingPositionKeeper.restorePosition(true);
     }
+    myMarkupRepainter.applyBlockedRequest();
+    myFocusModeModel.applyPendingFocusMode();
   }
 
-  private void escapeGutterAccessibleLine(int offsetStart, int offsetEnd) {
+  /**
+   * Leaves the current accessible gutter line when the primary caret is on a visual line of the range.
+   */
+  void escapeGutterAccessibleLine(int offsetStart, int offsetEnd) {
+    if (myGutterComponent.getCurrentAccessibleLine() == null) {
+      return;
+    }
     int startVisLine = offsetToVisualLine(offsetStart);
     int endVisLine = offsetToVisualLine(offsetEnd);
     int line = getCaretModel().getPrimaryCaret().getVisualPosition().line;
@@ -2344,7 +2341,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   public void hideCursor() {
-    if (!myState.isViewer() && EMPTY_CURSOR != null && Registry.is("ide.hide.cursor.when.typing")) {
+    if (!myState.isViewer() && EMPTY_CURSOR != null && EditorRegistry.current().isCursorHiddenWhenTyping()) {
       myDefaultCursor = EMPTY_CURSOR;
       updateEditorCursor();
     }
@@ -2377,7 +2374,14 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private boolean updatingSize; // accessed from EDT only
 
-  private void updateGutterSize() {
+  /**
+   * Whether a change of the highlighter can change the gutter size.
+   */
+  boolean canImpactGutterSize(@NotNull RangeHighlighterEx highlighter) {
+    return myGutterComponent.canImpactSize(highlighter);
+  }
+
+  void updateGutterSize() {
     assertIsDispatchThread();
     if (!updatingSize) {
       updatingSize = true;
@@ -2395,20 +2399,17 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   void validateSize() {
-    if (isReleased) return;
-
+    if (isReleased) {
+      return;
+    }
     Dimension dim = getPreferredSize();
-
     if (!dim.equals(myPreferredSize) && !isDocumentInBulkUpdate() && !myInlayModel.isInBatchMode()) {
       dim = mySizeAdjustmentStrategy.adjust(dim, myPreferredSize, this);
       if (!dim.equals(myPreferredSize)) {
         myPreferredSize = dim;
-
         updateGutterSize();
-
         myEditorComponent.setSize(dim);
         myEditorComponent.fireResized();
-
         myMarkupModel.recalcEditorDimensions();
         myMarkupModel.repaint();
       }
@@ -2479,8 +2480,12 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    * Asks the animation cache to hold the content behind {@code locations}, so the frames that follow can be blitted.
    */
   @ApiStatus.Internal
-  public void prefetchCaretFrames(@NotNull List<CaretRectangle> locations, @NotNull CaretRepaintMetrics repaintMetrics) {
-    myView.prefetchCaretFrames(locations, repaintMetrics);
+  public void prefetchCaretFrames(
+    @NotNull List<CaretRectangle> locations,
+    @NotNull CaretRepaintMetrics repaintMetrics,
+    boolean forcePrefetch
+  ) {
+    myView.prefetchCaretFrames(locations, repaintMetrics, forcePrefetch);
   }
 
   @Override
@@ -2495,12 +2500,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private void isStickySelectionChanged(ObservableStateListener.PropertyChangeEvent event) {
     Object newValue = event.getNewValue();
-    if (!(newValue instanceof Boolean)) {
+    if (!(newValue instanceof Boolean newVal)) {
       LOG.error("newValue is not Boolean. property name = " + event.getPropertyName() + ", newValue = " + newValue);
       return;
     }
-
-    if ((boolean)newValue) {
+    if (newVal) {
       myStickySelectionStart = getCaretModel().getOffset();
     }
     else {
@@ -2513,7 +2517,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   public boolean isRightAligned() {
-    return myState.getHorizontalTextAlignment() == TEXT_ALIGNMENT_RIGHT;
+    return getStateSnapshot().isRightAligned();
   }
 
   @Override
@@ -2531,8 +2535,13 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   public void stopDumbLater() {
-    if (ApplicationManager.getApplication().isUnitTestMode()) return;
-    ApplicationManager.getApplication().invokeLater(this::stopDumb, ModalityState.current(), _ -> isDisposed());
+    if (ApplicationManager.getApplication().isUnitTestMode()) {
+      return;
+    }
+    ApplicationManager.getApplication().invokeLater(
+      this::stopDumb,
+      ModalityState.current(), _ -> isDisposed()
+    );
   }
 
   private void stopDumb() {
@@ -2544,10 +2553,14 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    * {@link #stopDumbLater} or {@link #stopDumb} must be performed in finally
    */
   public void startDumb() {
-    if (ApplicationManager.getApplication().isHeadlessEnvironment() || !myEditorComponent.isShowing()) return;
+    if (ApplicationManager.getApplication().isHeadlessEnvironment() || !myEditorComponent.isShowing()) {
+      return;
+    }
     myDumbBuffer = null;
     Rectangle rect = ((JViewport)myEditorComponent.getParent()).getViewRect();
-    if (rect.isEmpty()) return;
+    if (rect.isEmpty()) {
+      return;
+    }
     if (myStickyLinesManager != null) {
       myStickyLinesManager.startDumb();
     }
@@ -2568,9 +2581,22 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     return myDumbBuffer != null;
   }
 
+  /**
+   * Makes the text area and the gutter fill their clip with a background color, and makes the error stripe paint no track.
+   */
   @ApiStatus.Internal
   public void suppressPainting(boolean suppress) {
+    if (mySuppressPainting == suppress) {
+      return;
+    }
     mySuppressPainting = suppress;
+    if (!suppress) {
+      myPanel.repaint();
+    }
+  }
+
+  boolean isPaintingSuppressed() {
+    return mySuppressPainting;
   }
 
   @ApiStatus.Internal
@@ -2587,7 +2613,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (clip == null) {
       return;
     }
-
     Color bg = isReleased ? getDisposedBackground() : getBackgroundColor();
     g.setColor(bg);
     g.fillRect(clip.x, clip.y, clip.width, clip.height);
@@ -2598,27 +2623,21 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (g.getClipBounds() == null) {
       return;
     }
-
     if (!shouldPaint()) {
       fillPlaceholder(g);
       return;
     }
-
     if (myProject != null && myProject.isDisposed()) {
       return;
     }
-
     BufferedImage buffer = myDumbBuffer;
     if (buffer != null) {
       Rectangle rect = getContentComponent().getVisibleRect();
       StartupUiUtil.drawImage(g, buffer, null, rect.x, rect.y);
       return;
     }
-
     caretMutator.caretMoved();
-
     myView.paint(g);
-
     boolean isBackgroundImageSet = IdeBackgroundUtil.isEditorBackgroundImageSet(myProject);
     if (myBackgroundImageSet != isBackgroundImageSet) {
       myBackgroundImageSet = isBackgroundImageSet;
@@ -2628,7 +2647,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   @NotNull Color getDisposedBackground() {
-    if (mySuppressDisposedPainting || mySuppressPainting) return getBackgroundColor();
+    if (mySuppressDisposedPainting || mySuppressPainting) {
+      return getBackgroundColor();
+    }
     return new JBColor(new Color(128, 255, 128), new Color(128, 255, 128));
   }
 
@@ -2656,15 +2677,12 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       myHeaderPanel.add(header);
       myPropertyChangeSupport.firePropertyChange(PROP_HEADER_COMPONENT, oldComponent, header);
     }
-
     myHeaderPanel.revalidate();
     myHeaderPanel.repaint();
-
     InternalUICustomization customization = InternalUICustomization.getInstance();
     if (customization != null) {
       customization.updateEditorHeader(myHeaderPanel);
     }
-
     if (SystemInfo.isMac) {
       TouchbarSupport.onUpdateEditorHeader(this);
     }
@@ -2713,8 +2731,16 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public @NotNull Color getBackgroundColor() {
+    return getBackgroundColor(getStateSnapshot());
+  }
+
+  /**
+   * Returns the background of the editor for the values of {@code state}.
+   */
+  @ApiStatus.Internal
+  public @NotNull Color getBackgroundColor(@NotNull EditorStateSnapshot state) {
     return EditorThreading.compute(() -> {
-      Color forcedBackground = myState.getMyForcedBackground();
+      Color forcedBackground = state.getForcedBackground();
       return forcedBackground == null ? getBackgroundIgnoreForced() : forcedBackground;
     });
   }
@@ -2726,20 +2752,27 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public void setPlaceholder(@Nullable CharSequence text) {
-    myState.setMyPlaceholderText(text);
+    myState.setMyPlaceholderText(text == null ? null : text.toString());
   }
 
   @Override
   public void setPlaceholderAttributes(@Nullable TextAttributes attributes) {
-    myState.setMyPlaceholderAttributes(attributes);
+    myState.setMyPlaceholderAttributes(attributes == null ? null : attributes.clone());
   }
 
+  /**
+   * Returns a copy of the placeholder attributes. A change of the copy does not reach the editor.
+   */
   public @Nullable TextAttributes getPlaceholderAttributes() {
-    return myState.getMyPlaceholderAttributes();
+    TextAttributes attributes = getStateSnapshot().getPlaceholderAttributes();
+    if (attributes == null) {
+      return null;
+    }
+    return attributes.clone();
   }
 
   public CharSequence getPlaceholder() {
-    return myState.getMyPlaceholderText();
+    return getStateSnapshot().getPlaceholder();
   }
 
   @Override
@@ -2748,7 +2781,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   public boolean getShowPlaceholderWhenFocused() {
-    return myState.getMyShowPlaceholderWhenFocused();
+    return getStateSnapshot().getShowPlaceholderWhenFocused();
   }
 
   Color getBackgroundColor(@NotNull TextAttributes attributes) {
@@ -2786,7 +2819,15 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   public boolean isPaintSelection() {
-    return myState.isPaintSelection() || !isOneLineMode() || IJSwingUtilities.hasFocus(getContentComponent());
+    return isPaintSelection(getStateSnapshot());
+  }
+
+  /**
+   * Returns whether the editor paints its selection for the values of {@code state} and the current input focus.
+   */
+  @ApiStatus.Internal
+  public boolean isPaintSelection(@NotNull EditorStateSnapshot state) {
+    return !state.isSelectionPaintedOnlyWithFocus() || IJSwingUtilities.hasFocus(getContentComponent());
   }
 
   public void setPaintSelection(boolean paintSelection) {
@@ -2832,7 +2873,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public int getLineHeight() {
-    return EditorThreading.compute(() -> myView.getLineHeight());
+    return myView.getLineHeight();
   }
 
   public int getDescent() {
@@ -2873,7 +2914,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (isReleased) {
       return new Dimension();
     }
-    if (Registry.is("idea.true.smooth.scrolling.dynamic.scrollbars")) {
+    if (EditorRegistry.current().isDynamicScrollBarsEnabled()) {
       return new Dimension(getPreferredWidthOfVisibleLines(), myView.getPreferredHeight());
     }
     return myView.getPreferredSize();
@@ -2954,7 +2995,28 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public Insets getInsets() {
-    return EditorThreading.compute(() -> myScrollPane.getInsets());
+    return EditorThreading.compute(myScrollPane::getInsets);
+  }
+
+  /**
+   * Returns the content component insets from the view snapshot. The caller owns the result.
+   * The snapshot also takes new insets after a layout of the scroll pane,
+   * and at a visibility or opacity change of a scroll bar.
+   */
+  @ApiStatus.Internal
+  public @NotNull Insets getContentInsets() {
+    return myView.getInsets();
+  }
+
+  /**
+   * Puts the current content insets into the view snapshot, and repaints the content when they change.
+   * It does nothing before the view exists and after the release.
+   */
+  private void updateContentInsets() {
+    EditorView view = myView;
+    if (view != null && !isReleased && view.updateInsets()) {
+      myEditorComponent.repaint();
+    }
   }
 
   @Override
@@ -2970,7 +3032,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    * minus the number of folded lines.
    */
   public int getVisibleLineCount() {
-    return EditorThreading.compute(() -> myView.getVisibleLineCount());
+    return EditorThreading.compute(myView::getVisibleLineCount);
   }
 
   @Override
@@ -2985,15 +3047,14 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private int offsetToLogicalLine(int offset) {
     int textLength = getElfDocument().getTextLength();
-    if (textLength == 0) return 0;
-
+    if (textLength == 0) {
+      return 0;
+    }
     if (offset > textLength || offset < 0) {
       throw new IndexOutOfBoundsException("Wrong offset: " + offset + " textLength: " + textLength);
     }
-
     int lineIndex = getElfDocument().getLineNumber(offset);
     LOG.assertTrue(lineIndex >= 0 && lineIndex < getElfDocument().getLineCount());
-
     return lineIndex;
   }
 
@@ -3041,39 +3102,33 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       myInitialMouseEvent = null;
       return false;
     }
-
     if (myInitialMouseEvent != null &&
         (e.getComponent() != myInitialMouseEvent.getComponent() || !e.getPoint().equals(myInitialMouseEvent.getPoint()))) {
       myIgnoreMouseEventsConsecutiveToInitial = false;
       myInitialMouseEvent = null;
       return false;
     }
-
     myIgnoreMouseEventsConsecutiveToInitial = false;
     myInitialMouseEvent = null;
-
     e.consume();
-
     return true;
   }
 
   private void processMouseReleased(@NotNull MouseEvent e) {
-    if (checkIgnore(e)) return;
-
+    if (checkIgnore(e)) {
+      return;
+    }
     if (e.getSource() == myGutterComponent && !(myMousePressedEvent != null && myMousePressedEvent.isConsumed())) {
       myGutterComponent.mouseReleased(e);
     }
-
     if (getMouseEventArea(e) != EditorMouseEventArea.EDITING_AREA || e.getY() < 0 || e.getX() < 0) {
       return;
     }
-
     FoldRegion region = getFoldingModel().getFoldingPlaceholderAt(e.getPoint());
     if (region != null && region == myMouseSelectedRegion) {
       getFoldingModel().runBatchFoldingOperation(() -> region.setExpanded(true), true, false);
       validateMousePointer(e, null);
     }
-
     // The general idea is to check if the user performed 'caret position change click' (left click most of the time) inside selection
     // and, in the case of the positive answer, clear selection. Please note that there is a possible case that mouse click
     // is performed inside selection, but it triggers the context menu. We don't want to drop the selection then.
@@ -3159,8 +3214,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       }
     }
     if (result == null) {
-      FoldRegion foldRegion = editorMouseEvent == null ? myFoldingModel.getFoldingPlaceholderAt(e.getPoint())
-                                                       : editorMouseEvent.getCollapsedFoldRegion();
+      FoldRegion foldRegion = editorMouseEvent == null
+                              ? myFoldingModel.getFoldingPlaceholderAt(e.getPoint())
+                              : editorMouseEvent.getCollapsedFoldRegion();
       if (foldRegion != null && !(foldRegion instanceof CustomFoldRegion)) {
         result = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR);
       }
@@ -3169,22 +3225,28 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   private void runMouseDraggedCommand(@NotNull MouseEvent e) {
-    if (myCommandProcessor == null || e.isConsumed() || myMousePressedEvent != null && myMousePressedEvent.isConsumed()) {
+    if (myCommandProcessor == null ||
+        e.isConsumed() ||
+        (myMousePressedEvent != null && myMousePressedEvent.isConsumed())) {
       return;
     }
-    EditorThreading.runWritable(() -> {
-      myCommandProcessor.executeCommand(myProject, () -> mouseDragHandler.mouseDragged(e), "",
-                                        MOUSE_DRAGGED_COMMAND_GROUP,
-                                        UndoConfirmationPolicy.DEFAULT, getDocument());
-    });
+    EditorThreading.runWritable(
+      () -> myCommandProcessor.executeCommand(
+        myProject,
+        () -> mouseDragHandler.mouseDragged(e),
+        "",
+        MOUSE_DRAGGED_COMMAND_GROUP,
+        UndoConfirmationPolicy.DEFAULT,
+        getDocument()
+      )
+    );
   }
 
   private void processMouseDragged(@NotNull MouseEvent e) {
-    if (!SwingUtilities.isLeftMouseButton(e) && !SwingUtilities.isMiddleMouseButton(e)
-        || (Registry.is("editor.disable.drag.with.right.button") && SwingUtilities.isRightMouseButton(e))) {
+    if (!SwingUtilities.isLeftMouseButton(e) && !SwingUtilities.isMiddleMouseButton(e) ||
+        (EditorRegistry.current().isDragWithRightButtonDisabled() && SwingUtilities.isRightMouseButton(e))) {
       return;
     }
-
     if (!myMouseDragStarted) {
       var point = convertPoint(e.getComponent(), e.getPoint(), myEditorComponent);
       var sensitivity = dragSensitivity();
@@ -3196,11 +3258,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       if (!myMouseDragStarted) {
         return;
       }
-
-      if (MOUSE_PRESS_LOG.isTraceEnabled()) {
-        MOUSE_PRESS_LOG.trace("[press #" + myMousePressSeq + "] DRAG started, pressedLoc=" + myLastMousePressedLocation +
-                              " area=" + getMouseEventArea(e) + " source=" + e.getSource().getClass().getSimpleName());
-      }
       setFocusGained();
       if (mySuppressedByBreakpointsLastPressPosition != null) {
         getCaretModel().removeSecondaryCarets();
@@ -3208,7 +3265,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         mySuppressedByBreakpointsLastPressPosition = null;
       }
     }
-
     EditorMouseEventArea eventArea = getMouseEventArea(e);
     if (eventArea == EditorMouseEventArea.ANNOTATIONS_AREA) return;
     if (eventArea == EditorMouseEventArea.LINE_MARKERS_AREA ||
@@ -3224,7 +3280,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       }
       myDragOnGutterSelectionStartLine = -1;
     }
-
     if (eventArea == EditorMouseEventArea.LINE_NUMBERS_AREA &&
         NewUI.isEnabled() && EditorUtil.isBreakPointsOnLineNumbers() &&
         getMouseSelectionState() != MOUSE_SELECTION_STATE_LINE_SELECTED &&
@@ -3234,7 +3289,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       getGutterComponentEx().putClientProperty("active.line.number", null); //clear hovered breakpoint
       myDragSelectionStarted = true;
     }
-
     boolean columnSelectionDragEvent = isColumnSelectionDragEvent(e);
     boolean toggleCaretEvent = isToggleCaretEvent(e);
     boolean addRectangularSelectionEvent = isAddRectangularSelectionEvent(e);
@@ -3245,15 +3299,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (myLastPressWasAtBlockInlay) {
       return; // ignoring drag originating over block inlay
     }
-
     Rectangle visibleArea = getScrollingModel().getVisibleArea();
-
     int x = e.getX();
-
     if (e.getSource() == myGutterComponent) {
       x = 0;
     }
-
     int dx = 0;
     if (x < visibleArea.x && visibleArea.x > 0) {
       dx = x - visibleArea.x;
@@ -3263,7 +3313,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         dx = x - visibleArea.x - visibleArea.width;
       }
     }
-
     int dy = 0;
     int y = e.getY();
     if (y < visibleArea.y && visibleArea.y > 0) {
@@ -3280,7 +3329,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       if (myLastPressedOnGutterIcon) {
         return;
       }
-
       SelectionModel selectionModel = getSelectionModel();
       Caret leadCaret = getLeadCaret();
       int oldSelectionStart = leadCaret.getLeadSelectionOffset();
@@ -3297,11 +3345,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       else {
         getCaretModel().moveToVisualPosition(newVisualCaret);
       }
-
       int newCaretOffset = getCaretModel().getOffset();
       newVisualCaret = getCaretModel().getVisualPosition();
       int caretShift = newCaretOffset - mySavedSelectionStart;
-
       if (myMousePressedEvent != null && getMouseEventArea(myMousePressedEvent) != EditorMouseEventArea.EDITING_AREA &&
           getMouseEventArea(myMousePressedEvent) != EditorMouseEventArea.LINE_NUMBERS_AREA) {
         selectionModel.setSelection(oldSelectionStart, newCaretOffset);
@@ -3321,7 +3367,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
             cancelAutoResetForMouseSelectionState();
             return;
           }
-
           if (!myKeepSelectionOnMousePress) {
             // There is a possible case that lead selection position should be adjusted in accordance with the mouse move direction.
             // E.g., consider a situation when a user selects the whole line by clicking at 'line numbers' area.
@@ -3339,7 +3384,8 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
                 oldVisLeadSelectionStart = selectionModel.getSelectionEndPosition();
               }
             }
-            else if (EditorUtil.isBlockLikeCaret(getCaretModel().getPrimaryCaret()) && Registry.is("editor.block.caret.selection.vim-like")) {
+            else if (EditorUtil.isBlockLikeCaret(getCaretModel().getPrimaryCaret()) &&
+                     EditorRegistry.current().isVimLikeBlockCaretSelection()) {
               // adjust selection range, so that it covers caret location
               if (mySelectionModel.hasSelection() && oldVisLeadSelectionStart.equals(mySelectionModel.getSelectionEndPosition())) {
                 oldVisLeadSelectionStart = prevSelectionVisualPosition(oldVisLeadSelectionStart);
@@ -3398,7 +3444,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    */
   @ApiStatus.Internal
   public static int dragSensitivity() {
-    return Registry.intValue("editor.drag.sensitivity", 5, 0, 25);
+    return EditorRegistry.current().dragSensitivity();
   }
 
   private static @NotNull Point convertPoint(@NotNull Component from, @NotNull Point point, @NotNull Component to) {
@@ -3468,13 +3514,17 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       }
       newSelectionStart = validateOffset(mySavedSelectionStart);
     }
-    if (newSelectionEnd < 0) newSelectionEnd = newCaretOffset;
+    if (newSelectionEnd < 0) {
+      newSelectionEnd = newCaretOffset;
+    }
     mySelectionModel.setSelection(newSelectionStart, newSelectionEnd);
     myCaretModel.moveToOffset(newSelectionEnd);
   }
 
   private int validateOffset(int offset) {
-    if (offset < 0) return 0;
+    if (offset < 0) {
+      return 0;
+    }
     return Math.min(offset, getElfDocument().getTextLength());
   }
 
@@ -3562,7 +3612,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @ApiStatus.Internal
   public void repaintCarets(@NotNull CaretCursor caretCursor) {
-    if (isDisposed()) return;
+    if (isDisposed()) {
+      return;
+    }
     myView.repaintCarets(caretCursor);
   }
 
@@ -3597,7 +3649,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   @Override
   public boolean isOneLineMode() {
-    return myState.isOneLineMode();
+    return getStateSnapshot().isOneLineMode();
   }
 
   @Override
@@ -3613,14 +3665,12 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private void isEmbeddedIntoDialogWrapperChanged(ObservableStateListener.PropertyChangeEvent event) {
     assertIsDispatchThread();
-
     Object newValue = event.getNewValue();
-    if (!(newValue instanceof Boolean)) {
+    if (!(newValue instanceof Boolean newVal)) {
       LOG.error("newValue is not Boolean. property name = " + event.getPropertyName() + ", newValue = " + newValue);
       return;
     }
-    boolean newValueBoolean = (boolean)newValue;
-
+    boolean newValueBoolean = newVal;
     myScrollPane.setFocusable(!newValueBoolean);
     myEditorComponent.setFocusCycleRoot(!newValueBoolean);
     myEditorComponent.setFocusable(newValueBoolean);
@@ -3633,18 +3683,16 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private void isOneLineModeChanged(ObservableStateListener.PropertyChangeEvent event) {
     Object newValue = event.getNewValue();
-    if (!(newValue instanceof Boolean)) {
+    if (!(newValue instanceof Boolean newVal)) {
       LOG.error("newValue is not Boolean. property name = " + event.getPropertyName() + ", newValue = " + newValue);
       return;
     }
-
-    mouseDragHandler.setNativeSelectionEnabled((boolean)newValue);
+    mouseDragHandler.setNativeSelectionEnabled(newVal);
     getScrollPane().setInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT, null);
     JBScrollPane pane = ObjectUtils.tryCast(getScrollPane(), JBScrollPane.class);
     JComponent component = pane == null ? null : pane.getStatusComponent();
     if (component != null) component.setVisible(!isOneLineMode());
     reinitSettings();
-
     Object oldValue = extractOldValueOrLog(event, false);
     myPropertyChangeSupport.firePropertyChange(PROP_ONE_LINE_MODE, oldValue, event.getNewValue());
   }
@@ -3681,7 +3729,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           myDx = -1 + dx / CYCLE_SIZE;
         }
       }
-
       if (dy > 0) {
         myYCycles = CYCLE_SIZE / dy + 1;
         myDy = 1 + dy / CYCLE_SIZE;
@@ -3692,35 +3739,31 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           myDy = -1 + dy / CYCLE_SIZE;
         }
       }
-
       if (myTimer != null) {
         return;
       }
-
-
-      myTimer = TimerUtil.createNamedTimer("Editor scroll timer", Registry.intValue("editor.scrolling.animation.interval.ms"), _ -> {
+      myTimer = TimerUtil.createNamedTimer("Editor scroll timer", EditorRegistry.current().scrollingAnimationIntervalMs(), _ -> {
         if (isDisposed()) {
           stop();
           return;
         }
         Runnable command = () -> {
           int oldSelectionStart = mySelectionModel.getLeadSelectionOffset();
-          VisualPosition caretPosition = myMultiSelectionInProgress ? myTargetMultiSelectionPosition
-                                                                    : getCaretModel().getVisualPosition();
+          VisualPosition caretPosition = myMultiSelectionInProgress
+                                         ? myTargetMultiSelectionPosition
+                                         : getCaretModel().getVisualPosition();
           int column = caretPosition.column;
           xPassedCycles++;
           if (xPassedCycles >= myXCycles) {
             xPassedCycles = 0;
             column += myDx;
           }
-
           int line = caretPosition.line;
           yPassedCycles++;
           if (yPassedCycles >= myYCycles) {
             yPassedCycles = 0;
             line += myDy;
           }
-
           line = Math.max(0, line);
           column = Math.max(0, column);
           VisualPosition pos = new VisualPosition(line, column);
@@ -3728,15 +3771,12 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
             getCaretModel().moveToVisualPosition(pos);
             getScrollingModel().scrollToCaret(ScrollType.RELATIVE);
           }
-
           int newCaretOffset = getCaretModel().getOffset();
           int caretShift = newCaretOffset - mySavedSelectionStart;
-
           if (getMouseSelectionState() != MOUSE_SELECTION_STATE_NONE) {
             setupSpecialSelectionOnMouseDrag(newCaretOffset, caretShift);
             return;
           }
-
           if (myMultiSelectionInProgress && myLastMousePressedLocation != null) {
             myTargetMultiSelectionPosition = pos;
             LogicalPosition newLogicalPosition = visualToLogicalPosition(pos);
@@ -3747,9 +3787,15 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
             mySelectionModel.setSelection(oldSelectionStart, getCaretModel().getOffset());
           }
         };
-        EditorThreading.runWritable(() ->
-          myCommandProcessor.executeCommand(myProject, command, EditorBundle.message("move.cursor.command.name"),
-                                            DocCommandGroupId.noneGroupId(getDocument()), UndoConfirmationPolicy.DEFAULT, getDocument())
+        EditorThreading.runWritable(
+          () -> myCommandProcessor.executeCommand(
+            myProject,
+            command,
+            EditorBundle.message("move.cursor.command.name"),
+            DocCommandGroupId.noneGroupId(getDocument()),
+            UndoConfirmationPolicy.DEFAULT,
+            getDocument()
+          )
         );
       });
       myTimer.start();
@@ -3783,6 +3829,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       addPropertyChangeListener("opaque", _ -> {
         revalidate();
         repaint();
+        updateContentInsets();
       });
     }
 
@@ -3790,6 +3837,12 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     public void setOpaque(boolean opaque) {
       myOpaque = opaque;
       super.setOpaque(opaque || shouldScrollBarBeOpaque());
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+      super.setVisible(visible);
+      updateContentInsets();
     }
 
     @Override
@@ -3813,7 +3866,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     @Override
     public void setUI(ScrollBarUI ui) {
-      if (myPersistentUI == null) myPersistentUI = ui;
+      if (myPersistentUI == null) {
+        myPersistentUI = ui;
+      }
       super.setUI(myPersistentUI);
     }
 
@@ -3911,25 +3966,48 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   /**
-   * Returns the instance of the character grid corresponding to this editor
+   * Returns the instance of the character grid corresponding to this editor.
    * <p>
-   *   A non-{@code null} value is only returned when the character grid mode is enabled,
-   *   see {@link EditorSettings#setCharacterGridWidthMultiplier(Float)}.
+   *   The value is non-{@code null} exactly when {@link #setCharacterGridSpec(CharacterGridSpec)} has a spec.
+   *   The read has no side effect, and it gives the same instance for as long as the grid mode stays on.
    * </p>
    * @return the current character grid instance or {@code null} if the editor is not in the grid mode
    */
   @ApiStatus.Internal
   public @Nullable CharacterGrid getCharacterGrid() {
-    if (getSettings().getCharacterGridWidthMultiplier() == null) {
+    return myCharacterGrid;
+  }
+
+  /**
+   * Returns the setup of the character grid mode, or {@code null} when the editor lays out its text without a grid.
+   */
+  @ApiStatus.Internal
+  public @Nullable CharacterGridSpec getCharacterGridSpec() {
+    return myCharacterGridSpec;
+  }
+
+  /**
+   * Turns the character grid mode on with {@code spec}, or off with {@code null}.
+   * <p>
+   *   A spec that differs from the current one reloads the line layouts and the soft wraps, in that order.
+   *   An equal spec changes nothing.
+   * </p>
+   */
+  @ApiStatus.Internal
+  @RequiresEdt
+  public void setCharacterGridSpec(@Nullable CharacterGridSpec spec) {
+    assertIsDispatchThread();
+    if (Objects.equals(spec, myCharacterGridSpec)) {
+      return;
+    }
+    myCharacterGridSpec = spec;
+    if (spec == null) {
       myCharacterGrid = null;
-      return null;
     }
-    else {
-      if (myCharacterGrid == null) {
-        myCharacterGrid = new CharacterGridImpl(this);
-      }
-      return myCharacterGrid;
+    else if (myCharacterGrid == null) {
+      myCharacterGrid = new CharacterGridImpl(this);
     }
+    reinitSettings(true, false, true);
   }
 
   /**
@@ -3951,7 +4029,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     else {
       myScheme = new EditorColorSchemeDelegate(this, scheme);
     }
-    reinitSettings();
+    reinitSettings(true, true, true);
   }
 
   @Override
@@ -3971,18 +4049,16 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private void verticalScrollBarOrientationChanged(ObservableStateListener.PropertyChangeEvent event) {
     assertIsDispatchThread();
-
     Object newValue = event.getNewValue();
-    if (!(newValue instanceof Integer)) {
+    if (!(newValue instanceof Integer newVal)) {
       LOG.error("newValue is not Integer. property name = " + event.getPropertyName() + ", newValue = " + newValue);
       return;
     }
-
     int currentHorOffset = myScrollingModel.getHorizontalScrollOffset();
-    myScrollPane.putClientProperty(JBScrollPane.Flip.class,
-                                   (int)newValue == VERTICAL_SCROLLBAR_LEFT
-                                   ? JBScrollPane.Flip.HORIZONTAL
-                                   : null);
+    myScrollPane.putClientProperty(
+      JBScrollPane.Flip.class,
+      newVal == VERTICAL_SCROLLBAR_LEFT ? JBScrollPane.Flip.HORIZONTAL : null
+    );
     myScrollingModel.scrollHorizontally(currentHorOffset);
   }
 
@@ -4001,11 +4077,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   @Override
   public int getVerticalScrollbarOrientation() {
     //noinspection MagicConstant
-    return myState.getVerticalScrollBarOrientation();
+    return getStateSnapshot().getVerticalScrollbarOrientation();
   }
 
   public boolean isMirrored() {
-    return myState.getVerticalScrollBarOrientation() != VERTICAL_SCROLLBAR_RIGHT;
+    return getStateSnapshot().isMirrored();
   }
 
   @NotNull
@@ -4030,7 +4106,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
    */
   @ApiStatus.Internal
   public void updateMouseWordSelectionStateToCaret() {
-    if (myMouseSelectionState != MOUSE_SELECTION_STATE_WORD_SELECTED) return;
+    if (myMouseSelectionState != MOUSE_SELECTION_STATE_WORD_SELECTED) {
+      return;
+    }
     Caret caret = getCaretModel().getCurrentCaret();
     mySavedSelectionStart = caret.getSelectionStart();
     mySavedSelectionEnd = caret.getSelectionEnd();
@@ -4038,19 +4116,21 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   private void setMouseSelectionState(@MouseSelectionState int mouseSelectionState) {
-    if (getMouseSelectionState() == mouseSelectionState) return;
-
+    if (getMouseSelectionState() == mouseSelectionState) {
+      return;
+    }
     myMouseSelectionState = mouseSelectionState;
     myMouseSelectionChangeTimestamp = System.currentTimeMillis();
-
     mouseSelectionStateAlarm.cancel();
     if (myMouseSelectionState != MOUSE_SELECTION_STATE_NONE) {
       if (mouseSelectionStateResetRunnable == null) {
         mouseSelectionStateResetRunnable = () -> EditorThreading.runWritable(() -> resetMouseSelectionState(null, null));
       }
-      mouseSelectionStateAlarm.request(Registry.intValue("editor.mouseSelectionStateResetTimeout"),
-                                       ModalityState.stateForComponent(myEditorComponent),
-                                       mouseSelectionStateResetRunnable);
+      mouseSelectionStateAlarm.request(
+        EditorRegistry.current().mouseSelectionResetTimeoutMs(),
+        ModalityState.stateForComponent(myEditorComponent),
+        mouseSelectionStateResetRunnable
+      );
     }
   }
 
@@ -4109,7 +4189,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     }
     long latencyMs = System.currentTimeMillis() - myLastTypedActionTimestamp;
     myLastTypedActionTimestamp = -1;
-
     LatencyListener latencyPublisher = myLatencyPublisher;
     if (latencyPublisher == null) {
       latencyPublisher = ApplicationManager.getApplication().getMessageBus().syncPublisher(LatencyListener.TOPIC);
@@ -4194,7 +4273,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (predicate == null) {
       return null;
     }
-
     putUserData(key, null);
     HighlighterFilter oldFilter = myHighlightingFilter.removePredicate(predicate);
     updateRangeMarkers(oldFilter);
@@ -4208,24 +4286,22 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       // nothing changed
       return;
     }
-
     TextEditor textEditor = null;
+    for (MarkupModelEx markupModel : List.of(myDocumentFilteringMarkupModel.getDelegate(), myMarkupModel)) {
+      for (RangeHighlighter highlighter : markupModel.getAllHighlighters()) {
+        if (!highlighter.isValid()) continue;
 
-    for (RangeHighlighter highlighter : myEditorFilteringMarkupModel.getDelegate().getAllHighlighters()) {
-      boolean oldAvailable = oldFilter.shouldRender(highlighter);
-      boolean newAvailable = myHighlightingFilter.shouldRender(highlighter);
-      if (highlighter.isValid() && oldAvailable != newAvailable) {
-        TextAttributes attributes = highlighter.getTextAttributes(getColorsScheme());
-        myMarkupModelListener.attributesChanged((RangeHighlighterEx)highlighter, true,
-                                                EditorUtil.attributesImpactFontStyle(attributes),
-                                                EditorUtil.attributesImpactForegroundColor(attributes));
+        boolean oldAvailable = oldFilter.shouldRender(highlighter);
+        boolean newAvailable = myHighlightingFilter.shouldRender(highlighter);
+        if (oldAvailable == newAvailable) continue;
+
+        myMarkupRepainter.renderingChanged((RangeHighlighterEx)highlighter);
         errorStripeMarkerChanged((RangeHighlighterEx)highlighter);
         HighlightInfo fileLevelInfo = HighlightInfo.fromRangeHighlighter(highlighter);
         if (fileLevelInfo != null && fileLevelInfo.isFileLevelAnnotation()) {
           if (textEditor == null) {
             textEditor = TextEditorProvider.getInstance().getTextEditor(this);
           }
-
           JComponent component = fileLevelInfo.getFileLevelComponent(textEditor);
           if (component != null) {
             component.setVisible(newAvailable);
@@ -4244,12 +4320,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     return inlay != null && (inlay.getPlacement() == Inlay.Placement.ABOVE_LINE || inlay.getPlacement() == Inlay.Placement.BELOW_LINE);
   }
 
-  private static final class EditorInputMethodListener implements InputMethodListener {
-
-    private final MyInputMethodHandler myHandler;
-
-    private EditorInputMethodListener(@NotNull MyInputMethodHandler handler) {
-      myHandler = handler;
+  private record EditorInputMethodListener(MyInputMethodHandler myHandler) implements InputMethodListener {
+    EditorInputMethodListener(@NotNull MyInputMethodHandler myHandler) {
+      this.myHandler = myHandler;
     }
 
     @Override
@@ -4278,13 +4351,17 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     private Inlay<?> inlayRight;
 
     private @Nullable ProperTextRange getRange() {
-      if (composedRangeMarker == null) return null;
+      if (composedRangeMarker == null) {
+        return null;
+      }
       return new ProperTextRange(composedRangeMarker.getStartOffset(), composedRangeMarker.getEndOffset());
     }
 
     @Override
     public @NotNull Rectangle getTextLocation(TextHitInfo offset) {
-      if (isDisposed()) return new Rectangle();
+      if (isDisposed()) {
+        return new Rectangle();
+      }
       Point caret = logicalPositionToXY(getCaretModel().getPrimaryCaret().getLogicalPosition());
       Rectangle r = new Rectangle(caret, new Dimension(1, getLineHeight()));
       Point p = getLocationOnScreen(getContentComponent());
@@ -4321,7 +4398,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           parent = parent.getParent();
         }
         String message = type.getName() + " is not showing";
-        if (parent != null) message += " on visible  " + parent.getClass().getName();
+        if (parent != null) {
+          message += " on visible  " + parent.getClass().getName();
+        }
         LOG.debug(message);
       }
       return location;
@@ -4335,9 +4414,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         composedStartIndex = composedRangeMarker.getStartOffset();
         composedEndIndex = composedRangeMarker.getEndOffset();
       }
-
       int caretIndex = getCaretModel().getOffset();
-
       if (caretIndex < composedStartIndex) {
         return caretIndex;
       }
@@ -4352,21 +4429,21 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         CharSequence chars = getDocument().getImmutableCharSequence();
         return chars.subSequence(startIdx, endIdx).toString();
       }
-
       return "";
     }
 
     @Override
-    public @NotNull AttributedCharacterIterator getCommittedText(int beginIndex,
-                                                                 int endIndex,
-                                                                 AttributedCharacterIterator.Attribute[] attributes) {
+    public @NotNull AttributedCharacterIterator getCommittedText(
+      int beginIndex,
+      int endIndex,
+      AttributedCharacterIterator.Attribute[] attributes
+    ) {
       int composedStartIndex = 0;
       int composedEndIndex = 0;
       if (composedRangeMarker != null) {
         composedStartIndex = composedRangeMarker.getStartOffset();
         composedEndIndex = composedRangeMarker.getEndOffset();
       }
-
       String committed;
       if (beginIndex < composedStartIndex) {
         if (endIndex <= composedStartIndex) {
@@ -4380,7 +4457,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       else {
         committed = getText(beginIndex + composedEndIndex - composedStartIndex, endIndex);
       }
-
       return new AttributedString(committed).getIterator();
     }
 
@@ -4409,45 +4485,50 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     private static @NotNull String createComposedString(int composedIndex, @NotNull AttributedCharacterIterator text) {
       StringBuilder strBuf = new StringBuilder();
-
       // create attributed string with no attributes
       for (char c = text.setIndex(composedIndex); c != CharacterIterator.DONE; c = text.next()) {
         strBuf.append(c);
       }
-
       return strBuf.toString();
     }
 
     private void setInputMethodCaretPosition(@NotNull InputMethodEvent e) {
       if (composedRangeMarker != null) {
         int dot = composedRangeMarker.getStartOffset();
-
         TextHitInfo caretPos = e.getCaret();
         if (caretPos != null) {
           dot += caretPos.getInsertionIndex();
         }
-
         getCaretModel().moveToOffset(dot);
         getScrollingModel().scrollToCaret(ScrollType.RELATIVE);
       }
     }
 
     private void runUndoTransparent(@NotNull Runnable runnable) {
-      CommandProcessor.getInstance().runUndoTransparentAction(
-        () -> CommandProcessor.getInstance().executeCommand(myProject, () -> ApplicationManager.getApplication().runWriteAction(runnable),
-                                                            "", getDocument(), UndoConfirmationPolicy.DEFAULT, getDocument()));
+      Runnable action = () -> CommandProcessor.getInstance().executeCommand(
+        myProject,
+        () -> ApplicationManager.getApplication().runWriteAction(runnable),
+        "",
+        getDocument(),
+        UndoConfirmationPolicy.DEFAULT,
+        getDocument()
+      );
+      CommandProcessor.getInstance().runUndoTransparentAction(action);
     }
 
     private static boolean hasRelevantCommittedText(@NotNull InputMethodEvent e) {
-      if (e.getCommittedCharacterCount() <= 0) return false;
+      if (e.getCommittedCharacterCount() <= 0) {
+        return false;
+      }
       AttributedCharacterIterator text = e.getText();
       return text == null || text.first() != 0xA5 /* Yen character */;
     }
 
     private void replaceInputMethodText(@NotNull InputMethodEvent e) {
+      EditorRegistry registry = EditorRegistry.current();
       if (myNeedToSelectPreviousChar && SystemInfo.isMac &&
-          (Registry.is("ide.mac.pressAndHold.brute.workaround") || Registry.is("ide.mac.pressAndHold.workaround") &&
-                                                                   (hasRelevantCommittedText(e) || e.getCaret() == null))) {
+          (registry.isMacPressAndHoldBruteWorkaroundEnabled() ||
+           registry.isMacPressAndHoldWorkaroundEnabled() && (hasRelevantCommittedText(e) || e.getCaret() == null))) {
         // This is required to support input of accented characters using press-and-hold method (http://support.apple.com/kb/PH11264).
         // JDK currently properly supports this functionality only for TextComponent/JTextComponent descendants.
         // For our editor component, we need this workaround.
@@ -4460,17 +4541,13 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           }
         });
       }
-
       boolean isCaretMoved = false;
       int caretPositionToRestore = 0;
       int composedStartIndex = -1;
-
       int commitCount = e.getCommittedCharacterCount();
       AttributedCharacterIterator text = e.getText();
-
       // old composed text deletion
       Document doc = getDocument();
-
       if (inlayLeft != null || inlayRight != null) {
         composedStartIndex = inlayLeft != null ? inlayLeft.getOffset() : inlayRight.getOffset();
         if (inlayLeft != null) {
@@ -4510,10 +4587,8 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           getCaretModel().moveToOffset(composedStartIndex);
         }
       }
-
       if (text != null) {
         text.first();
-
         // committed text insertion
         if (commitCount > 0) {
           for (char c = text.current(); c != CharacterIterator.DONE && commitCount > 0; c = text.next(), commitCount--) {
@@ -4522,36 +4597,39 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
             }
           }
         }
-
         // new composed text insertion
-        if (!isViewer() && doc.isWritable()) {
+        boolean viewerWithTypedHandler = isViewer() && getUserData(VIEWER_WITH_TYPED_HANDLER) == Boolean.TRUE;
+        if ((!isViewer() || viewerWithTypedHandler) && doc.isWritable()) {
           int composedTextIndex = text.getIndex();
           if (composedTextIndex < text.getEndIndex()) {
             String composedString = createComposedString(composedTextIndex, text);
-            if (Registry.is("editor.input.method.inlay")) {
-              runUndoTransparent(() -> EditorModificationUtil.deleteSelectedTextForAllCarets(EditorImpl.this));
-
+            if (viewerWithTypedHandler || EditorRegistry.current().isInputMethodInlayEnabled()) {
+              if (!viewerWithTypedHandler) {
+                runUndoTransparent(() -> EditorModificationUtil.deleteSelectedTextForAllCarets(EditorImpl.this));
+              }
               var offset = getCaretModel().getCurrentCaret().getOffset();
               var caret = e.getCaret();
               var leftLength = caret != null ? caret.getInsertionIndex() : 0;
               if (leftLength > 0) {
-                inlayLeft = getInlayModel().addInlineElement(offset, false, -IME_INLAY_PRIORITY,
-                                                             new InputMethodInlayRenderer(composedString.substring(0, leftLength)));
+                InputMethodInlayRenderer inlayRenderer = new InputMethodInlayRenderer(composedString.substring(0, leftLength));
+                inlayLeft = getInlayModel().addInlineElement(offset, false, -IME_INLAY_PRIORITY, inlayRenderer);
               }
               if (leftLength < composedString.length()) {
-                inlayRight = getInlayModel().addInlineElement(offset, true, IME_INLAY_PRIORITY,
-                                                              new InputMethodInlayRenderer(composedString.substring(leftLength)));
+                InputMethodInlayRenderer inlayRenderer = new InputMethodInlayRenderer(composedString.substring(leftLength));
+                inlayRight = getInlayModel().addInlineElement(offset, true, IME_INLAY_PRIORITY, inlayRenderer);
               }
             }
             else {
               runUndoTransparent(() -> EditorModificationUtilEx.insertStringAtCaret(EditorImpl.this, composedString, false, false));
-              composedRangeMarker =
-                getElfDocument().createRangeMarker(getCaretModel().getOffset(), getCaretModel().getOffset() + composedString.length(), true);
+              composedRangeMarker = getElfDocument().createRangeMarker(
+                getCaretModel().getOffset(),
+                getCaretModel().getOffset() + composedString.length(),
+                true
+              );
             }
           }
         }
       }
-
       if (isCaretMoved) {
         getCaretModel().moveToOffset(caretPositionToRestore);
       }
@@ -4576,10 +4654,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       }
       boolean isLineNumbersAreaClicked = myMousePressArea == EditorMouseEventArea.LINE_NUMBERS_AREA;
       myMousePressArea = null;
-      if (MOUSE_PRESS_LOG.isTraceEnabled()) {
-        MOUSE_PRESS_LOG.trace("[press #" + myMousePressSeq + "] CLEAR by mouseReleased, prev=" + myLastMousePressedLocation +
-                              " source=" + e.getSource().getClass().getSimpleName());
-      }
       myLastMousePressedLocation = null;
       Runnable processMouseReleased = () -> {
         runMouseReleasedCommand(e);
@@ -4612,10 +4686,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       if (EVENT_LOG.isDebugEnabled()) {
         EVENT_LOG.debug(e.toString());
       }
-      if (MOUSE_PRESS_LOG.isTraceEnabled() && myLastMousePressedLocation != null) {
-        MOUSE_PRESS_LOG.trace("[press #" + myMousePressSeq + "] mouseExited while pressed, pressedLoc=" + myLastMousePressedLocation +
-                              " source=" + e.getSource().getClass().getSimpleName());
-      }
       runMouseExitedCommand(e);
       myGutterComponent.mouseExited(e);
     }
@@ -4624,16 +4694,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       EditorMouseEvent event = createEditorMouseEvent(e);
       myLastPressWasAtBlockInlay = false;
       myLastMousePressedLocation = event.getLogicalPosition();
-      myMousePressSeq++;
-      myMousePressTimestampNanos = System.nanoTime();
-      if (MOUSE_PRESS_LOG.isTraceEnabled()) {
-        LogicalPosition pressed = myLastMousePressedLocation;
-        MOUSE_PRESS_LOG.trace("[press #" + myMousePressSeq + "] SET myLastMousePressedLocation=" + pressed +
-                              " virtualSpace=" + EditorCoreUtil.inVirtualSpace(EditorImpl.this, pressed) +
-                              " caret=" + myCaretModel.getLogicalPosition() +
-                              " button=" + e.getButton() + " clickCount=" + e.getClickCount() +
-                              " source=" + e.getSource().getClass().getSimpleName());
-      }
       myLastMousePressedPoint = convertPoint(e.getComponent(), e.getPoint(), myEditorComponent);
       myLastPressedOnGutter = e.getSource() == myGutterComponent;
       var lastPressedPointOnGutter = convertPoint(myEditorComponent, myLastMousePressedPoint, myGutterComponent);
@@ -4646,48 +4706,50 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       setMouseIsInDrag(false);
       myForcePushHappened = false;
       clearDnDContext();
-
       myMousePressedEvent = e;
-
       myExpectedCaretOffset = event.getOffset();
       try {
         for (EditorMouseListener mouseListener : myMouseListeners) {
           mouseListener.mousePressed(event);
-          if (isReleased) return;
+          if (isReleased) {
+            return;
+          }
         }
       }
       finally {
         myExpectedCaretOffset = -1;
       }
-
       if (composedTextExists()) {
         InputContext inputContext = myEditorComponent.getInputContext();
         if (inputContext != null) {
           inputContext.endComposition();
         }
       }
-
       if (event.getArea() == EditorMouseEventArea.LINE_MARKERS_AREA ||
           event.getArea() == EditorMouseEventArea.FOLDING_OUTLINE_AREA && !isInsideGutterWhitespaceArea(e)) {
         myDragOnGutterSelectionStartLine = EditorUtil.yPositionToLogicalLine(EditorImpl.this, e);
       }
-
-      if (event.isConsumed()) return;
-
+      if (event.isConsumed()) {
+        return;
+      }
       if (myCommandProcessor != null) {
         Runnable runnable = () -> {
           if (processMousePressed(e) && myProject != null && !myProject.isDefault()) {
             IdeDocumentHistory.getInstance(myProject).includeCurrentCommandAsNavigation();
           }
         };
-        myCommandProcessor
-          .executeCommand(myProject, runnable, "", DocCommandGroupId.noneGroupId(getDocument()), UndoConfirmationPolicy.DEFAULT,
-                          getDocument());
+        myCommandProcessor.executeCommand(
+          myProject,
+          runnable,
+          "",
+          DocCommandGroupId.noneGroupId(getDocument()),
+          UndoConfirmationPolicy.DEFAULT,
+          getDocument()
+        );
       }
       else {
         processMousePressed(e);
       }
-
       invokePopupIfNeeded(event);
     }
 
@@ -4706,11 +4768,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       myMultiSelectionInProgress = false;
       myDragOnGutterSelectionStartLine = -1;
       myScrollingTimer.stop();
-
       if (e.isConsumed()) {
         return;
       }
-
       EditorMouseEvent event = createEditorMouseEvent(e);
       for (EditorMouseListener listener : myMouseListeners) {
         listener.mouseReleased(event);
@@ -4718,17 +4778,19 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           return;
         }
       }
-
       invokePopupIfNeeded(event);
       if (event.isConsumed()) {
         return;
       }
-
       if (myCommandProcessor != null) {
-        Runnable runnable = () -> processMouseReleased(e);
-        myCommandProcessor
-          .executeCommand(myProject, runnable, "", DocCommandGroupId.noneGroupId(getDocument()), UndoConfirmationPolicy.DEFAULT,
-                          getDocument());
+        myCommandProcessor.executeCommand(
+          myProject,
+          () -> processMouseReleased(e),
+          "",
+          DocCommandGroupId.noneGroupId(getDocument()),
+          UndoConfirmationPolicy.DEFAULT,
+          getDocument()
+        );
       }
       else {
         processMouseReleased(e);
@@ -4739,7 +4801,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       EditorMouseEvent event = new EditorMouseEvent(EditorImpl.this, e, getMouseEventArea(e));
       for (EditorMouseListener listener : myMouseListeners) {
         listener.mouseEntered(event);
-        if (isReleased) return;
+        if (isReleased) {
+          return;
+        }
         if (event.isConsumed()) {
           e.consume();
           return;
@@ -4751,7 +4815,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       EditorMouseEvent event = new EditorMouseEvent(EditorImpl.this, e, getMouseEventArea(e));
       for (EditorMouseListener listener : myMouseListeners) {
         listener.mouseExited(event);
-        if (isReleased) return;
+        if (isReleased) {
+          return;
+        }
         if (event.isConsumed()) {
           e.consume();
           return;
@@ -4761,17 +4827,17 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
     private boolean processMousePressed(@NotNull MouseEvent e) {
       if (myMouseSelectionState != MOUSE_SELECTION_STATE_NONE &&
-          System.currentTimeMillis() - myMouseSelectionChangeTimestamp > Registry.intValue(
-            "editor.mouseSelectionStateResetTimeout")) {
+          System.currentTimeMillis() - myMouseSelectionChangeTimestamp > EditorRegistry.current().mouseSelectionResetTimeoutMs()) {
         resetMouseSelectionState(e, null);
       }
-
       int x = e.getX();
       int y = e.getY();
-
-      if (x < 0) x = 0;
-      if (y < 0) y = 0;
-
+      if (x < 0) {
+        x = 0;
+      }
+      if (y < 0) {
+        y = 0;
+      }
       EditorMouseEventArea eventArea = getMouseEventArea(e);
       myMousePressArea = eventArea;
       if (eventArea == EditorMouseEventArea.FOLDING_OUTLINE_AREA && e.getButton() == MouseEvent.BUTTON1) {
@@ -4779,12 +4845,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         if (range != null) {
           boolean expansion = !range.isExpanded();
           UIEventLogger.EditorFoldingIconClicked.log(expansion, e.isAltDown());
-
           int scrollShift = expansion ? 0 : visualLineToY(yToVisualLine(y)) - getScrollingModel().getVerticalScrollOffset();
           getFoldingModel().runBatchFoldingOperation(() -> {
             range.setExpanded(expansion);
             if (e.isAltDown()) {
-              for (FoldRegion region : myFoldingModel.getRegionsOverlappingWith(range.getStartOffset(), range.getStartOffset())) {
+              for (FoldRegion region : myFoldingModel.getRegionsOverlappingWith(range.getStartOffset(), range.getEndOffset())) {
                 if (range.getTextRange().contains(region)) {
                   region.setExpanded(expansion);
                 }
@@ -4801,32 +4866,27 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           return false;
         }
       }
-
       if (e.getSource() == myGutterComponent) {
         if (!tweakSelectionIfNecessary(e)) {
           myGutterComponent.mousePressed(e);
         }
-        if (e.isConsumed()) return false;
+        if (e.isConsumed()) {
+          return false;
+        }
         x = 0;
       }
-
       Caret selectionCaret = null;
       int oldSelectionStart = mySelectionModel.getLeadSelectionOffset();
-
       int oldStart = mySelectionModel.getSelectionStart();
       int oldEnd = mySelectionModel.getSelectionEnd();
-
       LogicalPosition oldBlockStart = null;
-
       if (isColumnMode()) {
         @NotNull List<CaretState> caretsAndSelections = getCaretModel().getCaretsAndSelections();
-
         CaretState originalCaret = caretsAndSelections.getFirst();
         oldBlockStart = Objects.equals(originalCaret.getCaretPosition(), originalCaret.getSelectionEnd())
                         ? originalCaret.getSelectionStart()
                         : originalCaret.getSelectionEnd();
       }
-
       boolean toggleCaret = e.getSource() != myGutterComponent && isToggleCaretEvent(e);
       boolean lastPressCreatedCaret = myLastPressCreatedCaret;
       if (e.getClickCount() == 1) {
@@ -4894,16 +4954,13 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           }
         }
       }
-
-      if (e.isPopupTrigger()) return false;
-
+      if (e.isPopupTrigger()) {
+        return false;
+      }
       requestFocus();
-
       int caretOffset = getCaretModel().getOffset();
-
       int newStart = mySelectionModel.getSelectionStart();
       int newEnd = mySelectionModel.getSelectionEnd();
-
       Point p = new Point(x, y);
       myMouseSelectedRegion = myFoldingModel.getFoldingPlaceholderAt(p);
       myKeepSelectionOnMousePress = selectionCaret != null ||
@@ -4914,7 +4971,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
                                     (SwingUtilities.isLeftMouseButton(e) && mySettings.isDndEnabled() ||
                                      SwingUtilities.isRightMouseButton(e));
       myFocusKeepSelectionOnMousePress = myKeepSelectionOnMousePress;
-
       boolean isNavigation = oldStart == oldEnd && newStart == newEnd && oldStart != newStart;
       if (eventArea == EditorMouseEventArea.LINE_NUMBERS_AREA && e.getClickCount() == 1) {
         if (clickOnBreakpointOverLineNumbers) {
@@ -4928,7 +4984,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         }
         return isNavigation;
       }
-
       if (moveCaret) {
         if (e.isShiftDown() && !e.isControlDown() && !e.isAltDown() && !e.isMetaDown()) {
           if (oldBlockStart != null) {
@@ -4954,7 +5009,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           }
         }
         else {
-          if (!myKeepSelectionOnMousePress && getSelectionModel().hasSelection() && !isCreateRectangularSelectionEvent(e) &&
+          if (!myKeepSelectionOnMousePress &&
+              getSelectionModel().hasSelection() &&
+              !isCreateRectangularSelectionEvent(e) &&
               e.getClickCount() == 1) {
             if (!toggleCaret) {
               setMouseSelectionState(MOUSE_SELECTION_STATE_NONE);
@@ -4970,7 +5027,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
                 case 2:
                   selectWordAtCaret(mySettings.isMouseClickSelectionHonorsCamelWords() && mySettings.isCamelWords());
                   break;
-
                 case 3:
                   if (eventArea == EditorMouseEventArea.EDITING_AREA &&
                       HONOR_CAMEL_HUMPS_ON_TRIPLE_CLICK && mySettings.isCamelWords()) {
@@ -4991,7 +5047,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           }
         }
       }
-
       return isNavigation;
     }
 
@@ -5043,29 +5098,33 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private static boolean isMouseActionEvent(@NotNull MouseEvent e, @NotNull String actionId) {
     KeymapManager keymapManager = KeymapManager.getInstance();
-    if (keymapManager == null) return false;
+    if (keymapManager == null) {
+      return false;
+    }
     Keymap keymap = keymapManager.getActiveKeymap();
     MouseShortcut mouseShortcut = KeymapUtil.createMouseShortcut(e);
     List<String> mappedActions = keymap.getActionIds(mouseShortcut);
     if (!mappedActions.contains(actionId)) {
       return false;
     }
-
     if (mappedActions.size() < 2 || e.getID() == MouseEvent.MOUSE_DRAGGED /* 'normal' actions are not invoked on mouse drag */) {
       return true;
     }
-
     // todo do not update actions manually on EDT
     ActionManager actionManager = ActionManager.getInstance();
     for (String mappedActionId : mappedActions) {
-      if (actionId.equals(mappedActionId)) continue;
+      if (actionId.equals(mappedActionId)) {
+        continue;
+      }
       AnAction action = actionManager.getAction(mappedActionId);
       DataContext dataContext = DataManager.getInstance().getDataContext(e.getComponent());
       // todo IJPL-255575 replace the deprecated factory with AnActionEvent.createEvent
       //noinspection removal
       AnActionEvent actionEvent = AnActionEvent.createFromAnAction(action, e, ActionPlaces.MAIN_MENU, dataContext);
       ActionUtil.updateAction(action, actionEvent);
-      if (actionEvent.getPresentation().isEnabled()) return false;
+      if (actionEvent.getPresentation().isEnabled()) {
+        return false;
+      }
     }
     return true;
   }
@@ -5122,15 +5181,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     if (!tweakSelectionEvent(e)) {
       return false;
     }
-
     int startSelectionOffset = getSelectionModel().getSelectionStart();
     int startVisLine = offsetToVisualLine(startSelectionOffset);
-
     int endSelectionOffset = getSelectionModel().getSelectionEnd();
     int endVisLine = offsetToVisualLine(endSelectionOffset - 1);
-
     int clickVisLine = yToVisualLine(e.getPoint().y);
-
     if (clickVisLine < startVisLine) {
       // Expand selection in the backward direction.
       int startOffset = visualPositionToOffset(new VisualPosition(clickVisLine, 0));
@@ -5172,7 +5227,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   boolean useEditorAntialiasing() {
-    return myState.isUseAntialiasing();
+    return getStateSnapshot().useEditorAntialiasing();
   }
 
   public void setUseEditorAntialiasing(boolean value) {
@@ -5193,7 +5248,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     VisualPosition visualPosition = location.getVisualPosition();
     LogicalPosition logicalPosition = location.getLogicalPosition();
     int offset = location.getOffset();
-    int relX = point.x - myEditorComponent.getInsets().left;
+    int relX = point.x - getContentInsets().left;
     Inlay<?> inlayCandidate = inEditingArea ? myInlayModel.getElementAt(location, true) : null;
     Inlay<?> inlay = inlayCandidate == null ||
                      (inlayCandidate.getPlacement() == Inlay.Placement.BELOW_LINE ||
@@ -5227,7 +5282,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       EditorMouseEvent event = createEditorMouseEvent(e);
       for (EditorMouseMotionListener listener : myMouseMotionListeners) {
         listener.mouseDragged(event);
-        if (isReleased) return;
+        if (isReleased) {
+          return;
+        }
       }
       ((TransactionGuardImpl)TransactionGuard.getInstance()).performUserActivity(() -> runMouseDraggedCommand(e));
       if (event.getArea() == EditorMouseEventArea.LINE_MARKERS_AREA) {
@@ -5242,12 +5299,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         EVENT_LOG.debug(e.toString());
       }
       EditorMouseEvent event = createEditorMouseEvent(e);
-
       if (getMouseSelectionState() != MOUSE_SELECTION_STATE_NONE) {
         if (myMousePressedEvent != null && myMousePressedEvent.getComponent() == e.getComponent()) {
           Point lastPoint = myMousePressedEvent.getPoint();
           Point point = e.getPoint();
-          int deadZone = Registry.intValue("editor.mouseSelectionStateResetDeadZone");
+          int deadZone = EditorRegistry.current().mouseSelectionResetDeadZone();
           if (Math.abs(lastPoint.x - point.x) >= deadZone || Math.abs(lastPoint.y - point.y) >= deadZone) {
             resetMouseSelectionState(e, event);
           }
@@ -5259,24 +5315,22 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       else {
         validateMousePointer(e, event);
       }
-
       myMouseMovedEvent = e;
-
       if (e.getSource() == myGutterComponent) {
         myGutterComponent.mouseMoved(e);
       }
-
       for (EditorMouseMotionListener listener : myMouseMotionListeners) {
         listener.mouseMoved(event);
-        if (isReleased) return;
+        if (isReleased) {
+          return;
+        }
       }
     }
   }
 
   static boolean handleDrop(@NotNull EditorImpl editor, @NotNull Transferable t, int dropAction) {
     EditorDropHandler dropHandler = editor.getDropHandler();
-
-    if (Registry.is("debugger.click.disable.breakpoints")) {
+    if (EditorRegistry.current().isDebuggerClickDisablingBreakpoints()) {
       try {
         if (t.isDataFlavorSupported(GutterDraggableObject.flavor)) {
           Object attachedObject = t.getTransferData(GutterDraggableObject.flavor);
@@ -5308,26 +5362,21 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         LOG.warn(e);
       }
     }
-
     if (dropHandler != null && dropHandler.canHandleDrop(t.getTransferDataFlavors())) {
       dropHandler.handleDrop(t, editor.getProject(), null, dropAction);
       return true;
     }
-
     int caretOffset = editor.getCaretModel().getOffset();
     if (editor.myDraggedRange != null
         && editor.myDraggedRange.getTextRange().contains(caretOffset)) {
       return false;
     }
-
     if (editor.myDraggedRange != null) {
       editor.getCaretModel().moveToOffset(editor.mySavedCaretOffsetForDNDUndoHack);
     }
-
     CommandProcessor.getInstance().executeCommand(editor.myProject, () -> {
       try {
         editor.getSelectionModel().removeSelection();
-
         int offset;
         if (editor.myDraggedRange != null) {
           editor.getCaretModel().moveToOffset(caretOffset);
@@ -5339,9 +5388,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         if (editor.getDocument().getRangeGuard(offset, offset) != null) {
           return;
         }
-
         editor.putUserData(LAST_PASTED_REGION, null);
-
         AnAction pasteAction = ActionManager.getInstance().getAction(IdeActions.ACTION_EDITOR_PASTE);
         if (pasteAction instanceof EditorAction action) {
           EditorTextInsertHandler handler = action.getHandlerOfType(EditorTextInsertHandler.class);
@@ -5357,13 +5404,11 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         else {
           LOG.error("Couldn't find paste action: " + pasteAction);
         }
-
         TextRange range = editor.getUserData(LAST_PASTED_REGION);
         if (range != null) {
           editor.getCaretModel().moveToOffset(range.getStartOffset());
           editor.getSelectionModel().setSelection(range.getStartOffset(), range.getEndOffset());
         }
-
         if (DnDManager.getInstance() instanceof DnDManagerImpl manager) {
           manager.setLastDropHandler(editor.getContentComponent());
         }
@@ -5403,11 +5448,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     }
   }
 
-  private static final class EditorHighlighterElfCandidate implements PrioritizedDocumentListener {
-    private final EditorHighlighter myHighlighter;
-
-    private EditorHighlighterElfCandidate(@NotNull EditorHighlighter highlighter) {
-      myHighlighter = highlighter;
+  private record EditorHighlighterElfCandidate(EditorHighlighter myHighlighter) implements PrioritizedDocumentListener {
+    private EditorHighlighterElfCandidate(@NotNull EditorHighlighter myHighlighter) {
+      this.myHighlighter = myHighlighter;
     }
 
     @Override
@@ -5456,8 +5499,19 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     return myState;
   }
 
-  private static @Nullable Object extractOldValueOrLog(@NotNull ObservableStateListener.PropertyChangeEvent event,
-                                                       @SuppressWarnings("SameParameterValue") @Nullable Object fallbackValue) {
+  /**
+   * The current values of {@link #getState()}. A read takes no lock.
+   * Inside a batch of the state, the snapshot does not show the changes of the batch yet.
+   */
+  @ApiStatus.Internal
+  public @NotNull EditorStateSnapshot getStateSnapshot() {
+    return myState.getSnapshot();
+  }
+
+  private static @Nullable Object extractOldValueOrLog(
+    @NotNull ObservableStateListener.PropertyChangeEvent event,
+    @SuppressWarnings("SameParameterValue") @Nullable Object fallbackValue
+  ) {
     Ref<@Nullable Object> oldValueRef = event.getOldValueRef();
     if (oldValueRef == null) {
       LOG.error("oldValueRef is expected not-null for the property: property name = " + event.getPropertyName());
@@ -5473,14 +5527,19 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   }
 
   private void invokePopupIfNeeded(@NotNull EditorMouseEvent event) {
-    if (myPopupHandlers.isEmpty()) return;
-
+    if (myPopupHandlers.isEmpty()) {
+      return;
+    }
     if (event.getArea() == EditorMouseEventArea.EDITING_AREA && event.getMouseEvent().isPopupTrigger() && !event.isConsumed()) {
       if (ContainerUtil.all(myPopupHandlers, o -> o instanceof ContextMenuPopupHandler)) {
         ActionGroup group = getPopupActionGroup(event);
-        if (group == null) return;
+        if (group == null) {
+          return;
+        }
         if (group instanceof DefaultActionGroup o && o.getChildrenCount() == 0 &&
-            group.getClass() == DefaultActionGroup.class) return;
+            group.getClass() == DefaultActionGroup.class) {
+          return;
+        }
         new ContextMenuPopupHandler.Simple(group).handlePopup(event);
       }
       else {
@@ -5493,7 +5552,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
           LOG.error(message);
         }
         for (int i = myPopupHandlers.size() - 1; i >= 0; i--) {
-          if (myPopupHandlers.get(i).handlePopup(event)) break;
+          if (myPopupHandlers.get(i).handlePopup(event)) {
+            break;
+          }
         }
       }
     }
@@ -5506,7 +5567,6 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       if (eventFile != null && !eventFile.equals(file)) {
         return;
       }
-      int oldTabSize = EditorUtil.getTabSize(this);
       final var eventSettings = event.getSettings();
       final var cachedSettings = this.getUserData(CODE_STYLE_SETTINGS);
       if (cachedSettings != null && eventSettings == null) {
@@ -5521,14 +5581,9 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         this.putUserData(CODE_STYLE_SETTINGS, eventSettings);
       }
       mySettings.reinitSettings();
-      int newTabSize = EditorUtil.getTabSize(this);
-      if (oldTabSize != newTabSize) {
-        reinitSettings(false, true);
-      }
-      else {
-        // cover the case of right margin update
-        myEditorComponent.repaint();
-      }
+      // A new tab size refreshes the editor through the settings state, when the state gets the value.
+      // The repaint covers the values that need no relayout, such as the right margin.
+      myEditorComponent.repaint();
     }
   }
 
@@ -5538,11 +5593,36 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
     }
   }
 
+  /**
+   * Says that the editor rounds the corners of the highlighting and of the selection. Without a choice of the user, the
+   * current theme decides, also after a theme switch.
+   */
   @ApiStatus.Internal
-  public boolean shouldUseNewSelection() {
-    return !Registry.is("editor.old.full.horizontal.selection.enabled")
-           && !isColumnMode()
-           && IslandsState.Companion.isEnabled();
+  public boolean isRoundedHighlighting() {
+    Boolean option = getSettingsSnapshot().getRoundedHighlightingOption();
+    return option != null ? option : IslandsState.Companion.isEnabled();
+  }
+
+  /**
+   * Gives {@link #isHuggingHighlighting(EditorRegistry)} for the current registry.
+   */
+  @ApiStatus.Internal
+  public boolean isHuggingHighlighting() {
+    return isHuggingHighlighting(EditorRegistry.current());
+  }
+
+  /**
+   * Says that the selection stops at the text, and that it does not fill the line.
+   * It is false in column mode, and while the registry key {@code editor.old.full.horizontal.selection.enabled} of
+   * {@code registry} is on. Otherwise, the choice of the user decides. Without a choice, the current theme decides.
+   */
+  @ApiStatus.Internal
+  public boolean isHuggingHighlighting(@NotNull EditorRegistry registry) {
+    if (registry.isOldFullHorizontalSelectionEnabled() || isColumnMode()) {
+      return false;
+    }
+    Boolean option = getSettingsSnapshot().getHuggingHighlightingOption();
+    return option != null ? option : IslandsState.Companion.isEnabled();
   }
 
   @TestOnly
@@ -5570,15 +5650,21 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       Inlay<?> inlay = event.getInlay();
       if (inlay != null) {
         ActionGroup group = inlay.getRenderer().getContextMenuGroup(inlay);
-        if (group != null) return group;
+        if (group != null) {
+          return group;
+        }
         String inlayContextMenuGroupId = inlay.getRenderer().getContextMenuGroupId(inlay);
-        if (inlayContextMenuGroupId != null) contextMenuGroupId = inlayContextMenuGroupId;
+        if (inlayContextMenuGroupId != null) {
+          contextMenuGroupId = inlayContextMenuGroupId;
+        }
       }
       else {
         FoldRegion foldRegion = event.getCollapsedFoldRegion();
         if (foldRegion instanceof CustomFoldRegion customFoldRegion) {
           ActionGroup group = customFoldRegion.getRenderer().getContextMenuGroup(customFoldRegion);
-          if (group != null) return group;
+          if (group != null) {
+            return group;
+          }
         }
       }
       return getGroupForId(contextMenuGroupId);
@@ -5612,6 +5698,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
         myGutterComponent.updateSize(true, true);
       }
       super.layout();
+      updateContentInsets();
     }
 
     @Override
@@ -5621,26 +5708,25 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
       }
       if (mySettings.isWheelFontChangeEnabled()) {
         if (EditorUtil.isChangeFontSize(e)) {
-          boolean isWheelFontChangePersistent = EditorSettingsExternalizable.getInstance().isWheelFontChangePersistent()
-                                                && !UISettings.getInstance().getPresentationMode();
+          boolean isWheelFontChangePersistent = mySettings.isWheelFontChangePersistent() && !UISettings.getInstance().getPresentationMode();
           float shift = e.getWheelRotation();
-
           ChangeEditorFontSizeStrategy strategy = getUserData(ChangeEditorFontSizeStrategy.KEY);
           if (strategy != null) {
             strategy.setFontSize(strategy.getFontSize() - shift);
             return;
           }
-
           float size = myScheme.getEditorFontSize2D();
           if (isWheelFontChangePersistent) {
             size = EditorColorsManager.getInstance().getGlobalScheme().getEditorFontSize2D();
           }
-
           size -= shift;
           if (size >= MIN_FONT_SIZE) {
             if (isWheelFontChangePersistent) {
-              setFontSizeImpl(UISettingsUtils.getInstance().scaleFontSize(size),
-                              convertPoint(this, e.getPoint(), getViewport()), false);
+              setFontSizeImpl(
+                UISettingsUtils.getInstance().scaleFontSize(size),
+                convertPoint(this, e.getPoint(), getViewport()),
+                false
+              );
               adjustGlobalFontSize(size);
             }
             else {
@@ -5868,7 +5954,7 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
 
   private @Nullable StickyLinesManager createStickyLinesPanel() {
     if (myProject != null && myKind == EditorKind.MAIN_EDITOR && !isMirrored()) {
-      StickyLinesModel stickyModel = StickyLinesModel.getModel(myEditorFilteringMarkupModel.getDelegate());
+      StickyLinesModel stickyModel = StickyLinesModel.getModel(myDocumentFilteringMarkupModel.getDelegate());
       VisualStickyLines visualStickyLines = new VisualStickyLines(this, stickyModel);
       StickyLineColors colors = new StickyLineColors(getColorsScheme());
       StickyLinesPanel stickyPanel = new StickyLinesPanel(
@@ -5954,6 +6040,26 @@ public final class EditorImpl extends UserDataHolderBase implements EditorEx, Hi
   @ApiStatus.Internal
   public EditorView getView() {
     return myView;
+  }
+
+  /**
+   * Records font families that the layout or the soft wraps meet unresolved, so the editor resolves them later.
+   * It is safe to call on any thread, also during a layout or a paint.
+   *
+   * @see EditorMarkupRepainter#recordUnresolvedFontFamilies
+   */
+  @ApiStatus.Internal
+  public void recordUnresolvedFontFamilies(FontFamilies value, int start, int end) {
+    myMarkupRepainter.recordUnresolvedFontFamilies(value, start, end);
+  }
+
+  /**
+   * Returns how many times {@link #recordUnresolvedFontFamilies} ran.
+   */
+  @TestOnly
+  @ApiStatus.Internal
+  public int getUnresolvedFontFamiliesRecordCount() {
+    return myMarkupRepainter.unresolvedFontFamiliesRecordCount();
   }
 
   @ApiStatus.Experimental

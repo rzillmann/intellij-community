@@ -11,14 +11,16 @@ import com.intellij.openapi.util.io.IoTestUtil;
 import com.intellij.openapi.vfs.newvfs.persistent.FSRecords;
 import com.intellij.testFramework.GlobalState;
 import com.intellij.testFramework.LightPlatformTestCase;
-import com.intellij.testFramework.TestApplicationManager;
+import com.intellij.testFramework.ProjectLeakAtSuiteEndKt;
+import com.intellij.testFramework.TeamCityLogger;
 import com.intellij.testFramework.Timings;
 import com.intellij.testFramework.UITestUtil;
-import com.intellij.testFramework.UsefulTestCase;
+import com.intellij.testFramework.common.TestApplicationKt;
 import com.intellij.util.SystemProperties;
 import com.intellij.util.ThrowableRunnable;
 import com.intellij.util.containers.ContainerUtil;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Assertions;
 import org.junit.platform.engine.UniqueId;
 import org.junit.platform.launcher.LauncherSession;
@@ -45,8 +47,15 @@ import java.util.prefs.Preferences;
  */
 @SuppressWarnings({"UseOfSystemOutOrSystemErr", "JavadocReference"})
 public class JUnit5TestSessionListener implements LauncherSessionListener {
-  private final boolean includeFirstLast = !"true".equals(System.getProperty("intellij.build.test.ignoreFirstAndLastTests")) &&
-                                           UsefulTestCase.IS_UNDER_TEAMCITY;
+  /**
+   * With {@code true}, the listener does not print {@link Timings#getStatistics()} at the start of the test plan, also on TeamCity.
+   * Thus the listener does not run the CPU and I/O calibration of {@link Timings}.
+   * A test that reads {@link Timings} runs the calibration at its first read.
+   * {@code TestPlanRunner} sets this property.
+   */
+  public static final String LAZY_TIMINGS_CALIBRATION_PROPERTY = "intellij.build.test.lazyTimingsCalibration";
+
+  private final boolean includeFirstLast = !"true".equals(System.getProperty("intellij.build.test.ignoreFirstAndLastTests"));
 
   private final List<Throwable> caughtExceptions = new ArrayList<>();
 
@@ -64,6 +73,10 @@ public class JUnit5TestSessionListener implements LauncherSessionListener {
       caughtExceptions.stream().skip(1).forEach(e::addSuppressed);
       throw e;  // rethrow to exit abnormally
     }
+  }
+
+  static boolean printsTimingsStatistics(boolean underTeamCity, @Nullable String lazyTimingsCalibration) {
+    return underTeamCity && !Boolean.parseBoolean(lazyTimingsCalibration);
   }
 
   private static class FirstAndLastInSuiteTestExecutionListener implements TestExecutionListener {
@@ -114,7 +127,9 @@ public class JUnit5TestSessionListener implements LauncherSessionListener {
       });
 
       // testNothingPerformance
-      System.out.println(Timings.getStatistics());
+      if (printsTimingsStatistics(TeamCityLogger.isUnderTC, System.getProperty(LAZY_TIMINGS_CALIBRATION_PROPERTY))) {
+        System.out.println(Timings.getStatistics());
+      }
 
       // testFileEncoding
       catchExceptionAndReportAsTestIfFailed(_FirstInSuiteTestPrefix + "testFileEncoding" + testProcessName + buildConfName, () -> {
@@ -135,7 +150,7 @@ public class JUnit5TestSessionListener implements LauncherSessionListener {
 
       // testGlobalState
       catchExceptionAndReportAsTestIfFailed(_FirstInSuiteTestPrefix + "testGlobalState" + testProcessName + buildConfName, () -> {
-        GlobalState.checkSystemStreams(); // Rather initialize than check.
+        GlobalState.rememberSystemStreams();
       });
     }
 
@@ -150,6 +165,11 @@ public class JUnit5TestSessionListener implements LauncherSessionListener {
 
     @Override
     public void testPlanExecutionFinished(TestPlan testPlan) {
+      if (TestApplicationKt.isTestRerunPending()) {
+        // the end of the rerun runs the checks with the application that it shares with this plan
+        return;
+      }
+
       // same as _LastInSuiteTest
       final String _LastInSuiteTestPrefix = "_LastInSuiteTest.";
       String testProcessName = System.getProperty("intellij.build.test.process.name", "");
@@ -162,7 +182,7 @@ public class JUnit5TestSessionListener implements LauncherSessionListener {
 
       // testProjectLeak
       catchExceptionAndReportAsTestIfFailed(_LastInSuiteTestPrefix + "testProjectLeak" + testProcessName + buildConfName, () -> {
-        TestApplicationManager.testProjectLeak();
+        ProjectLeakAtSuiteEndKt.checkProjectLeakAtSuiteEnd();
       });
 
       // testLanguagesHaveDifferentDisplayNames
@@ -186,7 +206,12 @@ public class JUnit5TestSessionListener implements LauncherSessionListener {
           long testSuiteDuration = System.nanoTime() - suiteStarted;
           System.out.printf("##teamcity[buildStatisticValue key='ideaTests.totalTimeMs' value='%d']%n", testSuiteDuration / 1_000_000);
         }
-        LightPlatformTestCase.reportTestExecutionStatistics();
+
+        // TODO: use the same logic for tests, remove junit34Test
+        boolean junit34Test = ContainerUtil.exists(testPlan.getRoots(), root -> root.getUniqueId().equals(VINTAGE_UNIQUE_ID) && !testPlan.getChildren(root).isEmpty());
+        if (junit34Test) {
+          LightPlatformTestCase.reportTestExecutionStatistics();
+        }
       });
     }
 

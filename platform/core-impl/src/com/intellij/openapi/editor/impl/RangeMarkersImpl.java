@@ -9,10 +9,9 @@ import com.intellij.openapi.editor.ex.RangeMarkerEx;
 import com.intellij.openapi.editor.ex.RangeMarkers;
 import com.intellij.openapi.editor.impl.marker.DefaultMarkerPolicy;
 import com.intellij.openapi.editor.impl.marker.MarkerSpec;
-import com.intellij.openapi.editor.impl.marker.SnapshotMarker;
 import com.intellij.openapi.editor.impl.marker.PersistentMarkerPolicy;
-import com.intellij.openapi.editor.impl.marker.SnapshotMarkerEngineImpl;
 import com.intellij.openapi.editor.impl.marker.SnapshotMarkerRootStore;
+import com.intellij.openapi.editor.impl.marker.SnapshotRangeMarkerImpl;
 import com.intellij.openapi.util.ProperTextRange;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -31,7 +30,7 @@ public final class RangeMarkersImpl implements RangeMarkers {
   private final @Nullable RangeMarkerTree<RangeMarkerEx> myRangeMarkerTree;
   private final @Nullable RangeMarkerTree<RangeMarkerEx> myPersistentRangeMarkerTree;
   private final @NotNull DocumentImpl myDocument;
-  private final @NotNull SnapshotMarkerRootStore mySnapshotMarkerRootStore;
+  private final @NotNull SnapshotMarkerRootStore<?> mySnapshotMarkerRootStore;
 
   RangeMarkersImpl(@NotNull DocumentEventDispatcher dispatcher,
                    @NotNull DocumentImpl document,
@@ -41,7 +40,7 @@ public final class RangeMarkersImpl implements RangeMarkers {
       myRangeMarkerTree = null;
       myPersistentRangeMarkerTree = null;
       mySnapshotMarkerRootStore = hostDocument == null
-                                  ? new SnapshotMarkerRootStore(myDocument)
+                                  ? new SnapshotMarkerRootStore<>(myDocument, SnapshotRangeMarkerImpl.class)
                                   : hostDocument.getRangeMarkers().mySnapshotMarkerRootStore;
     }
     else {
@@ -51,8 +50,8 @@ public final class RangeMarkersImpl implements RangeMarkers {
     }
   }
 
-  @ApiStatus.Internal
-  public @NotNull SnapshotMarkerRootStore rootStore() {
+  /** Returns the root store for an instance that uses snapshot markers. */
+  public @NotNull SnapshotMarkerRootStore<?> rootStore() {
     return mySnapshotMarkerRootStore;
   }
 
@@ -62,15 +61,14 @@ public final class RangeMarkersImpl implements RangeMarkers {
                                                   int endOffset,
                                                   boolean surviveOnExternalChange) {
     if (myRangeMarkerTree == null) {
-      MarkerSpec spec = new MarkerSpec(false, false, false,
-                                       surviveOnExternalChange ? PersistentMarkerPolicy.INSTANCE : DefaultMarkerPolicy.INSTANCE);
-      return SnapshotMarkerEngineImpl.INSTANCE.createRangeMarker(
+      byte spec = MarkerSpec.create(false, false);
+      return SnapshotRangeMarkerImpl.createRangeMarker(
         hostDocument,
-        ((DocumentImpl)hostDocument).getCore().snapshot(),
         startOffset,
         endOffset,
         spec,
-        false
+        false,
+        surviveOnExternalChange ? PersistentMarkerPolicy.INSTANCE : DefaultMarkerPolicy.INSTANCE
       );
     }
     if (surviveOnExternalChange) {
@@ -91,10 +89,19 @@ public final class RangeMarkersImpl implements RangeMarkers {
 
   @Override
   public boolean removeRangeMarker(@NotNull RangeMarkerEx rangeMarker) {
-    if (rangeMarker instanceof SnapshotMarker) {
-      return SnapshotMarkerEngineImpl.INSTANCE.removeRangeMarker((SnapshotMarker)rangeMarker);
+    if (rangeMarker instanceof SnapshotRangeMarkerImpl) {
+      return ((SnapshotRangeMarkerImpl)rangeMarker).removeFromCurrentRoot();
     }
     return treeFor(rangeMarker).removeInterval(rangeMarker);
+  }
+
+  /** Visits all live snapshot markers, including markers beyond the document end. The legacy path queries the document range. */
+  @Override
+  public boolean processRangeMarkers(@NotNull Processor<? super RangeMarker> processor) {
+    if (myRangeMarkerTree == null) {
+      return rootStore().processAllRangeMarkers(myDocument.getCore().snapshot(), processor);
+    }
+    return processRangeMarkersOverlappingWith(0, myDocument.getTextLength(), processor);
   }
 
   @Override
@@ -102,6 +109,10 @@ public final class RangeMarkersImpl implements RangeMarkers {
     return processDeliciousRangeMarkersOverlappingWith(start, end, (byte)0, processor);
   }
 
+  /**
+   * Queries the current snapshot root or merges the two legacy marker trees.
+   * Returns {@code false} if {@code processor} stops the traversal.
+   */
   @Override
   public boolean processDeliciousRangeMarkersOverlappingWith(int start,
                                                              int end,
@@ -109,8 +120,8 @@ public final class RangeMarkersImpl implements RangeMarkers {
                                                              @NotNull Processor<? super RangeMarker> processor) {
     RangeMarkerTree<RangeMarkerEx> rangeMarkerTree = myRangeMarkerTree;
     if (rangeMarkerTree == null) {
-      return SnapshotMarkerEngineImpl.INSTANCE.processRangeMarkersOverlappingWith(
-        mySnapshotMarkerRootStore, myDocument.getCore().snapshot(), start, end, tastePreference, processor
+      return rootStore().processRangeMarkersOverlappingWith(
+        myDocument.getCore().snapshot(), start, end, tastePreference, processor
       );
     }
 
@@ -139,6 +150,7 @@ public final class RangeMarkersImpl implements RangeMarkers {
   public static <E extends Throwable> void usePMarkerImplementationIn(@NotNull ThrowableRunnable<E> runnable) throws E {
     usePMarkerImplementationIn(true, runnable);
   }
+  /** Runs a test with the requested marker implementation and restores the previous setting on exit. */
   @TestOnly
   public static <E extends Throwable> void usePMarkerImplementationIn(boolean usePMarkerImpl, @NotNull ThrowableRunnable<E> runnable) throws E {
     boolean old = Holder.USE_PMARKER_IMPLEMENTATION;

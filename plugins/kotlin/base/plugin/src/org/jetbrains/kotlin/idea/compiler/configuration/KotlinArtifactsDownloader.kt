@@ -54,13 +54,19 @@ import kotlin.time.Duration.Companion.seconds
 
 @Suppress("IO_FILE_USAGE")
 object KotlinArtifactsDownloader {
-    private const val USE_BUILD_TOOLS_API_REGISTRY_KEY: String = "kotlin.jps.use.build.tools.api"
+    const val USE_BUILD_TOOLS_API_REGISTRY_KEY: String = "kotlin.jps.use.build.tools.api"
 
     /**
-     * @return whether JPS builds can use the Build Tools API.
+     * @return whether JPS builds use the Kotlin JPS builder that the IDE bundles. It compiles through the Build Tools API
+     * implementation of the project's Kotlin version, not through the legacy JPS plugin.
      */
-    fun isBuildToolsApiEnabled(): Boolean = Registry.`is`(USE_BUILD_TOOLS_API_REGISTRY_KEY, false)
+    fun isBuildToolsApiEnabled(jpsVersion: String): Boolean = isBuildToolsApiEnabled(IdeKotlinVersion.get(jpsVersion).kotlinVersion)
 
+    /** @see isBuildToolsApiEnabled */
+    fun isBuildToolsApiEnabled(version: KotlinVersion): Boolean =
+        Registry.`is`(USE_BUILD_TOOLS_API_REGISTRY_KEY, false) && version >= MINIMUM_BUILD_TOOLS_IMPL_VERSION
+
+    /** The first Kotlin version whose Build Tools API implementation accepts the JPS-managed incremental compilation. */
     private val MINIMUM_BUILD_TOOLS_IMPL_VERSION = KotlinVersion(2, 5, 20)
 
     /**
@@ -69,6 +75,10 @@ object KotlinArtifactsDownloader {
      */
     fun isBuildToolsImplSupported(version: String): Boolean =
         IdeKotlinVersion.get(version).kotlinVersion >= MINIMUM_BUILD_TOOLS_IMPL_VERSION
+
+    internal val FIRST_VERSION_WITHOUT_LEGACY_COMPILER: KotlinVersion = KotlinVersion(2, 6, 0)
+
+    fun isLegacyCompilerSupported(version: KotlinVersion): Boolean = version < FIRST_VERSION_WITHOUT_LEGACY_COMPILER
 
     /**
      * @return the BTA implementation directory for Kotlin version [version]. The directory can be missing.
@@ -80,30 +90,48 @@ object KotlinArtifactsDownloader {
         return KOTLIN_BUILD_TOOLS_IMPL_LOCATION_PREFIX_PATH.resolve("$KOTLIN_BUILD_TOOLS_IMPL_ARTIFACT_ID-$artifactVersion")
     }
 
-    private fun lazyDownloadBuildToolsImpl(project: Project, version: String, indicator: ProgressIndicator): Path? {
-        if (!isBuildToolsApiEnabled() || !isBuildToolsImplSupported(version)) return null
+    /**
+     * Downloads the Build Tools API implementation of [version] with its runtime into [getBuildToolsImplDirectory].
+     *
+     * @return `false` when the implementation is not available. [onError] then gets the reason.
+     */
+    private fun lazyDownloadBuildToolsImpl(
+        project: Project,
+        version: String,
+        indicator: ProgressIndicator,
+        onError: (@Nls(capitalization = Nls.Capitalization.Sentence) String) -> Unit,
+    ): Boolean {
+        if (!isBuildToolsImplSupported(version)) {
+            onError(
+                KotlinBasePluginBundle.message(
+                    "kotlin.jps.build.tools.impl.minimum.supported.version.not.satisfied",
+                    MINIMUM_BUILD_TOOLS_IMPL_VERSION,
+                    version,
+                    USE_BUILD_TOOLS_API_REGISTRY_KEY,
+                )
+            )
+            return false
+        }
 
-        // TODO The IDE bundles the Kotlin dist for its own compiler version, but not the implementation.
-        // For a bundled dev version, the download usually fails, because Maven Central has no dev versions.
-        // JPS then uses the legacy compiler.
         val context = DownloadContext(
             project,
             indicator,
             KotlinBasePluginBundle.message("progress.text.downloading.kotlin.build.tools.impl"),
         )
-        var failure: Throwable? = null
         val directory = try {
             LazyKotlinBuildToolsImplProducer(version).lazyProduceDirectory(context)
         } catch (e: Throwable) {
             rethrowControlFlowException(e)
-            failure = e
+            LOG.info("Failed to download $KOTLIN_BUILD_TOOLS_IMPL_ARTIFACT_ID for $version", e)
             null
         }
 
         if (directory == null) {
-            LOG.info("No $KOTLIN_BUILD_TOOLS_IMPL_ARTIFACT_ID for $version. Kotlin JPS uses the legacy compiler path.", failure)
+            val artifactVersion = IdeKotlinVersion.get(version).artifactVersion
+            onError(failedToDownloadUnbundledJpsMavenArtifact(project, KOTLIN_BUILD_TOOLS_IMPL_ARTIFACT_ID, artifactVersion))
+            return false
         }
-        return directory
+        return true
     }
 
     fun getUnpackedKotlinDistPath(version: String): File =
@@ -113,8 +141,6 @@ object KotlinArtifactsDownloader {
     fun getUnpackedKotlinDist(version: String): Path =
         if (IdeKotlinVersion.get(version).isStandaloneCompilerVersion) KotlinPluginLayout.kotlincPath
         else KOTLIN_DIST_LOCATION_PREFIX_PATH.resolve(version)
-
-    fun getUnpackedKotlinDistPath(project: Project) = getUnpackedKotlinDistPath(KotlinJpsPluginSettings.jpsVersion(project))
 
     /**
      * @see lazyDownloadAndUnpackKotlincDist
@@ -135,8 +161,9 @@ object KotlinArtifactsDownloader {
 
     /**
      * @return **true** if all dependencies are ready.
-     * The Build Tools API implementation is optional, so it does not change the result.
-     * Without it, Kotlin JPS uses the legacy compiler path. Each call tries to download a missing implementation again.
+     * With [isBuildToolsApiEnabled], the dependencies are the Build Tools API implementation and the Kotlin dist of
+     * [jpsVersion]. Otherwise, they are the legacy JPS plugin and the Kotlin dist of [jpsVersion].
+     * The build process needs the dist in both cases: the `KOTLIN_BUNDLED` path macro of the project model points to it.
      */
     @Synchronized // Avoid manipulations with the same files from different threads
     fun lazyDownloadMissingJpsPluginDependencies(
@@ -145,6 +172,11 @@ object KotlinArtifactsDownloader {
         indicator: ProgressIndicator,
         onError: (@Nls(capitalization = Nls.Capitalization.Sentence) String) -> Unit,
     ): Boolean {
+        if (isBuildToolsApiEnabled(jpsVersion)) {
+            return lazyDownloadBuildToolsImpl(project, jpsVersion, indicator, onError) &&
+                    lazyDownloadKotlincDistForJps(project, jpsVersion, indicator, onError)
+        }
+
         val context = LazyKotlinJpsPluginClasspathDownloader.Context(project, indicator)
         val jpsPluginClasspath = LazyKotlinJpsPluginClasspathDownloader(jpsVersion).lazyDownload(context)
         if (jpsPluginClasspath.isEmpty()) {
@@ -152,14 +184,20 @@ object KotlinArtifactsDownloader {
             return false
         }
 
+        return lazyDownloadKotlincDistForJps(project, jpsVersion, indicator, onError)
+    }
+
+    private fun lazyDownloadKotlincDistForJps(
+        project: Project,
+        jpsVersion: String,
+        indicator: ProgressIndicator,
+        onError: (@Nls(capitalization = Nls.Capitalization.Sentence) String) -> Unit,
+    ): Boolean {
         val unpackedDist = lazyDownloadAndUnpackKotlincDist(project, jpsVersion, indicator)
         if (unpackedDist == null) {
             onError(failedToDownloadUnbundledJpsMavenArtifact(project, KOTLIN_DIST_FOR_JPS_META_ARTIFACT_ID, jpsVersion))
             return false
         }
-
-        lazyDownloadBuildToolsImpl(project, jpsVersion, indicator)
-
         return true
     }
 
@@ -342,22 +380,23 @@ object KotlinArtifactsDownloader {
         artifactId: String,
         version: String,
     ): @Nls(capitalization = Nls.Capitalization.Sentence) String {
-        require(artifactId == KOTLIN_JPS_PLUGIN_PLUGIN_ARTIFACT_ID || artifactId == KOTLIN_DIST_FOR_JPS_META_ARTIFACT_ID) {
-            "$artifactId should be either $KOTLIN_JPS_PLUGIN_PLUGIN_ARTIFACT_ID or $KOTLIN_DIST_FOR_JPS_META_ARTIFACT_ID"
+        require(
+            artifactId == KOTLIN_JPS_PLUGIN_PLUGIN_ARTIFACT_ID ||
+                    artifactId == KOTLIN_DIST_FOR_JPS_META_ARTIFACT_ID ||
+                    artifactId == KOTLIN_BUILD_TOOLS_IMPL_ARTIFACT_ID
+        ) {
+            "$artifactId should be one of $KOTLIN_JPS_PLUGIN_PLUGIN_ARTIFACT_ID, $KOTLIN_DIST_FOR_JPS_META_ARTIFACT_ID, " +
+                    KOTLIN_BUILD_TOOLS_IMPL_ARTIFACT_ID
         }
-        val suggestions = listOf(KotlinBasePluginBundle.message("you.can.use.kotlin.compiler.which.is.bundled.into.your.ide")) +
-                FailedToDownloadJpsMavenArtifactSuggestedSolutionsContributor.getAllContributors(project).mapNotNull { it.getSuggestion() }
-        val suggestion = if (suggestions.size == 1) {
-            @Suppress("HardCodedStringLiteral") // Suppress because it's false positive
-            suggestions.single()
-        } else {
-            KotlinBasePluginBundle.message("suggested.solutions", suggestions.joinToString("\n") { "- $it" })
-        }
+        val suggestions = listOf(
+            KotlinBasePluginBundle.message("you.can.use.kotlin.compiler.which.is.bundled.into.your.ide"),
+            KotlinBasePluginBundle.message("you.can.check.that.the.remote.jar.repositories.contain.the.artifact"),
+        ) + FailedToDownloadJpsMavenArtifactSuggestedSolutionsContributor.getAllContributors(project).mapNotNull { it.getSuggestion() }
         return KotlinBasePluginBundle.message(
             "failed.to.download.unbundled.jps.maven.artifact",
             "$KOTLIN_MAVEN_GROUP_ID:$artifactId:$version",
             getMavenRepos(project).joinToString("\n") { it.url }.prependIndent()
-        ) + "\n\n" + suggestion
+        ) + "\n\n" + KotlinBasePluginBundle.message("suggested.solutions", suggestions.joinToString("\n") { "- $it" })
     }
 }
 
@@ -426,14 +465,13 @@ private fun openStream(artifactCoordinates: String): InputStream? {
  * Returns the list of repository URLs to search for Kotlin artifacts.
  *
  * Sic! When you change implementation of [kotlinArtifactRepositoryCoordinates], also adjust
- * `community/plugins/kotlin/jsr223/src/org/jetbrains/kotlin/jsr223/Jsr223KotlincProvider.kt`.
+ * `community/plugins/kotlin/ide-kotlinc/src/org/jetbrains/kotlin/ide/kotlinc/AnalyzerKotlincProvider.kt`.
  */
 @get:ApiStatus.Internal
 val kotlinArtifactRepositoryCoordinates: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
     buildList {
-        add("https://cache-redirector.jetbrains.com/packages.jetbrains.team/maven/p/ij/intellij-dependencies")
-        add("https://cache-redirector.jetbrains.com/intellij-dependencies")
-        add("https://cache-redirector.jetbrains.com/repo1.maven.org/maven2")
+        add("https://cache-redirector.jetbrains.com/maven/ultimate-public")
+        add("https://cache-redirector.jetbrains.com/maven-central")
 
         // This aims to cover tests when run both from sources and binaries, and the debug IDE in various configurations
         val isTestLikeRun = application.isUnitTestMode

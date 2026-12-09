@@ -2,9 +2,9 @@
 package com.intellij.ide.plugins
 
 import com.intellij.platform.pluginSystem.parser.impl.RawPluginDescriptor
-import com.intellij.platform.pluginSystem.testFramework.LoadFromSourceXIncludeLoader
+import com.intellij.platform.pluginSystem.testFramework.LoadFromSourceXIncludeLoaderFactory
+import com.intellij.platform.pluginSystem.testFramework.ResolvedXIncludeDirective
 import com.intellij.platform.pluginSystem.testFramework.loadRawPluginDescriptorInTest
-import com.intellij.testFramework.PlatformTestUtil
 import org.jetbrains.jps.model.JpsProject
 import org.jetbrains.jps.model.java.JpsJavaExtensionService
 import org.jetbrains.jps.model.module.JpsModule
@@ -34,24 +34,16 @@ data class SourceCodeBasedPluginModelBuilderOptions(
   val corePluginDescriptions: List<CorePluginDescription> = COMMUNITY_CORE_PLUGINS,
 
   /**
-   * Set of modules containing `plugin.xml` files which should be ignored because they correspond to smaller editions of plugins,
-   * and other module contains `plugin.xml` file with the same ID.
-   * It's better to avoid such configurations, and include all optional parts as content modules in a single `plugin.xml`.
-   */
-  val mainModulesOfAlternativePluginVariants: Set<String> = emptySet(),
-
-  /**
    * Set of modules where a descriptor file named after the module is placed in META-INF directory, not in the resource root.
    */
   val modulesWithIncorrectlyPlacedModuleDescriptor: Set<String> = emptySet(),
-
-  val pluginVariantsWithDynamicIncludes: List<PluginVariantWithDynamicIncludes> = emptyList(),
 )
 
 sealed interface DescriptorFileInfo {
   val sourceModule: JpsModule
   val descriptorFile: Path
   val descriptor: RawPluginDescriptor
+  val inTests: Boolean
 }
 
 internal data class ContentModuleDescriptorFileInfo(
@@ -59,13 +51,14 @@ internal data class ContentModuleDescriptorFileInfo(
   override val sourceModule: JpsModule,
   override val descriptorFile: Path,
   override val descriptor: RawPluginDescriptor,
+  override val inTests: Boolean,
 ) : DescriptorFileInfo
 
 internal data class PluginDescriptorFileInfo(
   override val sourceModule: JpsModule,
   override val descriptorFile: Path,
   override val descriptor: RawPluginDescriptor,
-  val inTests: Boolean,
+  override val inTests: Boolean,
 ) : DescriptorFileInfo
 
 data class SourceCodeBasedPluginModelBuilderError(
@@ -80,7 +73,7 @@ data class SourceCodeBasedPluginModel(
   val allMainModulesOfPlugins: ArrayList<ModuleInfo>,
   val pluginIdToInfo: HashMap<String, ModuleInfo>,
   val pluginAliases: HashSet<String>,
-  val contentModuleDescriptorsIncludedViaXiInclude: List<Path>,
+  val resolvedXIncludeDirectives: List<ResolvedXIncludeDirective>,
   val errors: List<SourceCodeBasedPluginModelBuilderError>,
 )
 
@@ -102,7 +95,7 @@ class SourceCodeBasedPluginModelBuilder(
 ) {
   private val errors = mutableListOf<SourceCodeBasedPluginModelBuilderError>()
 
-  private val xIncludeLoader = LoadFromSourceXIncludeLoader(
+  private val xIncludeLoaderFactory = LoadFromSourceXIncludeLoaderFactory(
     xiIncludeTargetsResidingInLibraries = builderOptions.xiIncludeTargetsResidingInLibraries,
     project = project,
     parentDirectoriesPatterns = listOf("META-INF", "idea", "") + builderOptions.additionalPatternsOfDirectoriesContainingIncludedXmlFiles,
@@ -201,7 +194,7 @@ class SourceCodeBasedPluginModelBuilder(
       )
       allMainModulesOfPlugins.add(moduleInfo)
       val sourceModuleName = pluginDescriptorFileInfo.sourceModule.name
-      if (sourceModuleName !in alternativeCorePluginMainModules && sourceModuleName !in builderOptions.mainModulesOfAlternativePluginVariants) {
+      if (sourceModuleName !in alternativeCorePluginMainModules) {
         val prev = pluginIdToInfo.put(id, moduleInfo)
         // todo how do we can exclude it automatically
         if (prev != null) {
@@ -217,47 +210,23 @@ class SourceCodeBasedPluginModelBuilder(
       }
     }
 
-    for (pluginVariant in builderOptions.pluginVariantsWithDynamicIncludes) {
-      PlatformTestUtil.withSystemProperty<Throwable>(pluginVariant.systemPropertyName, pluginVariant.systemPropertyValue) {
-        val sourceModule = project.findModuleByName(pluginVariant.mainModuleName)
-                           ?: error("Cannot find source module '${pluginVariant.mainModuleName}' specified in 'pluginVariantsWithDynamicIncludes'")
-        val pluginModuleInfo = findPluginAndModuleDescriptors(sourceModule).filterIsInstance<PluginDescriptorFileInfo>().singleOrNull()
-        if (pluginModuleInfo == null) {
-          reportError("Failed to load descriptor for '${sourceModule.name}'", sourceModule)
-          return@withSystemProperty
-        }
-
-        val pluginDescriptor = pluginModuleInfo.descriptor
-        val pluginDescriptorFile = pluginModuleInfo.descriptorFile
-
-        allMainModulesOfPlugins.add(ModuleInfo(
-          pluginId = pluginDescriptor.id,
-          name = pluginVariant.mainModuleName,
-          sourceModule = sourceModule,
-          descriptorFile = pluginDescriptorFile,
-          packageName = pluginDescriptor.`package`,
-          descriptor = pluginDescriptor,
-        ))
-      }
-    }
-    val contentModuleDescriptorsIncludedViaXiInclude = xIncludeLoader.includedContentModuleDescriptors
     return SourceCodeBasedPluginModel(
       descriptorFileInfos,
       moduleNameToInfo,
       allMainModulesOfPlugins,
       pluginIdToInfo,
       pluginAliases,
-      contentModuleDescriptorsIncludedViaXiInclude,
-      errors
+      xIncludeLoaderFactory.resolvedXIncludeDirectives,
+      errors,
     )
   }
 
-  private fun loadRawPluginDescriptor(file: Path): RawPluginDescriptor? {
+  private fun loadRawPluginDescriptor(file: Path, sourceModule: JpsModule): RawPluginDescriptor? {
     if (Files.notExists(file)) {
       return null
     }
 
-    return loadRawPluginDescriptorInTest(file, xIncludeLoader)
+    return loadRawPluginDescriptorInTest(file, xIncludeLoaderFactory.createLoader(file, sourceModule))
   }
 
   private fun findPluginAndModuleDescriptors(module: JpsModule): List<DescriptorFileInfo> {
@@ -283,7 +252,7 @@ class SourceCodeBasedPluginModelBuilder(
     val (productionPluginDescriptors, testPluginDescriptors) =
       module.sourceRoots.mapNotNull { sourceRoot ->
         val pluginDescriptorFile = findFile(sourceRoot, "META-INF/$pluginFileName") ?: return@mapNotNull null
-        val descriptor = loadRawPluginDescriptor(pluginDescriptorFile) ?: return@mapNotNull null
+        val descriptor = loadRawPluginDescriptor(pluginDescriptorFile, module) ?: return@mapNotNull null
         PluginDescriptorFileInfo(
           sourceModule = module,
           descriptorFile = pluginDescriptorFile,
@@ -304,7 +273,7 @@ class SourceCodeBasedPluginModelBuilder(
       sourceRoot.path.listDirectoryEntries("*.xml")
         .filter { it.nameWithoutExtension == module.name || it.nameWithoutExtension.startsWith("${module.name}.") }
         .mapNotNull { moduleDescriptorFile ->
-          val descriptor = loadRawPluginDescriptor(moduleDescriptorFile) ?: return@mapNotNull null
+          val descriptor = loadRawPluginDescriptor(moduleDescriptorFile, module) ?: return@mapNotNull null
           val contentModuleName = when {
             moduleDescriptorFile.nameWithoutExtension == module.name -> module.name
             else -> "${module.name}/${moduleDescriptorFile.nameWithoutExtension.removePrefix("${module.name}.")}"
@@ -314,6 +283,7 @@ class SourceCodeBasedPluginModelBuilder(
             sourceModule = module,
             descriptorFile = moduleDescriptorFile,
             descriptor = descriptor,
+            inTests = sourceRoot.rootType.isForTests,
           )
         }
     }

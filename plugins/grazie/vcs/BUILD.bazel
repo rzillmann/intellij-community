@@ -1,0 +1,47 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.grazie.vcs` start
+content_module_jar(module = ":vcs")
+### auto-generated section `dev intellij.grazie.vcs` end
+
+### auto-generated section `build intellij.grazie.vcs` start
+jvm_library(
+    name = "vcs",
+    srcs = glob(
+        [
+            "main/kotlin/**/*.kt",
+            "main/kotlin/**/*.java",
+            "main/kotlin/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.grazie.vcs",
+    resource_strip_prefix = "main/resources",
+    resources = glob(
+        ["main/resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//plugins/grazie/src:core",
+        "//libraries/jetbrains/annotations",
+        "//platform/core-api:core",
+        "//platform/core-ui",
+        "//platform/util",
+        "//platform/vcs-api:vcs",
+        "//platform/vcs-impl",
+        "//spellchecker",
+    ],
+)
+### auto-generated section `build intellij.grazie.vcs` end
+
+### auto-generated section `iml intellij.grazie.vcs` start
+jps_module(
+    name = "intellij.grazie.vcs",
+    descriptors = ["main/resources/intellij.grazie.vcs.xml"],
+    target = "vcs",
+)
+### auto-generated section `iml intellij.grazie.vcs` end

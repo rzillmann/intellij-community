@@ -4,6 +4,7 @@
     <module name="intellij.gradle"/>
     <module name="intellij.gradle.toolingExtension.impl"/>
     <module name="intellij.java.debugger.impl.shared"/>
+    <module name="intellij.gradle.jps"/>
     <module name="intellij.gradle.properties"/>
     <module name="intellij.java"/>
     <module name="intellij.java.compiler"/>
@@ -92,6 +93,7 @@
 
   <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">
     <taskManager implementation="org.jetbrains.plugins.gradle.service.task.JavaGradleTaskManagerExtension"/>
+    <executionConsoleContributor implementation="org.jetbrains.plugins.gradle.execution.GradleJavaExecutionConsoleContributor"/>
 
     <syncContributor implementation="org.jetbrains.plugins.gradle.service.syncContributor.GradleSourceRootSyncContributor"/>
 
@@ -116,8 +118,9 @@
     <treeStructureProvider implementation="org.jetbrains.plugins.gradle.projectView.GradleTreeStructureProvider" order="last"/>
     <projectViewNodeDecorator implementation="org.jetbrains.plugins.gradle.projectView.GradleModuleDirectoryDecorator" order="first"/>
     <attachSourcesProviderFilter implementation="org.jetbrains.plugins.gradle.editor.GradleAttachSourcesProviderFilter"/>
+    <implicitUsageProvider implementation="org.jetbrains.plugins.gradle.config.GradleTaskImplicitUsageProvider"/>
 
-    <compileServer.plugin classpath="gradle-jps.jar"/>
+    <compileServer.plugin classpath="intellij.gradle.jps.jar"/>
     <postStartupActivity implementation="org.jetbrains.plugins.gradle.startup.GradleJvmStartupActivity"/>
     <projectTaskRunner implementation="org.jetbrains.plugins.gradle.execution.build.GradleProjectTaskRunner" id="gradle" order="first"/>
     <externalSystem.debuggerBackend implementation="org.jetbrains.plugins.gradle.service.debugger.GradleJvmDebuggerBackend" />
@@ -137,8 +140,6 @@
 
     <externalSystemExecutionConsoleManager
         implementation="org.jetbrains.plugins.gradle.execution.test.runner.GradleTestsExecutionConsoleManager" id="gradleTest" order="before gradle"/>
-    <externalSystemExecutionConsoleManager
-        implementation="org.jetbrains.plugins.gradle.execution.GradleJavaExecutionConsoleManager" id="gradleJava" order="before gradle"/>
     <runConfigurationProducer id="allInPackageGradleConfigurationProducer"
                               implementation="org.jetbrains.plugins.gradle.execution.test.runner.AllInPackageGradleConfigurationProducer"
                               order="last"/>

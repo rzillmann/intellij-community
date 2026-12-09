@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
 ### auto-generated section `build intellij.platform.util.troveCompileOnly` start
@@ -16,30 +17,12 @@ jvm_library(
     visibility = ["//visibility:public"],
     deps = ["//libraries/jetbrains/annotations"],
 )
-
-jvm_library(
-    name = "troveCompileOnly_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = "@community//:k8",
-    module_name = "intellij.platform.util.troveCompileOnly",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":troveCompileOnly",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.util.troveCompileOnly` end
 
 ### auto-generated section `iml intellij.platform.util.troveCompileOnly` start
-exports_files(
-    [
-        "intellij.platform.util.troveCompileOnly.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.util.troveCompileOnly",
+    resources = False,
+    target = "troveCompileOnly",
 )
 ### auto-generated section `iml intellij.platform.util.troveCompileOnly` end

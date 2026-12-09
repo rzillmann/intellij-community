@@ -2,44 +2,57 @@
 package com.siyeh.ig.logging;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixtureByTestName;
 
 /**
  * @author Bas Leijdekkers
  */
-public class LoggerInitializedWithForeignClassInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class LoggerInitializedWithForeignClassInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixtureByTestName(projectFixture, testName -> getInspection(testName), getEnvironmentClasses());
 
+  @Test
   public void testLoggerInitializedWithForeignClass() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testLog4J2() {
-    doTest();
-    checkQuickFixAll();
+    inspectionFixture.get().doTest();
+    inspectionFixture.get().checkQuickFixAll();
   }
 
+  @Test
   public void testIgnoreNonPublicClasses() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testIgnoreNotFinalField() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
   @Nullable
-  @Override
-  protected InspectionProfileEntry getInspection() {
+  private static InspectionProfileEntry getInspection(String testName) {
     final LoggerInitializedWithForeignClassInspection inspection = new LoggerInitializedWithForeignClassInspection();
     inspection.ignoreSuperClass = true;
-    String name = getTestName(false);
+    String name = testName;
     inspection.ignoreNotFinalField = name.endsWith("IgnoreNotFinalField");
     inspection.ignoreNonPublicClasses = name.endsWith("IgnoreNonPublicClasses");
     return inspection;
   }
 
-  @Override
-  protected String[] getEnvironmentClasses() {
+  private static String[] getEnvironmentClasses() {
     return new String[] {
       "package java.util.logging;" +
       "public class Logger {" +

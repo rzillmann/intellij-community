@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,46 +23,21 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//platform/backend"],
-    deps = [
+    runtime_deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//libraries/jetbrains/annotations",
         "//platform/completion/common",
-        "//platform/kernel/shared:kernel",
-        "//platform/kernel/rpc.backend",
-        "//fleet/rhizomedb",
+        "//platform/backend",
     ],
-)
-
-jvm_library(
-    name = "backend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.completion.backend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":backend",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/completion/common:common_test_lib",
-        "//platform/kernel/shared:kernel_test_lib",
-        "//platform/kernel/rpc.backend:rpc.backend_test_lib",
-        "//platform/backend:backend_test_lib",
-        "//fleet/rhizomedb:rhizomedb_test_lib",
-    ],
+    deps = ["//platform/kernel/rpc.backend"],
 )
 ### auto-generated section `build intellij.platform.completion.backend` end
 
 ### auto-generated section `iml intellij.platform.completion.backend` start
-exports_files(
-    [
-        "intellij.platform.completion.backend.iml",
-        "resources/intellij.platform.completion.backend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.completion.backend",
+    descriptors = ["resources/intellij.platform.completion.backend.xml"],
+    target = "backend",
 )
 ### auto-generated section `iml intellij.platform.completion.backend` end

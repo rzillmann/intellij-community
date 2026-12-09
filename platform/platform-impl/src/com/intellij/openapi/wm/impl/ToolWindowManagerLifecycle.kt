@@ -23,10 +23,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectCloseListener
 import com.intellij.openapi.project.getOpenedProjects
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.util.PopupUtil
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ToolWindowType
+import com.intellij.openapi.wm.ex.ToolWindowManagerEx
 import com.intellij.ui.ComponentUtil
 import com.intellij.ui.ExperimentalUI
 import com.intellij.util.ui.FocusUtil
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.VisibleForTesting
 import java.awt.AWTEvent
 import java.awt.Component
 import java.awt.Dialog
@@ -68,7 +71,7 @@ private fun handleFocusEvent(event: FocusEvent) {
       return
     }
 
-    val toolWindowManager = ToolWindowManager.getInstance(project) as ToolWindowManagerImpl
+    val toolWindowManager = ToolWindowManager.getInstance(project) as? ToolWindowManagerImpl ?: return
 
     toolWindowManager.revalidateStripeButtons()
 
@@ -86,7 +89,7 @@ private fun handleFocusEvent(event: FocusEvent) {
     for (project in getOpenedProjects()) {
       for (composite in (FileEditorManagerEx.getInstanceExIfCreated(project) ?: return).activeSplittersComposites) {
         if (composite.allEditors.any { SwingUtilities.isDescendingFrom(component, it.component) }) {
-          (ToolWindowManager.getInstance(project) as ToolWindowManagerImpl).activeStack.clear()
+          (ToolWindowManager.getInstance(project) as? ToolWindowManagerImpl)?.activeStack?.clear()
         }
       }
     }
@@ -105,7 +108,8 @@ private fun hideAllUnfocusedAutoHideToolWindows(
   }
 }
 
-private fun hideIfAutoHideToolWindowLostFocus(toolWindowManager: ToolWindowManagerImpl, toolWindowId: String, focusedComponent: Component) {
+@VisibleForTesting
+internal fun hideIfAutoHideToolWindowLostFocus(toolWindowManager: ToolWindowManagerImpl, toolWindowId: String, focusedComponent: Component) {
   val activeEntry = toolWindowManager.idToEntry[toolWindowId] ?: return
   val windowInfo = activeEntry.readOnlyWindowInfo
   // just removed
@@ -128,19 +132,35 @@ private fun hideIfAutoHideToolWindowLostFocus(toolWindowManager: ToolWindowManag
   // let's check that tool window actually loses focus
   val focusedToolWindowId = getToolWindowIdForComponent(focusedComponent)
   if (focusedToolWindowId != toolWindowId) {
-    val focusGoesToPopup = JBPopupFactory.getInstance().getParentBalloonFor(focusedComponent) != null
+    val focusGoesToPopup = JBPopupFactory.getInstance().getParentBalloonFor(focusedComponent) != null ||
+                           PopupUtil.getPopupContainerFor(focusedComponent) != null
     val focusGoesToDialog = focusedToolWindowId == null && ComponentUtil.getWindow(focusedComponent) is Dialog
     if (!focusGoesToPopup && !focusGoesToDialog) {
-      val info = toolWindowManager.getRegisteredMutableInfoOrLogError(toolWindowId)
-      toolWindowManager.deactivateToolWindow(info, activeEntry)
+      toolWindowManager.hideOnFocusLoss(activeEntry)
     }
   }
 }
 
 private inline fun process(processor: (manager: ToolWindowManagerImpl) -> Unit) {
   for (project in getOpenedProjects()) {
-    processor(ToolWindowManager.getInstance(project) as ToolWindowManagerImpl)
+    processor(ToolWindowManager.getInstance(project) as? ToolWindowManagerImpl ?: continue)
   }
+}
+
+/**
+ * The manager that shows the tool windows of the frame of [event]: the manager of the `TOOL_WINDOW` in the context, else the
+ * manager of the frame owner of the event project. A frame guest shows no tool window of its own, and the title data context
+ * of a tool window gives the active project of the frame, so the event project alone can name the wrong manager.
+ * The JVM name lets a Java action of this module call it as `ToolWindowManagerLifecycleKt.getToolWindowManagerForEvent`.
+ */
+@JvmName("getToolWindowManagerForEvent")
+internal fun getToolWindowManagerForEvent(event: AnActionEvent): ToolWindowManagerEx? {
+  (event.getData(PlatformDataKeys.TOOL_WINDOW) as? ToolWindowImpl)?.let {
+    // the frame owner shows a presented tool window of a frame guest, and the two have one id
+    return (it.presentedBy ?: it).toolWindowManager
+  }
+  val project = IdeFrameGuests.frameOwnerOf(event) ?: return null
+  return ToolWindowManager.getInstance(project) as? ToolWindowManagerEx
 }
 
 private class MyListener : AWTEventListener {
@@ -173,7 +193,7 @@ internal class ToolWindowManagerAppLevelHelper(coroutineScope: CoroutineScope) {
         .debounce(50.milliseconds)
         .collectLatest {
           for (project in getOpenedProjects()) {
-            val toolWindowManager = project.serviceAsync<ToolWindowManager>() as ToolWindowManagerImpl
+            val toolWindowManager = project.serviceAsync<ToolWindowManager>() as? ToolWindowManagerImpl ?: continue
             withContext(Dispatchers.EDT) {
               toolWindowManager.updateToolWindowHeaders()
             }
@@ -186,14 +206,18 @@ internal class ToolWindowManagerAppLevelHelper(coroutineScope: CoroutineScope) {
     val connection = ApplicationManager.getApplication().messageBus.connect(coroutineScope)
     connection.subscribe(ProjectCloseListener.TOPIC, object : ProjectCloseListener {
       override fun projectClosingBeforeSave(project: Project) {
-        val manager = (project.serviceIfCreated<ToolWindowManager>() as ToolWindowManagerImpl?) ?: return
+        val manager = project.serviceIfCreated<ToolWindowManager>() as? ToolWindowManagerImpl ?: return
         for (entry in manager.idToEntry.values) {
           manager.saveFloatingOrWindowedState(entry, manager.layoutState.getInfo(entry.id) ?: continue)
         }
       }
 
+      override fun projectClosing(project: Project) {
+        (project.serviceIfCreated<ToolWindowManager>() as? ToolWindowManagerImpl)?.projectClosing()
+      }
+
       override fun projectClosed(project: Project) {
-        (project.serviceIfCreated<ToolWindowManager>() as ToolWindowManagerImpl?)?.projectClosed()
+        (project.serviceIfCreated<ToolWindowManager>() as? ToolWindowManagerImpl)?.projectClosed()
       }
     })
 
@@ -229,13 +253,13 @@ internal class ToolWindowManagerAppLevelHelper(coroutineScope: CoroutineScope) {
 
         if (ExperimentalUI.isNewUI()) {
           if (event.place == ActionPlaces.TOOLWINDOW_TITLE) {
-            val toolWindowManager = ToolWindowManager.getInstance(event.project!!) as ToolWindowManagerImpl
+            val toolWindowManager = getToolWindowManagerForEvent(event) as? ToolWindowManagerImpl ?: return
             val toolWindowId = event.dataContext.getData(PlatformDataKeys.TOOL_WINDOW)?.id ?: return
             toolWindowManager.activateToolWindow(toolWindowId, null, true)
           }
 
-          if (event.place == ActionPlaces.TOOLWINDOW_POPUP) {
-            val toolWindowManager = ToolWindowManager.getInstance(event.project!!) as ToolWindowManagerImpl
+          if (ActionPlaces.isToolWindowPopupPlace(event.place)) {
+            val toolWindowManager = getToolWindowManagerForEvent(event) as? ToolWindowManagerImpl ?: return
             val activeEntry = toolWindowManager.idToEntry.get(toolWindowManager.lastActiveToolWindowId ?: return) ?: return
             (activeEntry.toolWindow.decorator ?: return).headerToolbar.component.isVisible = true
           }

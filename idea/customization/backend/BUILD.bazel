@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -20,30 +21,12 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//platform/lang-impl"],
 )
-
-jvm_library(
-    name = "backend_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.idea.customization.backend",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":backend",
-        "//platform/lang-impl:lang-impl_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.idea.customization.backend` end
 
 ### auto-generated section `iml intellij.idea.customization.backend` start
-exports_files(
-    [
-        "intellij.idea.customization.backend.iml",
-        "resources/intellij.idea.customization.backend.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.idea.customization.backend",
+    descriptors = ["resources/intellij.idea.customization.backend.xml"],
+    target = "backend",
 )
 ### auto-generated section `iml intellij.idea.customization.backend` end

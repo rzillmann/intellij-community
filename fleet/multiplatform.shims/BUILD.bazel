@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//fleet/build:fleet.bzl", "fleet_wasmjs_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library", "jvm_provided_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
@@ -11,8 +12,8 @@ fleet_wasmjs_module(
     visibility = ["//visibility:public"],
     exports = ["@community//fleet/util/multiplatform:wasmjs_module_lib"],
     deps = [
-        "@kmp_deps//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
-        "@kmp_deps//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@kmp_deps_wasmjs//:org_jetbrains_intellij_deps_kotlinx_kotlinx_coroutines_core",
+        "@kmp_deps_wasmjs//:org_jetbrains_kotlin_kotlin_stdlib",
     ],
 )
 
@@ -62,33 +63,12 @@ jvm_library(
         ":fleet_util_multiplatform_provided",
     ],
 )
-
-jvm_library(
-    name = "multiplatform.shims_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_multiplatform.shims",
-    module_name = "fleet.multiplatform.shims",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":multiplatform.shims",
-        "//libraries/kotlinx/coroutines/core:core_test_lib",
-        "//fleet/util/multiplatform",
-        "//fleet/util/multiplatform:multiplatform_test_lib",
-    ],
-)
 ### auto-generated section `build fleet.multiplatform.shims` end
 
 ### auto-generated section `iml fleet.multiplatform.shims` start
-exports_files(
-    [
-        "fleet.multiplatform.shims.iml",
-        "resources/fleet.multiplatform.shims.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "fleet.multiplatform.shims",
+    descriptors = ["resources/fleet.multiplatform.shims.xml"],
+    target = "multiplatform.shims",
 )
 ### auto-generated section `iml fleet.multiplatform.shims` end

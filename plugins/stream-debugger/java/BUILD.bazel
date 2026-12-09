@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,12 +23,19 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = ["//java/debugger/backend"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/ijent/impl",
+        "//java/java-backend:backend",
+        "//java/debugger/backend",
+        "//platform/platform-util-io:ide-util-io",
+        "//platform/util/jdom",
+        "//platform/code-style-api:codeStyle",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//java/debugger/openapi:java-debugger",
-        "//platform/ijent/impl",
         "//platform/platform-impl:ide-impl",
         "//plugins/stream-debugger/core",
         "//platform/editor-ui-api:editor-ui",
@@ -40,70 +48,22 @@ jvm_library(
         "//platform/xdebugger-impl:debugger-impl",
         "//platform/xdebugger-impl/shared",
         "//platform/xdebugger-impl/ui",
-        "//java/java-backend:backend",
         "//java/openapi:java",
         "//java/java-frontback-psi-api:frontback-psi",
         "//platform/core-ui",
-        "//platform/platform-util-io:ide-util-io",
         "//platform/projectModel-api:projectModel",
-        "//platform/util/jdom",
         "//platform/analysis-api:analysis",
-        "//platform/code-style-api:codeStyle",
         "//java/debugger/shared",
         "//plugins/stream-debugger/rt",
         "//plugins/stream-debugger/rt/gatherers",
     ],
 )
-
-jvm_library(
-    name = "java_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.debugger.streams.java",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":java",
-        "//java/debugger/openapi:java-debugger_test_lib",
-        "//platform/ijent/impl:impl_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//plugins/stream-debugger/core:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//java/java-impl:impl_test_lib",
-        "//libraries/stream:stream_test_lib",
-        "//java/debugger/impl:impl_test_lib",
-        "//libraries/asm:asm_test_lib",
-        "//platform/xdebugger-impl:debugger-impl_test_lib",
-        "//platform/xdebugger-impl/shared:shared_test_lib",
-        "//platform/xdebugger-impl/ui:ui_test_lib",
-        "//java/java-backend:backend_test_lib",
-        "//java/debugger/backend:backend_test_lib",
-        "//java/openapi:java_test_lib",
-        "//java/java-frontback-psi-api:frontback-psi_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/platform-util-io:ide-util-io_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/util/jdom:jdom_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//java/debugger/shared:shared_test_lib",
-        "//plugins/stream-debugger/rt:rt_test_lib",
-        "//plugins/stream-debugger/rt/gatherers:gatherers_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.debugger.streams.java` end
 
 ### auto-generated section `iml intellij.debugger.streams.java` start
-exports_files(
-    [
-        "intellij.debugger.streams.java.iml",
-        "resources/intellij.debugger.streams.java.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.debugger.streams.java",
+    descriptors = ["resources/intellij.debugger.streams.java.xml"],
+    target = "java",
 )
 ### auto-generated section `iml intellij.debugger.streams.java` end

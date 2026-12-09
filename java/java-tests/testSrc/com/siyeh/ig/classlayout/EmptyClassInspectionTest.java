@@ -2,29 +2,42 @@
 package com.siyeh.ig.classlayout;
 
 import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
-import org.jetbrains.annotations.Nullable;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
 
-public class EmptyClassInspectionTest extends LightJavaInspectionTestCase {
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
+@AnalysisHostTest
+public class EmptyClassInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> getInspection());
+
+  @Test
   public void testEmptyClass() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testPackageInfo() {
-    doNamedTest("package-info");
+    inspectionFixture.get().doNamedTest("package-info");
   }
 
+  @Test
   public void testEmptyFile() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
+  @Test
   public void testClassWithComments() {
-    doTest();
+    inspectionFixture.get().doTest();
   }
 
-  @Override
-  protected @Nullable InspectionProfileEntry getInspection() {
+  private static InspectionProfileEntry getInspection() {
     final EmptyClassInspection inspection = new EmptyClassInspection();
     inspection.ignoreClassWithParameterization = true;
     inspection.ignoreThrowables = true;

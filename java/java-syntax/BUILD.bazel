@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//build:compiler-options.bzl", "create_kotlinc_options")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -49,37 +50,12 @@ jvm_library(
         "//platform/syntax/syntax-extensions:extensions",
     ],
 )
-
-jvm_library(
-    name = "syntax_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    kotlinc_opts = ":custom_syntax",
-    module_name = "intellij.java.syntax",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":syntax",
-        "//platform/syntax/syntax-api:syntax_test_lib",
-        "//platform/syntax/syntax-i18n:i18n_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
-        "//platform/util/multiplatform:multiplatform_test_lib",
-        "//platform/syntax/syntax-util:util_test_lib",
-        "//platform/syntax/syntax-extensions:extensions_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.java.syntax` end
 
 ### auto-generated section `iml intellij.java.syntax` start
-exports_files(
-    [
-        "intellij.java.syntax.iml",
-        "resources/intellij.java.syntax.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.syntax",
+    descriptors = ["resources/intellij.java.syntax.xml"],
+    target = "syntax",
 )
 ### auto-generated section `iml intellij.java.syntax` end

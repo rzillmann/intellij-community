@@ -5,15 +5,12 @@ import com.intellij.build.BuildBundle;
 import com.intellij.build.BuildConsoleUtils;
 import com.intellij.build.BuildDescriptor;
 import com.intellij.build.BuildEventDispatcher;
-import com.intellij.build.BuildProgressListener;
 import com.intellij.build.BuildTreeFilters;
 import com.intellij.build.BuildView;
 import com.intellij.build.BuildViewManager;
 import com.intellij.build.BuildViewSettingsProvider;
-import com.intellij.build.BuildViewSettingsProviderAdapter;
 import com.intellij.build.DefaultBuildDescriptor;
 import com.intellij.build.WeakFilterableSupplier;
-import com.intellij.build.events.BuildEvent;
 import com.intellij.build.events.FinishBuildEvent;
 import com.intellij.build.events.StartBuildEvent;
 import com.intellij.build.events.impl.FailureResultImpl;
@@ -93,6 +90,7 @@ import static com.intellij.openapi.externalSystem.util.ExternalSystemUtil.attach
 import static com.intellij.openapi.externalSystem.util.ExternalSystemUtil.convert;
 import static com.intellij.openapi.externalSystem.util.ExternalSystemUtil.createFailureResult;
 import static com.intellij.openapi.externalSystem.util.ExternalSystemUtil.getConsoleManagerFor;
+import static com.intellij.openapi.externalSystem.util.ExternalSystemUtil.getExecutionConsoleSettings;
 import static com.intellij.openapi.externalSystem.service.execution.ExternalSystemRunConfiguration.PROGRESS_LISTENER_KEY;
 
 public class ExternalSystemRunnableState extends UserDataHolderBase implements RunProfileState {
@@ -234,24 +232,27 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
 
     var consoleManager = getConsoleManagerFor(task);
     var consoleView = consoleManager.attachExecutionConsole(myProject, task, myEnv, processHandler);
-    var consoleSettings = consoleView instanceof BuildViewSettingsProvider
-                          ? new BuildViewSettingsProviderAdapter((BuildViewSettingsProvider)consoleView)
-                          : consoleManager.getExecutionConsoleSettings();
+    var consoleSettings = getExecutionConsoleSettings(consoleManager, consoleView);
 
     attachExecutionConsole(myProject, consoleView, processHandler);
 
     var buildDescriptor = createBuildDescriptor(task, processHandler, consoleManager, consoleView);
 
-    var customProgressListener = ObjectUtils.doIfNotNull(task.getUserData(PROGRESS_LISTENER_KEY), it -> myProject.getService(it));
-    var progressListener = ObjectUtils.notNull(customProgressListener, () -> createBuildView(buildDescriptor, consoleView));
+    var runViewManager = myProject.getService(ExternalSystemRunConfigurationViewManager.class);
+    var customViewManager = ObjectUtils.doIfNotNull(task.getUserData(PROGRESS_LISTENER_KEY), it -> myProject.getService(it));
+    var viewManager = ObjectUtils.notNull(customViewManager, runViewManager);
+    // a custom view manager shows the build in its own way, so the run configuration has no build view of its own
+    var buildView = customViewManager == null ? createBuildView(runViewManager, buildDescriptor, consoleView) : null;
 
     ExternalSystemRunConfigurationExtensionManager.getInstance()
       .attachExtensionsToProcess(myConfiguration, processHandler, myEnv.getRunnerSettings());
 
     BackgroundTaskUtil.executeOnPooledThread(processHandler, () -> {
       var progressIndicator = ObjectUtils.notNull(myEnv.getUserData(PROGRESS_INDICATOR_KEY), () -> new EmptyProgressIndicator());
-      var dataContext = BuildConsoleUtils.getDataContext(task.getId(), progressListener, consoleView);
-      try (var eventDispatcher = new ExternalSystemEventDispatcher(task.getId(), progressListener, false)) {
+      var dataContext = BuildConsoleUtils.getDataContext(task.getId(), viewManager, consoleView);
+      try (var eventDispatcher = new ExternalSystemEventDispatcher(task.getId(), viewManager, consoleSettings)) {
+        eventDispatcher.attachToProcess(processHandler);
+
         ExternalSystemTelemetryUtil.runWithSpan(mySettings.getExternalSystemId(), "ExternalSystemTaskExecution", _ ->
           task.execute(progressIndicator, new ExternalSystemTaskEventMulticaster(
             processHandler, eventDispatcher, buildDescriptor, dataContext,
@@ -264,20 +265,20 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
       }
     });
 
-    return getExecutionResult(executor, progressListener, consoleView, processHandler, buildDescriptor);
+    return getExecutionResult(executor, buildView, consoleView, processHandler, buildDescriptor);
   }
 
   private @NotNull DefaultExecutionResult getExecutionResult(
     @NotNull Executor executor,
-    @NotNull BuildProgressListener progressListener,
+    @Nullable BuildView buildView,
     @Nullable ExecutionConsole consoleView,
     @NotNull ExternalSystemProcessHandler processHandler,
     @NotNull DefaultBuildDescriptor buildDescriptor
   ) {
-    var executionConsole = progressListener instanceof ExecutionConsole ? (ExecutionConsole)progressListener : consoleView;
+    var executionConsole = ObjectUtils.chooseNotNull(buildView, consoleView);
 
     var actions = new ArrayList<AnAction>();
-    if (executionConsole instanceof BuildView buildView) {
+    if (buildView != null) {
       ContainerUtil.addAll(actions, buildView.getSwitchActions());
       actions.add(BuildTreeFilters.createFilteringActionsGroup(new WeakFilterableSupplier<>(buildView)));
     }
@@ -337,7 +338,7 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
     }
     var eventMessage = BuildBundle.message("build.status.failed");
     var eventResult = new FailureResultImpl(taskError);
-    eventDispatcher.onEvent(taskId, FinishBuildEvent.builder(taskId, eventMessage, eventResult).build());
+    eventDispatcher.notifyBuildEvent(taskId, FinishBuildEvent.builder(taskId, eventMessage, eventResult).build());
   }
 
   private void addDebugUserDataTo(UserDataHolderBase holder) {
@@ -371,15 +372,20 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
     return StringUtil.nullize(allVMParameters.getParametersString());
   }
 
-  protected @NotNull BuildView createBuildView(DefaultBuildDescriptor buildDescriptor, ExecutionConsole executionConsole) {
-    ExternalSystemRunConfigurationViewManager viewManager = myProject.getService(ExternalSystemRunConfigurationViewManager.class);
-    return new BuildView(myProject, executionConsole, buildDescriptor, "build.toolwindow.run.selection.state", viewManager) {
-      @Override
-      public void onEvent(@NotNull Object buildId, @NotNull BuildEvent event) {
-        super.onEvent(buildId, event);
-        viewManager.onEvent(buildId, event);
+  @ApiStatus.Internal
+  protected @NotNull BuildView createBuildView(
+    @NotNull ExternalSystemRunConfigurationViewManager viewManager,
+    @NotNull BuildDescriptor buildDescriptor,
+    @Nullable ExecutionConsole executionConsole
+  ) {
+    var buildId = buildDescriptor.getId();
+    var buildView = new BuildView(myProject, executionConsole, buildDescriptor, "build.toolwindow.run.selection.state", viewManager);
+    viewManager.addListener((eventBuildId, event) -> {
+      if (eventBuildId == buildId) {
+        buildView.onEvent(eventBuildId, event);
       }
-    };
+    }, buildView);
+    return buildView;
   }
 
   public void setContentDescriptor(@Nullable RunContentDescriptor contentDescriptor) {
@@ -444,7 +450,7 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
     private final @NotNull DataContext myDataContext;
     private final @NotNull ExternalSystemExecutionConsoleManager<ExecutionConsole, ProcessHandler> myConsoleManager;
     private final @Nullable ExecutionConsole myConsoleView;
-    private final @Nullable BuildViewSettingsProvider myConsoleSettings;
+    private final @NotNull BuildViewSettingsProvider myConsoleSettings;
 
     private final @NotNull String mySettingsDescription = StringUtil.isEmpty(mySettings.toString()) ? "" : String.format(" '%s'", mySettings);
 
@@ -455,7 +461,7 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
       @NotNull DataContext dataContext,
       @NotNull ExternalSystemExecutionConsoleManager<ExecutionConsole, ProcessHandler> consoleManager,
       @Nullable ExecutionConsole consoleView,
-      @Nullable BuildViewSettingsProvider consoleSettings
+      @NotNull BuildViewSettingsProvider consoleSettings
     ) {
       myProcessHandler = processHandler;
       myEventDispatcher = eventDispatcher;
@@ -468,16 +474,16 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
 
     @Override
     public void onStart(@NotNull String projectPath, @NotNull ExternalSystemTaskId id) {
-      var startDateTime = DateFormatUtil.formatTimeWithSeconds(myBuildDescriptor.getStartTime());
-      var greeting = ExternalSystemBundle.message("run.text.starting.task", startDateTime, mySettingsDescription) + "\n";
-      myProcessHandler.notifyTextAvailable(greeting + "\n", ProcessOutputTypes.SYSTEM);
-
       var eventMessage = BuildBundle.message("build.status.running");
-      myEventDispatcher.onEvent(id,
-        StartBuildEvent.builder(eventMessage, myBuildDescriptor)
+      myEventDispatcher.notifyBuildEvent(id, StartBuildEvent.builder(eventMessage, myBuildDescriptor)
           .withBuildViewSettings(myConsoleSettings)
           .build()
       );
+
+      // the greeting is sent after the start build event, because the build views attach their consoles on this event
+      var startDateTime = DateFormatUtil.formatTimeWithSeconds(myBuildDescriptor.getStartTime());
+      var greeting = ExternalSystemBundle.message("run.text.starting.task", startDateTime, mySettingsDescription) + "\n";
+      myProcessHandler.notifyTextAvailable(greeting + "\n", ProcessOutputTypes.SYSTEM);
     }
 
     @Override
@@ -488,8 +494,9 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
       else {
         myProcessHandler.notifyTextAvailable(text, outputType);
       }
-      myEventDispatcher.setStdOut(outputType.isStdout());
-      myEventDispatcher.append(text);
+      if (!myConsoleSettings.isSingleBuildConsoleView()) {
+        myEventDispatcher.notifyTextAvailable(text, outputType);
+      }
     }
 
     @Override
@@ -499,7 +506,7 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
       var externalSystemId = id.getProjectSystemId();
       var externalProjectPath = mySettings.getExternalProjectPath();
       var eventResult = createFailureResult(title, exception, externalSystemId, myProject, externalProjectPath, myDataContext);
-      myEventDispatcher.onEvent(id, FinishBuildEvent.builder(id, eventMessage, eventResult).build());
+      myEventDispatcher.notifyBuildEvent(id, FinishBuildEvent.builder(id, eventMessage, eventResult).build());
       myProcessHandler.notifyProcessTerminated(1);
     }
 
@@ -507,7 +514,7 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
     public void onCancel(@NotNull String projectPath, @NotNull ExternalSystemTaskId id) {
       var eventMessage = BuildBundle.message("build.status.cancelled");
       var eventResult = new FailureResultImpl();
-      myEventDispatcher.onEvent(id, FinishBuildEvent.builder(id, eventMessage, eventResult).build());
+      myEventDispatcher.notifyBuildEvent(id, FinishBuildEvent.builder(id, eventMessage, eventResult).build());
       myProcessHandler.notifyProcessTerminated(1);
     }
 
@@ -515,7 +522,7 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
     public void onSuccess(@NotNull String projectPath, @NotNull ExternalSystemTaskId id) {
       var eventMessage = BuildBundle.message("build.event.message.successful");
       var eventResult = new SuccessResultImpl();
-      myEventDispatcher.onEvent(id, FinishBuildEvent.builder(id, eventMessage, eventResult).build());
+      myEventDispatcher.notifyBuildEvent(id, FinishBuildEvent.builder(id, eventMessage, eventResult).build());
     }
 
     @Override
@@ -524,10 +531,10 @@ public class ExternalSystemRunnableState extends UserDataHolderBase implements R
         myConsoleManager.onStatusChange(myConsoleView, event);
       }
       if (event instanceof ExternalSystemBuildEvent buildEvent) {
-        myEventDispatcher.onEvent(event.getId(), buildEvent.getBuildEvent());
+        myEventDispatcher.notifyBuildEvent(event.getId(), buildEvent.getBuildEvent());
       }
       else if (event instanceof ExternalSystemTaskExecutionEvent taskExecutionEvent) {
-        myEventDispatcher.onEvent(event.getId(), convert(taskExecutionEvent));
+        myEventDispatcher.notifyBuildEvent(event.getId(), convert(taskExecutionEvent));
       }
     }
 

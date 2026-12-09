@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.openapi.projectRoots.impl.jdkDownloader
 
 import com.intellij.openapi.application.ex.PathManagerEx
@@ -11,8 +11,8 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.ListAssert
 import org.assertj.core.api.ObjectAssert
 import org.intellij.lang.annotations.Language
-import org.junit.Assert
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.databind.node.ObjectNode
 import java.nio.file.Files
@@ -40,7 +40,7 @@ class JdkListTest {
 
     val items = JdkListParser.parseJdkList(json, predicate)
     //there must be only M1 builds
-    Assert.assertEquals(31, items.size)
+    assertEquals(31, items.size)
   }
 
   @Test
@@ -52,7 +52,7 @@ class JdkListTest {
     )
 
     val items = JdkListParser.parseJdkList(json, predicate)
-    Assert.assertEquals("$items", 9, items.size)
+    assertEquals(9, items.size, "$items")
   }
 
   @Test
@@ -64,7 +64,7 @@ class JdkListTest {
     )
 
     val items = JdkListParser.parseJdkList(json, predicate)
-    Assert.assertEquals("$items", 36, items.size)
+    assertEquals(36, items.size, "$items")
   }
 
   @Test
@@ -77,7 +77,7 @@ class JdkListTest {
 
     val items = JdkListParser.parseJdkList(json, predicate)
     //there must be only M1 builds
-    Assert.assertEquals("$items", 71, items.size)
+    assertEquals(71, items.size, "$items")
   }
 
   @Test
@@ -211,6 +211,32 @@ class JdkListTest {
     val json = loadTestData("feed-v1.json")
     assertSingleItemForEachOS(json.patchEveryProduct { it.putObject("listed").buildRange(until = "192.1") }) {
       this.returns(false) { it.isVisibleOnUI }
+    }
+  }
+
+  @Test
+  fun `eol is missing`() {
+    val json = loadTestData("feed-v1.json")
+    assertSingleItemForEachOS(json) { this.returns(false) { it.isEol } }
+  }
+
+  @Test
+  fun `eol is true`() {
+    val json = loadTestData("feed-v1.json")
+    assertSingleItemForEachOS(json.patchEveryProduct { it.put("eol", true) }) { this.returns(true) { it.isEol } }
+  }
+
+  @Test
+  fun `eol is false`() {
+    val json = loadTestData("feed-v1.json")
+    assertSingleItemForEachOS(json.patchEveryProduct { it.put("eol", false) }) { this.returns(false) { it.isEol } }
+  }
+
+  @Test
+  fun `eol is buildRange`() {
+    val json = loadTestData("feed-v1.json")
+    assertSingleItemForEachOS(json.patchEveryProduct { it.putObject("eol").buildRange(since = "192.1") }) {
+      this.returns(true) { it.isEol }
     }
   }
 

@@ -1,6 +1,5 @@
 package com.intellij.python.hatch.service
 
-import com.intellij.python.hatch.cli.DEFAULT_ENV_NAME
 import com.intellij.openapi.util.io.NioFiles
 import com.intellij.platform.eel.fs.EelFileSystemApi
 import com.intellij.platform.eel.fs.EelFileUtils
@@ -8,6 +7,8 @@ import com.intellij.platform.eel.getOr
 import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.eel.provider.getEelDescriptor
 import com.intellij.platform.eel.provider.toEelApi
+import com.intellij.python.community.execService.EnvVar
+import com.intellij.python.community.execService.EnvVarVal
 import com.intellij.python.community.execService.UploadConfig
 import com.intellij.python.hatch.EnvironmentCreationHatchError
 import com.intellij.python.hatch.FileSystemOperationHatchError
@@ -16,6 +17,7 @@ import com.intellij.python.hatch.HatchService
 import com.intellij.python.hatch.HatchVirtualEnvironment
 import com.intellij.python.hatch.ProjectStructure
 import com.intellij.python.hatch.PythonVirtualEnvironment
+import com.intellij.python.hatch.cli.DEFAULT_ENV_NAME
 import com.intellij.python.hatch.cli.ENV_TYPE_VIRTUAL
 import com.intellij.python.hatch.cli.HatchCli
 import com.intellij.python.hatch.cli.HatchDetailedEnvironments
@@ -25,7 +27,6 @@ import com.intellij.python.hatch.cli.new
 import com.intellij.python.hatch.runtime.HatchConstants
 import com.intellij.python.hatch.runtime.createHatchRuntime
 import com.intellij.python.hatch.runtime.hatchCli
-import com.intellij.python.pyproject.PY_PROJECT_TOML
 import com.intellij.python.pytools.backend.runtime.PyToolRuntime
 import com.jetbrains.python.Result
 import com.jetbrains.python.errorProcessing.PyResult
@@ -36,10 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.file.Path
-import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 internal class CliBasedHatchService<P : PathHolder> private constructor(
   private val fileSystem: FileSystem<P>,
@@ -97,20 +95,6 @@ internal class CliBasedHatchService<P : PathHolder> private constructor(
     }
   }
 
-  override suspend fun isHatchManagedProject(): Boolean {
-    val isHatchManaged = withContext(Dispatchers.IO) {
-      when {
-        workingDirectoryPath.resolve("hatch.toml").exists() -> true
-        else -> {
-          val pyProjectTomlPath = workingDirectoryPath.resolve(PY_PROJECT_TOML).takeIf { it.isRegularFile() }
-          val hatchRegex = """^\[tool\.hatch\..+]$""".toRegex(RegexOption.MULTILINE)
-          pyProjectTomlPath?.readText()?.contains(hatchRegex) == true
-        }
-      }
-    }
-    return isHatchManaged
-  }
-
   /**
    * Every environment the project declares, with where each one lives.
    *
@@ -163,7 +147,7 @@ internal class CliBasedHatchService<P : PathHolder> private constructor(
     envName: String?,
   ): PyResult<PythonVirtualEnvironment.Existing<P>> {
     val pythonBasedRuntime = basePythonBinaryPath?.let { path ->
-      hatchRuntime.withEnv(HatchConstants.AppEnvVars.PYTHON to path.toStringForExecution())
+      hatchRuntime.withEnv(EnvVar(HatchConstants.AppEnvVars.PYTHON, EnvVarVal.RemotePath(path.toStringOnRemoteMachine())))
     } ?: hatchRuntime
 
     val hatchEnv = pythonBasedRuntime.hatchCli<P>().env()
@@ -191,7 +175,7 @@ private class CliBasedHatchProjectStructureService(
       return Result.failure(FileSystemOperationHatchError(failure.error))
     }
 
-    hatchService.hatchCli().new(projectName, tempDir.asNioPath()).getOr { return it }
+    hatchService.hatchCli().new(projectName, PathHolder.Eel(tempDir.asNioPath())).getOr { return it }
     try {
       withContext(Dispatchers.IO) {
         val source = tempDir.asNioPath()

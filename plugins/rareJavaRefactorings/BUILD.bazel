@@ -1,17 +1,21 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 
-### auto-generated section `dev intellij.java.rareRefactorings` start
-dev_dist_plugin(
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/java-rareRefactorings.jar": ["intellij.java.rareRefactorings"],
-    },
-    main_module = "intellij.java.rareRefactorings",
+filegroup(
+    name = "testData",
+    srcs = glob(["testData/**"]),
 )
-### auto-generated section `dev intellij.java.rareRefactorings` end
+
+jps_test(
+    name = "java-rareRefactorings-tests_test",
+    timeout = "moderate",
+    data = [":testData"],
+    tags = ["community-java-tests"],
+    runtime_deps = [":java-rareRefactorings-tests_test_lib"],
+)
+### skip generation section `test intellij.java.rareRefactorings.tests`
 
 ### auto-generated section `build intellij.java.rareRefactorings` start
 jvm_library(
@@ -30,6 +34,13 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/code-style-impl:codeStyle-impl",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//platform/analysis-api:analysis",
+        "//jps/model-api:model",
+    ],
     deps = [
         # do not sort,
         "//java/java-impl:impl",
@@ -38,7 +49,6 @@ jvm_library(
         "//platform/core-api:core",
         "//platform/core-ui",
         "//platform/core-impl",
-        "//platform/code-style-impl:codeStyle-impl",
         "//java/openapi:java",
         "//platform/editor-ui-api:editor-ui",
         "//java/java-syntax:syntax",
@@ -54,86 +64,31 @@ jvm_library(
         "//libraries/fastutil",
         "//platform/forms_rt:java-guiForms-rt",
         "//java/java-frontback-psi-api:frontback-psi",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//platform/analysis-api:analysis",
         "//platform/util/concurrency",
-        "//jps/model-api:model",
         "//platform/lang-api:lang",
         "//platform/util:util-ui",
     ],
 )
+### auto-generated section `build intellij.java.rareRefactorings` end
 
-jvm_library(
-    name = "java-rareRefactorings_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.rareRefactorings",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":java-rareRefactorings",
-        "//java/java-impl:impl_test_lib",
-        "//java/java-indexing-api:indexing_test_lib",
-        "//platform/code-style-api:codeStyle_test_lib",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-ui:core-ui_test_lib",
-        "//platform/core-impl:core-impl_test_lib",
-        "//platform/code-style-impl:codeStyle-impl_test_lib",
-        "//java/openapi:java_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//java/java-syntax:syntax_test_lib",
-        "//java/java-psi-api:psi_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//platform/ide-core:ide-core_test_lib",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/projectModel-api:projectModel_test_lib",
-        "//platform/refactoring:refactoring_test_lib",
-        "//platform/usageView:usageView_test_lib",
-        "//java/java-impl-refactorings:impl-refactorings_test_lib",
-        "//libraries/stream:stream_test_lib",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//java/java-frontback-psi-api:frontback-psi_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/util/concurrency:concurrency_test_lib",
-        "//jps/model-api:model_test_lib",
-        "//platform/lang-api:lang_test_lib",
-        "//platform/util:util-ui_test_lib",
-    ],
-)
-
+### auto-generated section `plugin intellij.java.rareRefactorings` start
 ij_plugin(
     name = "java-rareRefactorings_plugin",
     descriptor_module = ":java-rareRefactorings",
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.java.rareRefactorings` end
+### auto-generated section `plugin intellij.java.rareRefactorings` end
 
 ### auto-generated section `iml intellij.java.rareRefactorings` start
-exports_files(
-    [
-        "intellij.java.rareRefactorings.iml",
-        "resources/META-INF/plugin.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.rareRefactorings",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "java-rareRefactorings",
 )
 ### auto-generated section `iml intellij.java.rareRefactorings` end
 
 ### auto-generated section `build intellij.java.rareRefactorings.tests` start
-jvm_library(
-    name = "java-rareRefactorings-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.java.rareRefactorings.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "java-rareRefactorings-tests_test_lib",
     testonly = True,
@@ -145,85 +100,45 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//plugins/rareJavaRefactorings:java-rareRefactorings",
-        "//plugins/rareJavaRefactorings:java-rareRefactorings_test_lib",
-    ],
+    module_name = "intellij.java.rareRefactorings.tests",
     visibility = ["//visibility:public"],
     runtime_deps = [
         # do not sort,
-        ":java-rareRefactorings-tests",
-        "//platform/platform-impl:ide-impl_test_lib",
+        "//xml/plugin",
+        "//platform/structure-view-impl/plugin",
+        "//aether-dependency-resolver/plugin",
+        "//platform/main/intellij.platform.monolith.main:monolith-main",
+        "//community-resources:customization",
     ],
     deps = [
         # do not sort,
         "//java/java-impl:impl",
-        "//java/java-impl:impl_test_lib",
         "//java/java-indexing-api:indexing",
-        "//java/java-indexing-api:indexing_test_lib",
-        "//platform/code-style-api:codeStyle",
-        "//platform/code-style-api:codeStyle_test_lib",
         "//platform/core-api:core",
-        "//platform/core-api:core_test_lib",
-        "//platform/core-ui",
-        "//platform/core-ui:core-ui_test_lib",
         "//java/testFramework",
-        "//java/testFramework:testFramework_test_lib",
-        "//platform/code-style-impl:codeStyle-impl",
-        "//platform/code-style-impl:codeStyle-impl_test_lib",
         "//java/openapi:java",
-        "//java/openapi:java_test_lib",
         "//java/java-syntax:syntax",
-        "//java/java-syntax:syntax_test_lib",
         "//java/java-psi-api:psi",
-        "//java/java-psi-api:psi_test_lib",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/editor-ui-api:editor-ui_test_lib",
         "//platform/platform-impl:ide-impl",
         "//platform/indexing-api:indexing",
-        "//platform/indexing-api:indexing_test_lib",
-        "//platform/projectModel-api:projectModel",
-        "//platform/projectModel-api:projectModel_test_lib",
         "//platform/refactoring",
-        "//platform/refactoring:refactoring_test_lib",
-        "//platform/usageView",
-        "//platform/usageView:usageView_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
         "//java/java-impl-refactorings:impl-refactorings",
-        "//java/java-impl-refactorings:impl-refactorings_test_lib",
-        "//libraries/stream",
-        "//libraries/stream:stream_test_lib",
-        "//libraries/fastutil",
-        "//libraries/fastutil:fastutil_test_lib",
-        "//platform/forms_rt:java-guiForms-rt",
-        "//platform/forms_rt:java-guiForms-rt_test_lib",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
-        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
         "//platform/analysis-api:analysis",
-        "//platform/analysis-api:analysis_test_lib",
-        "//platform/util/concurrency",
-        "//platform/util/concurrency:concurrency_test_lib",
         "//jps/model-api:model",
-        "//jps/model-api:model_test_lib",
-        "//libraries/junit4",
-        "//libraries/junit4:junit4_test_lib",
+        "//plugins/rareJavaRefactorings:java-rareRefactorings",
+        "//platform/bazel-runfiles",
+        "//platform/testFramework/junit5",
+        "//libraries/junit6",
     ],
 )
 ### auto-generated section `build intellij.java.rareRefactorings.tests` end
 
 ### auto-generated section `iml intellij.java.rareRefactorings.tests` start
-exports_files(
-    [
-        "intellij.java.rareRefactorings.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.java.rareRefactorings.tests",
+    resources = False,
+    target = "java-rareRefactorings-tests_test_lib",
 )
 ### auto-generated section `iml intellij.java.rareRefactorings.tests` end
-
-### auto-generated section `test intellij.java.rareRefactorings.tests` start
-jps_test(
-    name = "java-rareRefactorings-tests_test",
-    runtime_deps = [":java-rareRefactorings-tests_test_lib"],
-)
-### auto-generated section `test intellij.java.rareRefactorings.tests` end

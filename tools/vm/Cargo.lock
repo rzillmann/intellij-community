@@ -25,6 +25,7 @@ dependencies = [
  "avl-affected",
  "avl-base",
  "avl-host-sys",
+ "avl-report",
  "avl-testkit",
  "avl-trace",
  "avl-trace-tools",
@@ -33,6 +34,7 @@ dependencies = [
  "bt-core",
  "bt-junit",
  "bytes",
+ "checkout-files",
  "clap",
  "expect-test",
  "fscopy",
@@ -124,6 +126,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "arrayvec"
+version = "0.7.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -147,17 +155,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "avif-serialize"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7178fe5f7d460b13895ebb9dcb28a3a6216d2df2574a0806cb51b555d297f38"
+dependencies = [
+ "arrayvec",
+]
+
+[[package]]
 name = "avl-affected"
 version = "0.1.0"
 dependencies = [
  "avl-base",
  "avl-testkit",
  "bt-core",
+ "checkout-files",
  "distpath",
  "pretty_assertions",
  "refusal",
  "regex",
  "serde_json",
+]
+
+[[package]]
+name = "avl-aom-sys"
+version = "0.1.0"
+dependencies = [
+ "cmake",
+ "sha2",
 ]
 
 [[package]]
@@ -178,10 +204,49 @@ dependencies = [
 ]
 
 [[package]]
-name = "avl-guest"
+name = "avl-bridge"
 version = "0.1.0"
 dependencies = [
  "avl-testkit",
+ "avl-trace",
+ "expect-test",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "avl-control"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "serde_json",
+]
+
+[[package]]
+name = "avl-fake-agent"
+version = "0.1.0"
+dependencies = [
+ "avl-control",
+ "avl-testkit",
+ "expect-test",
+ "jiff",
+ "nix",
+ "pretty_assertions",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "avl-guest"
+version = "0.1.0"
+dependencies = [
+ "avl-bridge",
+ "avl-control",
+ "avl-junit",
+ "avl-testkit",
+ "avl-trace",
  "avl-trace-tools",
  "avl-wire",
  "clap",
@@ -192,11 +257,13 @@ dependencies = [
  "nix",
  "pretty_assertions",
  "refusal",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "walkdir",
+ "x11rb",
  "zip",
 ]
 
@@ -242,10 +309,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "avl-junit"
+version = "0.1.0"
+dependencies = [
+ "avl-testkit",
+ "avl-wire",
+ "bt-junit",
+ "expect-test",
+ "jiff",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "avl-record"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "avif-serialize",
+ "avl-aom-sys",
+ "avl-bridge",
  "avl-testkit",
  "avl-trace",
  "crossbeam-channel",
@@ -268,8 +352,10 @@ name = "avl-report"
 version = "0.1.0"
 dependencies = [
  "avl-base",
+ "avl-junit",
+ "avl-testkit",
  "avl-wire",
- "bt-junit",
+ "expect-test",
  "hex",
  "jiff",
  "pretty_assertions",
@@ -285,6 +371,7 @@ name = "avl-testkit"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
+ "tokio",
 ]
 
 [[package]]
@@ -334,6 +421,7 @@ dependencies = [
  "avl-base",
  "avl-host-sys",
  "avl-host-testkit",
+ "avl-junit",
  "avl-report",
  "avl-testkit",
  "avl-trace",
@@ -381,6 +469,8 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -478,10 +568,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bb31b46c14244e20ee9984b11bf5c992b91fb6939fea616e3512c8baecdbe5f"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "bt-core"
 version = "0.1.0"
 dependencies = [
  "bt-junit",
+ "checkout-files",
  "distpath",
  "percent-encoding",
  "refusal",
@@ -549,6 +650,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "checkout-files"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ignore",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -588,6 +697,15 @@ name = "clap_lex"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "colorchoice"
@@ -647,6 +765,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -701,6 +838,7 @@ dependencies = [
  "java-properties",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -967,6 +1105,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "globset"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f98b0d85522dc0a824cfebbc9594ff4a9b289c568bea0370319dfbdf20ccdd2d"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1084,6 +1235,22 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+]
+
+[[package]]
+name = "ignore"
+version = "0.4.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "484be5657551d7868d67587df967fb4fcbe9d266a761cc855aaa148fda0b3cc7"
+dependencies = [
+ "crossbeam-deque",
+ "globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+ "winapi-util",
 ]
 
 [[package]]

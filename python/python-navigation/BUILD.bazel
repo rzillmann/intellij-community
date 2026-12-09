@@ -1,0 +1,78 @@
+load("@community//build:jps_module.bzl", "jps_module")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.python.navigation` start
+content_module_jar(module = ":navigation")
+### auto-generated section `dev intellij.python.navigation` end
+
+### auto-generated section `build intellij.python.navigation` start
+create_kotlinc_options(
+    name = "custom_navigation",
+    warn = "error",
+    x_warning_level = ["DEPRECATION:warning"],
+)
+
+jvm_library(
+    name = "navigation",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    kotlinc_opts = ":custom_navigation",
+    module_name = "intellij.python.navigation",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/guava",
+        "//libraries/jetbrains/annotations",
+        "//libraries/stream",
+        "//platform/analysis-api:analysis",
+        "//platform/util/concurrency",
+        "//platform/core-api:core",
+        "//platform/core-ui",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/execution",
+        "//platform/platform-api:ide",
+        "//platform/ide-core",
+        "//platform/indexing-api:indexing",
+        "//platform/lang-api:lang",
+        "//platform/lang-core",
+        "//platform/lang-impl",
+        "//platform/projectModel-api:projectModel",
+        "//platform/refactoring",
+        "//platform/remote-core",
+        "//platform/structure-view-impl:structureView",
+        "//platform/ui.tree",
+        "//platform/usageView",
+        "//platform/usageView-impl",
+        "//platform/util",
+        "//platform/util:util-ui",
+        "//python/python-ast:ast",
+        "//python/python-psi-api:psi",
+        "//python/python-psi-impl:psi-impl",
+        "//python/python-pyproject:pyproject",
+        "//python/python-pytools/backend",
+        "//python/python-sdk/backend",
+        "//python/python-sdk/common",
+    ],
+)
+### auto-generated section `build intellij.python.navigation` end
+
+### auto-generated section `iml intellij.python.navigation` start
+jps_module(
+    name = "intellij.python.navigation",
+    descriptors = ["resources/intellij.python.navigation.xml"],
+    target = "navigation",
+)
+### auto-generated section `iml intellij.python.navigation` end

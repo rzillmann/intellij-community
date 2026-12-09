@@ -18,8 +18,10 @@ import com.intellij.platform.backend.navigation.impl.DirectoryNavigationRequest
 import com.intellij.platform.backend.navigation.impl.RawNavigationRequest
 import com.intellij.platform.backend.navigation.impl.SourceNavigationRequest
 import com.intellij.platform.backend.presentation.TargetPresentation
+import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspDocumentLinkCustomizer
+import com.intellij.platform.lsp.api.customization.LspDocumentLinkSupport
 import com.intellij.platform.lsp.common.FakeLspServerSession
-import com.intellij.platform.lsp.common.configureServerSession
 import com.intellij.platform.lsp.common.fakeLspIntegrationFixture
 import com.intellij.platform.lsp.impl.features.highlighting.LspHighlightingApplier
 import com.intellij.platform.testFramework.junit5.codeInsight.fixture.codeInsightFixture
@@ -32,7 +34,9 @@ import com.intellij.testFramework.junit5.fixture.tempPathFixture
 import org.eclipse.lsp4j.DocumentLink
 import org.eclipse.lsp4j.DocumentLinkOptions
 import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.ProgressParams
 import org.eclipse.lsp4j.Range
+import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -67,21 +71,35 @@ internal class LspDocumentLinkTest {
     private const val OFFSET_IN_LINK: Int = 6
     private const val URL: String = "https://example.com/page"
     private const val TARGET_FILE_NAME: String = "target.txt"
+    private const val DECLINED_FILE_NAME: String = "documentLinksDeclined.txt"
   }
 
   private val codeInsightFixture by codeInsightFixture(projectFixture, tempDirFixture)
 
-  @Suppress("unused")
   private val fakeLspIntegration by projectFixture.fakeLspIntegrationFixture(
+    lspCustomization = object : LspCustomization() {
+      override val documentLinkCustomizer: LspDocumentLinkCustomizer = object : LspDocumentLinkSupport() {
+        override fun shouldAskServerForDocumentLinks(file: VirtualFile): Boolean = file.name != DECLINED_FILE_NAME
+      }
+    },
     configureServerCapabilities = {
       documentLinkProvider = DocumentLinkOptions(true)
     },
   )
 
-  private fun FakeLspServerSession.expectDocumentLink(fileUri: String, documentLink: DocumentLink) =
-    expectRequest(DOCUMENT_LINK, { it.textDocument.uri == fileUri }) {
-      listOf(documentLink)
+  /**
+   * Creates the test file, expects the `textDocument/documentLink` request that the client sends right after didOpen, then opens the file.
+   * The handler answers with [link], so [link] can use the URIs of the session and gets the test file.
+   */
+  private suspend fun openFileWithLink(link: FakeLspServerSession.(VirtualFile) -> DocumentLink): Pair<VirtualFile, FakeLspServerSession> {
+    val serverSession = fakeLspIntegration.unstartedServerSession()
+    val virtualFile = codeInsightFixture.addFileToProject("test.txt", TEXT).virtualFile
+    serverSession.expectRequest(serverSession.DOCUMENT_LINK, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) {
+      listOf(serverSession.link(virtualFile))
     }
+    codeInsightFixture.configureFromExistingVirtualFile(virtualFile)
+    return virtualFile to serverSession
+  }
 
   private fun documentLink(target: String? = null, tooltip: String? = null): DocumentLink =
     DocumentLink(LINK_RANGE, target, null, tooltip)
@@ -132,9 +150,7 @@ internal class LspDocumentLinkTest {
   inner class Rendering {
     @Test
     fun `given a link when the file is highlighted then its range is rendered as a link`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = URL))
+      val (_, serverSession) = openFileWithLink { documentLink(target = URL) }
 
       val highlighting = awaitLinkHighlighting().single()
 
@@ -145,9 +161,7 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a tooltip from the server when the file is highlighted then it wins over the defaults`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = URL, tooltip = "Open the manual"))
+      val (_, serverSession) = openFileWithLink { documentLink(target = URL, tooltip = "Open the manual") }
 
       val label = awaitLinkLabel()
 
@@ -157,9 +171,7 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given no tooltip and a URL target when the file is highlighted then the label offers to open a browser`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = URL))
+      val (_, serverSession) = openFileWithLink { documentLink(target = URL) }
 
       val label = awaitLinkLabel()
 
@@ -169,10 +181,8 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given no tooltip and a file target when the file is highlighted then it carries no label`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
       val targetFile = addTargetFile()
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = serverSession.fileUri(targetFile)))
+      val (_, serverSession) = openFileWithLink { documentLink(target = fileUri(targetFile)) }
 
       val label = awaitLinkLabel()
 
@@ -182,9 +192,7 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given an unresolved link when the file is highlighted then it carries no label`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink())
+      val (_, serverSession) = openFileWithLink { documentLink() }
 
       val label = awaitLinkLabel()
 
@@ -195,16 +203,30 @@ internal class LspDocumentLinkTest {
   }
 
   @Nested
+  inner class ShouldAskServerForDocumentLinksFalse {
+    @Suppress("AssertBetweenInconvertibleTypes") // Qodana bug
+    @Test
+    fun `given a file that the customizer declines when it is highlighted then the server is not asked for links`() = timeoutRunBlocking {
+      val virtualFile = codeInsightFixture.configureByText(DECLINED_FILE_NAME, TEXT).virtualFile
+      val serverSession = fakeLspIntegration.serverSession(virtualFile)
+
+      val highlights = readAction {
+        LspHighlightingApplier.getInstance(project).collectHighlightInfos(codeInsightFixture.file, virtualFile, codeInsightFixture.editor.document)
+      }
+
+      assertEquals(emptyList<Any>(), highlights)
+      assertEquals(emptyList<Any>(), serverSession.receivedRequests(serverSession.DOCUMENT_LINK))
+    }
+  }
+
+  @Nested
   inner class Resolution {
     @Test
     fun `given a link without a target when the reference resolves then the resolved target is used`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
       val targetFile = addTargetFile()
-      val serverSession = configureServerSession(project, virtualFile)
-      val targetUri = serverSession.fileUri(targetFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink())
+      val (_, serverSession) = openFileWithLink { documentLink() }
       serverSession.expectRequest(serverSession.DOCUMENT_LINK_RESOLVE, { it.range == LINK_RANGE }) {
-        documentLink(target = targetUri)
+        documentLink(target = serverSession.fileUri(targetFile))
       }
 
       awaitLinkHighlighting()
@@ -216,10 +238,8 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a file target when the reference resolves then navigation opens the file at its start`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
       val targetFile = addTargetFile()
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = serverSession.fileUri(targetFile)))
+      val (_, serverSession) = openFileWithLink { documentLink(target = fileUri(targetFile)) }
 
       awaitLinkHighlighting()
       val request = navigationRequest(resolveLinkSymbol())
@@ -232,10 +252,8 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a directory target when the reference resolves then navigation goes to the directory`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
+      val (virtualFile, serverSession) = openFileWithLink { file -> documentLink(target = fileUri(file.parent)) }
       val directory = virtualFile.parent
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = serverSession.fileUri(directory)))
 
       awaitLinkHighlighting()
       val request = navigationRequest(resolveLinkSymbol())
@@ -246,9 +264,7 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a URL target when the reference resolves then navigation leaves the IDE`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = URL))
+      val (_, serverSession) = openFileWithLink { documentLink(target = URL) }
 
       awaitLinkHighlighting()
       val symbol = resolveLinkSymbol()
@@ -261,16 +277,66 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a target with no file when the reference resolves then there is no symbol`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      val missingFileUri = serverSession.fileUri(virtualFile) + ".missing"
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = missingFileUri))
+      val (_, serverSession) = openFileWithLink { file -> documentLink(target = fileUri(file) + ".missing") }
 
       awaitLinkHighlighting()
       val symbols = resolveLinkSymbols()
 
       serverSession.awaitExpected()
       assertTrue(symbols.isEmpty(), "Expected no symbol for a target that resolves to no file: $symbols")
+    }
+  }
+
+  @Nested
+  inner class PartialResults {
+    /** `details` at offsets 13..20 of [TEXT]: a second range that no other test uses. */
+    private val secondLinkRange = Range(Position(0, 13), Position(0, 20))
+    private val secondLinkTextRange = TextRange(13, 20)
+
+    private suspend fun awaitLinkRanges(): List<TextRange> =
+      awaitLinkHighlighting().map { TextRange(it.startOffset, it.endOffset) }.sortedBy { it.startOffset }
+
+    @Test
+    fun `partial result chunks become the document links when the final response is empty`() = timeoutRunBlocking {
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("partialChunks.txt", TEXT).virtualFile
+      serverSession.expectRequest(serverSession.DOCUMENT_LINK, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) { params ->
+        val token = checkNotNull(params.partialResultToken) { "the client sent no partialResultToken" }
+        serverSession.sendNotification(serverSession.PROGRESS) {
+          ProgressParams(token, Either.forRight(listOf(documentLink(target = URL))))
+        }
+        serverSession.sendNotification(serverSession.PROGRESS) {
+          ProgressParams(token, Either.forRight(listOf(DocumentLink(secondLinkRange, URL, null, null))))
+        }
+        // A server that streams the links returns an empty final response
+        emptyList()
+      }
+      codeInsightFixture.configureFromExistingVirtualFile(virtualFile)
+
+      val ranges = awaitLinkRanges()
+
+      serverSession.awaitExpected()
+      assertEquals(listOf(LINK_TEXT_RANGE, secondLinkTextRange), ranges)
+    }
+
+    @Test
+    fun `a link in a chunk and in the final response becomes one link`() = timeoutRunBlocking {
+      val serverSession = fakeLspIntegration.unstartedServerSession()
+      val virtualFile = codeInsightFixture.addFileToProject("partialDedupe.txt", TEXT).virtualFile
+      serverSession.expectRequest(serverSession.DOCUMENT_LINK, { it.textDocument.uri == serverSession.fileUri(virtualFile) }) { params ->
+        val token = checkNotNull(params.partialResultToken) { "the client sent no partialResultToken" }
+        serverSession.sendNotification(serverSession.PROGRESS) {
+          ProgressParams(token, Either.forRight(listOf(documentLink(target = URL))))
+        }
+        // A misbehaving server repeats the streamed link in the final response
+        listOf(documentLink(target = URL), DocumentLink(secondLinkRange, URL, null, null))
+      }
+      codeInsightFixture.configureFromExistingVirtualFile(virtualFile)
+
+      val ranges = awaitLinkRanges()
+
+      serverSession.awaitExpected()
+      assertEquals(listOf(LINK_TEXT_RANGE, secondLinkTextRange), ranges)
     }
   }
 
@@ -282,10 +348,8 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a file target when hovering over the link then there is no hint`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
       val targetFile = addTargetFile()
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = serverSession.fileUri(targetFile)))
+      val (_, serverSession) = openFileWithLink { documentLink(target = fileUri(targetFile)) }
 
       awaitLinkHighlighting()
       val hint = ctrlHoverHint()
@@ -296,9 +360,7 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a URL target when hovering over the link then the hint says what the editor says`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = URL))
+      val (_, serverSession) = openFileWithLink { documentLink(target = URL) }
 
       val editorLabel = awaitLinkLabel()
       val hint = ctrlHoverHint()
@@ -311,10 +373,8 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a file target when the link resolves then it is located by its path within the server roots`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
       val targetFile = addTargetFile()
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = serverSession.fileUri(targetFile)))
+      val (_, serverSession) = openFileWithLink { documentLink(target = fileUri(targetFile)) }
 
       awaitLinkHighlighting()
       val presentation = presentation(resolveLinkSymbol())
@@ -326,10 +386,8 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given a target outside the server roots when the link resolves then it is located by its full path`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
+      val (virtualFile, serverSession) = openFileWithLink { file -> documentLink(target = fileUri(file.parent.parent)) }
       val outsideRoots = virtualFile.parent.parent
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = serverSession.fileUri(outsideRoots)))
 
       awaitLinkHighlighting()
       val presentation = presentation(resolveLinkSymbol())
@@ -340,9 +398,7 @@ internal class LspDocumentLinkTest {
 
     @Test
     fun `given no link under the pointer then there is no hint`() = timeoutRunBlocking {
-      val virtualFile = codeInsightFixture.configureByText("test.txt", TEXT).virtualFile
-      val serverSession = configureServerSession(project, virtualFile)
-      serverSession.expectDocumentLink(serverSession.fileUri(virtualFile), documentLink(target = URL))
+      val (_, serverSession) = openFileWithLink { documentLink(target = URL) }
 
       awaitLinkHighlighting()
       val hint = readAction {

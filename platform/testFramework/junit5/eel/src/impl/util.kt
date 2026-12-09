@@ -1,4 +1,4 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 @file:Suppress("TestOnlyProblems")
 
 package com.intellij.platform.testFramework.junit5.eel.impl
@@ -14,7 +14,6 @@ import com.intellij.platform.eel.EelApi
 import com.intellij.platform.eel.EelDescriptor
 import com.intellij.platform.eel.EelMachine
 import com.intellij.platform.eel.EelPlatform
-import com.intellij.platform.util.annotations.paths.NioPath
 import com.intellij.platform.eel.fs.createTemporaryDirectory
 import com.intellij.platform.eel.getOrThrow
 import com.intellij.platform.eel.impl.provider.EelMachineResolverEpBridge
@@ -25,6 +24,7 @@ import com.intellij.platform.eel.provider.asNioPath
 import com.intellij.platform.testFramework.junit5.eel.fixture.IsolatedFileSystem
 import com.intellij.platform.testFramework.junit5.eel.impl.nio.EelUnitTestFileSystem
 import com.intellij.platform.testFramework.junit5.eel.impl.nio.EelUnitTestFileSystemProvider
+import com.intellij.platform.util.annotations.paths.NioPath
 import com.intellij.testFramework.junit5.fixture.TestFixture
 import com.intellij.testFramework.junit5.fixture.TestFixtureInitializer
 import com.intellij.util.io.Ksuid
@@ -36,7 +36,6 @@ import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.io.path.Path
 import kotlin.io.path.name
 
 private val EelPlatform.name: String
@@ -53,10 +52,10 @@ internal val currentOs: EelPlatform
     EelPlatform.Linux(EelPlatform.Arch.Unknown)
   }
 
-internal fun eelApiByOs(fileSystem: EelUnitTestFileSystem, descriptor: EelTestDescriptor, os: EelPlatform): EelApi {
+internal fun eelApiByOs(fileSystem: EelUnitTestFileSystem, descriptor: EelTestDescriptor, machine: EelMachine, os: EelPlatform): EelApi {
   return when (os) {
-    is EelPlatform.Posix -> EelTestPosixApi(descriptor, fileSystem, fileSystem.fakeLocalRoot)
-    is EelPlatform.Windows -> EelTestWindowsApi(descriptor, fileSystem, fileSystem.fakeLocalRoot)
+    is EelPlatform.Posix -> EelTestPosixApi(descriptor, machine, fileSystem, fileSystem.fakeLocalRoot)
+    is EelPlatform.Windows -> EelTestWindowsApi(descriptor, machine, fileSystem, fileSystem.fakeLocalRoot)
   }
 }
 
@@ -78,8 +77,9 @@ internal fun eelInitializer(os: EelPlatform): TestFixtureInitializer<IsolatedFil
 
   val apiRef = AtomicReference<EelApi>(null)
   val id = Ksuid.generate()
-  val descriptor = EelTestDescriptor(Path(fakeRoot), id, os.osFamily)
-  val fakeLocalFileSystem = EelUnitTestFileSystem(EelUnitTestFileSystemProvider(defaultProvider), os, directory, fakeRoot, descriptor)
+  val descriptor = EelTestDescriptor(fakeRoot, id, os.osFamily)
+  val fakeProvider = EelUnitTestFileSystemProvider(defaultProvider, fakeRoot, os is EelPlatform.Posix)
+  val fakeLocalFileSystem = EelUnitTestFileSystem(fakeProvider, os, directory, fakeRoot, descriptor)
 
   // EelDescriptor has almost static lifetime by contract, so we bind it to the application service
   val disposable: Disposable = ApplicationManager.getApplication().service<TestEelService>()
@@ -87,7 +87,7 @@ internal fun eelInitializer(os: EelPlatform): TestFixtureInitializer<IsolatedFil
   MultiRoutingFileSystemBackend.EP_NAME.point.registerExtension(
     object : MultiRoutingFileSystemBackend {
       override fun compute(localFS: FileSystem, sanitizedPath: String): FileSystem? =
-        if (sanitizedPath.startsWith(fakeRoot.replace("\\", "/")))
+        if (fakeProvider.isUnderFakeRoot(sanitizedPath))
           fakeLocalFileSystem
         else
           null
@@ -103,7 +103,9 @@ internal fun eelInitializer(os: EelPlatform): TestFixtureInitializer<IsolatedFil
 
   val eelDescriptor = descriptor
   val machine: EelMachine = object : EelMachine {
+    override val isConnected: Boolean = true
     override val internalName: String = "mock-$id"
+    override val name: String = "mock-$id"
     override suspend fun toEelApi(descriptor: EelDescriptor): EelApi = apiRef.get()
     override fun ownsDescriptor(descriptor: EelDescriptor): Boolean {
       return descriptor == eelDescriptor
@@ -131,16 +133,16 @@ internal fun eelInitializer(os: EelPlatform): TestFixtureInitializer<IsolatedFil
   }, disposable)
 
 
-  val eelApi = eelApiByOs(fakeLocalFileSystem, descriptor, os)
+  val eelApi = eelApiByOs(fakeLocalFileSystem, descriptor, machine, os)
   apiRef.set(eelApi)
-  val root = Path.of(fakeRoot)
 
   // We can't dispose descriptor after each test because EelMachineResolver must be available till the end of the app
   Disposer.register(disposable) {
     directory.delete(true)
   }
 
-  initialized(IsolatedFileSystemImpl(root, descriptor, eelApi)) {
+  // The backend is registered now, so the root routes to the fake file system.
+  initialized(IsolatedFileSystemImpl(descriptor.rootPath, descriptor, eelApi)) {
   }
 }
 

@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//build:tests-options.bzl", "jps_test")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
@@ -45,52 +46,17 @@ jvm_library(
         "//libraries/kotlinx/serialization/json",
     ],
 )
-
-jvm_library(
-    name = "threadDumpParser_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.threadDumpParser",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":threadDumpParser",
-        "//platform/util:util_test_lib",
-        "//platform/util/base/multiplatform:multiplatform_test_lib",
-        "//platform/util/base:base_test_lib",
-        "//platform/platform-impl:ide-impl_test_lib",
-        "//libraries/jackson3/jackson:libraries-jackson3_test_lib",
-        "//libraries/jackson3/databind:databind_test_lib",
-        "//libraries/kotlinx/serialization/core:core_test_lib",
-        "//libraries/kotlinx/serialization/json:json_test_lib",
-    ],
-)
 ### auto-generated section `build intellij.platform.threadDumpParser` end
 
 ### auto-generated section `iml intellij.platform.threadDumpParser` start
-exports_files(
-    [
-        "intellij.platform.threadDumpParser.iml",
-        "resources/intellij.platform.threadDumpParser.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.threadDumpParser",
+    descriptors = ["resources/intellij.platform.threadDumpParser.xml"],
+    target = "threadDumpParser",
 )
 ### auto-generated section `iml intellij.platform.threadDumpParser` end
 
 ### auto-generated section `build intellij.platform.threadDumpParser.tests` start
-jvm_library(
-    name = "threadDumpParser-tests",
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.threadDumpParser.tests",
-    visibility = ["//visibility:public"],
-)
-
 jvm_library(
     name = "threadDumpParser-tests_test_lib",
     testonly = True,
@@ -102,43 +68,24 @@ jvm_library(
         ],
         allow_empty = True,
     ),
-    associates = [
-        "//platform/threadDumpParser",
-        "//platform/threadDumpParser:threadDumpParser_test_lib",
-    ],
+    module_name = "intellij.platform.threadDumpParser.tests",
     visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":threadDumpParser-tests",
-        "//platform/platform-impl:ide-impl_test_lib",
-    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
         "//platform/util",
-        "//platform/util:util_test_lib",
-        "//platform/util/base",
-        "//platform/util/base:base_test_lib",
-        "//platform/platform-impl:ide-impl",
         "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark",
-        "//tools/intellij.tools.ide.metrics.benchmark:ide-metrics-benchmark_test_lib",
         "//platform/testFramework",
-        "//platform/testFramework:testFramework_test_lib",
-        "//libraries/jackson3/jackson:libraries-jackson3",
-        "//libraries/jackson3/jackson:libraries-jackson3_test_lib",
-        "//libraries/jackson3/databind",
-        "//libraries/jackson3/databind:databind_test_lib",
         "//libraries/junit6",
-        "//libraries/junit6:junit6_test_lib",
+        "//platform/threadDumpParser",
     ],
 )
 ### auto-generated section `build intellij.platform.threadDumpParser.tests` end
 
 ### auto-generated section `iml intellij.platform.threadDumpParser.tests` start
-exports_files(
-    [
-        "intellij.platform.threadDumpParser.tests.iml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.threadDumpParser.tests",
+    resources = False,
+    target = "threadDumpParser-tests_test_lib",
 )
 ### auto-generated section `iml intellij.platform.threadDumpParser.tests` end

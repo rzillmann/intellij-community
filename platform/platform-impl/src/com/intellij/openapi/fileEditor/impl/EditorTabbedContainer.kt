@@ -40,19 +40,19 @@ import com.intellij.openapi.editor.FileDropManager
 import com.intellij.openapi.editor.containsFileDropTargets
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.fileEditor.EditorTabKey
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
-import com.intellij.openapi.fileEditor.ex.IdeDocumentHistory
-import com.intellij.openapi.fileEditor.impl.EditorWindow.Companion.DRAG_START_INDEX_KEY
-import com.intellij.openapi.fileEditor.impl.EditorWindow.Companion.DRAG_START_LOCATION_HASH_KEY
-import com.intellij.openapi.fileEditor.impl.EditorWindow.Companion.DRAG_START_PINNED_KEY
+import com.intellij.openapi.fileEditor.editorTabKey
+import com.intellij.openapi.fileEditor.history.IdeDocumentHistory
 import com.intellij.openapi.fileEditor.impl.tabActions.CloseTab
 import com.intellij.openapi.options.advanced.AdvancedSettings
 import com.intellij.openapi.util.ActionCallback
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.Pair
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.text.HtmlChunk
@@ -105,10 +105,11 @@ import org.jetbrains.annotations.ApiStatus.Internal
 import java.awt.AWTEvent
 import java.awt.AWTException
 import java.awt.Color
-import java.awt.Insets
 import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Image
+import java.awt.Insets
+import java.awt.Rectangle
 import java.awt.Robot
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -265,21 +266,21 @@ class EditorTabbedContainer internal constructor(
   }
 
   internal fun insertTab(
-    file: VirtualFile,
+    composite: EditorComposite,
     icon: Icon?,
-    component: JComponent,
     tooltip: HtmlChunk?,
     indexToInsert: Int,
     selectedEditor: FileEditor?,
     parentDisposable: Disposable,
     holderCreator: (TabInfo) -> TabInfoIconHolder,
   ): TabInfo {
-    editorTabs.findInfo(file)?.let {
+    editorTabs.tabs.firstOrNull { it.editorTabKeyImpl?.composite === composite }?.let {
       return it
     }
 
+    val file = composite.file
     val tab = createTabInfo(
-      component = component,
+      component = composite.component,
       file = file,
       parentDisposable = parentDisposable,
       window = window,
@@ -317,7 +318,11 @@ class EditorTabbedContainer internal constructor(
     return tab
   }
 
+  /** Each tab gets a new key of this window. */
   internal fun setTabs(tabs: List<TabInfo>) {
+    for (tab in tabs) {
+      tab.setObject(EditorTabKeyImpl(window, tab.composite))
+    }
     editorTabs.setTabsFromWindow(tabs)
     for (tab in tabs) {
       tab.setDragOutDelegate(dragOutDelegate)
@@ -337,6 +342,13 @@ class DockableEditor(
   @JvmField internal val isPinned: Boolean,
   @JvmField internal val isSingletonEditorInWindow: Boolean,
   @JvmField internal val isNorthPanelAvailable: Boolean = true,
+  @JvmField internal val isSelected: Boolean = true,
+  /** The key of the dragged tab, when it has one. */
+  @JvmField internal val tabKey: EditorTabKey? = null,
+  /** The index of the dragged tab in its source tabs, or `-1`. */
+  @JvmField internal val dragStartIndex: Int = -1,
+  /** The identity hash of the source tabs, or `null` when no tab is the source. */
+  @JvmField internal val dragSourceTabsHash: Int? = null,
 ) : DockableContent<VirtualFile?> {
   override fun getKey(): VirtualFile = file
 
@@ -429,16 +441,17 @@ private class TabMouseListener(private val window: EditorWindow, private val edi
     val info = editorTabs.findInfo(e) ?: return
     IdeEventQueue.getInstance().blockNextEvents(e)
     if (e.isAltDown && e.button == MouseEvent.BUTTON1) { //close others
-      val allTabInfos = editorTabs.tabs
-      for (tabInfo in allTabInfos) {
-        if (tabInfo == info) {
-          continue
+      val allTabs = editorTabs.tabs
+      val filesToClose = mutableListOf<Pair<EditorComposite, EditorWindow>>()
+      for (tabInfo in allTabs) {
+        if (tabInfo != info) {
+          tabInfo.editorTabKeyImpl?.composite?.let { filesToClose.add(Pair.create(it, window)) }
         }
-        window.manager.closeFile((tabInfo.`object` as VirtualFile), window)
       }
+      window.manager.closeFilesWithChecks(filesToClose)
     }
     else {
-      window.manager.closeFile((info.`object` as VirtualFile), window)
+      info.editorTabKey?.close()
     }
   }
 
@@ -465,10 +478,7 @@ private class TabMouseListener(private val window: EditorWindow, private val edi
         e.isConsumed) {
       return
     }
-    val o = editorTabs.findInfo(e)?.`object`
-    if (o is VirtualFile) {
-      ShowFilePathAction.show((o as VirtualFile?)!!, e)
-    }
+    editorTabs.findInfo(e)?.editorTabKey?.showFinder(RelativePoint(e))
   }
 }
 
@@ -478,7 +488,9 @@ internal class EditorTabbedContainerDragOutDelegate(private val window: EditorWi
 
   override fun dragOutStarted(mouseEvent: MouseEvent, info: TabInfo) {
     val img = JBTabsImpl.getComponentImage(info)
-    val file = hideDragSource(info)
+    val isSelected = editorTabs.selectedInfo == info
+    val file = info.composite.file
+    val dragStartIndex = hideDragSource(info)
     val presentation = Presentation(info.text)
     presentation.icon = info.icon
     val editors = info.composite.allEditors
@@ -490,32 +502,39 @@ internal class EditorTabbedContainerDragOutDelegate(private val window: EditorWi
         file = file,
         presentation = presentation,
         preferredSize = window.size,
-        isPinned = window.isFilePinned(file = file),
+        isPinned = info.composite.isPinned,
         isSingletonEditorInWindow = isSingletonEditorInWindow,
         isNorthPanelAvailable = isNorthPanelAvailable(editors),
+        isSelected = isSelected,
+        tabKey = info.editorTabKey,
+        dragStartIndex = dragStartIndex,
+        dragSourceTabsHash = System.identityHashCode(editorTabs),
       ),
     )
   }
 
-  internal fun hideDragSource(info: TabInfo): VirtualFile {
-    val file = info.`object` as VirtualFile
+  /**
+   * Hides the dragged tab when smooth drag is off.
+   *
+   * @return the index of the tab in its source tabs, or `-1`
+   */
+  internal fun hideDragSource(info: TabInfo): Int {
+    val file = info.composite.file
 
     val dragStartIndex = editorTabs.getIndexOf(info)
-    val isPinnedAtStart = info.isPinned
 
-    // setting isHidden to true will hide the tab - we must select another tab now
-    window.getTabToSelect(tabBeingClosed = info, fileBeingClosed = file, componentIndex = dragStartIndex)?.let {
-      WriteIntentReadAction.run {
-        window.setCurrentCompositeAndSelectTab(it)
+    if (!Registry.`is`("ide.tabs.smooth.drag", true)) {
+      // setting isHidden to true will hide the tab - we must select another tab now
+      window.getTabToSelect(tabBeingClosed = info, fileBeingClosed = file, componentIndex = dragStartIndex)?.let {
+        WriteIntentReadAction.run {
+          window.setCurrentCompositeAndSelectTab(it)
+        }
       }
+      info.isHidden = true
     }
-    info.isHidden = true
 
     this.file = file
-    file.putUserData(DRAG_START_INDEX_KEY, dragStartIndex)
-    file.putUserData(DRAG_START_LOCATION_HASH_KEY, System.identityHashCode(editorTabs))
-    file.putUserData(DRAG_START_PINNED_KEY, isPinnedAtStart)
-    return file
+    return dragStartIndex
   }
 
   override fun processDragOut(event: MouseEvent, source: TabInfo) {
@@ -528,6 +547,15 @@ internal class EditorTabbedContainerDragOutDelegate(private val window: EditorWi
       source.isHidden = false
     }
     else {
+      val dockContainer = DockManager.getInstance(window.manager.project)
+        .getContainerFor(editorTabs) { it is DockableEditorTabbedContainer } as? DockableEditorTabbedContainer
+      if (!source.isHidden && dockContainer?.isSameWindowCenterDrop(editorTabs) == true) {
+        session!!.cancel()
+        event.consume()
+        file = null
+        session = null
+        return
+      }
       val file = file!!
       file.putUserData(FileEditorManagerImpl.CLOSING_TO_REOPEN, true)
       window.manager.closeFile(window = window, composite = source.composite, runChecks = false)
@@ -558,11 +586,12 @@ internal fun createTabInfo(
   editorActionGroup: AnAction,
   customizer: (TabInfo) -> Unit,
 ): TabInfo {
-  val tab = TabInfo(component).setObject(file)
+  val tab = TabInfo(component)
+  tab.setObject(EditorTabKeyImpl(window, tab.composite))
   customizer(tab)
   tab.setTestableUi { it.put("editorTab", tab.text) }
 
-  val closeTab = CloseTab(component = component, file = file, editorWindow = window, parentDisposable = parentDisposable)
+  val closeTab = CloseTab(component = component, tab = tab, parentDisposable = parentDisposable)
   tab.setTabLabelActions(DefaultActionGroup(editorActionGroup, closeTab), ActionPlaces.EDITOR_TAB)
   return tab
 }
@@ -645,8 +674,10 @@ open class EditorTabs(
    * Prepares the [dropInfo] tab that previews the drop of the [file] tab on this component.
    *
    * A subclass can copy the state of the dragged tab to the preview, for example to constrain the drop index.
+   *
+   * @param tabKey the key of the dragged tab. The preview holds it as its object, or [file] when the content has no key.
    */
-  open fun prepareDropPreview(dropInfo: TabInfo, file: VirtualFile, isPinned: Boolean) {
+  open fun prepareDropPreview(dropInfo: TabInfo, file: VirtualFile, isPinned: Boolean, tabKey: EditorTabKey? = null) {
   }
 
   /**
@@ -704,15 +735,16 @@ open class EditorTabs(
   }
 
   override fun close() {
-    val selected = targetInfo ?: return
-    window.manager.closeFileWithChecks(file = selected.`object` as VirtualFile, window = window)
+    targetInfo?.editorTabKey?.close()
   }
 
   override fun getEditorWindow(): EditorWindow = window
 
+  override fun getDropArea(): Rectangle = Rectangle(size)
+
   @Internal
   override fun minHeaderHeight(): Int {
-    val baseHeight = ToolWindowHeader.getUnscaledHeight()
+    val baseHeight = editorTabRowHeight()
     val additionalHeight = if (isHorizontalTabs) additionalHeaderHeight() else 0
     if (additionalHeight <= 0) {
       return baseHeight
@@ -761,10 +793,7 @@ open class EditorTabs(
   override val entryPointActionGroup: DefaultActionGroup
     get() = _entryPointActionGroup
 
-  fun getTabLabelInsets(): JBInsets {
-    val insets = if (isHorizontalTabs) JBUI.CurrentTheme.EditorTabs.tabInsets() else JBUI.CurrentTheme.EditorTabs.verticalTabInsets()
-    return insets as? JBInsets ?: error("JBInsets expected, but was: $insets")
-  }
+  fun getTabLabelInsets(): JBInsets = editorTabLabelInsets(this)
 
   override fun createTabLabel(info: TabInfo): TabLabel = EditorTabLabel(info = info, tabs = this)
 
@@ -787,6 +816,15 @@ open class EditorTabs(
 
     val closeTabAction = actions.lastOrNull() as? CloseTab
     return closeTabAction?.getIcon(isHovered)
+  }
+
+  override fun performTabActionInHiddenTabsList(tabInfo: TabInfo, tabAction: AnAction?, e: MouseEvent) {
+    if (tabAction is CloseTab) {
+      executeTabAction(tabInfo, tabAction, e)
+    }
+    else {
+      super.performTabActionInHiddenTabsList(tabInfo, tabAction, e)
+    }
   }
 
   override fun createTabPainterAdapter(): TabPainterAdapter = InternalUICustomization.getInstance()?.editorTabPainterAdapter ?: EditorTabPainterAdapter()
@@ -869,6 +907,17 @@ fun createEditorTabListOptions(): TabListOptions = TabListOptions(
   hideTabs = UISettings.getInstance().editorTabPlacement == UISettings.TABS_NONE,
 )
 
+/** The minimum height of an editor tab row, unscaled. */
+@Internal
+fun editorTabRowHeight(): Int = ToolWindowHeader.getUnscaledHeight()
+
+/** The label insets of the editor tabs of the theme, for the row direction of [tabs]. */
+@Internal
+fun editorTabLabelInsets(tabs: JBTabsImpl): JBInsets {
+  val insets = if (tabs.isHorizontalTabs) JBUI.CurrentTheme.EditorTabs.tabInsets() else JBUI.CurrentTheme.EditorTabs.verticalTabInsets()
+  return insets as? JBInsets ?: error("JBInsets expected, but was: $insets")
+}
+
 @Internal
 class EditorTabLabel(info: TabInfo, tabs: JBTabsImpl) : TabLabel(tabs, info) {
   init {
@@ -916,7 +965,7 @@ class EditorTabLabel(info: TabInfo, tabs: JBTabsImpl) : TabLabel(tabs, info) {
 
   private fun getPreferredHeight(): Int {
     @Suppress("UseDPIAwareInsets")
-    val insets = (tabs as? EditorTabs)?.getTabLabelInsets()?.unscaled ?: Insets(0, 0, 0, 0)
+    val insets = editorTabLabelInsets(tabs).unscaled
     val height = JBUI.scale(UNSCALED_PREF_HEIGHT - insets.top - insets.bottom)
     val layoutInsets = tabs.layoutInsets
     val extra = (tabs as? EditorTabs)?.additionalTabLabelHeight(info) ?: 0

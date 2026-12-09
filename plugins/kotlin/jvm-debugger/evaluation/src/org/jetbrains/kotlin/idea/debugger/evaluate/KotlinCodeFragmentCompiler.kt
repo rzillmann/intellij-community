@@ -1,18 +1,24 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package org.jetbrains.kotlin.idea.debugger.evaluate
 
+import com.intellij.debugger.engine.DebuggerThreadExecutor
 import com.intellij.debugger.engine.evaluation.EvaluateException
 import com.intellij.debugger.engine.evaluation.EvaluateExceptionUtil
 import com.intellij.debugger.engine.evaluation.IncorrectCodeFragmentException
+import com.intellij.debugger.impl.DebuggerUtilsEx
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.runBlockingCancellable
 import com.intellij.openapi.project.IndexNotReadyException
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.NlsSafe
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiRecursiveElementVisitor
 import com.intellij.util.Range
+import com.intellij.util.concurrency.annotations.RequiresReadLock
+import com.intellij.util.concurrency.annotations.RequiresReadLockAbsence
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.compilation.KaCompilationOptions
@@ -25,15 +31,12 @@ import org.jetbrains.kotlin.analysis.api.compile.KaCodeFragmentCapturedValue
 import org.jetbrains.kotlin.analysis.api.platform.restrictedAnalysis.KaRestrictedAnalysisException
 import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.idea.base.codeInsight.compiler.KotlinCompilerIdeAllowedErrorFilter
-import org.jetbrains.kotlin.idea.base.projectStructure.languageVersionSettings
-import org.jetbrains.kotlin.idea.base.util.module
 import org.jetbrains.kotlin.idea.debugger.base.util.evaluate.ExecutionContext
+import org.jetbrains.kotlin.idea.debugger.base.util.safeMethod
 import org.jetbrains.kotlin.idea.debugger.core.stackFrame.computeKotlinStackFrameInfos
 import org.jetbrains.kotlin.idea.debugger.core.stepping.getLineRange
 import org.jetbrains.kotlin.idea.debugger.evaluate.KotlinEvaluator.Companion.logCompilation
 import org.jetbrains.kotlin.idea.debugger.evaluate.classLoading.ClassToLoad
-import org.jetbrains.kotlin.idea.debugger.evaluate.classLoading.GENERATED_CLASS_NAME
-import org.jetbrains.kotlin.idea.debugger.evaluate.classLoading.GENERATED_FUNCTION_NAME
 import org.jetbrains.kotlin.idea.debugger.evaluate.compilation.CodeFragmentCompilationStats
 import org.jetbrains.kotlin.idea.debugger.evaluate.compilation.CodeFragmentParameter
 import org.jetbrains.kotlin.idea.debugger.evaluate.compilation.CompilationResult
@@ -70,6 +73,7 @@ val KOTLIN_CODE_FRAGMENT_CLASS_AND_FUNCTION_NAMES: Key<Pair<String, String>> = K
 class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
     override val compilerType: CompilerType = CompilerType.K2
 
+    @RequiresReadLockAbsence
     override fun compileCodeFragment(
         context: ExecutionContext,
         codeFragment: KtCodeFragment
@@ -79,16 +83,26 @@ class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
         fun onFinish(status: EvaluationCompilerResult) =
             KotlinDebuggerEvaluatorStatisticsCollector.logAnalysisAndCompilationResult(codeFragment.project, CompilerType.K2, status, stats)
         try {
-            patchCodeFragment(context, codeFragment, stats)
+            val patched = patchCodeFragment(context, codeFragment, stats)
 
-            val result = stats.startAndMeasureAnalysisUnderReadAction {
-                compiledCodeFragmentDataK2Impl(context, codeFragment)
-            }.getOrThrow()
+            val errors = mutableListOf<CompilationError>()
+            val result = DebuggerThreadExecutor.runInBackground { debuggerThreadExecutor ->
+                stats.startAndMeasureAnalysisUnderReadAction {
+                    errors.clear()
+                    compiledCodeFragmentDataK2Impl(context, patched, errors, debuggerThreadExecutor)
+                }
+            }
+            result.exceptionOrNull()?.let { rethrowControlFlowException(unwrapEvaluationException(it)) }
+            for (error in errors) {
+                reportErrorWithAttachments(context, error.codeFragmentText, error.reason, headerMessage = error.headerMessage)
+            }
+            val compiledData = result.getOrThrow()
             onFinish(EvaluationCompilerResult.SUCCESS)
-            return result
+            return compiledData
         } catch(e: ProcessCanceledException) {
             throw e
         } catch (e: Throwable) {
+            rethrowControlFlowException(e)
             val cause = unwrapEvaluationException(e)
 
             stats.compilerFailExceptionClass = extractExceptionCauseClass(cause)
@@ -108,19 +122,28 @@ class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
         }
     }
 
-    private class ExecutionStack(val context: ExecutionContext) : Sequence<PsiElement?> {
+    private class ExecutionStack(val context: ExecutionContext, val debuggerThreadExecutor: DebuggerThreadExecutor) : Sequence<PsiElement?> {
+        @RequiresReadLock
         override fun iterator(): Iterator<PsiElement?> = object : Iterator<PsiElement?> {
             private var rollbackFramesCount = 0
-            private val frames by lazy { context.frameProxy.stackFrame.computeKotlinStackFrameInfos(alwaysComputeCallLocations = true) }
+            private val frames by lazy {
+                debuggerThreadExecutor.execute { context.frameProxy.stackFrame.computeKotlinStackFrameInfos(alwaysComputeCallLocations = true) }
+            }
 
+            @RequiresReadLock
             override fun next(): PsiElement? {
                 rollbackFramesCount++
                 val currentLocation = frames[frames.size - rollbackFramesCount].callLocation ?: return null
+                val [currentPosition, currentLine, methodName] = debuggerThreadExecutor.execute {
+                    val position = context.debugProcess.positionManager.getSourcePosition(currentLocation) ?: return@execute null
+                    Triple(position, DebuggerUtilsEx.getLineNumber(currentLocation, true), currentLocation.safeMethod()?.name())
+                } ?: return null
                 val executingFunctionDeclaration =
-                    getCurrentDeclaration(context.debugProcess.positionManager, currentLocation) ?: return null
+                    getCurrentDeclaration(currentPosition, currentLine, methodName) ?: return null
                 val locationAtPreviousFrame = frames[frames.size - rollbackFramesCount - 1].callLocation ?: return null
-                val sourcePositionAtPreviousFrame =
-                    context.debugProcess.positionManager.getSourcePosition(locationAtPreviousFrame) ?: return null
+                val sourcePositionAtPreviousFrame = debuggerThreadExecutor.execute {
+                    context.debugProcess.positionManager.getSourcePosition(locationAtPreviousFrame)
+                } ?: return null
                 // NB: that is not completely correct when the line contains more than one calls, delimited by ';'.
                 // For such cases, we will get an incomplete list of invocations, namely only the first one.
                 // Due to the same reason, the smart-stepping does work at the moment for such cases.
@@ -150,49 +173,68 @@ class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
                         locationAtPreviousFrame
                     )
                 val notExecuted =
-                    runBlockingCancellable {
-                        callsInPreviousFrameContainingExpr.filterAlreadyExecuted(
-                            filteringContext,
-                            specificLocation = locationAtPreviousFrame
-                        )
+                    debuggerThreadExecutor.execute {
+                        runBlockingCancellable {
+                            callsInPreviousFrameContainingExpr.filterAlreadyExecuted(
+                                filteringContext,
+                                specificLocation = locationAtPreviousFrame
+                            )
+                        }
                     }
                 if (notExecuted.isEmpty()) return null
                 return notExecuted.first().highlightElement
             }
 
+            @RequiresReadLock
             override fun hasNext(): Boolean {
                 return frames.size > rollbackFramesCount + 1
             }
         }
     }
 
-    private fun compiledCodeFragmentDataK2Impl(context: ExecutionContext, codeFragment: KtCodeFragment): CompiledCodeFragmentData {
-        val module = codeFragment.module
+    private class CompilationError(val codeFragmentText: String, val reason: Throwable, val headerMessage: @NlsSafe String)
 
-        val (generatedClassName, generatedEntryFunctionName) =
-            KOTLIN_CODE_FRAGMENT_CLASS_AND_FUNCTION_NAMES.get(codeFragment) ?: (GENERATED_CLASS_NAME to GENERATED_FUNCTION_NAME)
+    @RequiresReadLock
+    private fun compiledCodeFragmentDataK2Impl(
+        context: ExecutionContext,
+        patched: PatchedCodeFragment,
+        errors: MutableList<CompilationError>,
+        debuggerThreadExecutor: DebuggerThreadExecutor
+    ): CompiledCodeFragmentData {
+        val codeFragment = patched.fragment
+        val moduleName = patched.moduleName()
+        val (generatedClassName, generatedEntryFunctionName) = patched.classAndFunctionNames
 
         return analyze(codeFragment) {
             try {
                 val options: KaCompilationOptions = createCompilationOptions {
                     target(KaCompilationTarget.JVM)
-                    jvmExecutionStack(ExecutionStack(context))
+                    jvmExecutionStack(ExecutionStack(context, debuggerThreadExecutor))
 
-                    if (module != null) {
-                        moduleName(module.name)
+                    if (moduleName != null) {
+                        moduleName(moduleName)
                     }
 
-                    languageVersionSettings(codeFragment.languageVersionSettings)
+                    languageVersionSettings(patched.languageVersionSettings())
                     codeFragmentClassName(generatedClassName)
                     codeFragmentMethodName(generatedEntryFunctionName)
 
                     allowedErrorFilter(KotlinCompilerIdeAllowedErrorFilter.getInstance())
                 }
 
-                when (val result = compile(codeFragment, options)) {
+                val result = compile(codeFragment, options)
+                for (throwable in result.mutedExceptions) {
+                    errors.add(CompilationError(
+                        codeFragment.text,
+                        throwable,
+                        "Muted exception in evaluator compiler: ${throwable.message}"
+                    ))
+                }
+                when (result) {
                     is KaCompilationResult.Success -> {
-                        reportMutedExceptions(result, context, codeFragment)
-                        logCompilation(codeFragment)
+                        if (!patched.suppressCompilationLogging) {
+                            logCompilation(codeFragment)
+                        }
 
                         val compiledFiles = result.output.filter { it.isClassFile && isCodeFragmentClassPath(it.path, generatedClassName) }
 
@@ -207,7 +249,6 @@ class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
                         createCompiledDataDescriptor(ideCompilationResult, result.canBeCached)
                     }
                     is KaCompilationResult.Failure -> {
-                        reportMutedExceptions(result, context, codeFragment)
                         val firstError = result.errors.first()
                         throw IncorrectCodeFragmentException(firstError.defaultMessage)
                     }
@@ -219,7 +260,8 @@ class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
             } catch (e: EvaluateException) {
                 throw e
             } catch (e: Throwable) {
-                reportErrorWithAttachments(context, codeFragment, e, headerMessage = "K2 compiler internal error")
+                rethrowControlFlowException(e)
+                errors.add(CompilationError(codeFragment.text, e, "K2 compiler internal error"))
                 throw EvaluateExceptionUtil.createEvaluateException(e)
             }
         }
@@ -271,21 +313,6 @@ class K2KotlinCodeFragmentCompiler : KotlinCodeFragmentCompiler {
 
         is KaCodeFragmentCapturedValue.CoroutineContext ->
             CodeFragmentParameter.Dumb(CodeFragmentParameter.Kind.COROUTINE_CONTEXT, "", depthRelativeToCurrentFrame)
-    }
-}
-
-private fun reportMutedExceptions(
-    result: KaCompilationResult,
-    context: ExecutionContext,
-    codeFragment: KtCodeFragment
-) {
-    for (throwable in result.mutedExceptions) {
-        reportErrorWithAttachments(
-            context,
-            codeFragment,
-            throwable,
-            headerMessage = "Muted exception in evaluator compiler: ${throwable.message}"
-        )
     }
 }
 

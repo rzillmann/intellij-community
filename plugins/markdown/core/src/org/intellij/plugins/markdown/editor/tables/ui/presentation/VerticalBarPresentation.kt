@@ -24,11 +24,16 @@ import com.intellij.psi.util.startOffset
 import com.intellij.ui.LightweightHint
 import com.intellij.ui.paint.useCopy
 import com.intellij.util.ui.GraphicsUtil
-import org.intellij.plugins.markdown.editor.tables.TableUtils
-import org.intellij.plugins.markdown.editor.tables.TableUtils.isHeaderRow
-import org.intellij.plugins.markdown.editor.tables.TableUtils.isLast
 import org.intellij.plugins.markdown.editor.tables.actions.TableActionKeys
 import org.intellij.plugins.markdown.editor.tables.actions.TableActionPlaces
+import org.intellij.plugins.markdown.editor.tables.TableSelectionAxis
+import org.intellij.plugins.markdown.editor.tables.TableSelectionMode
+import org.intellij.plugins.markdown.editor.tables.TableUtils.isHeaderRow
+import org.intellij.plugins.markdown.editor.tables.TableUtils.isLast
+import org.intellij.plugins.markdown.editor.tables.isMacControlClick
+import org.intellij.plugins.markdown.editor.tables.prepareTableSelectionForMousePress
+import org.intellij.plugins.markdown.editor.tables.selectRow
+import org.intellij.plugins.markdown.editor.tables.toTableSelectionMode
 import org.intellij.plugins.markdown.editor.tables.ui.presentation.GraphicsUtils.clearHalfOvalOverEditor
 import org.intellij.plugins.markdown.editor.tables.ui.presentation.GraphicsUtils.fillHalfOval
 import org.intellij.plugins.markdown.lang.psi.impl.MarkdownTableRow
@@ -65,14 +70,14 @@ class VerticalBarPresentation private constructor(
     OTHER
   }
 
-  constructor(editor: Editor, row: PsiElement, hover: Boolean, accent: Boolean = false) : this(
+  constructor(editor: Editor, row: PsiElement, hover: Boolean, accent: Boolean = false, tableRangeMarker: RangeMarker) : this(
     editor,
     row,
     calculateRowLocation(row),
-    createTableRangeMarker(editor, row),
+    tableRangeMarker,
     hover,
     accent,
-    null,
+    null
   )
 
   init {
@@ -104,6 +109,13 @@ class VerticalBarPresentation private constructor(
 
   override val height
     get() = boundsState.height
+
+  override fun updateState(previousPresentation: InlayPresentation): Boolean =
+    previousPresentation !is VerticalBarPresentation ||
+    rowLocation != previousPresentation.rowLocation ||
+    hover != previousPresentation.hover ||
+    accent != previousPresentation.accent ||
+    boundsState != previousPresentation.boundsState
 
   override fun paint(graphics: Graphics2D, attributes: TextAttributes) {
     if (editor.isDisposed || boundsState == initialState) {
@@ -173,25 +185,44 @@ class VerticalBarPresentation private constructor(
   }
 
   override fun mouseClicked(event: MouseEvent, translated: Point) {
+    if (event.isMacControlClick()) return
+    val leftClick = SwingUtilities.isLeftMouseButton(event)
+    val doubleClick = event.clickCount.mod(2) == 0
+    val multipleSelection = event.toTableSelectionMode() != TableSelectionMode.REPLACE
+    if (!leftClick) return
     when {
-      SwingUtilities.isLeftMouseButton(event) && event.clickCount.mod(2) == 0 -> handleMouseLeftDoubleClick(event, translated)
-      SwingUtilities.isLeftMouseButton(event) -> handleMouseLeftClick(event, translated)
+      multipleSelection -> handleMouseLeftClick(event)
+      doubleClick -> handleMouseLeftDoubleClick(event)
+      else -> handleMouseLeftClick(event)
     }
   }
 
-  private fun handleMouseLeftClick(event: MouseEvent, translated: Point) {
-    showToolbar()
+  override fun mousePressed(event: MouseEvent, translated: Point) {
+    if (!SwingUtilities.isLeftMouseButton(event)) return
+    val table = when (row) {
+      is MarkdownTableRow -> row.parentTable
+      is MarkdownTableSeparatorRow -> row.parentTable
+      else -> null
+    } ?: return
+    editor.prepareTableSelectionForMousePress(table, TableSelectionAxis.ROW, event.toTableSelectionMode())
   }
 
-  private fun handleMouseLeftDoubleClick(event: MouseEvent, translated: Point) {
+  private fun handleMouseLeftClick(event: MouseEvent) {
+    when (event.toTableSelectionMode()) {
+      TableSelectionMode.REPLACE -> showToolbar()
+      else -> handleMouseLeftDoubleClick(event)
+    }
+  }
+
+  private fun handleMouseLeftDoubleClick(event: MouseEvent) {
     event.consume()
-    // select row
     executeCommand(row.project) {
-      val textRange = row.textRange
-      with(editor.caretModel.currentCaret) {
-        moveToOffset(textRange.startOffset)
-        setSelection(textRange.startOffset, textRange.endOffset)
+      val table = when (row) {
+        is MarkdownTableRow -> row.parentTable
+        is MarkdownTableSeparatorRow -> row.parentTable
+        else -> null
       }
+      table?.selectRow(editor, row, event.toTableSelectionMode())
     }
   }
 
@@ -256,10 +287,6 @@ class VerticalBarPresentation private constructor(
       else -> RowLocation.OTHER
     }
 
-    private fun createTableRangeMarker(editor: Editor, row: PsiElement): RangeMarker? {
-      return TableUtils.findTable(row)?.textRange?.let(editor.document::createRangeMarker)
-    }
-
     private fun uiDataSnapshot(sink: DataSink, row: PsiElement) {
       val elementReference = WeakReference(row)
       sink.lazy(TableActionKeys.ELEMENT) { elementReference }
@@ -273,8 +300,8 @@ class VerticalBarPresentation private constructor(
       )
     }
 
-    fun create(factory: PresentationFactory, editor: Editor, row: PsiElement): InlayPresentation {
-      val basePresentation = VerticalBarPresentation(editor, row, false)
+    fun create(factory: PresentationFactory, editor: Editor, row: PsiElement, tableRangeMarker: RangeMarker): InlayPresentation {
+      val basePresentation = VerticalBarPresentation(editor, row, false, tableRangeMarker = tableRangeMarker)
       val base = wrapPresentation(factory, editor, basePresentation)
       return factory.changeOnHover(
         base,

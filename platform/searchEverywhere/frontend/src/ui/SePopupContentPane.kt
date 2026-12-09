@@ -10,9 +10,6 @@ import com.intellij.ide.actions.searcheverywhere.SearchEverywhereLanguage
 import com.intellij.ide.actions.searcheverywhere.SearchEverywhereUI
 import com.intellij.ide.actions.searcheverywhere.footer.ExtendedInfoComponent
 import com.intellij.ide.actions.searcheverywhere.statistics.SearchEverywhereUsageTriggerCollector
-import com.intellij.ide.rpc.ThrottledAccumulatedItems
-import com.intellij.ide.rpc.ThrottledItems
-import com.intellij.ide.rpc.ThrottledOneItem
 import com.intellij.ide.ui.laf.darcula.ui.TextFieldWithPopupHandlerUI
 import com.intellij.ide.util.gotoByName.QuickSearchComponent
 import com.intellij.internal.inspector.PropertyBean
@@ -49,9 +46,6 @@ import com.intellij.openapi.util.registry.Registry
 import com.intellij.platform.searchEverywhere.SeClosePopupRequester
 import com.intellij.platform.searchEverywhere.SeItemData
 import com.intellij.platform.searchEverywhere.SeProviderId
-import com.intellij.platform.searchEverywhere.SeResultAddedEvent
-import com.intellij.platform.searchEverywhere.SeResultEvent
-import com.intellij.platform.searchEverywhere.SeResultReplacedEvent
 import com.intellij.platform.searchEverywhere.SeUiInspectorInfo
 import com.intellij.platform.searchEverywhere.data.SeDataKeys
 import com.intellij.platform.searchEverywhere.frontend.SeSearchStatePublisher
@@ -59,7 +53,6 @@ import com.intellij.platform.searchEverywhere.frontend.SeSelectionListener
 import com.intellij.platform.searchEverywhere.frontend.SeSelectionResultClose
 import com.intellij.platform.searchEverywhere.frontend.SeSelectionResultText
 import com.intellij.platform.searchEverywhere.frontend.SeSelectionState
-import com.intellij.platform.searchEverywhere.frontend.SearchEverywhereFrontendBundle
 import com.intellij.platform.searchEverywhere.frontend.ml.SeMlService
 import com.intellij.platform.searchEverywhere.frontend.tabs.actions.SeActionItemPresentationRenderer
 import com.intellij.platform.searchEverywhere.frontend.tabs.all.SeAllTab
@@ -169,6 +162,7 @@ import kotlin.time.Duration.Companion.milliseconds
 class SePopupContentPane(
   private val project: Project?,
   private val resizePopupHandler: (Dimension) -> Unit,
+  private val closePopupHandler: () -> Unit,
   private val searchStatePublisher: SeSearchStatePublisher,
   private val coroutineScope: CoroutineScope,
   initialTabs: List<SeDummyTabVm>,
@@ -234,18 +228,38 @@ class SePopupContentPane(
   private var extendedInfoComponent: ExtendedInfoComponent? = null
 
   private val isSearchCompleted: AtomicBoolean = AtomicBoolean(false)
+
+  // A list in a headless test has no viewport, so it never scrolls to the end. See [loadAllResults].
+  private val isLoadingAllResults = MutableStateFlow(false)
   private val adaptedProviderRenderersCache = mutableMapOf<SeProviderId, ListCellRenderer<Any>>()
 
   var isCompactViewMode: Boolean = true
     private set
   var popupExtendedSize: Dimension? = initPopupExtendedSize
 
-  private val semanticWarning = MutableStateFlow(false)
-
   private var quickDocPopup: JBPopup? = null
 
   val currentResultsInList: List<SeItemData> get() =
     resultListModel.elements().iterator().asSequence().mapNotNull { (it as? SeResultListItemRow)?.item }.toList()
+
+  /**
+   * The items of the last search after it finished, or `null` while the search runs.
+   *
+   * A search that finds nothing leaves the rows of the previous search in the invalid list. Then the items are empty.
+   */
+  @get:TestOnly
+  val finishedSearchResults: List<SeItemData>?
+    get() = when {
+      !isSearchCompleted.load() -> null
+      !resultListModel.isValid -> emptyList()
+      else -> currentResultsInList
+    }
+
+  /** Makes the tabs load all their results, as if the user scrolls to the end of the list. */
+  @TestOnly
+  fun loadAllResults() {
+    isLoadingAllResults.value = true
+  }
 
   init {
     layout = GridLayout()
@@ -375,14 +389,13 @@ class SePopupContentPane(
           }
 
           resultList.withProgrammaticSelectionChange { resultListModel.reset() }
-          semanticWarning.value = resultListModel.isValidAndHasOnlySemantic
         }
         it.searchResults.filterNotNull()
       }.collectLatest { searchContext ->
         val searchId = searchContext.searchId
         val throttledResultEventFlow = searchContext.resultsFlow
 
-        coroutineScope {
+        coroutineScope searchScope@{
           withContext(Dispatchers.EDT) {
             SearchEverywhereUI.associateMatcherToResultsList(resultList, searchContext.searchPattern, searchContext.searchPattern)
 
@@ -396,14 +409,7 @@ class SePopupContentPane(
             }
           }
 
-          launch {
-            SeLog.log(SeLog.FROZEN_COUNT) { "Will schedule freeze" }
-            delay(DEFAULT_FREEZING_DELAY_MS.milliseconds)
-            withContext(Dispatchers.EDT) {
-              SeLog.log(SeLog.FROZEN_COUNT) { "Will freeze, because of the scheduled freezing" }
-              resultListModel.freezer.enable()
-            }
-          }
+          var isFreezeScheduled = false
 
           throttledResultEventFlow.coalesceWhileAvailable(FIRST_COALESCING_BATCH_SIZE, MAX_COALESCING_BATCH_SIZE).onCompletion {
             withContext(Dispatchers.EDT) {
@@ -439,7 +445,6 @@ class SePopupContentPane(
                 }
               }
 
-              semanticWarning.value = resultListModel.isValidAndHasOnlySemantic
               updateViewMode()
               autoSelectIndex(searchContext.searchPattern, true)
             }
@@ -459,14 +464,25 @@ class SePopupContentPane(
                 }
               }
 
-              semanticWarning.value = resultListModel.isValidAndHasOnlySemantic
-
               // Freeze back if it was frozen before
               if (wasFrozen) {
                 SeLog.log(SeLog.FROZEN_COUNT) { "Will freeze, because of it was frozen before" }
                 resultListModel.freezer.enable()
               }
               updateFrozenCount()
+
+              // The freeze keeps the rows that the user saw, so its delay starts when the list shows the first item
+              if (!isFreezeScheduled && !resultListModel.isEmpty) {
+                isFreezeScheduled = true
+                this@searchScope.launch {
+                  SeLog.log(SeLog.FROZEN_COUNT) { "Will schedule freeze" }
+                  delay(DEFAULT_FREEZING_DELAY_MS.milliseconds)
+                  withContext(Dispatchers.EDT) {
+                    SeLog.log(SeLog.FROZEN_COUNT) { "Will freeze, because of the scheduled freezing" }
+                    resultListModel.freezer.enable()
+                  }
+                }
+              }
 
               if (hasResultsUpdates) {
                 hintHelper.setSearchInProgress(false)
@@ -501,6 +517,14 @@ class SePopupContentPane(
 
           updateExtendedInfoContainer()
         }
+
+        // Refresh the header after a filter change without a user input event, such as the automatic scope reset.
+        // The first emission refreshes the header once more and covers a change that landed before this subscription.
+        filterEditor?.resultFlow?.collect {
+          withContext(Dispatchers.EDT) {
+            headerPane.updateActionsAsync()
+          }
+        }
       }
     }
 
@@ -521,10 +545,10 @@ class SePopupContentPane(
     launch {
       vm.currentTabFlow.collectLatest { tabVm ->
         coroutineScope {
-          combine(isScrolledAlmostToAnEnd, resultListModel.isValidState) {
-            it[0] to it[1]
-          }.collect { (isScrolledAlmostToAnEnd, isValidList) ->
-            tabVm.shouldLoadMore = isScrolledAlmostToAnEnd || !isValidList
+          combine(isScrolledAlmostToAnEnd, resultListModel.isValidState, isLoadingAllResults) { isScrolledAlmostToAnEnd, isValidList, isLoadingAll ->
+            isScrolledAlmostToAnEnd || !isValidList || isLoadingAll
+          }.collect { shouldLoadMore ->
+            tabVm.shouldLoadMore = shouldLoadMore
           }
         }
       }
@@ -543,9 +567,7 @@ class SePopupContentPane(
     launch {
       // A toolbar field is too narrow for a text hint.
       if (isExternalTextField) return@launch
-      combine(vm.searchFieldHint, semanticWarning) { searchFieldHint, semanticWarning ->
-        searchFieldHint to semanticWarning
-      }.collect { (searchFieldHint, semanticWarning) ->
+      vm.searchFieldHint.collect { searchFieldHint ->
         withContext(Dispatchers.EDT) {
           if (searchFieldHint != null) {
             val (text, tooltip, isWarning) = searchFieldHint
@@ -555,10 +577,6 @@ class SePopupContentPane(
             else {
               hintHelper.setHint(text)
             }
-          }
-          else if (semanticWarning) {
-            val noExactMatchesText = SearchEverywhereFrontendBundle.bundle.getMessage("search.everywhere.no.exact.matches")
-            hintHelper.setHint(noExactMatchesText)
           }
           else {
             hintHelper.setHint(null)
@@ -695,7 +713,7 @@ class SePopupContentPane(
     }
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private suspend fun elementsSelected(indexes: IntArray, modifiers: Int) {
     ThreadingAssertions.assertEventDispatchThread()
     if (indexes.isEmpty() || indexes.max() >= resultListModel.size) return
@@ -926,7 +944,7 @@ class SePopupContentPane(
     })
   }
 
-  @RequiresEdt(generateAssertion = false /* IJPL-115548 */)
+  @RequiresEdt
   private fun onFocusLost(e: FocusEvent) {
     ThreadingAssertions.assertEventDispatchThread()
     if (isWaylandToolkit()) {
@@ -934,6 +952,10 @@ class SePopupContentPane(
       return
     }
     if (ApplicationManagerEx.isInIntegrationTest()) {
+      return
+    }
+    // The popup can lose focus for a moment while it opens. Close it on focus loss only after the view model is set.
+    if (vmState.value == null) {
       return
     }
 
@@ -1046,7 +1068,7 @@ class SePopupContentPane(
   // Requires a non-cancellable or blocking context since it calls into dispose stacks
   private fun issueClosePopup() {
     cancelQuickDocPopup()
-    vmState.value?.closePopup()
+    closePopupHandler()
   }
 
   private suspend fun updateEmptyStatus() {
@@ -1297,7 +1319,11 @@ class SePopupContentPane(
       hintHelper.setSearchInProgress(false)
       hintHelper.removeRightExtensions()
     }
-    usagePreviewPanel?.let { Disposer.dispose(it) }
+    usagePreviewPanel?.let {
+      Disposer.dispose(it)
+      // The preview panel releases its editor on dispose, but it keeps the component of the editor.
+      it.removeAll()
+    }
   }
 
   companion object {
@@ -1343,12 +1369,6 @@ private fun <T> Flow<T>.coalesceWhileAvailable(fastFirstBatchSize: Int, maxBatch
     send(batch)
   }
 }.buffer(1, onBufferOverflow = BufferOverflow.SUSPEND)
-
-private fun ThrottledItems<SeResultEvent>.hasResultsUpdates(): Boolean =
-  when (this) {
-    is ThrottledOneItem<SeResultEvent> -> item is SeResultAddedEvent || item is SeResultReplacedEvent
-    is ThrottledAccumulatedItems<SeResultEvent> -> items.any { it is SeResultAddedEvent || it is SeResultReplacedEvent }
-  }
 
 internal fun SeUiInspectorInfo?.asPropertyBeans(): List<PropertyBean> {
   if (this == null) return emptyList()

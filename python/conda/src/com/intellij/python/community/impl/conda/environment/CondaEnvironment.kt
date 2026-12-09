@@ -2,19 +2,22 @@
 package com.intellij.python.community.impl.conda.environment
 
 import com.intellij.openapi.diagnostic.fileLogger
+import com.intellij.openapi.progress.runBlockingMaybeCancellable
 import com.intellij.openapi.util.NlsSafe
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.platform.eel.EelOsFamily
 import com.intellij.platform.eel.pathSeparator
+import com.intellij.platform.eel.provider.asPathOnEel
 import com.intellij.platform.eel.provider.getEelDescriptor
+import com.intellij.python.community.impl.conda.CondaPyTool
 import com.intellij.python.community.impl.conda.PyCondaBundle.message
+import com.intellij.python.pytools.backend.PyExecutableCache
 import com.intellij.python.sdk.backend.PythonEnvironment
 import com.intellij.python.sdk.backend.PythonEnvironmentProvider
 import com.intellij.python.sdk.backend.ShellActivation
 import com.jetbrains.python.PythonBinary
 import com.jetbrains.python.PythonHomePath
 import com.jetbrains.python.errorProcessing.PyResult
-import com.jetbrains.python.packaging.PyCondaPackageService
 import com.jetbrains.python.packaging.findCondaExecutableRelativeToEnv
 import com.jetbrains.python.sdk.ShellType
 import com.jetbrains.python.venvReader.VirtualEnvReader
@@ -25,7 +28,6 @@ import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isExecutable
 import kotlin.io.path.listDirectoryEntries
-import kotlin.io.path.pathString
 
 /** A conda environment, marked by its `conda-meta` directory. */
 @ApiStatus.Internal
@@ -85,14 +87,15 @@ data class CondaEnvironment(
         else { env ->
           val patched = LinkedHashMap(env)
           patched.entries.firstOrNull { it.key.equals("PATH", ignoreCase = true) }?.let { (k, v) ->
-            patched[k] = (listOf(v) + additionalPaths.map { it.pathString })
+            patched[k] = (listOf(v) + additionalPaths.map { it.asPathOnEel() })
               .filter { it.isNotEmpty() }
               .joinToString(osFamily.pathSeparator)
           }
           patched
         }
 
-      ShellActivation.SourceScript(activateScript, listOf(pythonHomePath.pathString), postProcessEnv)
+      // The shell runs on the machine of the env, so it gets the path of that machine, as the script path does
+      ShellActivation.SourceScript(activateScript, listOf(pythonHomePath.asPathOnEel()), postProcessEnv)
     }
   }
 
@@ -108,9 +111,9 @@ data class CondaEnvironment(
 
     // The conda path needs no escape for a space, because conda cannot have one.
     return """
-      & '${StringUtil.escapeChar(condaPath.toString(), '\'')}' shell.powershell hook | Out-String | Invoke-Expression ;
+      & '${StringUtil.escapeChar(condaPath.asPathOnEel(), '\'')}' shell.powershell hook | Out-String | Invoke-Expression ;
       try {
-        conda activate '${StringUtil.escapeChar(pythonHomePath.toString(), '\'')}'
+        conda activate '${StringUtil.escapeChar(pythonHomePath.asPathOnEel(), '\'')}'
       } catch {
         Write-Host('${StringUtil.escapeChar(errorMessage, '\'')}')
       }
@@ -137,9 +140,11 @@ internal class CondaEnvironmentProvider : PythonEnvironmentProvider {
       condaMetaPath = condaMeta,
       isBase = pythonHome.resolve("condabin").isDirectory() || pythonHome.resolve("envs").isDirectory(),
       // Prefer the per-env conda executable when the layout exposes one (base conda or
-      // <root>/envs/<name> envs); fall back to the user-configured / system-wide conda so that
-      // venv-style conda envs still get a usable handle for activation pipelines.
-      condaExecutable = findCondaExecutableRelativeToEnv(pythonBinary) ?: PyCondaPackageService.getCondaExecutable(),
+      // <root>/envs/<name> envs); fall back to the conda of the env's machine, the configured one or else the detected one,
+      // so that venv-style conda envs still get a usable handle for activation pipelines.
+      condaExecutable = findCondaExecutableRelativeToEnv(pythonBinary) ?: runBlockingMaybeCancellable {
+        PyExecutableCache.getInstance().get(pythonBinary.getEelDescriptor(), CondaPyTool.getInstance())
+      },
     ).let { PyResult.success(it) }
   }
 }

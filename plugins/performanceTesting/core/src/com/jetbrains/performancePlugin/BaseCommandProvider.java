@@ -20,12 +20,14 @@ import com.jetbrains.performancePlugin.commands.CloseLookupCommand;
 import com.jetbrains.performancePlugin.commands.CloseOtherProjectsCommand;
 import com.jetbrains.performancePlugin.commands.CloseProjectCommand;
 import com.jetbrains.performancePlugin.commands.CodeAnalysisCommand;
+import com.jetbrains.performancePlugin.commands.CollapseProjectViewCommand;
 import com.jetbrains.performancePlugin.commands.CollectAllFilesCommand;
 import com.jetbrains.performancePlugin.commands.CompletionCommand;
 import com.jetbrains.performancePlugin.commands.ConditionalMemoryDumpCommand;
 import com.jetbrains.performancePlugin.commands.ConfigureNamedScopeCommand;
 import com.jetbrains.performancePlugin.commands.CreateAllServicesAndExtensionsCommand;
 import com.jetbrains.performancePlugin.commands.CreateScratchFile;
+import com.jetbrains.performancePlugin.commands.DelayEditorActionCommand;
 import com.jetbrains.performancePlugin.commands.DelayTypeCommand;
 import com.jetbrains.performancePlugin.commands.DeleteFileCommand;
 import com.jetbrains.performancePlugin.commands.DetectProjectLeaksCommand;
@@ -40,6 +42,7 @@ import com.jetbrains.performancePlugin.commands.ExpandEditorMenuCommand;
 import com.jetbrains.performancePlugin.commands.ExpandMainMenuCommand;
 import com.jetbrains.performancePlugin.commands.ExpandProjectMenuCommand;
 import com.jetbrains.performancePlugin.commands.ExpandProjectViewCommand;
+import com.jetbrains.performancePlugin.commands.ExpandProjectViewDirectoryCommand;
 import com.jetbrains.performancePlugin.commands.FindInFilesCommand;
 import com.jetbrains.performancePlugin.commands.FindUsagesInToolWindowCommand;
 import com.jetbrains.performancePlugin.commands.FinishInlineRename;
@@ -64,6 +67,7 @@ import com.jetbrains.performancePlugin.commands.MemoryDumpCommand;
 import com.jetbrains.performancePlugin.commands.MoveCaretCommand;
 import com.jetbrains.performancePlugin.commands.MoveDirectoryCommand;
 import com.jetbrains.performancePlugin.commands.MoveFilesCommand;
+import com.jetbrains.performancePlugin.commands.OpenEditorCommand;
 import com.jetbrains.performancePlugin.commands.OpenFileCommand;
 import com.jetbrains.performancePlugin.commands.OpenFileWithTerminateCommand;
 import com.jetbrains.performancePlugin.commands.OpenProjectCommand;
@@ -91,6 +95,7 @@ import com.jetbrains.performancePlugin.commands.SelectFileInProjectViewCommand;
 import com.jetbrains.performancePlugin.commands.SetModuleJdkCommand;
 import com.jetbrains.performancePlugin.commands.SetupInlineCompletionListenerCommand;
 import com.jetbrains.performancePlugin.commands.SetupProjectSdkCommand;
+import com.jetbrains.performancePlugin.commands.SyncRestoredProjectFilesCommand;
 import com.jetbrains.performancePlugin.commands.ShowAltEnter;
 import com.jetbrains.performancePlugin.commands.SingleInspectionCommand;
 import com.jetbrains.performancePlugin.commands.SleepCommand;
@@ -125,6 +130,7 @@ public final class BaseCommandProvider implements CommandProvider {
     return Map.<String, CreateCommand>ofEntries(
       Map.entry(TakeScreenshotCommand.PREFIX, TakeScreenshotCommand::new),
       Map.entry(OpenFileCommand.PREFIX, OpenFileCommand::new),
+      Map.entry(OpenEditorCommand.PREFIX, OpenEditorCommand::new),
       Map.entry(StartProfileCommand.PREFIX, StartProfileCommand::new),
       Map.entry(StopProfileCommand.PREFIX, StopProfileCommand::new),
       Map.entry(InspectionCommand.PREFIX, InspectionCommand::new),
@@ -136,6 +142,7 @@ public final class BaseCommandProvider implements CommandProvider {
       Map.entry(DoLocalInspection.PREFIX, DoLocalInspection::new),
       Map.entry(CompletionCommand.PREFIX, CompletionCommand::new),
       Map.entry(DelayTypeCommand.PREFIX, DelayTypeCommand::new),
+      Map.entry(DelayEditorActionCommand.PREFIX, DelayEditorActionCommand::new),
       Map.entry(ReplaceTextCommand.PREFIX, ReplaceTextCommand::new),
       Map.entry(ExitAppCommand.PREFIX, ExitAppCommand::new),
       Map.entry(ExitAppWithTimeoutCommand.PREFIX, ExitAppWithTimeoutCommand::new),
@@ -160,6 +167,7 @@ public final class BaseCommandProvider implements CommandProvider {
       Map.entry(RunClassInPluginModule.PREFIX, RunClassInPluginModule::new),
       Map.entry(RunServiceInPlugin.PREFIX, RunServiceInPlugin::new),
       Map.entry(SetupProjectSdkCommand.PREFIX, SetupProjectSdkCommand::new),
+      Map.entry(SyncRestoredProjectFilesCommand.PREFIX, SyncRestoredProjectFilesCommand::new),
       Map.entry(OpenProjectCommand.PREFIX, OpenProjectCommand::new),
       Map.entry(CloseProjectCommand.PREFIX, CloseProjectCommand::new),
       Map.entry(CloseOtherProjectsCommand.PREFIX, CloseOtherProjectsCommand::new),
@@ -222,6 +230,8 @@ public final class BaseCommandProvider implements CommandProvider {
       Map.entry(RenameModuleCommand.PREFIX, RenameModuleCommand::new),
       Map.entry(WaitForProjectViewCommand.PREFIX, WaitForProjectViewCommand::new),
       Map.entry(ExpandProjectViewCommand.PREFIX, ExpandProjectViewCommand::new),
+      Map.entry(CollapseProjectViewCommand.PREFIX, CollapseProjectViewCommand::new),
+      Map.entry(ExpandProjectViewDirectoryCommand.PREFIX, ExpandProjectViewDirectoryCommand::new),
       Map.entry(MoveFilesCommand.PREFIX, MoveFilesCommand::new),
       Map.entry(SystemGCCommand.PREFIX, SystemGCCommand::new),
       Map.entry(JBRFullGCCommand.PREFIX, JBRFullGCCommand::new),

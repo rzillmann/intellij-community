@@ -24,10 +24,9 @@ import com.intellij.openapi.editor.ex.PrioritizedDocumentListener;
 import com.intellij.openapi.editor.ex.RangeMarkers;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.editor.registry.EditorRegistry;
 import com.intellij.openapi.ide.CopyPasteManager;
 import com.intellij.openapi.util.Disposer;
-import com.intellij.openapi.util.registry.Registry;
-import com.intellij.openapi.util.registry.RegistryValue;
 import com.intellij.util.EventDispatcher;
 import com.intellij.util.concurrency.ThreadingAssertions;
 import com.intellij.util.containers.ContainerUtil;
@@ -41,6 +40,7 @@ import org.jetbrains.annotations.TestOnly;
 import java.awt.GraphicsEnvironment;
 import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -50,9 +50,6 @@ import java.util.ListIterator;
 import java.util.Objects;
 
 public final class CaretModelImpl implements CaretModel, PrioritizedDocumentListener, Disposable, Dumpable, InlayModel.Listener {
-  private static final RegistryValue MAX_CARET_COUNT = Registry.get("editor.max.caret.count");
-  private static final RegistryValue PRIMARY_SELECTION_CARET_UPDATE = Registry.get("editor.caret.update.primary.selection");
-
   private final EditorImpl editor;
   private final DocumentEx document;
   private final EventDispatcher<CaretListener> caretListeners;
@@ -61,7 +58,7 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
   private final @Nullable RangeMarkerTree<CaretImpl.LegacySelectionMarker> selectionMarkerTree;
   private final @Nullable SnapshotCaretMarkerStorage snapshotMarkerStorage;
   private final ThreadLocal<CaretImpl> currentCaret = new ThreadLocal<>(); // active caret in the context of 'runForEachCaret' call
-  private final LinkedList<CaretImpl> allCarets = new LinkedList<>();
+  private final ArrayDeque<CaretImpl> allCarets = new ArrayDeque<>();
   private volatile @NotNull CaretImpl primaryCaret;
   private boolean performCaretMergingAfterCurrentOperation;
   private boolean visualPositionUpdateScheduled;
@@ -69,13 +66,13 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
   private boolean documentInUpdate;
   private TextAttributes textAttributes;
 
-  public CaretModelImpl(@NotNull EditorImpl editor) {
+  CaretModelImpl(@NotNull EditorImpl editor) {
     this.editor = editor;
     this.document = editor.getElfDocument();
     this.caretListeners = EventDispatcher.create(CaretListener.class);
     this.caretActionListeners = EventDispatcher.create(CaretActionListener.class);
     this.snapshotMarkerStorage = document instanceof DocumentImpl documentImpl && RangeMarkers.Holder.USE_PMARKER_IMPLEMENTATION
-                                 ? new SnapshotCaretMarkerStorage(documentImpl, this::snapshotMarkersChanged)
+                                 ? new SnapshotCaretMarkerStorage(documentImpl)
                                  : null;
     this.positionMarkerTree = snapshotMarkerStorage == null ? new RangeMarkerTree<>(document) : null;
     this.selectionMarkerTree = snapshotMarkerStorage == null ? new RangeMarkerTree<>(document) : null;
@@ -116,7 +113,7 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
 
   @Override
   public int getMaxCaretCount() {
-    return Math.max(1, MAX_CARET_COUNT.asInteger());
+    return Math.max(1, EditorRegistry.current().maxCaretCount());
   }
 
   @Override
@@ -203,9 +200,10 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
   @Override
   public void removeSecondaryCarets() {
     ThreadingAssertions.assertEventDispatchThread();
-    ListIterator<CaretImpl> caretIterator = allCarets.listIterator(allCarets.size() - 1);
-    while (caretIterator.hasPrevious()) {
-      CaretImpl caret = caretIterator.previous();
+    Iterator<CaretImpl> caretIterator = allCarets.descendingIterator();
+    caretIterator.next();
+    while (caretIterator.hasNext()) {
+      CaretImpl caret = caretIterator.next();
       synchronized (allCarets) {
         caretIterator.remove();
       }
@@ -377,16 +375,14 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
 
   @Override
   public void beforeDocumentChange(@NotNull DocumentEvent e) {
+    if (snapshotMarkerStorage != null) {
+      snapshotMarkerStorage.beforeDocumentChange();
+    }
     boolean cacheLogicalPosition = !isInBulkUpdate() && e.isWholeTextReplaced();
-    if (cacheLogicalPosition || snapshotMarkerStorage != null) {
+    if (cacheLogicalPosition) {
       for (CaretImpl caret : allCarets) {
-        if (cacheLogicalPosition) {
-          // logical position will be needed to restore caret position via diff
-          caret.updateCachedStateIfNeeded();
-        }
-        if (snapshotMarkerStorage != null) {
-          caret.beforeSnapshotMarkerChange();
-        }
+        // logical position will be needed to restore caret position via diff
+        caret.updateCachedStateIfNeeded();
       }
     }
     documentInUpdate = true;
@@ -539,6 +535,10 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
     return true;
   }
 
+  /**
+   * Runs the action and merges overlapping carets after successful completion. Nested calls reuse the outer operation.
+   * With snapshot caret storage, the outer operation batches caret markers and also batches fold markers for multiple carets.
+   */
   void doWithCaretMerging(@NotNull Runnable runnable) {
     ThreadingAssertions.assertEventDispatchThread();
     if (performCaretMergingAfterCurrentOperation) {
@@ -546,7 +546,15 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
     } else {
       performCaretMergingAfterCurrentOperation = true;
       try {
-        runnable.run();
+        if (snapshotMarkerStorage == null) {
+          runnable.run();
+        }
+        else if (allCarets.size() > 1) {
+          editor.getFoldingModel().runBatchMarkerOperation(() -> snapshotMarkerStorage.runInBatch(runnable));
+        }
+        else {
+          snapshotMarkerStorage.runInBatch(runnable);
+        }
         mergeOverlappingCaretsAndSelections();
       } finally {
         performCaretMergingAfterCurrentOperation = false;
@@ -556,7 +564,7 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
 
   void updateSystemSelection() {
     if (GraphicsEnvironment.isHeadless() ||
-        !PRIMARY_SELECTION_CARET_UPDATE.asBoolean() ||
+        !EditorRegistry.current().isPrimarySelectionUpdateEnabled() ||
         editor.isRendererMode() ||
         !CopyPasteManager.getInstance().isSystemSelectionSupported()) {
       return;
@@ -600,16 +608,10 @@ public final class CaretModelImpl implements CaretModel, PrioritizedDocumentList
     return snapshotMarkerStorage != null;
   }
 
-  private void snapshotMarkersChanged(@NotNull DocumentEvent event) {
-    for (CaretImpl caret : allCarets) {
-      caret.snapshotMarkersChanged(event);
-    }
-  }
-
   private void mergeOverlappingCaretsAndSelections() {
     ThreadingAssertions.assertEventDispatchThread();
     if (allCarets.size() > 1) {
-      LinkedList<CaretImpl> carets = new LinkedList<>(allCarets);
+      List<CaretImpl> carets = new LinkedList<>(allCarets);
       carets.sort(CARET_POSITION_COMPARATOR);
       ListIterator<CaretImpl> it = carets.listIterator();
       CaretImpl keepPrimary = getPrimaryCaret();

@@ -19,6 +19,8 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.application.ApplicationManager.getApplication
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vcs.changes.Change
@@ -37,6 +39,7 @@ import com.intellij.util.ui.update.Activatable
 import com.intellij.util.ui.update.DebouncedUpdates
 import com.intellij.vcs.VcsDisposable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.CalledInAny
 import java.awt.event.FocusAdapter
@@ -156,8 +159,7 @@ open class TreeHandlerChangesTreeTracker(
     if (updateWhileShown) {
       DiffUtil.installShowNotifyListener(editorViewer.component, object : Activatable {
         override fun showNotify() {
-          updatePreview(UpdateType.FULL)
-          updatePreviewQueue.cancelPending()
+          fullUpdatePreviewNow()
         }
 
         override fun hideNotify() {
@@ -166,6 +168,19 @@ open class TreeHandlerChangesTreeTracker(
       })
     }
     else {
+      fullUpdatePreviewNow()
+    }
+  }
+
+  /**
+   * We do not update in sync because we might be in `Dispatchers.UI` while diff might need to take a read lock.
+   *
+   * The [DebouncedUpdates] does not support flush, so we handle this outside.
+   */
+  private fun fullUpdatePreviewNow() {
+    updatePreviewQueue.cancelPending()
+    val modalityState = ModalityState.stateForComponent(editorViewer.component)
+    queueScope.launch(Dispatchers.EDT + modalityState.asContextElement()) {
       updatePreview(UpdateType.FULL)
     }
   }
@@ -184,6 +199,7 @@ open class TreeHandlerChangesTreeTracker(
     }
   }
 
+  // diff may need the platform locks, keep the calling dispatcher in mind
   private fun refreshPreview(updateType: UpdateType) {
     if (editorViewer.disposable.isDisposed) return
     when (editorViewer) {
@@ -249,7 +265,7 @@ abstract class TreeHandlerEditorDiffPreview(
   protected open fun isOpenPreviewWithNextDiffShortcut(): Boolean = true
   protected open fun handleNextDiffShortcut() {
     if (!isOpenPreviewWithNextDiffShortcut()) return
-    openPreview(true)
+    requestOpenPreview(true)
   }
 
   override fun handleEscapeKey() {

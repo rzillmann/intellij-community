@@ -8,11 +8,12 @@ import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.parentOfType
 import com.intellij.util.text.UniqueNameGenerator
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.components.returnType
+import org.jetbrains.kotlin.analysis.api.components.scopeContext
 import org.jetbrains.kotlin.analysis.api.dataflow.smartCastInfo
 import org.jetbrains.kotlin.analysis.api.diagnostics.diagnostics
 import org.jetbrains.kotlin.analysis.api.expressions.expectedType
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
 import org.jetbrains.kotlin.analysis.api.fir.diagnostics.KaFirDiagnostic
 import org.jetbrains.kotlin.analysis.api.javaInterop.callableSymbol
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaDanglingFileResolutionMode
@@ -40,6 +41,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.containingDeclaration
 import org.jetbrains.kotlin.analysis.api.symbols.symbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.buildSubstitutor
 import org.jetbrains.kotlin.analysis.api.types.builtinTypes
@@ -159,10 +161,9 @@ internal fun ExtractionData.inferParametersInfo(
             val errors = (referenceExpression as? KtResolvableCall)?.tryResolveCall()?.errors
             if (errors?.isNotEmpty() != true) continue
 
+            val originalCall = referenceExpression.resolveResult!!.originalRefExpr.tryResolveExpressionCall()?.single?.simple
             val substitutions = buildSubstitutor {
-                referenceExpression.resolveResult!!.originalRefExpr.tryResolveExpressionCall()?.single?.simple?.typeArgumentsMapping?.let {
-                    substitutions(it)
-                }
+                originalCall?.typeArgumentsMapping?.let { substitutions(it) }
             }
 
             val elementToCheck = referenceExpression.parent as? KtCallExpression ?: referenceExpression
@@ -172,8 +173,23 @@ internal fun ExtractionData.inferParametersInfo(
                 .takeIf { it.isNotEmpty() }
                 ?: errors.map { it.diagnostic }
 
-            diagnostics.filterIsInstance<KaFirDiagnostic.NoContextArgument>().forEach { diagnostic ->
-                val parameter = (diagnostic.symbol as? KaContextParameterSymbol)?.psi as? KtParameter
+            val missingContextParameters = diagnostics.flatMap { diagnostic ->
+                when (diagnostic) {
+                    is KaFirDiagnostic.NoContextArgument -> listOf(diagnostic.symbol)
+                    is KaFirDiagnostic.NoneApplicable -> {
+                        val implicitValues = elementToCheck.containingKtFile.scopeContext(elementToCheck).implicitValues
+                        val explicitArgumentNames = (elementToCheck as? KtCallExpression)?.valueArguments.orEmpty()
+                            .mapNotNull { it.getArgumentName()?.asName }
+                        originalCall?.signature?.contextParameters.orEmpty().filter { parameter ->
+                            parameter.symbol.name !in explicitArgumentNames &&
+                                    implicitValues.none { it.type.isSubtypeOf(parameter.returnType) }
+                        }.map { it.symbol }
+                    }
+                    else -> emptyList()
+                }
+            }
+            missingContextParameters.forEach { symbol ->
+                val parameter = (symbol as? KaContextParameterSymbol)?.psi as? KtParameter
                 if (parameter != null) {
                     val implicitContextParameterType = substitutions.substitute(parameter.returnType)
                     if (extractedDescriptorToParameter.none { it.value.contextParameter && (it.value.originalDescriptor as? KtParameter)?.returnType?.isSubtypeOf(implicitContextParameterType) == true }) {
@@ -428,7 +444,8 @@ private fun ExtractionData.registerQualifierReplacements(
     originalRef: KtReferenceExpression
 ) {
     if (referencedClassifierSymbol is KaTypeParameterSymbol) {
-        val typeParameter = referencedClassifierSymbol.psi as KtTypeParameter
+        // A type parameter synthesized for an undeclared name in a `where` clause has no declaration
+        val typeParameter = referencedClassifierSymbol.psi as? KtTypeParameter ?: return
         val listOwner = typeParameter.parentOfType<KtTypeParameterListOwner>()
         if (listOwner == null || !PsiTreeUtil.isAncestor(listOwner, targetSibling, true)) {
             parametersInfo.typeParameters.add(TypeParameter(typeParameter, typeParameter.collectRelevantConstraints()))
@@ -494,7 +511,7 @@ private fun createOriginalType(
                 }
 
                 returnType = functionSymbol.returnType
-            }
+            } as? KaFunctionType
         }
         else -> parameterExpression?.expressionType ?: receiverToExtract?.type
     } ?: builtinTypes.nullableAny

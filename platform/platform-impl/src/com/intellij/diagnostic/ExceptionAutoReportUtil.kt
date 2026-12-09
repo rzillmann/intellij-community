@@ -82,19 +82,28 @@ object ExceptionAutoReportUtil {
   suspend fun isAutoReportAllowedByUser(): Boolean {
     if (isAutoReportForced) return true // set by provisioning
 
-    val (consents, needsReconfirm) = withContext(Dispatchers.IO) {
+    val (consents, _) = withContext(Dispatchers.IO) { // needs reconfirm is ignored, we notify users separately
       ConsentOptions.getInstance().getConsents(ConsentOptions.condEAAutoReportConsent())
     }
     thisLogger().assertTrue(consents.size <= 1) {
       "Consent is expected to be bundled; multiple consents: ${consents.joinToString(",")}"
     }
-    return consents.firstOrNull()?.isAccepted == true && !needsReconfirm
+    return consents.firstOrNull()?.isAccepted == true
   }
 
   /**
    * Checks only [message], not the state of functionality
    */
   suspend fun isAutoReportableException(message: LogMessage): Boolean = getRelevantData(message) != null
+
+  fun isAutoReportableDiagnostic(th: Throwable) : Boolean {
+    if (getForcedAutoReportLevel() == ForcedReportLevel.FREEZES && !isFreeze(th)) return false
+
+    val pluginId = PluginUtil.getInstance().findPluginId(th)
+    val localPlugin = PluginManagerCore.getPlugin(pluginId)
+    val submitter = DefaultIdeaErrorLogger.findSubmitter(th, localPlugin) as? ITNReporter ?: return false
+    return isSubmitterCompatible(localPlugin?.vendor, submitter)
+  }
 
   suspend fun getRelevantData(message: LogMessage): Pair<ITNReporter, ProblematicPluginInfo?>? {
     val throwable = message.throwable
@@ -117,13 +126,7 @@ object ExceptionAutoReportUtil {
     val pluginInfo = ErrorMessageClustering.getInstance().createPluginInfo(pluginId)
     val submitter = DefaultIdeaErrorLogger.findSubmitterByPluginInfo(throwable, pluginInfo)
     val itnReporter = submitter as? ITNReporter ?: return null
-
-    val isErrorSendable = if (pluginInfo == null || PluginManagerCore.isDevelopedByJetBrains(pluginInfo.vendor)) {
-      isDefaultSubmitter(submitter)
-    }
-    else {
-      submitter.javaClass == JetBrainsMarketplaceErrorReportSubmitter::class.java
-    }
+    val isErrorSendable = isSubmitterCompatible(pluginInfo?.vendor, submitter)
 
     if (isErrorSendable) {
       return Pair(itnReporter, pluginInfo)
@@ -133,9 +136,17 @@ object ExceptionAutoReportUtil {
     }
   }
 
+  private fun isSubmitterCompatible(vendor: String?, submitter: ITNReporter): Boolean {
+    if ((vendor == null || PluginManagerCore.isDevelopedByJetBrains(vendor))
+        && isDefaultSubmitter(submitter)) {
+      return true
+    }
+
+    return submitter.javaClass == JetBrainsMarketplaceErrorReportSubmitter::class.java
+  }
+
   private fun isDefaultSubmitter(submitter: ITNReporter): Boolean {
-    val cls = submitter.javaClass
-    return cls == ITNReporter::class.java
+    return submitter.javaClass == ITNReporter::class.java
   }
 
   fun isFreeze(throwable: Throwable): Boolean {

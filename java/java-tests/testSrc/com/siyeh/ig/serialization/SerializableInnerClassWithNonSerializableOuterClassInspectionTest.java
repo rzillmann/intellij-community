@@ -15,51 +15,61 @@
  */
 package com.siyeh.ig.serialization;
 
-import com.intellij.codeInspection.InspectionProfileEntry;
-import com.siyeh.ig.LightJavaInspectionTestCase;
+import com.intellij.testFramework.fixtures.JavaTestProject;
+import com.intellij.testFramework.junit5.AnalysisHostTest;
+import com.intellij.testFramework.junit5.fixture.TestFixture;
+import com.siyeh.ig.JavaInspectionFixture;
+import org.junit.jupiter.api.Test;
+
+import static com.intellij.testFramework.fixtures.JavaTestFixtures.javaTestProjectFixture;
+import static com.siyeh.ig.InspectionTestFixtures.javaInspectionFixture;
 
 /**
  * @author Bas Leijdekkers
  */
-public class SerializableInnerClassWithNonSerializableOuterClassInspectionTest extends LightJavaInspectionTestCase {
+@AnalysisHostTest
+public class SerializableInnerClassWithNonSerializableOuterClassInspectionTest {
+  private static final TestFixture<? extends JavaTestProject> projectFixture = javaTestProjectFixture();
+  private final TestFixture<? extends JavaInspectionFixture> inspectionFixture =
+    javaInspectionFixture(projectFixture, () -> new SerializableInnerClassWithNonSerializableOuterClassInspection());
 
-  @Override
-  protected InspectionProfileEntry getInspection() {
-    return new SerializableInnerClassWithNonSerializableOuterClassInspection();
-  }
-
+  @Test
   public void testAnonymousClass() {
-    doTest("class NonSerializable {" +
+    inspectionFixture.get().doTest("class NonSerializable {" +
            "    public void method() {" +
            "        java.io.Serializable s = new /*Inner class 'java.io.Serializable' is serializable while its outer class is not*/java.io.Serializable/**/() {};" +
            "    }" +
            "}");
   }
 
+  @Test
   public void testInnerClass() {
-    doTest("class NonSerializable {" +
+    inspectionFixture.get().doTest("class NonSerializable {" +
            "    public class /*Inner class 'MySerializable' is serializable while its outer class is not*/MySerializable/**/ implements java.io.Serializable {" +
            "    }" +
            "}");
   }
 
+  @Test
   public void testLocalClass() {
-    doTest("class A {" +
+    inspectionFixture.get().doTest("class A {" +
            "  void m() {" +
            "    class /*Inner class 'Y' is serializable while its outer class is not*/Y/**/ implements java.io.Serializable {}" +
            "  }" +
            "}");
   }
 
+  @Test
   public void testStaticAnonymousClass() {
-    doTest("class A {" +
+    inspectionFixture.get().doTest("class A {" +
            "  static void m() {" +
            "    new java.io.Serializable() {};" +
            "  }" +
            "}");
   }
 
+  @Test
   public void testTypeParameter() {
-    doTest("class A<TypeParameter extends java.awt.Component> {}");
+    inspectionFixture.get().doTest("class A<TypeParameter extends java.awt.Component> {}");
   }
 }

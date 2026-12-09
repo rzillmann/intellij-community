@@ -6,8 +6,9 @@ import com.intellij.openapi.util.Ref;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiListLikeElement;
 import com.intellij.psi.stubs.IStubElementType;
+import com.intellij.psi.tree.IElementType;
 import com.intellij.util.ArrayUtil;
-import com.jetbrains.python.PyStubElementTypes;
+import com.jetbrains.python.PyElementTypes;
 import com.jetbrains.python.PyTokenTypes;
 import com.jetbrains.python.PythonDialectsTokenSetProvider;
 import com.jetbrains.python.psi.PyCallable;
@@ -18,6 +19,7 @@ import com.jetbrains.python.psi.PyParameterList;
 import com.jetbrains.python.psi.PyUtil;
 import com.jetbrains.python.psi.stubs.PyParameterListStub;
 import com.jetbrains.python.psi.types.TypeEvalContext;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -25,17 +27,24 @@ import java.util.Arrays;
 import java.util.List;
 
 
+@ApiStatus.Internal
 public class PyParameterListImpl extends PyBaseElementImpl<PyParameterListStub> implements PyParameterList, PsiListLikeElement {
   public PyParameterListImpl(ASTNode astNode) {
     super(astNode);
   }
 
   public PyParameterListImpl(final PyParameterListStub stub) {
-    this(stub, PyStubElementTypes.PARAMETER_LIST);
+    this(stub, PyElementTypes.PARAMETER_LIST);
   }
 
-  public PyParameterListImpl(final PyParameterListStub stub, IStubElementType nodeType) {
+  public PyParameterListImpl(final PyParameterListStub stub, IElementType nodeType) {
     super(stub, nodeType);
+  }
+
+  /** @deprecated use {@link #PyParameterListImpl(PyParameterListStub, IElementType)}. */
+  @Deprecated(forRemoval = true)
+  public PyParameterListImpl(final PyParameterListStub stub, IStubElementType<?, ?> nodeType) {
+    this(stub, (IElementType)nodeType);
   }
 
   @Override

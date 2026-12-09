@@ -5,12 +5,13 @@ package com.intellij.platform.eel.provider
 
 import com.intellij.platform.eel.EelOsFamily
 import com.intellij.platform.eel.EelPathBoundDescriptor
-import com.intellij.platform.util.annotations.paths.NioPath
 import com.intellij.platform.eel.channels.EelDelicateApi
 import com.intellij.platform.eel.path.EelPath
 import com.intellij.platform.eel.path.EelPathException
 import com.intellij.platform.eel.provider.utils.WindowsPathUtils
 import com.intellij.platform.eel.provider.utils.impl.localToIjent
+import com.intellij.platform.util.annotations.paths.NioPath
+import com.intellij.platform.util.annotations.paths.OsPath
 import org.jetbrains.annotations.ApiStatus
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -83,13 +84,13 @@ fun Path.asEelPath(): EelPath {
     return EelPath.parse(toString(), descriptor)
   }
 
-  if (descriptor !is EelPathBoundDescriptor) {
-    throw NoSuchElementException("Cannot find a root for $this")
-  }
-
   if (EelNioFsBackend.instance?.isRoutingAware(this) != true) {
     // Path is not managed by a routing-aware filesystem provider — parse as-is.
     return EelPath.parse(toString(), descriptor)
+  }
+
+  if (descriptor !is EelPathBoundDescriptor) {
+    throw NoSuchElementException("Cannot find a root for $this")
   }
 
   val relative = descriptor.rootPath.relativize(this)
@@ -106,3 +107,9 @@ fun Path.asEelPath(): EelPath {
     localToIjent(part.toString()).takeIf { it.isNotEmpty() }?.let { path.getChild(it) } ?: path
   }
 }
+
+/**
+ * Given path like `\\wsl$\Debian\home\user\foo.c` returns `/home/user/foo.c`
+ */
+@ApiStatus.Internal
+fun Path.asPathOnEel(): @OsPath String = asEelPath().toString()

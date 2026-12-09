@@ -93,11 +93,12 @@ f:git4idea.branch.GitBranchesCollection
 - findLocalBranch(java.lang.String):git4idea.GitLocalBranch
 - findRemoteBranch(java.lang.String):git4idea.GitRemoteBranch
 - getHash(git4idea.GitBranch):com.intellij.vcs.log.Hash
+f:git4idea.branch.GitRebaseParams$Companion
+- f:editCommits(git4idea.config.GitVersion,git4idea.branch.GitRebaseParams$RebaseUpstream,git4idea.rebase.GitRebaseEditorHandler,Z,Z):git4idea.branch.GitRebaseParams
+- bs:editCommits$default(git4idea.branch.GitRebaseParams$Companion,git4idea.config.GitVersion,git4idea.branch.GitRebaseParams$RebaseUpstream,git4idea.rebase.GitRebaseEditorHandler,Z,Z,I,java.lang.Object):git4idea.branch.GitRebaseParams
 f:git4idea.branch.GitRebaseParams$RebaseUpstream$Companion
 - f:fromRefString(java.lang.String):git4idea.branch.GitRebaseParams$RebaseUpstream$Reference
-f:git4idea.changes.GitBranchComparisonResultImplKt
-- sf:getFilePath(com.intellij.openapi.diff.impl.patch.FilePatch):java.lang.String
-f:git4idea.changes.GitBranchComparisonResultKt
+f:git4idea.changes.GitBranchComparisonResultUtilKt
 f:git4idea.checkin.GitCheckinEnvironment
 - getAmendCommitDetails(com.intellij.openapi.vfs.VirtualFile,com.intellij.vcs.commit.CommitToAmend):org.jetbrains.concurrency.CancellablePromise
 - getAmendSpecificCommitTargets(com.intellij.openapi.vfs.VirtualFile,kotlin.coroutines.Continuation):java.lang.Object
@@ -123,6 +124,7 @@ git4idea.commands.Git
 - a:runHook(git4idea.repo.GitRepository,java.lang.String,java.util.List,java.util.List):git4idea.commands.GitCommandResult
 - a:unlockWorkingTree(git4idea.repo.GitRepository,git4idea.GitWorkingTree):git4idea.commands.GitCommandResult
 f:git4idea.commands.GitCommand
+- sf:FSMONITOR_DAEMON:git4idea.commands.GitCommand
 - sf:HOOK:git4idea.commands.GitCommand
 - sf:NOTES:git4idea.commands.GitCommand
 f:git4idea.commands.GitCommandNotTrustedException
@@ -178,6 +180,7 @@ f:git4idea.config.GitVersion
 - s:parse(java.lang.String):git4idea.config.GitVersion
 e:git4idea.config.GitVersionSpecialty
 - sf:CONFIG_BASED_HOOKS:git4idea.config.GitVersionSpecialty
+- sf:FOR_EACH_REF_SUPPORTS_INCLUDE_ROOT_REFS:git4idea.config.GitVersionSpecialty
 - sf:MERGE_TREE_PASS_THREE_TREES_SUPPORTED:git4idea.config.GitVersionSpecialty
 - sf:PATHSPEC_FROM_FILE_SUPPORTED:git4idea.config.GitVersionSpecialty
 - f:existsIn(com.intellij.openapi.project.Project):Z
@@ -187,6 +190,11 @@ e:git4idea.config.GitVersionSpecialty
 - f:existsIn(git4idea.repo.GitRepository):Z
 - s:getEntries():kotlin.enums.EnumEntries
 - f:getVersion():git4idea.config.GitVersion
+f:git4idea.config.gpg.GitGpgConfigUtilsKt
+- sf:writeGitGpgConfig(git4idea.repo.GitRepository,git4idea.config.gpg.GpgKey,java.lang.Boolean):V
+f:git4idea.config.gpg.RepoConfig
+- <init>(git4idea.config.gpg.GpgKey,Z):V
+- f:isEnabled():Z
 f:git4idea.diff.GitDiffProvider
 - <init>(com.intellij.openapi.project.Project):V
 a:git4idea.diff.GitSubmoduleContentRevision
@@ -218,6 +226,7 @@ f:git4idea.index.GitIndexUtil
 f:git4idea.log.GitLogProvider
 - <init>(com.intellij.openapi.project.Project):V
 - isFullHash(com.intellij.openapi.vfs.VirtualFile,java.lang.String):Z
+- mergeAliasedRoots(com.intellij.openapi.project.Project,java.util.Collection):java.util.Collection
 f:git4idea.log.GitRefManager
 - sf:getRefType(java.lang.String):com.intellij.vcs.log.VcsRefType
 c:git4idea.merge.GitConflictResolver
@@ -242,16 +251,14 @@ f:git4idea.push.GitPushSupport
 - getSource(git4idea.repo.GitRepository):git4idea.push.GitPushSource
 c:git4idea.rebase.GitRebaseEntry
 - sf:parseAction(java.lang.String):git4idea.rebase.GitRebaseEntry$Action
+e:git4idea.rebase.GitRebaseOption
+- sf:NO_AUTOSQUASH:git4idea.rebase.GitRebaseOption
 f:git4idea.rebase.GitSquashedCommitsMessage
 - f:canAutosquash(java.lang.String,java.util.Set):Z
 - f:formatAmendSpecificCommitMessage(java.lang.String,java.lang.String):java.lang.String
 - f:getSubject(java.lang.String):java.lang.String
 git4idea.remote.GitHttpAuthDataProvider
 - getPresentableErrorMessage(java.util.List):java.lang.String
-f:git4idea.remote.GitRemoteUrlUtil
-- sf:getUriFromRemoteUrl(java.lang.String):java.net.URI
-- sf:isSshUrl(java.lang.String):Z
-- sf:removeProtocolPrefix(java.lang.String):java.lang.String
 e:git4idea.repo.GitObjectFormat
 - java.lang.Enum
 - sf:Companion:git4idea.repo.GitObjectFormat$Companion
@@ -272,7 +279,7 @@ f:git4idea.repo.GitRefUtil
 - s:getCurrentReference(git4idea.repo.GitRepository):git4idea.GitReference
 git4idea.repo.GitRepository
 - a:getBranchTrackInfo(java.lang.String):git4idea.repo.GitBranchTrackInfo
-- getFullHashLength():I
+- getObjectFormat():git4idea.repo.GitObjectFormat
 git4idea.repo.GitRepositoryChangeListener
 - a:repositoryChanged(git4idea.repo.GitRepository):V
 f:git4idea.repo.GitRepositoryFiles
@@ -281,7 +288,7 @@ f:git4idea.repo.GitRepositoryFlowsKt
 - sf:changesSignalFlow(git4idea.repo.GitRepository):kotlinx.coroutines.flow.Flow
 - sf:infoFlow(git4idea.repo.GitRepository):kotlinx.coroutines.flow.Flow
 f:git4idea.repo.GitRepositoryImpl
-- getFullHashLength():I
+- getObjectFormat():git4idea.repo.GitObjectFormat
 f:git4idea.repo.GitRepositoryManager
 - s:getInstance(com.intellij.openapi.project.Project):git4idea.repo.GitRepositoryManager
 f:git4idea.repo.GitSubmoduleKt
@@ -310,6 +317,9 @@ f:git4idea.ui.ComboBoxWithAutoCompletion
 - f:addDocumentListener(com.intellij.openapi.editor.event.DocumentListener):V
 - f:setPlaceholder(java.lang.String):V
 - f:updatePreserving(kotlin.jvm.functions.Function0):V
+f:git4idea.ui.StashInfo
+- <init>(com.intellij.openapi.vfs.VirtualFile,com.intellij.vcs.log.Hash,com.intellij.vcs.log.Hash,java.util.List,J,java.lang.String,java.lang.String,java.lang.String):V
+- f:getBaseHash():com.intellij.vcs.log.Hash
 f:git4idea.ui.branch.GitBranchPopupActions
 - s:getSelectedBranchFullPresentation(java.lang.String):java.lang.String
 c:git4idea.ui.branch.GitBranchWidget

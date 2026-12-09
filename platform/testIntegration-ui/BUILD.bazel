@@ -1,3 +1,4 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
 
@@ -22,43 +23,24 @@ jvm_library(
         ["resources/**/*"],
     ),
     visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        "//platform/testIntegration",
+        "//libraries/jetbrains/annotations",
+    ],
     deps = [
         # do not sort,
         "//platform/core-api:core",
         "//platform/editor-ui-api:editor-ui",
-        "//platform/testIntegration",
         "//platform/util",
-        "//libraries/jetbrains/annotations",
-    ],
-)
-
-jvm_library(
-    name = "testIntegration-ui_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.platform.testIntegration.ui",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":testIntegration-ui",
-        "//platform/core-api:core_test_lib",
-        "//platform/editor-ui-api:editor-ui_test_lib",
-        "//platform/testIntegration:testIntegration_test_lib",
-        "//platform/util:util_test_lib",
-        "//libraries/jetbrains/annotations:annotations_test_lib",
     ],
 )
 ### auto-generated section `build intellij.platform.testIntegration.ui` end
 
 ### auto-generated section `iml intellij.platform.testIntegration.ui` start
-exports_files(
-    [
-        "intellij.platform.testIntegration.ui.iml",
-        "resources/intellij.platform.testIntegration.ui.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.platform.testIntegration.ui",
+    descriptors = ["resources/intellij.platform.testIntegration.ui.xml"],
+    target = "testIntegration-ui",
 )
 ### auto-generated section `iml intellij.platform.testIntegration.ui` end

@@ -1,16 +1,6 @@
+load("@community//build:jps_module.bzl", "jps_module")
 load("@community//platform/build-scripts/bazel-rules:ij_plugin.bzl", "ij_plugin")
-load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
-
-### auto-generated section `dev intellij.color.scheme.twilight` start
-dev_dist_plugin(
-    descriptor = "resources/META-INF/plugin.xml",
-    jars = {
-        "lib/color-scheme-twilight.jar": ["intellij.color.scheme.twilight"],
-    },
-    main_module = "intellij.color.scheme.twilight",
-)
-### auto-generated section `dev intellij.color.scheme.twilight` end
 
 ### auto-generated section `build intellij.color.scheme.twilight` start
 jvm_library(
@@ -27,37 +17,22 @@ jvm_library(
     visibility = ["//visibility:public"],
     runtime_deps = ["//platform/projectModel-impl"],
 )
+### auto-generated section `build intellij.color.scheme.twilight` end
 
-jvm_library(
-    name = "color-scheme-twilight_test_lib",
-    testonly = True,
-    srcs = glob(
-        [],
-        allow_empty = True,
-    ),
-    module_name = "intellij.color.scheme.twilight",
-    visibility = ["//visibility:public"],
-    runtime_deps = [
-        # do not sort,
-        ":color-scheme-twilight",
-        "//platform/projectModel-impl:projectModel-impl_test_lib",
-    ],
-)
-
+### auto-generated section `plugin intellij.color.scheme.twilight` start
 ij_plugin(
     name = "color-scheme-twilight_plugin",
     descriptor_module = ":color-scheme-twilight",
     visibility = ["//visibility:public"],
 )
-### auto-generated section `build intellij.color.scheme.twilight` end
+### auto-generated section `plugin intellij.color.scheme.twilight` end
 
 ### auto-generated section `iml intellij.color.scheme.twilight` start
-exports_files(
-    [
-        "intellij.color.scheme.twilight.iml",
-        "resources/META-INF/plugin.xml",
-        "resources/colorSchemes/twilight.xml",
-    ],
-    visibility = ["//visibility:public"],
+jps_module(
+    name = "intellij.color.scheme.twilight",
+    descriptors = ["resources/META-INF/plugin.xml"],
+    plugin = True,
+    target = "color-scheme-twilight",
+    exports = ["resources/colorSchemes/twilight.xml"],
 )
 ### auto-generated section `iml intellij.color.scheme.twilight` end
